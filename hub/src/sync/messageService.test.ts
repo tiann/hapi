@@ -3,7 +3,7 @@
  *
  * Race-A: CLI ack returns { removed: true }  → DB DELETE + status='cancelled'
  * Race-B: CLI ack returns { removed: false } → indeterminate + status='busy'
- * Race-C: CLI ack times out (500 ms)         → indeterminate + status='busy'
+ * Race-C: CLI ack times out (2000 ms)        → indeterminate + status='busy'
  * Race-D (CLI offline): no CLI socket in room → immediate DELETE, message-cancelled emit, no ack call
  * Race-E (partial ack): broadcast ack receives err + [{ removed: true }] → DELETE + status='cancelled'
  */
@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
-import { MessageService } from './messageService'
+import { CANCEL_PROBE_DEFAULT_MS, MessageService } from './messageService'
 import type { EventPublisher } from './eventPublisher'
 import { Store } from '../store'
 import type { Server } from 'socket.io'
@@ -1509,7 +1509,7 @@ describe('MessageService.sendMessage deliveryMode', () => {
         })
     })
 
-    it('leaves non-user and already-queued content unchanged during CLI backfill', () => {
+    it('omits non-user rows and leaves already-queued user content unchanged during CLI backfill', () => {
         const store = makeStore()
         const session = makeSession(store, 'delivery-mode-backfill-guards')
         const service = new MessageService(store, makeTrackingIo().io, makePublisher() as any)
@@ -1539,7 +1539,6 @@ describe('MessageService.sendMessage deliveryMode', () => {
         })
 
         expect(backfill.map((message) => message.content)).toEqual([
-            agentContent,
             userWithoutMeta,
             queuedUser
         ])
@@ -2220,5 +2219,333 @@ describe('tool-call upsert write skip', () => {
         expect(repeat.message.id).toBe(first.message.id)
         expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
         store.close()
+    })
+})
+
+describe('MessageService.sendMessage duplicate already-invoked localId', () => {
+    it('does not re-emit to CLI or record session activity when a duplicate localId is already invoked', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'dup-invoked-localid',
+            { path: '/tmp/dup-invoked-localid', host: 'localhost', machineId: 'machine-1' },
+            null,
+            'default'
+        )
+        const publisher = makePublisher()
+        const cliEmitted: Array<{ room: string; event: string; data: unknown }> = []
+        const io = {
+            of: (ns: string) => ({
+                to: (room: string) => ({
+                    emit: (event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push({ room, event, data })
+                    },
+                    timeout: (_ms: number) => ({ emit: () => {} })
+                }),
+                adapter: { rooms: { get: () => new Set(['socket-0']) } }
+            })
+        } as unknown as Server
+        let activityCalls = 0
+        const service = new MessageService(store, io, publisher as unknown as EventPublisher, () => {
+            activityCalls += 1
+        })
+        try {
+            const first = await service.sendMessage(session.id, {
+                text: 'already processed prompt',
+                localId: 'local-already-invoked'
+            })
+            expect(first.alreadyInvoked).toBeUndefined()
+            expect(cliEmitted).toHaveLength(1)
+            expect(activityCalls).toBe(1)
+
+            const invokedAt = Date.now()
+            store.messages.markMessagesInvoked(session.id, ['local-already-invoked'], invokedAt)
+            cliEmitted.length = 0
+            publisher.events.length = 0
+            activityCalls = 0
+
+            const duplicate = await service.sendMessage(session.id, {
+                text: 'already processed prompt',
+                localId: 'local-already-invoked'
+            })
+            expect(duplicate.alreadyInvoked).toBe(true)
+            expect(cliEmitted).toHaveLength(0)
+            expect(activityCalls).toBe(0)
+            expect(store.messages.countMessages(session.id)).toBe(1)
+            const echo = publisher.events.find((event) => event.type === 'message-received')
+            expect(echo).toBeDefined()
+            if (echo?.type === 'message-received') {
+                expect(echo.message.invokedAt).toBe(invokedAt)
+            }
+        } finally {
+            store.close()
+        }
+    })
+
+    it('keeps offline backlog replay working until the row is invoked, then suppresses duplicate sends', async () => {
+        const store = makeStore()
+        const session = makeSession(store, 'dup-invoked-offline-replay')
+        const publisher = makePublisher()
+        const cliEmitted: unknown[] = []
+        const io = {
+            of: (ns: string) => ({
+                to: (_room: string) => ({
+                    emit: (_event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push(data)
+                    },
+                    timeout: (_ms: number) => ({ emit: () => {} })
+                }),
+                adapter: { rooms: { get: () => undefined } }
+            })
+        } as unknown as Server
+        const service = new MessageService(store, io, publisher as unknown as EventPublisher)
+        try {
+            await service.sendMessage(session.id, { text: 'sent while offline', localId: 'local-offline-backlog' })
+            cliEmitted.length = 0
+
+            // CLI reconnects and replays the still-uninvoked row.
+            expect(service.replayImmediateQueuedMessages(session.id)).toBe(1)
+            expect(cliEmitted).toHaveLength(1)
+
+            // Once CLI acknowledges consumption, neither replay nor a duplicate POST re-emits.
+            store.messages.markMessagesInvoked(session.id, ['local-offline-backlog'], Date.now())
+            cliEmitted.length = 0
+            expect(service.replayImmediateQueuedMessages(session.id)).toBe(0)
+            await service.sendMessage(session.id, { text: 'sent while offline', localId: 'local-offline-backlog' })
+            expect(cliEmitted).toHaveLength(0)
+        } finally {
+            store.close()
+        }
+    })
+})
+
+describe('MessageService cancel probe default timeout (2 s)', () => {
+    function makeTimedIo(answerAfterMs: number, answer: (callback: AckCallback) => void, socketCount = 1) {
+        const timeouts: number[] = []
+        const socketSet = socketCount > 0 ? new Set(['socket-0']) : undefined
+        const io = {
+            of: (_ns: string) => ({
+                to: (_room: string) => ({
+                    timeout: (ms: number) => {
+                        timeouts.push(ms)
+                        return {
+                            emit: (_event: string, _data: unknown, callback: AckCallback) => {
+                                const answerTimer = setTimeout(() => answer(callback), answerAfterMs)
+                                setTimeout(() => {
+                                    clearTimeout(answerTimer)
+                                    callback(new Error('operation has timed out'), [])
+                                }, ms)
+                            }
+                        }
+                    },
+                    emit: () => {}
+                }),
+                adapter: { rooms: { get: (_roomName: string) => socketSet } }
+            })
+        } as unknown as Server
+        return { io, timeouts }
+    }
+
+    it('confirms a CLI that answers after 700 ms with the default 2000 ms budget', async () => {
+        expect(CANCEL_PROBE_DEFAULT_MS).toBe(2_000)
+        const slow = makeTimedIo(700, (callback) => callback(null, [{ removed: true }]))
+        const store = makeStore()
+        try {
+            const session = makeSession(store, 'probe-700ms-default')
+            const msg = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'slow link' } },
+                'local-probe-700ms'
+            )
+            const service = new MessageService(store, slow.io, makePublisher() as unknown as EventPublisher)
+            const started = Date.now()
+            const result = await service.cancelQueuedMessage(session.id, msg.id)
+            expect(result).toEqual({ status: 'cancelled', localId: 'local-probe-700ms' })
+            expect(Date.now() - started).toBeGreaterThanOrEqual(650)
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id)).toEqual({ status: 'absent' })
+        } finally {
+            store.close()
+        }
+        expect(slow.timeouts).toEqual([2_000])
+    })
+
+    it('uses CANCEL_PROBE_DEFAULT_MS for dispatching, indeterminate, and retryIndeterminateMessage probes', async () => {
+        const store = makeStore()
+        try {
+            const session = makeSession(store, 'probe-all-sites')
+            const dispatching = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'dispatching' } },
+                'local-dispatching'
+            )
+            store.messages.setMessagesDeliveryState(session.id, ['local-dispatching'], 'dispatching')
+            const probe1 = makeTimedIo(0, (callback) => callback(null, [{ removed: true }]))
+            const s1 = new MessageService(store, probe1.io, makePublisher() as unknown as EventPublisher)
+            await s1.cancelQueuedMessage(session.id, dispatching.id)
+            expect(probe1.timeouts).toEqual([CANCEL_PROBE_DEFAULT_MS])
+
+            const indet = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'indet' } },
+                'local-indet'
+            )
+            store.messages.setMessagesDeliveryState(session.id, ['local-indet'], 'indeterminate')
+            const probe2 = makeTimedIo(0, (callback) => callback(null, [{ removed: true }]))
+            const s2 = new MessageService(store, probe2.io, makePublisher() as unknown as EventPublisher)
+            await s2.cancelQueuedMessage(session.id, indet.id)
+            expect(probe2.timeouts).toEqual([CANCEL_PROBE_DEFAULT_MS])
+
+            const retryRow = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'retry-slow' } },
+                'local-retry-slow'
+            )
+            store.messages.setMessagesDeliveryState(session.id, ['local-retry-slow'], 'indeterminate')
+            const retryTimeouts: number[] = []
+            const retryIo = {
+                of: (_ns: string) => ({
+                    to: (_room: string) => ({
+                        timeout: (ms: number) => {
+                            retryTimeouts.push(ms)
+                            return {
+                                emit: (_event: string, data: { body?: { t?: string } }, callback: (err: Error | null, responses: unknown[]) => void) => {
+                                    const payload = data?.body?.t === 'retry-queued-message'
+                                        ? [{ accepted: true }]
+                                        : [{ removed: true }]
+                                    const answerTimer = setTimeout(() => callback(null, payload), 700)
+                                    setTimeout(() => {
+                                        clearTimeout(answerTimer)
+                                        callback(new Error('operation has timed out'), [])
+                                    }, ms)
+                                }
+                            }
+                        },
+                        emit: () => {}
+                    }),
+                    adapter: { rooms: { get: () => new Set(['socket-0']) } }
+                })
+            } as unknown as Server
+            const s3 = new MessageService(store, retryIo, makePublisher() as unknown as EventPublisher)
+            const retryResult = await s3.retryIndeterminateMessage(session.id, retryRow.id)
+            expect(retryResult).toEqual({ status: 'retried', localId: 'local-retry-slow' })
+            expect(retryTimeouts).toEqual([CANCEL_PROBE_DEFAULT_MS, CANCEL_PROBE_DEFAULT_MS])
+        } finally {
+            store.close()
+        }
+    })
+})
+
+describe('MessageService active cancel suppresses replay and backfill', () => {
+    it('skips a row with an in-flight cancel probe in replay, clear release, backfill, and duplicate send, then resumes once the cancel settles', async () => {
+        const store = makeStore()
+        const session = makeSession(store, 'active-cancel-suppress')
+        const cliEmitted: Array<{ body?: { message?: { localId?: string | null } } }> = []
+        let releaseProbe: () => void = () => {}
+        const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve })
+        const socketSet = new Set(['socket-0'])
+        const io = {
+            of: (ns: string) => ({
+                to: (_room: string) => ({
+                    emit: (_event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push(data as { body?: { message?: { localId?: string | null } } })
+                    },
+                    timeout: (_ms: number) => ({
+                        emit: (_event: string, _data: unknown, callback: AckCallback) => {
+                            void probeGate.then(() => callback(null, [{ removed: false, inFlight: true }]))
+                        }
+                    })
+                }),
+                adapter: { rooms: { get: () => socketSet } }
+            })
+        } as unknown as Server
+
+        const service = new MessageService(store, io, makePublisher() as unknown as EventPublisher)
+        try {
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'cancelling' } }, 'cancel-target')
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'sibling' } }, 'sibling-row')
+
+            const cancelling = service.cancelQueuedMessage(session.id, 'cancel-target')
+
+            // While the cancel probe is in flight, replay/release/backfill/duplicate-send skip
+            // `cancel-target` while still delivering unrelated queued siblings.
+            expect(service.replayImmediateQueuedMessages(session.id)).toBe(1)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['sibling-row'])
+
+            cliEmitted.length = 0
+            expect(service.releaseDeliverableQueuedMessages(session.id)).toBe(1)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['sibling-row'])
+
+            const backfill = service.getDeliverableMessagesAfter(session.id, { afterSeq: 0, limit: 10, now: Date.now() })
+            expect(backfill.map((m) => m.localId)).toEqual(['sibling-row'])
+
+            cliEmitted.length = 0
+            await service.sendMessage(session.id, { text: 'cancelling', localId: 'cancel-target' })
+            expect(cliEmitted).toHaveLength(0)
+
+            // Probe answers in-flight (busy) so the row stays queued; once activeCancels clears,
+            // normal replay and backfill include it again.
+            releaseProbe()
+            expect(await cancelling).toEqual({ status: 'busy', localId: 'cancel-target' })
+
+            cliEmitted.length = 0
+            expect(service.replayImmediateQueuedMessages(session.id)).toBe(2)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['cancel-target', 'sibling-row'])
+        } finally {
+            store.close()
+        }
+    })
+
+    it('skips a mature scheduled row with an in-flight cancel probe during releaseMatureScheduledMessages', async () => {
+        const store = makeStore()
+        const session = makeSession(store, 'active-cancel-mature')
+        const cliEmitted: Array<{ body?: { message?: { localId?: string | null } } }> = []
+        let releaseProbe: () => void = () => {}
+        const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve })
+        const socketSet = new Set(['socket-0'])
+        const io = {
+            of: (ns: string) => ({
+                to: (_room: string) => ({
+                    emit: (_event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push(data as { body?: { message?: { localId?: string | null } } })
+                    },
+                    timeout: (_ms: number) => ({
+                        emit: (_event: string, _data: unknown, callback: AckCallback) => {
+                            void probeGate.then(() => callback(null, [{ removed: false, inFlight: true }]))
+                        }
+                    })
+                }),
+                adapter: { rooms: { get: () => socketSet } }
+            })
+        } as unknown as Server
+
+        const service = new MessageService(store, io, makePublisher() as unknown as EventPublisher)
+        try {
+            const now = Date.now()
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'mature target' } },
+                'mature-cancel-target',
+                now - 1_000
+            )
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'mature sibling' } },
+                'mature-sibling',
+                now - 1_000
+            )
+
+            const cancelling = service.cancelQueuedMessage(session.id, 'mature-cancel-target')
+
+            service.releaseMatureScheduledMessages(now)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['mature-sibling'])
+
+            releaseProbe()
+            expect(await cancelling).toEqual({ status: 'busy', localId: 'mature-cancel-target' })
+
+            cliEmitted.length = 0
+            service.releaseMatureScheduledMessages(now)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['mature-cancel-target', 'mature-sibling'])
+        } finally {
+            store.close()
+        }
     })
 })

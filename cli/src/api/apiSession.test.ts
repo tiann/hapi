@@ -11,6 +11,8 @@ import { MessageQueue2 } from '../utils/MessageQueue2'
 import { getProcessStartMarker } from '../utils/process'
 
 const socketHarness = vi.hoisted(() => ({
+    /** The options every `io()` call was made with, in order. */
+    ioOptions: [] as Array<Record<string, unknown>>,
     sockets: [] as Array<{
         connected: boolean
         connectCalls: number
@@ -31,7 +33,8 @@ const axiosHarness = vi.hoisted(() => ({
 }))
 
 vi.mock('socket.io-client', () => ({
-    io: () => {
+    io: (_url: string, options: Record<string, unknown>) => {
+        socketHarness.ioOptions.push(options)
         const state: (typeof socketHarness.sockets)[number] = {
             connected: false,
             connectCalls: 0,
@@ -977,14 +980,13 @@ describe('ApiSessionClient incoming user messages', () => {
                 console.log(JSON.stringify({ probe, messages }));
             `)
             expect(persisted.probe).toMatchObject({ delivery_state: 'queued', invoked_at: expect.any(Number) })
-            expect(persisted.messages.find((m: { localId: string }) => m.localId === 'invoked-X'))
-                .toMatchObject({ invokedAt: persisted.probe.invoked_at })
-            expect(persisted.messages.find((m: { localId: string }) => m.localId === 'missed-Y'))
-                .toMatchObject({ invokedAt: null })
-            // Durable invocation/ACK precedes the later live burst that evicts X.
+            // Hub backfill excludes already-invoked prompts and agent rows, returning only uninvoked prompts.
+            expect(persisted.messages.map((m: { localId: string | null }) => m.localId)).toEqual(['missed-Y'])
+            expect(persisted.messages[0]).toMatchObject({ invokedAt: null })
+            // Non-user agent output advances the cursor without evicting user prompt IDs from seenIds.
             for (const message of initial.live) socket.trigger('update', { body: { t: 'new-message', message } })
             expect((client as unknown as { incomingFilter: { seenIds: Set<string> } })
-                .incomingFilter.seenIds.has(initial.invoked.id)).toBe(false)
+                .incomingFilter.seenIds.has(initial.invoked.id)).toBe(true)
             response.resolve(persisted)
             socket.connected = false
             socket.trigger('disconnect', 'transport close')
@@ -1013,7 +1015,7 @@ describe('ApiSessionClient incoming user messages', () => {
             content: { role: 'user', content: { type: 'text', text: id }, meta: { sentFrom: 'webapp' } }
         })
 
-        it.each([false, true])('uses invocation proof only during rewind recovery (%s)', async recovery => {
+        it.each([false, true])('skips already-invoked user rows during both normal and rewind backfill (%s)', async recovery => {
             socketHarness.sockets.length = 0
             axiosHarness.get.mockReset()
             const metadata = recovery ? committed : { path: '/tmp', host: 'test', flavor: 'claude' as const }
@@ -1038,8 +1040,7 @@ describe('ApiSessionClient incoming user messages', () => {
             socket.triggerConnect()
             try {
                 await vi.waitFor(() => expect(output).toHaveBeenCalledWith(agent.content))
-                expect(received.mock.calls.map(([, id]) => id)).toEqual(recovery
-                    ? ['uninvoked', 'legacy'] : ['invoked-zero', 'uninvoked', 'legacy'])
+                expect(received.mock.calls.map(([, id]) => id)).toEqual(['uninvoked', 'legacy'])
             } finally { client.close() }
         })
 
@@ -2492,5 +2493,400 @@ describe('ApiSessionClient metadata cancellation and reconnect ordering', () => 
         } finally {
             vi.useRealTimers()
         }
+    })
+})
+
+describe('ApiSessionClient ACK closed loop and LRU isolation', () => {
+    const remoteUser = (id: string, seq: number, localId: string, invokedAt?: number | null) => ({
+        id,
+        seq,
+        createdAt: seq,
+        localId,
+        ...(invokedAt === undefined ? {} : { invokedAt }),
+        content: {
+            role: 'user',
+            content: { type: 'text', text: `prompt-${localId}` },
+            meta: { sentFrom: 'webapp' }
+        }
+    })
+    const agentRow = (seq: number) => ({
+        id: `agent-${seq}`,
+        seq,
+        createdAt: seq,
+        localId: null,
+        content: {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'text', text: `out-${seq}` } }
+        }
+    })
+
+    it('re-emits messages-consumed on duplicate replay of an already-consumed prompt, without re-enqueueing', () => {
+        socketHarness.sockets.length = 0
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        const received = vi.fn()
+        client.onUserMessage(received)
+        try {
+            const msg = remoteUser('hub-1', 1, 'lid-1')
+            socket.trigger('update', { body: { t: 'new-message', message: msg } })
+            expect(received).toHaveBeenCalledTimes(1)
+
+            // Agent consumes M1 and emits messages-consumed (imagine this emit was lost on a half-open socket).
+            client.emitMessagesConsumed(['lid-1'], { steered: true })
+            socket.emitted.length = 0
+
+            // Hub replays M1 on reconnect because it never received the ACK.
+            socket.trigger('update', { body: { t: 'new-message', message: msg } })
+            expect(received).toHaveBeenCalledTimes(1)
+            expect(socket.emitted.filter((e) => e.event === 'messages-consumed').map((e) => e.args[0])).toEqual([
+                { sid: '11111111-1111-4111-8111-111111111111', localIds: ['lid-1'], steered: true }
+            ])
+        } finally {
+            client.close()
+        }
+    })
+
+    it('does NOT emit messages-consumed on duplicate replay of a prompt still waiting locally (not yet consumed)', () => {
+        socketHarness.sockets.length = 0
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        const received = vi.fn()
+        client.onUserMessage(received)
+        try {
+            const msg = remoteUser('hub-2', 1, 'lid-2')
+            socket.trigger('update', { body: { t: 'new-message', message: msg } })
+            expect(received).toHaveBeenCalledTimes(1)
+            socket.emitted.length = 0
+
+            // Replayed before the agent has dequeued/consumed it: drop duplicate, do NOT falsely ACK.
+            socket.trigger('update', { body: { t: 'new-message', message: msg } })
+            expect(received).toHaveBeenCalledTimes(1)
+            expect(socket.emitted.filter((e) => e.event === 'messages-consumed')).toHaveLength(0)
+        } finally {
+            client.close()
+        }
+    })
+
+    it('does not let 270 agent rows in backfill evict a user prompt from the 256-entry LRU, and re-ACKs on replay', async () => {
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockReset()
+        const agentBurst = Array.from({ length: 270 }, (_, i) => agentRow(i + 2))
+        axiosHarness.get.mockImplementation(async (url: string, config: { params?: { afterSeq: number; limit?: number } }) => {
+            if (!url.endsWith('/messages')) {
+                return { data: { session: { metadataVersion: 0, metadata: null } } }
+            }
+            const afterSeq = config.params?.afterSeq ?? 0
+            const limit = config.params?.limit ?? 200
+            return { data: { messages: agentBurst.filter((m) => m.seq > afterSeq).slice(0, limit) } }
+        })
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        const received = vi.fn()
+        client.onUserMessage(received)
+        try {
+            const m1 = remoteUser('hub-m1', 1, 'lid-m1')
+            socket.trigger('update', { body: { t: 'new-message', message: m1 } })
+            expect(received).toHaveBeenCalledTimes(1)
+            client.emitMessagesConsumed(['lid-m1'])
+
+            // Reconnect against an older hub that still returns 270 agent rows on backfill.
+            socket.emitted.length = 0
+            socket.connected = false
+            socket.trigger('disconnect', 'transport close')
+            socket.triggerConnect()
+
+            await vi.waitFor(() => expect(axiosHarness.get).toHaveBeenCalledWith(expect.stringContaining('/messages'), expect.anything()))
+            await vi.waitFor(() => expect((client as unknown as { backfillInFlight: Promise<void> | null }).backfillInFlight).toBeNull())
+
+            // Cursor advanced past all 270 agent rows, yet M1 was NOT evicted from seenIds.
+            const filter = (client as unknown as { incomingFilter: { cursorSeq: () => number | null; seenIds: Set<string> } }).incomingFilter
+            expect(filter.cursorSeq()).toBe(271)
+            expect(filter.seenIds.has('hub-m1')).toBe(true)
+
+            // Hub's session-alive replay arrives for M1: still deduped (runs=1) and re-ACKed.
+            socket.trigger('update', { body: { t: 'new-message', message: m1 } })
+            expect(received).toHaveBeenCalledTimes(1)
+            expect(socket.emitted.filter((e) => e.event === 'messages-consumed').map((e) => e.args[0])).toEqual([
+                { sid: '11111111-1111-4111-8111-111111111111', localIds: ['lid-m1'] }
+            ])
+        } finally {
+            client.close()
+        }
+    })
+
+    it('stops a second run and re-ACKs even if >256 later user prompts evicted the message id from seenIds', () => {
+        socketHarness.sockets.length = 0
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        const received = vi.fn()
+        client.onUserMessage(received)
+        try {
+            const m1 = remoteUser('hub-old', 1, 'lid-old')
+            socket.trigger('update', { body: { t: 'new-message', message: m1 } })
+            client.emitMessagesConsumed(['lid-old'])
+
+            // 260 distinct user prompts evict hub-old from the 256-entry seenIds LRU.
+            for (let i = 2; i <= 261; i++) {
+                socket.trigger('update', { body: { t: 'new-message', message: remoteUser(`hub-u-${i}`, i, `lid-u-${i}`) } })
+            }
+            const filter = (client as unknown as { incomingFilter: { seenIds: Set<string> } }).incomingFilter
+            expect(filter.seenIds.has('hub-old')).toBe(false)
+            expect(received).toHaveBeenCalledTimes(261)
+
+            socket.emitted.length = 0
+            socket.trigger('update', { body: { t: 'new-message', message: m1 } })
+            expect(received).toHaveBeenCalledTimes(261)
+            expect(socket.emitted.filter((e) => e.event === 'messages-consumed').map((e) => e.args[0])).toEqual([
+                { sid: '11111111-1111-4111-8111-111111111111', localIds: ['lid-old'] }
+            ])
+        } finally {
+            client.close()
+        }
+    })
+
+    it('skips user rows with invokedAt != null during non-rewind backfill without occupying seenIds', async () => {
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockReset()
+        const backfilled = [
+            remoteUser('hub-invoked', 2, 'lid-invoked', 1700000000),
+            remoteUser('hub-pending', 3, 'lid-pending', null)
+        ]
+        axiosHarness.get.mockImplementation(async (url: string, config: { params?: { afterSeq: number } }) =>
+            url.endsWith('/messages')
+                ? { data: { messages: backfilled.filter((m) => m.seq > (config.params?.afterSeq ?? 0)) } }
+                : { data: { session: { metadataVersion: 0, metadata: null } } })
+
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        const received = vi.fn()
+        client.onUserMessage(received)
+        try {
+            socket.trigger('update', { body: { t: 'new-message', message: remoteUser('hub-1', 1, 'lid-1') } })
+            socket.connected = false
+            socket.trigger('disconnect', 'transport close')
+            socket.triggerConnect()
+
+            await vi.waitFor(() => expect(axiosHarness.get).toHaveBeenCalledWith(expect.stringContaining('/messages'), expect.anything()))
+            await vi.waitFor(() => expect((client as unknown as { backfillInFlight: Promise<void> | null }).backfillInFlight).toBeNull())
+
+            expect(received.mock.calls.map(([, lid]) => lid)).toEqual(['lid-1', 'lid-pending'])
+            const filter = (client as unknown as { incomingFilter: { seenIds: Set<string> } }).incomingFilter
+            expect(filter.seenIds.has('hub-invoked')).toBe(false)
+            expect(filter.seenIds.has('hub-pending')).toBe(true)
+        } finally {
+            client.close()
+        }
+    })
+})
+
+describe('ApiSessionClient updateAgentState ack timeout and reconnect', () => {
+    it('retries timed-out updateAgentState ack, releases agentStateLock, and allows subsequent writes', async () => {
+        vi.useFakeTimers()
+        try {
+            socketHarness.sockets.length = 0
+            axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+            const client = new ApiSessionClient('token', createSession({
+                namespace: 'default',
+                metadata: { path: '/tmp', host: 'h', flavor: 'claude' },
+                agentState: { controlledByUser: false },
+                agentStateVersion: 1
+            }))
+            const socket = socketHarness.sockets[0]!
+            const firstEmitStarted = deferred<void>()
+            let secondEmitAcked = false
+            let thirdEmitAcked = false
+            const seenProposals: Array<unknown> = []
+
+            let emitCalls = 0
+            socket.emitWithAckImpl = async (event, payload) => {
+                if (event !== 'update-state') return {}
+                emitCalls += 1
+                const req = payload as { expectedVersion: number; agentState: Record<string, unknown> }
+                seenProposals.push(req.agentState.codexPlanProposalId)
+                if (emitCalls === 1) {
+                    firstEmitStarted.resolve()
+                    return await new Promise<never>(() => {})
+                }
+                if (emitCalls === 2) {
+                    secondEmitAcked = true
+                    return {
+                        result: 'success',
+                        version: req.expectedVersion + 1,
+                        agentState: req.agentState
+                    }
+                }
+                thirdEmitAcked = true
+                return {
+                    result: 'success',
+                    version: req.expectedVersion + 1,
+                    agentState: req.agentState
+                }
+            }
+
+            client.updateAgentState((state) => ({ ...state, codexPlanProposalId: 'first' }))
+            client.updateAgentState((state) => ({ ...state, codexPlanProposalId: 'second' }))
+
+            await firstEmitStarted.promise
+            // Before the fix, update-state used an untimed emitWithAck, so advancing past 5 s + backoff never
+            // retried and agentStateLock stayed wedged forever.
+            await vi.advanceTimersByTimeAsync(5_000)
+            await vi.advanceTimersByTimeAsync(1_100)
+            await vi.advanceTimersByTimeAsync(10)
+
+            expect(socket.timeoutEmits.filter((entry) => entry.event === 'update-state')).toEqual([
+                { event: 'update-state', ms: 5_000 },
+                { event: 'update-state', ms: 5_000 },
+                { event: 'update-state', ms: 5_000 }
+            ])
+            expect(secondEmitAcked).toBe(true)
+            expect(thirdEmitAcked).toBe(true)
+            expect(seenProposals).toEqual(['first', 'first', 'second'])
+            expect(client.getAgentStateSnapshot()?.codexPlanProposalId).toBe('second')
+            client.close()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('waits in backoff while disconnected and sends updateAgentState once the socket reconnects', async () => {
+        vi.useFakeTimers()
+        try {
+            socketHarness.sockets.length = 0
+            axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+            const client = new ApiSessionClient('token', createSession({
+                namespace: 'default',
+                metadata: { path: '/tmp', host: 'h', flavor: 'claude' },
+                agentState: { controlledByUser: false },
+                agentStateVersion: 1
+            }))
+            const socket = socketHarness.sockets[0]!
+            socket.connected = false
+
+            let emitCalls = 0
+            socket.emitWithAckImpl = async (event, payload) => {
+                if (event !== 'update-state') return {}
+                emitCalls += 1
+                const req = payload as { expectedVersion: number; agentState: Record<string, unknown> }
+                return {
+                    result: 'success',
+                    version: req.expectedVersion + 1,
+                    agentState: req.agentState
+                }
+            }
+
+            client.updateAgentState((state) => ({ ...state, steeringActive: true }))
+            await vi.advanceTimersByTimeAsync(100)
+            // Must not emit into a disconnected socket and wait forever for an ack.
+            expect(emitCalls).toBe(0)
+
+            socket.triggerConnect()
+            await vi.advanceTimersByTimeAsync(1_100)
+
+            expect(emitCalls).toBe(1)
+            expect(socket.timeoutEmits.filter((entry) => entry.event === 'update-state')).toEqual([
+                { event: 'update-state', ms: 5_000 }
+            ])
+            expect(client.getAgentStateSnapshot()?.steeringActive).toBe(true)
+            client.close()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('stops retrying updateAgentState after timeout when close() transitions state to closed', async () => {
+        vi.useFakeTimers()
+        try {
+            socketHarness.sockets.length = 0
+            axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+            const client = new ApiSessionClient('token', createSession({
+                namespace: 'default',
+                metadata: { path: '/tmp', host: 'h', flavor: 'claude' },
+                agentState: { controlledByUser: false },
+                agentStateVersion: 1
+            }))
+            const socket = socketHarness.sockets[0]!
+            const firstEmitStarted = deferred<void>()
+            let handlerCalls = 0
+            let emitCalls = 0
+
+            socket.emitWithAckImpl = async (event) => {
+                if (event !== 'update-state') return {}
+                emitCalls += 1
+                if (emitCalls === 1) {
+                    firstEmitStarted.resolve()
+                    return await new Promise<never>(() => {})
+                }
+                return { result: 'error', reason: 'should not retry after close' }
+            }
+
+            client.updateAgentState((state) => {
+                handlerCalls += 1
+                return { ...state, steeringActive: true }
+            })
+
+            await firstEmitStarted.promise
+            client.close()
+            const callsAtClose = handlerCalls
+
+            await vi.advanceTimersByTimeAsync(15_000)
+
+            expect(socket.timeoutEmits.filter((entry) => entry.event === 'update-state')).toEqual([
+                { event: 'update-state', ms: 5_000 }
+            ])
+            expect(handlerCalls).toBe(callsAtClose)
+            expect(emitCalls).toBe(1)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('skips updateAgentState and exits backoff when the session is hub-archived', async () => {
+        vi.useFakeTimers()
+        try {
+            socketHarness.sockets.length = 0
+            axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+            const client = new ApiSessionClient('token', createSession({
+                namespace: 'default',
+                metadata: { path: '/tmp', host: 'h', flavor: 'claude', lifecycleState: 'archived', archivedBy: 'hub' },
+                agentState: { controlledByUser: false },
+                agentStateVersion: 1
+            }))
+            const socket = socketHarness.sockets[0]!
+            let emitCalls = 0
+            socket.emitWithAckImpl = async (event) => {
+                if (event === 'update-state') emitCalls += 1
+                return {}
+            }
+
+            client.updateAgentState((state) => ({ ...state, steeringActive: true }))
+            await vi.advanceTimersByTimeAsync(2_000)
+
+            expect(emitCalls).toBe(0)
+            client.close()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+})
+
+describe('ApiSessionClient socket reconnection options', () => {
+    it('configures session sockets with a 30s reconnect ceiling, explicit 0.5 jitter, and staggered initial delays', () => {
+        const delays: number[] = []
+        for (let i = 0; i < 24; i += 1) {
+            socketHarness.sockets.length = 0
+            const client = new ApiSessionClient('token', createSession())
+            const opts = socketHarness.ioOptions.at(-1)!
+            expect(opts.reconnection).toBe(true)
+            expect(opts.reconnectionAttempts).toBe(Infinity)
+            expect(opts.reconnectionDelayMax).toBe(30_000)
+            expect(opts.randomizationFactor).toBe(0.5)
+            expect(typeof opts.reconnectionDelay).toBe('number')
+            expect(opts.reconnectionDelay as number).toBeGreaterThanOrEqual(1_000)
+            expect(opts.reconnectionDelay as number).toBeLessThanOrEqual(2_000)
+            delays.push(opts.reconnectionDelay as number)
+            client.close()
+        }
+        // Multiple session sockets on the same runner must not all pick the exact same initial delay.
+        expect(new Set(delays).size).toBeGreaterThan(1)
     })
 })

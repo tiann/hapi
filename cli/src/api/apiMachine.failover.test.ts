@@ -418,4 +418,26 @@ describe('ApiMachineClient hub entry failover', () => {
             client.shutdown()
         }
     })
+
+    it('configures machine sockets with a 30s reconnect ceiling, explicit 0.5 jitter, and 1s base delay', () => {
+        process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example'
+        const created = trackSockets()
+        const client = new ApiMachineClient('cli-token', makeMachine('failover-reconnect-opts'))
+
+        try {
+            client.connect()
+            for (let i = 0; i < 5; i++) fireConnectError(created[0])
+            expect(created).toHaveLength(2)
+
+            for (const entry of created) {
+                expect(entry.options.reconnection).toBe(true)
+                expect(entry.options.reconnectionAttempts).toBe(Infinity)
+                expect(entry.options.reconnectionDelay).toBe(1_000)
+                expect(entry.options.reconnectionDelayMax).toBe(30_000)
+                expect(entry.options.randomizationFactor).toBe(0.5)
+            }
+        } finally {
+            client.shutdown()
+        }
+    })
 })

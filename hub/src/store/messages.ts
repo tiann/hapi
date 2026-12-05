@@ -917,14 +917,20 @@ export function getFirstMessages(
     return rows.map(toStoredMessage)
 }
 
-/** CLI reconnect backfill: returns messages above the seq cursor that are
- *  deliverable now, i.e. excludes future-scheduled rows (scheduled_at > now).
- *  Without this filter, a CLI reconnect between schedule time and release time
- *  would replay future-scheduled rows via the normal message stream and the
- *  runner would consume them immediately, bypassing the mature-scan path.
- *  Only the CLI backfill route should use this; the Web thread API still calls
- *  byPosition / getMessages and needs the full set so scheduled rows surface in
- *  the queued floating bar. */
+/**
+ * CLI reconnect backfill: the rows above the seq cursor that a CLI may still be asked to
+ * run — prompts with a local id that no CLI has acknowledged, due now. Everything else
+ * is left out: a prompt already acknowledged was run, agent output and rows without a
+ * local id are no input, and a future-scheduled row (`scheduled_at > now`) must wait for
+ * the mature-scan path, which is its only emit channel. Before this was narrowed, the
+ * page carried the whole tail: on a reconnect a long turn's output came back by the
+ * hundred and, read into the runner's bounded 256-entry dedupe LRU, evicted a prompt
+ * whose `messages-consumed` ACK had been lost — causing the next replay to run it twice.
+ *
+ * Only the CLI backfill route should use this; the Web thread API still calls
+ * `byPosition` / `getMessages` and needs the full set so scheduled rows surface in
+ * the queued floating bar.
+ */
 export function getDeliverableMessagesAfter(
     db: Database,
     sessionId: string,
@@ -935,17 +941,38 @@ export function getDeliverableMessagesAfter(
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, limit)) : 200
     const safeAfterSeq = Number.isFinite(afterSeq) ? afterSeq : 0
 
-    const rows = prepareCached(db, `
+    const stmt = prepareCached(db, `
         SELECT * FROM messages
         WHERE session_id = ?
           AND seq > ?
+          AND invoked_at IS NULL
+          AND local_id IS NOT NULL
           AND (scheduled_at IS NULL OR scheduled_at <= ?)
           AND delivery_state = 'queued'
         ORDER BY seq ASC
         LIMIT ?
-    `).all(sessionId, safeAfterSeq, now, safeLimit) as DbMessageRow[]
+    `)
 
-    return rows.map(toStoredMessage)
+    const results: StoredMessage[] = []
+    let cursor = safeAfterSeq
+    // A row of another role can carry a local id it never acknowledges (e.g. an agent
+    // status event), so a batch of candidates may hold fewer prompts than its limit:
+    // keep advancing until the page of prompts is full or no candidate rows remain.
+    while (results.length < safeLimit) {
+        const batch = stmt.all(sessionId, cursor, now, safeLimit) as DbMessageRow[]
+        if (batch.length === 0) break
+        for (const row of batch) {
+            const msg = toStoredMessage(row)
+            if (unwrapRoleWrappedRecordEnvelope(msg.content)?.role === 'user') {
+                results.push(msg)
+                if (results.length >= safeLimit) break
+            }
+        }
+        if (batch.length < safeLimit) break
+        cursor = batch[batch.length - 1]!.seq
+    }
+
+    return results
 }
 
 /** How far back to look for a stream's replaceable snapshots.
