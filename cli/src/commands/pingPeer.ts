@@ -17,6 +17,7 @@ type ParsedPingPeerArgs = {
     help: boolean
     list: boolean
     all: boolean
+    group: boolean
     wake: boolean
     sessionIdPrefix?: string
     message?: string
@@ -35,7 +36,7 @@ ${chalk.bold('Usage:')}
   hapi ping-peer <session-id-prefix> <message-text> --wake   # resume if inactive
   hapi ping-peer <session-id-prefix> --message-file <path>
   hapi ping-peer <session-id-prefix> --message-file -   # read message from stdin
-  hapi ping-peer --list [--all]   # active sessions; --all includes inactive
+  hapi ping-peer --list [--all] [--group]   # active sessions; --all adds inactive; --group only this session's members
 
 ${chalk.bold('Notes:')}
   Do not reinvent JWT + curl for peer handoffs. Prefer this command or MCP ping_peer / list_peers.
@@ -71,6 +72,7 @@ export function parsePingPeerArgs(args: string[]): ParsedPingPeerArgs {
         help: false,
         list: false,
         all: false,
+        group: false,
         wake: false
     }
 
@@ -86,6 +88,10 @@ export function parsePingPeerArgs(args: string[]): ParsedPingPeerArgs {
         }
         if (arg === '--all') {
             result.all = true
+            continue
+        }
+        if (arg === '--group') {
+            result.group = true
             continue
         }
         if (arg === '--wake') {
@@ -149,6 +155,13 @@ export function parsePingPeerArgs(args: string[]): ParsedPingPeerArgs {
     if (result.waitActiveSecs !== undefined && (!Number.isFinite(result.waitActiveSecs) || result.waitActiveSecs <= 0)) {
         throw new PingPeerError('bad_args', '--wait must be a positive number of seconds')
     }
+    if (result.group && !result.list && !result.help) {
+        throw new PingPeerError('bad_args', '--group can only be used with --list')
+    }
+    // Checked here, before any token is asked for: outside a session there is no group to list.
+    if (result.group && !result.help && !process.env[HAPI_SESSION_ID_ENV]?.trim()) {
+        throw new PingPeerError('bad_args', '--group requires HAPI_SESSION_ID (run from inside a HAPI session)')
+    }
 
     return result
 }
@@ -182,19 +195,21 @@ function envWaitActiveSecs(): number | undefined {
     return value
 }
 
-async function handleList(includeInactive: boolean): Promise<void> {
+async function handleList(includeInactive: boolean, groupOnly: boolean): Promise<void> {
     const maxRows = 30
     const callerSessionId = process.env[HAPI_SESSION_ID_ENV]?.trim() || undefined
     const sessions = await listPeerSessions({
         limit: peerListFetchLimit(maxRows, { excludeCaller: Boolean(callerSessionId) }),
-        includeInactive
+        includeInactive,
+        ...(groupOnly ? { groupLeaderId: callerSessionId } : {})
     })
     const peerCount = sessions.filter((session) => session.id !== callerSessionId).length
     console.log(formatPeerSessionsList(sessions, {
         maxRows,
         hasMore: peerCount > maxRows,
         excludeSessionId: callerSessionId,
-        includeInactive
+        includeInactive,
+        groupOnly
     }))
 }
 
@@ -208,7 +223,7 @@ export async function handlePingPeerCommand(args: string[]): Promise<void> {
     await initializeToken()
 
     if (parsed.list) {
-        await handleList(parsed.all)
+        await handleList(parsed.all, parsed.group)
         return
     }
 

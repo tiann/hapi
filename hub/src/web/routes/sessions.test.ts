@@ -3008,6 +3008,55 @@ describe('sessions routes', () => {
         expect(body.sessions.map((s) => s.id)).toEqual(['mid-active'])
     })
 
+    it('groupLeaderId filters to that leader\'s members before limit truncation', async () => {
+        const leader = createSession({ id: 'leader-1', active: true, updatedAt: 100 })
+        const unrelatedNew = createSession({ id: 'other-new', active: true, updatedAt: 90 })
+        const otherGroupMember = createSession({
+            id: 'other-member',
+            active: true,
+            updatedAt: 80,
+            metadata: { path: '/tmp/o', host: 'h', groupLeaderId: 'leader-2' }
+        })
+        const activeMember = createSession({
+            id: 'member-active',
+            active: true,
+            updatedAt: 20,
+            metadata: { path: '/tmp/a', host: 'h', groupLeaderId: 'leader-1' }
+        })
+        const inactiveMember = createSession({
+            id: 'member-inactive',
+            active: false,
+            updatedAt: 30,
+            metadata: { path: '/tmp/b', host: 'h', groupLeaderId: 'leader-1' }
+        })
+        const engine = {
+            getSessionsByNamespace: () => [leader, unrelatedNew, otherGroupMember, activeMember, inactiveMember],
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            getPrimaryAttachedJobsBySessionIds: () => new Map(),
+            allocateAttachedJobVersion: () => Date.now(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const activeOnly = await app.request('/api/sessions?limit=1&order=updatedAt&active=true&groupLeaderId=leader-1')
+        expect(activeOnly.status).toBe(200)
+        expect(((await activeOnly.json()) as { sessions: Array<{ id: string }> }).sessions.map((s) => s.id)).toEqual(['member-active'])
+
+        const allMembers = await app.request('/api/sessions?limit=2&order=updatedAt&groupLeaderId=leader-1')
+        expect(allMembers.status).toBe(200)
+        expect(((await allMembers.json()) as { sessions: Array<{ id: string }> }).sessions.map((s) => s.id)).toEqual([
+            'member-inactive',
+            'member-active'
+        ])
+    })
+
     it('allocates attachedJob watermark before reading jobs (SSE race)', async () => {
         const session = createSession({ id: 'session-watermark' })
         const callOrder: string[] = []

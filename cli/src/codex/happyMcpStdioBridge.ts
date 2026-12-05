@@ -21,6 +21,7 @@ import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from '@/modules/common/titleInstruction';
 import {
   INSPECT_PEER_TOOL_DESCRIPTION,
+  LIST_PEERS_GROUP_ONLY_PARAM_DESCRIPTION,
   LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
   LIST_PEERS_TOOL_DESCRIPTION,
   PEER_DELIVERY_MODE_DESCRIPTION,
@@ -488,6 +489,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         'Max sessions to return (default 30, max 100). Newest updatedAt first.'
       ),
       includeInactive: z.boolean().optional().describe(LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION),
+      groupOnly: z.boolean().optional().describe(LIST_PEERS_GROUP_ONLY_PARAM_DESCRIPTION),
     });
 
     if (toolNames.has('list_peers')) {
