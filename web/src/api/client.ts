@@ -260,6 +260,84 @@ export class ApiError extends Error {
     }
 }
 
+/**
+ * The page stopped waiting for the hub's answer to a request that changes something. Whether the hub
+ * had done the thing by then is not known: it may have, and what it says of it still arrives.
+ */
+export class ApiTimeoutError extends Error {
+    readonly timedOut = true
+
+    constructor(readonly method: string, readonly timeoutMs: number) {
+        super(`No answer from the hub within ${Math.round(timeoutMs / 1000)}s: ${method}`)
+        this.name = 'ApiTimeoutError'
+    }
+}
+
+/**
+ * How long the page waits for the hub's answer to a request that changes something. An answer lost
+ * on the way would otherwise leave the request hanging until the browser gave up on the connection,
+ * with the row it took away gone and nothing said. Most of what the hub asks of a CLI it waits 30s
+ * for itself, and answers with a reason when that runs out.
+ */
+export const WRITE_REQUEST_TIMEOUT_MS = 30_000
+
+/**
+ * What a request is sent with: what fetch takes, and `timeoutMs`, how long to wait for the answer of
+ * one that changes something in place of `WRITE_REQUEST_TIMEOUT_MS` — `null` to wait for as long as
+ * it takes, for what may legitimately take longer: a body still on its way up, or a process to start.
+ */
+export type ApiRequestInit = RequestInit & { timeoutMs?: number | null }
+
+type Wait = {
+    /** The signal the request goes out with; none when there is nothing to abort it for. */
+    signal?: AbortSignal
+    /** Whether the wait ran out: the request is over for this page, whatever the hub goes on to do. */
+    gaveUp: () => boolean
+    /** Ends the watch: the answer came, or the caller took the request back. */
+    stopWaiting: () => void
+}
+
+const NOTHING_TO_STOP: Wait = { gaveUp: () => false, stopWaiting: () => {} }
+
+/**
+ * Watches one request's wait for its answer. With no wait and no signal of the caller's the request
+ * goes out as it is; with both, it goes out with a signal that aborts when either does, with the
+ * reason of the one that did — the caller's cancel stays a cancel, and the wait running out is known
+ * here as that. (`AbortSignal.any` is not in every browser the page runs in.)
+ */
+function beginWait(callerSignal: AbortSignal | null | undefined, waitMs: number | null): Wait {
+    if (waitMs === null) return callerSignal ? { ...NOTHING_TO_STOP, signal: callerSignal } : NOTHING_TO_STOP
+    const own = new AbortController()
+    let gaveUp = false
+    let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+        timer = undefined
+        gaveUp = true
+        // What `AbortSignal.timeout()` rejects with too: a request the page gave up on tells apart from one it cancelled.
+        own.abort(new DOMException('No answer in time', 'TimeoutError'))
+    }, waitMs)
+    const stopWaiting = () => {
+        if (timer !== undefined) clearTimeout(timer)
+        timer = undefined
+    }
+    if (!callerSignal) return { signal: own.signal, gaveUp: () => gaveUp, stopWaiting }
+    const either = new AbortController()
+    const onCallerAbort = () => either.abort(callerSignal.reason)
+    const onOwnAbort = () => either.abort(own.signal.reason)
+    // A signal aborted already does not say so again: the request is not to go out at all.
+    if (callerSignal.aborted) onCallerAbort()
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+    own.signal.addEventListener('abort', onOwnAbort, { once: true })
+    return {
+        signal: either.signal,
+        gaveUp: () => gaveUp,
+        stopWaiting: () => {
+            stopWaiting()
+            callerSignal.removeEventListener('abort', onCallerAbort)
+            own.signal.removeEventListener('abort', onOwnAbort)
+        },
+    }
+}
+
 export class ApiClient {
     readonly hubClock = new HubClock()
     private token: string
@@ -288,11 +366,16 @@ export class ApiClient {
 
     private async request<T>(
         path: string,
-        init?: RequestInit,
+        init?: ApiRequestInit,
         attempt: number = 0,
         overrideToken?: string | null
     ): Promise<T> {
-        const headers = new Headers(init?.headers)
+        // `timeoutMs` is for this method and not for fetch.
+        const { timeoutMs, signal, ...rest } = init ?? {}
+        const method = (rest.method ?? 'GET').toUpperCase()
+        const changesSomething = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE'
+        const waitMs = timeoutMs !== undefined ? timeoutMs : changesSomething ? WRITE_REQUEST_TIMEOUT_MS : null
+        const headers = new Headers(rest.headers)
         const liveToken = this.getToken ? this.getToken() : null
         const authToken = overrideToken !== undefined
             ? (overrideToken ?? (liveToken ?? this.token))
@@ -302,38 +385,50 @@ export class ApiClient {
         }
         // The session route rebinds to a survivor's id (getMergedSessionRedirectId).
         headers.set(FOLLOW_SESSION_REDIRECTS_HEADER, '1')
-        if (init?.body !== undefined && !(init.body instanceof FormData) && !headers.has('content-type')) {
+        if (rest.body !== undefined && !(rest.body instanceof FormData) && !headers.has('content-type')) {
             headers.set('content-type', 'application/json')
         }
 
-        const res = await fetchThroughAuthProxy(this.buildUrl(path), {
-            ...init,
-            headers
-        })
+        // The wait covers the answer's body too: headers that arrive and a body that does not is no answer.
+        const wait = beginWait(signal, waitMs)
+        try {
+            const res = await fetchThroughAuthProxy(this.buildUrl(path), {
+                ...rest,
+                headers,
+                ...(wait.signal ? { signal: wait.signal } : {})
+            })
 
-        if (res.status === 401) {
-            if (attempt === 0 && this.onUnauthorized) {
-                const refreshed = await this.onUnauthorized()
-                if (refreshed) {
-                    this.token = refreshed
-                    return await this.request<T>(path, init, attempt + 1, refreshed)
+            if (res.status === 401) {
+                wait.stopWaiting()
+                if (attempt === 0 && this.onUnauthorized) {
+                    const refreshed = await this.onUnauthorized()
+                    if (refreshed) {
+                        this.token = refreshed
+                        return await this.request<T>(path, init, attempt + 1, refreshed)
+                    }
                 }
+                throw new Error('Session expired. Please sign in again.')
             }
-            throw new Error('Session expired. Please sign in again.')
-        }
 
-        if (!res.ok) {
-            const body = await res.text().catch(() => '')
-            const code = parseErrorCode(body)
-            throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${body}`,
-                res.status,
-                code,
-                body || undefined
-            )
-        }
+            if (!res.ok) {
+                const body = await res.text().catch(() => '')
+                const code = parseErrorCode(body)
+                throw new ApiError(
+                    `HTTP ${res.status} ${res.statusText}: ${body}`,
+                    res.status,
+                    code,
+                    body || undefined
+                )
+            }
 
-        return await res.json() as T
+            return await res.json() as T
+        } catch (error) {
+            // A browser rejects an aborted fetch with its own AbortError; the wait running out is told apart here.
+            if (wait.gaveUp()) throw new ApiTimeoutError(method, waitMs as number)
+            throw error
+        } finally {
+            wait.stopWaiting()
+        }
     }
 
     async authenticate(
@@ -428,8 +523,9 @@ export class ApiClient {
     }
 
     async updateSessionReadState(sessionId: string, state: SessionReadStateRequest): Promise<{ readState: SessionReadState }> {
+        // `keepalive`: the last of what the page has read is told as the page goes away, and is to arrive.
         return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/read-state`, {
-            method: 'PUT', body: JSON.stringify(state)
+            method: 'PUT', body: JSON.stringify(state), keepalive: true
         })
     }
 
@@ -523,7 +619,8 @@ export class ApiClient {
         // 中文注释：当前按钮语义已改为“从 Codex 导入到 Hapi”；这里提交的是本地 transcript 对应的 Codex thread ID 列表。
         return await this.request<CodexDesktopScriptResponse>('/api/codex/sync-session', {
             method: 'POST',
-            ...(payload ? { body: JSON.stringify(payload) } : {})
+            ...(payload ? { body: JSON.stringify(payload) } : {}),
+            timeoutMs: null
         })
     }
 
@@ -546,7 +643,8 @@ export class ApiClient {
     async importPiSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null }): Promise<PiImportSessionsResponse> {
         return await this.request<PiImportSessionsResponse>('/api/pi/import-sessions', {
             method: 'POST',
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            timeoutMs: null
         })
     }
 
@@ -561,7 +659,8 @@ export class ApiClient {
     async importOpencodeSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null; model?: string | null; modelReasoningEffort?: string | null; permissionMode?: PermissionMode }): Promise<OpencodeImportSessionsResponse> {
         return await this.request<OpencodeImportSessionsResponse>('/api/opencode/import-sessions', {
             method: 'POST',
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            timeoutMs: null
         })
     }
 
@@ -576,7 +675,8 @@ export class ApiClient {
     async importClaudeSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null; model?: string | null; effort?: string | null; permissionMode?: PermissionMode }): Promise<ClaudeImportSessionsResponse> {
         return await this.request<ClaudeImportSessionsResponse>('/api/claude/import-sessions', {
             method: 'POST',
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            timeoutMs: null
         })
     }
 
@@ -591,14 +691,17 @@ export class ApiClient {
     async importCursorSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null }): Promise<CursorImportSessionsResponse> {
         return await this.request<CursorImportSessionsResponse>('/api/cursor/import-sessions', {
             method: 'POST',
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            timeoutMs: null
         })
     }
 
     async archiveCodexSession(sessionId: string, machineId?: string | null): Promise<CodexArchiveSessionResponse> {
+        // The hub gives the machine 120s to archive it.
         return await this.request<CodexArchiveSessionResponse>('/api/codex/archive-session', {
             method: 'POST',
-            body: JSON.stringify({ sessionId, machineId: machineId ?? undefined })
+            body: JSON.stringify({ sessionId, machineId: machineId ?? undefined }),
+            timeoutMs: null
         })
     }
 
@@ -610,7 +713,8 @@ export class ApiClient {
         // 中文注释：重复会话检测只传本次用户勾选导入的 codexSessionId，避免把未选中的历史会话也纳入提示。
         return await this.request<CodexDuplicateSessionsResponse>('/api/codex/duplicate-sessions', {
             method: 'POST',
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            timeoutMs: null
         })
     }
 
@@ -618,13 +722,16 @@ export class ApiClient {
         // 中文注释：真正执行合并时沿用同一批选中 codexSessionId，保证检测范围与执行范围一致。
         return await this.request<CodexMergeDuplicateSessionsResponse>('/api/codex/merge-duplicate-sessions', {
             method: 'POST',
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            timeoutMs: null
         })
     }
 
     async restartCodexDesktop(): Promise<CodexDesktopScriptResponse> {
+        // The hub gives the script on the machine 60s.
         return await this.request<CodexDesktopScriptResponse>('/api/codex/restart-desktop', {
-            method: 'POST'
+            method: 'POST',
+            timeoutMs: null
         })
     }
 
@@ -636,9 +743,12 @@ export class ApiClient {
     }
 
     async setVisibility(payload: VisibilityPayload): Promise<void> {
+        // `keepalive`: when the tab hides or the phone locks, the report must survive
+        // page suspension so the hub knows the connection is hidden.
         await this.request('/api/visibility', {
             method: 'POST',
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            keepalive: true
         })
     }
 
@@ -789,7 +899,8 @@ export class ApiClient {
     async uploadFile(sessionId: string, filename: string, content: string, mimeType: string): Promise<UploadFileResponse> {
         return await this.request<UploadFileResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/upload`, {
             method: 'POST',
-            body: JSON.stringify({ filename, content, mimeType })
+            body: JSON.stringify({ filename, content, mimeType }),
+            timeoutMs: null
         })
     }
 
@@ -818,7 +929,9 @@ export class ApiClient {
                 method: 'POST',
                 headers: { 'content-type': 'application/octet-stream' },
                 body: chunk as BodyInit,
-                signal: options?.signal
+                signal: options?.signal,
+                // No wait of the page's: the chunk is as long on its way up as the line takes to carry it.
+                timeoutMs: null
             }
         )
     }
@@ -832,7 +945,9 @@ export class ApiClient {
             `/api/sessions/${encodeURIComponent(sessionId)}/uploads/${encodeURIComponent(uploadId)}/finalize`,
             {
                 method: 'POST',
-                signal: options?.signal
+                signal: options?.signal,
+                // The hub gives the CLI 60s to write the file out.
+                timeoutMs: null
             }
         )
     }
@@ -858,6 +973,8 @@ export class ApiClient {
             `/api/sessions/${encodeURIComponent(sessionId)}/resume`,
             {
                 method: 'POST',
+                // A process has to start: the hub gives the spawn 30s (60s for Codex) and then up to 60s more for it to be ready.
+                timeoutMs: null,
                 ...(opts?.permissionMode !== undefined && {
                     body: JSON.stringify({ permissionMode: opts.permissionMode })
                 })
@@ -937,18 +1054,21 @@ export class ApiClient {
     }
 
     async clearConversation(sessionId: string): Promise<{ sessionId: string }> {
-        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/clear`, { method: 'POST' })
+        // The hub gives the agent 120s.
+        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/clear`, { method: 'POST', timeoutMs: null })
     }
 
     async implementCodexPlan(sessionId: string, planId: string): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/codex/plan/implement`, {
-            method: 'POST', body: JSON.stringify({ planId })
+            // The hub gives the agent 60s.
+            method: 'POST', body: JSON.stringify({ planId }), timeoutMs: null
         })
     }
 
     async branchConversation(sessionId: string, options: BranchConversationRequest): Promise<BranchConversationResponse> {
         return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/branch`, {
-            method: 'POST', body: JSON.stringify(options)
+            // A new session comes out of it: the hub waits up to 90s for the agent's own session to be bound to it.
+            method: 'POST', body: JSON.stringify(options), timeoutMs: null
         })
     }
 
@@ -961,7 +1081,9 @@ export class ApiClient {
                     ...(latestCompleted ? { latestCompleted: true } : {}),
                     ...(messageLocalId ? { messageLocalId } : {}),
                     ...(boundary ? { boundary } : {})
-                })
+                }),
+                // The hub gives the agent 120s and then up to 90s for the fork's session to be bound.
+                timeoutMs: null
             }
         )
     }
@@ -971,7 +1093,9 @@ export class ApiClient {
             `/api/sessions/${encodeURIComponent(sessionId)}/fork-preview`,
             {
                 method: 'POST',
-                body: JSON.stringify({ intent, ...(messageLocalId ? { messageLocalId } : {}) })
+                body: JSON.stringify({ intent, ...(messageLocalId ? { messageLocalId } : {}) }),
+                // Of an archived fork the machine verifies the store first, which the hub gives 120s.
+                timeoutMs: null
             }
         )
     }
@@ -981,15 +1105,19 @@ export class ApiClient {
             `/api/sessions/${encodeURIComponent(sessionId)}/rewind`,
             {
                 method: 'POST',
-                body: JSON.stringify({ messageLocalId, ...(boundary ? { boundary } : {}) })
+                body: JSON.stringify({ messageLocalId, ...(boundary ? { boundary } : {}) }),
+                // The hub gives the agent 120s.
+                timeoutMs: null
             }
         )
     }
 
     async archiveSession(sessionId: string): Promise<void> {
+        // The hub gives the agent 30s to acknowledge its end and the runner a 90s budget to prove the process is gone.
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/archive`, {
             method: 'POST',
-            body: JSON.stringify({})
+            body: JSON.stringify({}),
+            timeoutMs: 120_000
         })
     }
 
@@ -1076,7 +1204,8 @@ export class ApiClient {
     async reopenSession(sessionId: string): Promise<ReopenSessionResponse> {
         return await this.request<ReopenSessionResponse>(
             `/api/sessions/${encodeURIComponent(sessionId)}/reopen`,
-            { method: 'POST', body: JSON.stringify({}) }
+            // A process has to start: the hub gives the spawn 30s (60s for Codex) and then up to 60s more for it to be ready.
+            { method: 'POST', body: JSON.stringify({}), timeoutMs: null }
         )
     }
 
@@ -1335,8 +1464,10 @@ export class ApiClient {
         copilotAgentMode?: CopilotAgentMode,
         startingMode?: 'remote' | 'pty'
     ): Promise<SpawnResponse> {
+        // A process has to start: the hub gives the spawn 30s (60s for Codex) and then up to 15s for the session to come up.
         return await this.request<SpawnResponse>(`/api/machines/${encodeURIComponent(machineId)}/spawn`, {
             method: 'POST',
+            timeoutMs: null,
             body: JSON.stringify({
                 directory,
                 agent,
@@ -1650,7 +1781,9 @@ export class ApiClient {
             `/api/sessions/${encodeURIComponent(sessionId)}/scratchlist/upload`,
             {
                 method: 'POST',
-                body: JSON.stringify({ filename, content, mimeType })
+                body: JSON.stringify({ filename, content, mimeType }),
+                // No wait of the page's: the file is as long on its way up as the line takes to carry it.
+                timeoutMs: null
             }
         )
     }
@@ -1803,7 +1936,8 @@ export class ApiClient {
         form.set('provider', options.provider)
         form.set('mode', options.mode)
         if (options.language) form.set('language', options.language)
-        return await this.request('/api/voice/transcription', { method: 'POST', body: form })
+        // No wait of the page's for the recording on its way up; the hub then gives the provider 120s.
+        return await this.request('/api/voice/transcription', { method: 'POST', body: form, timeoutMs: null })
     }
 
     async fetchRealtimeTranscriptionToken(

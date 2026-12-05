@@ -1,4 +1,12 @@
-import { ApiError } from '@/api/client'
+import { ApiError, ApiTimeoutError } from '@/api/client'
+
+/**
+ * Of a request the hub never answered there is nothing of the hub's to read: what is said of it is the
+ * page's own words (`requestFailureMessage`), so the caller is given nothing here and the error itself.
+ */
+function hubNeverAnswered(error: unknown): boolean {
+    return error instanceof ApiTimeoutError || error instanceof TypeError
+}
 
 /**
  * Extract a human-readable message from a Reopen failure.
@@ -8,7 +16,8 @@ import { ApiError } from '@/api/client'
  * body is `{ error, code? }`. Both shapes are surfaced verbatim; we fall back
  * to the raw `Error.message` when the body is unparseable or absent.
  */
-export function formatReopenError(error: unknown): string {
+export function formatReopenError(error: unknown): string | null {
+    if (hubNeverAnswered(error)) return null
     const fallback = error instanceof Error ? error.message : 'Failed to reopen session'
 
     const body = error instanceof ApiError ? error.body : undefined

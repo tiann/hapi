@@ -567,6 +567,10 @@ export default {
   'dialog.delete.waitingForArchiveDescription': '归档尚未完成，暂时无法删除。请等待归档完成后再确认删除。',
 
   'dialog.error.default': '操作失败，请重试。',
+  'request.noAnswer': '等了 {seconds} 秒，服务器没有答复。请检查网络后重试。',
+  'request.unreachable': '连不上服务器，请检查网络后重试。',
+  'session.configChange.unconfirmed': '更改尚未确认',
+  'tool.requestGone': '代理已经不在等这个答复了。',
 
   // Session export
   'session.export.title': '导出对话',
@@ -966,6 +970,7 @@ export default {
   'queuedMessages.editCurrentDraftKept': '队列消息已取消，已保留当前草稿和定时设置。',
   'queuedMessages.steer': '立即插入当前回合',
   'queuedMessages.steerFailed': '插入失败，消息仍在队列中',
+  'queuedMessages.cancelFailed': '没取消成，消息还在',
   'queuedMessages.steerRequesting': '正在请求发送…',
   'queuedMessages.deliveryPending': '等待代理确认接收',
   'queuedMessages.steerOutcomeUnknown': '发送结果未知，请明确重试或取消',
