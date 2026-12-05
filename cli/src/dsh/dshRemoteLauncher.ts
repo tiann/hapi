@@ -14,6 +14,7 @@ import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { createDshBackend } from './utils/dshBackend'
 import { buildDshPromptContent } from './utils/dshPromptContent'
+import { DshReloadGate } from './utils/dshReloadGate'
 import type { DshSession } from './session'
 
 /**
@@ -72,8 +73,13 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * the main loop, abort path, and catalog RPC never act on a stale one. */
     private acpSessionId: string | null = null
     private modelsReadiness: DshModelsReadiness | null = null
-    /** Guards against concurrent backend rebuilds (prompt retry vs abort). */
+    /** Guards against concurrent backend rebuilds (prompt retry vs abort);
+     * `kill()` also reads it to reach a launcher that is mid-replacement. */
     private respawnInProgress = false
+    /** Answers, right before a message is dispatched, whether the dsh child
+     * must be replaced first (its profile changed on disk, or dsh asked for
+     * a restart); see utils/dshReloadGate. Null outside a launch. */
+    private reloadGate: DshReloadGate | null = null
     /** HAPI MCP bridge HTTP server; mounted into every (re)established session. */
     private happyServer: { stop: () => void } | null = null
     /** ACP form of the hapi MCP bridge servers (name/command/args/env). */
@@ -108,7 +114,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     async kill(): Promise<void> {
-        if (!this.backend) return
+        // A replacement in progress holds no backend yet, but the loop is
+        // alive and may be holding a batch: the abort below must reach it.
+        if (!this.backend && !this.respawnInProgress) return
         // A kill tears the pending queue down like an exit, but — unlike the
         // exit path — leaves the launcher loop alive for the next message.
         await this.runAbortUnderBarrier(() => this.handleAbort(true))
@@ -172,6 +180,12 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         this.happyServer = happyServer
         this.acpMcpServers = toAcpMcpServers(mcpServers)
 
+        // The dsh child reads its profile only when it starts (the ACP bundle
+        // runs with live reload off). The gate remembers the profile each
+        // child was started with, so the main loop can replace the child
+        // right before a message when the profile changed in the meantime.
+        this.reloadGate = new DshReloadGate()
+
         await this.establishBackend({ respawn: false })
 
         this.setupAbortHandlers(this.session.client.rpcHandlerManager, {
@@ -220,6 +234,35 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             // the generation mismatch is what drops it.
             const generationAtDequeue = this.abortGeneration
             const terminalAbortsAtDequeue = this.terminalAbortCount
+
+            // The profile may have changed since this child was started (a
+            // settings edit on disk, a plugin installed, or dsh itself asking
+            // for a restart). The child only reads it at startup, so replace
+            // the child first: this message then runs against what is on disk
+            // now. Decided here, with the batch in hand and inside the loop,
+            // a replacement never lands under a message the launcher is
+            // holding — and an idle session is never restarted at all.
+            let replacedForProfile = false
+            if (await this.reloadGate?.needsReload()) {
+                // The session is busy for as long as the replacement takes
+                // (seconds, where everything before the prompt used to take
+                // milliseconds): say so, or the hub's queued-message grace
+                // runs out and shows the session idle mid-replacement.
+                this.session.onThinkingChange(true)
+                try {
+                    await this.respawnBackend({ statusMessage: 'DSH profile changed; reloading the session…' })
+                    replacedForProfile = true
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error)
+                    logger.warn('[dsh-acp] reload after a profile change failed', { message })
+                    const notice = `DSH reload after a profile change failed: ${message}`
+                    this.session.sendSessionEvent({ type: 'message', message: notice })
+                    this.messageBuffer.addMessage(notice, 'status')
+                    // Whatever happens next starts over: the plain reconnect
+                    // below with its own status line, or the loop idling.
+                    this.session.onThinkingChange(false)
+                }
+            }
 
             // A respawn that failed on an earlier batch leaves no backend
             // behind: rebuild before touching this batch. One fresh attempt
@@ -272,6 +315,21 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     }
                     continue
                 }
+            }
+
+            if (replacedForProfile && generationAtDequeue !== this.abortGeneration) {
+                // A stop landed while the replacement was being established —
+                // the same contract as a reconnect started in the branch above.
+                if (!this.shouldExit && terminalAbortsAtDequeue === this.terminalAbortCount) {
+                    requeue()
+                    this.messageBuffer.addMessage('Aborted while reconnecting the DSH session; the queued message will run after the stop settles', 'status')
+                } else {
+                    this.messageBuffer.addMessage('Aborted while reconnecting the DSH session; dropping the queued message', 'status')
+                }
+                if (this.session.queue.size() === 0 && !this.shouldExit) {
+                    this.session.sendSessionEvent({ type: 'ready' })
+                }
+                continue
             }
 
             // Reference the CURRENT backend/session per iteration (not a
@@ -653,6 +711,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * keeps the captured default and re-applies the LIVE user preference.
      */
     private async establishBackend(opts: { respawn: boolean }): Promise<void> {
+        // What is on disk at this moment is what the child about to start
+        // will load: remember it, so the main loop can tell later whether the
+        // profile changed behind this child's back.
+        await this.reloadGate?.armBeforeSpawn()
         const backend = createDshBackend(process.env, { permissionMode: this.opts.permissionMode })
         this.backend = backend
         this.acpSessionId = null
@@ -787,6 +849,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 }
             }
         )
+        this.reloadGate?.noteSpawned()
     }
 
     /**
@@ -835,19 +898,23 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * SAME cwd used originally (dsh rejects mismatched resume cwds by
      * realpath comparison), re-apply the current model preference, and
      * re-arm the catalog readiness. Posts exactly one 'connection lost;
-     * reconnecting' status line per attempt.
+     * reconnecting' status line per attempt, or the line a planned
+     * replacement passes in (`statusMessage`).
      *
      * Throws when re-establishment fails; `this.backend` is then null so the
      * next message starts a fresh attempt instead of reusing the corpse.
      */
-    private async respawnBackend(): Promise<void> {
+    private async respawnBackend(opts: { statusMessage?: string } = {}): Promise<void> {
         if (this.respawnInProgress) {
             throw new Error('DSH reconnect already in progress')
         }
         this.respawnInProgress = true
         try {
-            this.session.sendSessionEvent({ type: 'message', message: 'DSH connection lost; reconnecting…' })
-            this.messageBuffer.addMessage('DSH connection lost; reconnecting…', 'status')
+            // A planned replacement announces itself; "connection lost" is
+            // reserved for a child that really went away.
+            const statusMessage = opts.statusMessage ?? 'DSH connection lost; reconnecting…'
+            this.session.sendSessionEvent({ type: 'message', message: statusMessage })
+            this.messageBuffer.addMessage(statusMessage, 'status')
             const deadBackend = this.backend
             const deadPermissionHandler = this.permissionHandler
             // Detach everything bound to the dead backend BEFORE rebuilding so
@@ -864,7 +931,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             // metadata off the corpse. establishBackend adopts it.
             this.armModelsReadiness()
             try {
-                await deadPermissionHandler?.cancelAll('DSH connection lost')
+                await deadPermissionHandler?.cancelAll(opts.statusMessage ? 'DSH session reloading' : 'DSH connection lost')
             } catch (error) {
                 logger.debug('[dsh-acp] permission cancelAll during reconnect failed', error)
             }
@@ -903,6 +970,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
 
     protected async cleanup(): Promise<void> {
         this.clearAbortHandlers(this.session.client.rpcHandlerManager)
+        this.reloadGate = null
         await this.permissionHandler?.cancelAll('Session ended')
         this.permissionHandler = null
         await this.backend?.disconnect()
@@ -916,6 +984,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     private handleAgentMessage(message: AgentMessage): void {
         const converted = convertAgentMessage(message)
         if (converted) this.session.sendAgentMessage(converted)
+        // A plugin_manager change dsh marks "restart-required" makes the next
+        // message replace the child first; every other message is a no-op here.
+        this.reloadGate?.observeAgentMessage(message)
 
         switch (message.type) {
             case 'text':
