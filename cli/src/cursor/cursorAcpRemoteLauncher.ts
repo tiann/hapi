@@ -16,6 +16,7 @@ import {
 import { isSessionSummaryContractEnabled } from '@/modules/common/sessionSummaryInstruction';
 import { OpencodeDisplay } from '@/ui/ink/OpencodeDisplay';
 import type { CursorSession } from './session';
+import type { Metadata } from '@/api/types';
 import type { CollectedQueueItem } from '@/utils/MessageQueue2';
 import type { EnhancedMode, PermissionMode } from './loop';
 import {
@@ -108,6 +109,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private replacementBackend: AcpSdkBackend | null = null;
     private readonly backendDisconnects = new WeakMap<AcpSdkBackend, Promise<void>>();
     private acpSessionId: string | null = null;
+    /** Native root before each verified prompt of the current ACP session; lives with this runner. */
+    private readonly historyRoots = new Map<string, string>();
+    private historyStore: typeof import('./cursorHistoryStore') | null = null;
+    /** Metadata written atomically with the rebound native ID during a rewind relaunch. */
+    private rewindMetadata: Partial<Metadata> | null = null;
     private permissionAdapter: PermissionAdapter | null = null;
     private extensionAdapter: CursorExtensionAdapter | null = null;
     private happyServer: { stop: () => void } | null = null;
@@ -589,6 +595,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         }
 
         this.installLiveSessionConfigSync(previousSetModel);
+        await this.setupConversationHistory();
 
         this.applyDisplayMode(session.getPermissionMode() as PermissionMode);
 
@@ -1156,6 +1163,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     // One auto-Continue after post-tool interrupt (#1724) — not a full
                     // prompt replay (duplicate tool risk). Matches operator "Continue".
                     let postToolAutoContinueUsed = false;
+                    const historyItem = batch.items.length === 1 && !batch.items[0].internal ? batch.items[0] : undefined;
+                    const rootBefore = historyItem?.localId && !batch.message.trimStart().startsWith('/')
+                        ? this.historyStore?.readCursorHistoryRoot(session.path, liveSessionId) : null;
                     for (let retryAttempt = 0; retryAttempt <= CURSOR_AUTO_RETRY_LIMIT; retryAttempt += 1) {
                         this.pendingRetryableError = null;
                         this.pendingRetryableFromStderr = false;
@@ -1379,6 +1389,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                                 : { bridgeQueued: false };
                             if (!bridgeQueued) this.stampBlockedFooter(message);
                         }
+                    }
+                    // A moved root proves the prompt reached Cursor's native store.
+                    if (rootBefore && historyItem?.localId && !this.userAbortRequested
+                        && (this.historyStore?.readCursorHistoryRoot(session.path, liveSessionId) ?? rootBefore) !== rootBefore) {
+                        this.historyRoots.set(historyItem.localId, rootBefore);
+                        this.publishConversationHistory();
                     }
                 }
             } finally {
@@ -2456,7 +2472,70 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
      * On failure after disconnect, best-effort restore the prior spawn so the
      * launcher is not left without a backend.
      */
-    private async relaunchAcpWithSpawnModel(spawnModel: string): Promise<void> {
+    private async setupConversationHistory(): Promise<void> {
+        const session = this.session;
+        // Native worktree / extra-dir sessions keep a different store layout.
+        if (process.versions.bun && !session.cursorWorktree && !session.cursorAddDirs?.length) {
+            this.historyStore = await import('./cursorHistoryStore').catch(() => null);
+        }
+        this.publishConversationHistory();
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async (payload: { messageLocalId?: string }) => {
+            const { sessionId, root } = this.historyCheckpoint(payload?.messageLocalId);
+            return { nativeSessionId: this.historyStore!.forkCursorHistoryStore(session.path, sessionId, root) };
+        });
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: { messageLocalId: string; discardedThroughSeq?: number }) => {
+            const { sessionId, root } = this.historyCheckpoint(payload?.messageLocalId);
+            if (!root) throw new Error('Rewind needs a message');
+            const copyId = this.historyStore!.forkCursorHistoryStore(session.path, sessionId, root);
+            // The discarded turns' model error must not stay bridgeable.
+            this.rewindMetadata = {
+                cursorRewind: { truncateFromLocalId: payload.messageLocalId, discardedThroughSeq: payload.discardedThroughSeq },
+                lastModelError: undefined
+            };
+            try {
+                // Reload Cursor on the copy; the original store stays on disk untouched.
+                await this.relaunchAcpWithSpawnModel(
+                    this.spawnedWithCliAuto ? CURSOR_AUTO_MODEL_ID : resolveCursorSpawnModel(this.currentBackendModel ?? session.model),
+                    copyId
+                );
+            } finally {
+                this.rewindMetadata = null;
+            }
+            if (this.acpSessionId !== copyId) throw new Error('Cursor could not load the rewind checkpoint');
+            this.lastRecordedModelError = null;
+            this.historyRoots.clear();
+            this.publishConversationHistory();
+            return { success: true, truncateFromLocalId: payload.messageLocalId };
+        });
+    }
+
+    /** Fork/rewind source and the checkpoint root (undefined = current tip). Requires an idle session. */
+    private historyCheckpoint(localId: string | undefined): { sessionId: string; root?: string } {
+        const sessionId = this.acpSessionId;
+        if (!this.historyStore || !sessionId || !this.backend || this.promptInFlight || this.acpRelaunchPromise
+            || this.session.thinking || this.session.queue.size() > 0) {
+            throw new Error('Cursor history needs an idle ACP session');
+        }
+        if (localId === undefined) return { sessionId };
+        const root = this.historyRoots.get(localId);
+        if (!root) throw new Error('No verified Cursor checkpoint for this message');
+        return { sessionId, root };
+    }
+
+    private publishConversationHistory(): void {
+        const sessionId = this.acpSessionId;
+        const enabled = Boolean(sessionId && this.historyStore?.readCursorHistoryRoot(this.session.path, sessionId));
+        this.session.client.updateMetadata((metadata) => ({
+            ...metadata,
+            capabilities: {
+                ...metadata.capabilities,
+                conversationHistory: { forkCurrent: enabled, forkAtMessage: enabled, rewindToMessage: enabled }
+            },
+            conversationHistoryPoints: enabled ? Object.fromEntries([...this.historyRoots.keys()].map((id) => [id, true as const])) : {}
+        }));
+    }
+
+    private async relaunchAcpWithSpawnModel(spawnModel: string | null | undefined, resumeSessionId?: string): Promise<void> {
         if (this.acpRelaunchPromise) {
             await this.acpRelaunchPromise;
             if (this.spawnedWithCliAuto && cursorSpawnModelId(spawnModel) === CURSOR_AUTO_MODEL_ID) {
@@ -2471,7 +2550,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         this.acpRelaunchPromise = relaunchDone;
 
         try {
-            await this.relaunchAcpWithSpawnModelLocked(spawnModel);
+            await this.relaunchAcpWithSpawnModelLocked(spawnModel, resumeSessionId);
         } finally {
             settleRelaunch();
             if (this.acpRelaunchPromise === relaunchDone) {
@@ -2480,10 +2559,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    private async relaunchAcpWithSpawnModelLocked(spawnModel: string): Promise<void> {
+    private async relaunchAcpWithSpawnModelLocked(spawnModel: string | null | undefined, targetSessionId?: string): Promise<void> {
         const session = this.session;
-        const resumeSessionId = this.acpSessionId ?? session.sessionId;
-        if (!resumeSessionId) {
+        // Failure restores the session that was live before the relaunch.
+        const restoreSessionId = this.acpSessionId ?? session.sessionId;
+        const resumeSessionId = targetSessionId ?? restoreSessionId;
+        if (!resumeSessionId || !restoreSessionId) {
             throw new Error('No Cursor ACP session id available for in-place relaunch');
         }
         if (this.promptInFlight) {
@@ -2532,7 +2613,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 await this.bindFreshAcpBackend({
                     spawnModel: rollbackSpawnModel,
                     autoReview: rollbackAutoReview,
-                    resumeSessionId
+                    resumeSessionId: restoreSessionId
                 });
                 this.spawnedWithAutoReview = rollbackAutoReview;
                 this.spawnedWithCliAuto = cursorSpawnModelId(rollbackSpawnModel) === CURSOR_AUTO_MODEL_ID;
@@ -2627,8 +2708,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             throw new Error(message);
         }
 
-        if (acpSessionId !== resumeSessionId) {
-            session.onSessionFoundWithProtocol(acpSessionId, 'acp');
+        // Also covers a rewind, which reloads a different native session.
+        if (acpSessionId !== this.acpSessionId) {
+            session.onSessionFound(acpSessionId, { cursorSessionProtocol: 'acp', ...this.rewindMetadata });
             await session.client.flushMetadata();
         }
 
