@@ -1,4 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Hono } from 'hono'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
@@ -1452,5 +1455,44 @@ describe('machines routes', () => {
         expect((await app.request('/api/machines/machine-2/agent-quotas')).status).toBe(200)
         expect((await app.request('/api/machines/machine-2/agent-quotas?refresh=1')).status).toBe(200)
         expect(calls).toEqual([{ refresh: false }, { refresh: true }])
+    })
+
+    it('skips the runner on passive agent-quota polls when automatic refresh is off', async () => {
+        const dataDir = await mkdtemp(join(tmpdir(), 'hapi-machines-auto-refresh-'))
+        try {
+            await writeFile(join(dataDir, 'settings.json'), JSON.stringify({ agentQuotaAutoRefresh: false }))
+            const capableMachine = createMachine({
+                id: 'machine-2',
+                metadata: {
+                    host: 'localhost',
+                    platform: 'darwin',
+                    happyCliVersion: '1.0.0',
+                    capabilities: [MACHINE_CAPABILITIES.AgentQuotas]
+                }
+            })
+            let probes = 0
+            const engine = {
+                getMachine: () => capableMachine,
+                getMachineByNamespace: () => capableMachine,
+                getAgentQuotas: async () => {
+                    probes += 1
+                    throw new Error('passive poll must not probe')
+                }
+            } as unknown as Partial<SyncEngine>
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+            app.route('/api', createMachinesRoutes(() => engine as SyncEngine, { dataDir }))
+
+            const passive = await app.request('/api/machines/machine-2/agent-quotas')
+            expect(passive.status).toBe(200)
+            expect(await passive.json()).toEqual({ accounts: [], fetchedAt: 0, fresh: false })
+            expect(probes).toBe(0)
+
+            const refreshed = await app.request('/api/machines/machine-2/agent-quotas?refresh=1')
+            expect(refreshed.status).toBe(500)
+            expect(probes).toBe(1)
+        } finally {
+            await rm(dataDir, { recursive: true, force: true })
+        }
     })
 })
