@@ -5,6 +5,7 @@ import type { SessionBootstrapResult } from '@/agent/sessionFactory';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import { logger } from '@/ui/logger';
+import { withRetry } from '@/utils/time';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { normalizeCodexModel } from '@/modules/common/codexModels';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
@@ -309,8 +310,35 @@ export class SharedCodexRoot {
             response = record(await this.client.request('thread/resume', { threadId }));
         }
         this.acceptSettings(response); this.acceptSettings(this.host.settingsFor(threadId) ?? {});
+        await this.captureLegacyTurns();
         if (!this.host.attached) await this.projectHistory(this.projection, response.thread);
         await this.refresh(); await this.refreshChildren(true);
+    }
+    /**
+     * The pre-shared launcher stored its rows without stable replay ids, so
+     * replaying those turns would insert them a second time (#2086). Record
+     * once which turns already exist; the projection never replays them.
+     */
+    private async captureLegacyTurns(): Promise<void> {
+        const legacy = this.session.getMetadata()?.codexLegacyTurns;
+        if (!legacy || legacy[this.threadId]) return;
+        const turnIds = async (id: string) => {
+            const turns = (await this.readThread(id, true)).turns;
+            return (Array.isArray(turns) ? turns : []).map(turn => string(record(turn).id)).filter(id => id !== undefined);
+        };
+        const captured: Record<string, string[]> = { [this.threadId]: await turnIds(this.threadId) };
+        await this.discoverChildren();
+        for (const id of this.children.keys()) {
+            // Retry a transient failure. A child still unreadable keeps full stable-id replay:
+            // it may duplicate its legacy rows once, but never hides its later turns.
+            captured[id] = await withRetry(() => turnIds(id), { maxAttempts: 3, minDelay: 200 }).catch(error => {
+                logger.warn('[Codex shared] legacy child history unreadable; it will be replayed in full', { id, error });
+                return [];
+            });
+        }
+        this.session.updateMetadata(metadata => ({ ...metadata, codexLegacyTurns: captured }));
+        // Input opens after bind. A turn started before this is durable would be captured as stored on the next start.
+        if (!await this.session.flushMetadata()) throw new Error('Cannot persist the legacy Codex history boundary');
     }
     async activate(options: SharedLaunchOptions = {}): Promise<void> {
         // Restored input cannot run before the cold-resume settings are applied.
@@ -441,9 +469,9 @@ export class SharedCodexRoot {
         void this.host.end(this, false, 'unavailable').catch(error => logger.debug('[Codex attached] validation failed', error));
     }
     private lazyHistory(): boolean {
-        if (this.host.attached) return false;
-        return !!this.threadId && (process.env.HAPI_CODEX_LAZY_HISTORY_IDS ?? '')
-            .split(',').map(id => id.trim()).includes(this.threadId);
+        if (this.host.attached || !this.threadId) return false;
+        const configured = (process.env.HAPI_CODEX_LAZY_HISTORY_IDS ?? '').trim();
+        return configured === '*' || configured.split(',').some(id => id.trim() === this.threadId);
     }
     async readThread(threadId = this.threadId, fullHistory = false): Promise<Record<string, unknown>> {
         let thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread);
@@ -496,9 +524,7 @@ export class SharedCodexRoot {
         }
         await this.projectHistory(this.projection, thread); await this.queue.reconcile(); this.alive();
     }
-    private async refreshChildren(subscribe: boolean): Promise<void> {
-        // 历史回放可省略，子代理发现与实时订阅仍需在重连后恢复。
-        const replayHistory = !this.lazyHistory();
+    private async discoverChildren(): Promise<void> {
         let cursor: string | undefined;
         do {
             const page = record(await this.client.request('thread/list', { ancestorThreadId: this.threadId, cursor,
@@ -513,7 +539,12 @@ export class SharedCodexRoot {
             }
             cursor = string(page.nextCursor);
         } while (cursor);
-        const loaded = new Set<string>(); cursor = undefined;
+    }
+    private async refreshChildren(subscribe: boolean): Promise<void> {
+        // 历史回放可省略，子代理发现与实时订阅仍需在重连后恢复。
+        const replayHistory = !this.lazyHistory();
+        await this.discoverChildren();
+        const loaded = new Set<string>(); let cursor: string | undefined;
         if (subscribe && this.children.size) do {
             const page = record(await this.client.request('thread/loaded/list', { cursor }));
             for (const id of Array.isArray(page.data) ? page.data : []) if (typeof id === 'string') loaded.add(id);

@@ -837,7 +837,6 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
 
     const knownKeys = new Set(canonical.comparableKeys)
     const removedSessionIds: string[] = []
-    const appendedMessages: StoredMessage[] = []
     let latestActivity = canonical.updatedAt
 
     if (
@@ -852,6 +851,9 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     }
 
     for (const source of sessionStates.slice(1)) {
+        // Check before touching the source: copies and job transfers are not rolled back.
+        engine?.assertSessionDeletable(source.sessionId)
+        const appendedMessages: StoredMessage[] = []
         latestActivity = Math.max(latestActivity, source.updatedAt)
         for (const message of source.storedMessages) {
             const comparableKey = getComparableStoredMessageKey(message)
@@ -884,21 +886,22 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
             }
         }
         removedSessionIds.push(source.sessionId)
-    }
 
-    if (appendedMessages.length > 0) {
-        emitImportedMessageEvents(engine, canonical.sessionId, appendedMessages)
-    }
+        // Publish per source: a later refusal must not hide what is already committed.
+        if (appendedMessages.length > 0) {
+            emitImportedMessageEvents(engine, canonical.sessionId, appendedMessages)
+        }
 
-    if (engine) {
-        engine.recordSessionActivity(canonical.sessionId, latestActivity)
-        // 即使这次只是删除重复分身、没有新增消息，也主动刷新 canonical 会话，确保左侧列表立刻收敛到合并后的状态。
-        engine.handleRealtimeEvent({
-            type: 'session-updated',
-            sessionId: canonical.sessionId
-        })
-    } else {
-        options.store.sessions.touchSessionUpdatedAt(canonical.sessionId, latestActivity, options.namespace)
+        if (engine) {
+            engine.recordSessionActivity(canonical.sessionId, latestActivity)
+            // 即使这次只是删除重复分身、没有新增消息，也主动刷新 canonical 会话，确保左侧列表立刻收敛到合并后的状态。
+            engine.handleRealtimeEvent({
+                type: 'session-updated',
+                sessionId: canonical.sessionId
+            })
+        } else {
+            options.store.sessions.touchSessionUpdatedAt(canonical.sessionId, latestActivity, options.namespace)
+        }
     }
 
     return {

@@ -45,6 +45,9 @@ struct SessionConfigButton<Content: View>: View {
 struct SessionConfigView: View {
     @State private var model: SessionConfigModel
     @State private var detent: PresentationDetent = .medium
+    @State private var saveProfileAlertOpen = false
+    @State private var newProfileName = ""
+    private let profileStore: AgentProfileStore = .shared
     let notice: String?
 
     @Environment(\.dismiss) private var dismiss
@@ -64,7 +67,10 @@ struct SessionConfigView: View {
             settingsForm
                 .navigationTitle("Session Settings")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { doneButton }
+                .toolbar {
+                    profilesButton
+                    doneButton
+                }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { feedback }
         .presentationDetents(
@@ -75,6 +81,25 @@ struct SessionConfigView: View {
             )
         )
         .onAppear { model.loadModels() }
+        .alert("Save Profile", isPresented: $saveProfileAlertOpen) {
+            TextField("Profile name", text: $newProfileName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                if let flavor = model.config.flavor {
+                    profileStore.save(AgentProfile(
+                        name: newProfileName,
+                        flavor: flavor,
+                        model: model.currentModel,
+                        effort: model.currentEffort,
+                        permissionMode: model.config.permissionModes.isEmpty ? nil : model.permission
+                    ))
+                }
+                newProfileName = ""
+            }
+            .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: {
+            Text("Save the current model, effort, and permission mode for quick reuse.")
+        }
     }
 
     private var settingsForm: some View {
@@ -181,7 +206,8 @@ struct SessionConfigView: View {
     }
 
     private var modelRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let modelDisabled = model.config.modelOptionsLoading || model.modelLoadFailed || model.config.modelOptions?.isEmpty != false
+        return VStack(alignment: .leading, spacing: 8) {
             SessionConfigMenu(title: "Model", value: Text(verbatim: model.modelLabel)) {
                 // Toggles, not a Picker: a Cursor base with several variants
                 // is a submenu, and opening it must not select anything.
@@ -205,7 +231,7 @@ struct SessionConfigView: View {
                     }
                 }
             }
-            .disabled(model.config.modelOptionsLoading || model.modelLoadFailed || model.config.modelOptions?.isEmpty != false)
+            .disabled(modelDisabled)
             .accessibilityIdentifier("session-config-model")
 
             if model.config.modelOptionsLoading {
@@ -233,6 +259,54 @@ struct SessionConfigView: View {
             Text(verbatim: option.label)
         }
         .accessibilityIdentifier("session-config-model-\(option.value ?? "default")")
+    }
+
+    @ToolbarContentBuilder
+    private var profilesButton: some ToolbarContent {
+        if let flavor = model.config.flavor, model.hasSettings {
+            let matching = profileStore.profiles(forFlavor: flavor)
+            ToolbarItem(placement: .topBarLeading) {
+                Menu {
+                    if !matching.isEmpty {
+                        Section("Profiles") {
+                            ForEach(matching) { profile in
+                                Button {
+                                    HapiHaptics.light()
+                                    model.applyProfile(profile)
+                                } label: {
+                                    Text(verbatim: profile.name)
+                                    if !profile.summaryText.isEmpty {
+                                        Text(verbatim: profile.summaryText)
+                                    }
+                                }
+                            }
+                        }
+                        Menu {
+                            ForEach(matching) { profile in
+                                Button(role: .destructive) {
+                                    profileStore.delete(id: profile.id)
+                                } label: {
+                                    Label(profile.name, systemImage: "trash")
+                                }
+                            }
+                        } label: {
+                            Label("Delete Profile", systemImage: "trash")
+                        }
+                        Divider()
+                    }
+                    Button {
+                        newProfileName = ""
+                        saveProfileAlertOpen = true
+                    } label: {
+                        Label("Save Current as Profile…", systemImage: "plus.circle")
+                    }
+                } label: {
+                    Label("Profiles", systemImage: "bookmark")
+                }
+                .disabled(model.isApplying)
+                .accessibilityIdentifier("session-config-profiles")
+            }
+        }
     }
 
     @ToolbarContentBuilder

@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode } from 'react'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
-import { useCodeWrap } from '@/hooks/useCodeWrap'
+import { useCodeWrapToggle } from '@/hooks/useCodeWrap'
 import { useShikiHighlightedLines, splitCodeLines } from '@/lib/shiki'
 import { getCodeGutterTrack } from '@/lib/code-gutter'
 import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
@@ -49,7 +49,7 @@ export function CodeBlock(props: {
     // (invalid HTML / hydration violation). Default on for standalone use.
     const showWrapToggle = props.showWrapToggle ?? true
     const { copied, copy } = useCopyToClipboard()
-    const { codeWrap, setCodeWrap } = useCodeWrap()
+    const { codeWrap, setCodeWrap } = useCodeWrapToggle()
     const highlightedLines = useShikiHighlightedLines(props.code, props.language)
     const isCollapsed = Boolean(props.collapseLongContent) && shouldCollapseCode(
         props.code,
@@ -109,7 +109,7 @@ export function CodeBlock(props: {
                             data-hapi-share-export-exclude="true"
                             onClick={(event) => {
                                 event.stopPropagation()
-                                setCodeWrap(!codeWrap)
+                                setCodeWrap(!codeWrap, event.currentTarget)
                             }}
                             className={`rounded-md p-1 transition-colors hover:bg-[var(--app-code-copy-hover-bg)] hover:text-[var(--app-fg)] ${codeWrap ? 'text-[var(--app-fg)]' : 'text-[var(--app-code-header-fg)]'}`}
                             title={t(codeWrap ? 'code.wrap.disable' : 'code.wrap.enable')}
