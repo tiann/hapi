@@ -15,6 +15,7 @@ struct HomeCommandActions {
 struct ChatCommandActions {
     var openSessionSettings: () -> Void
     var openFiles: () -> Void
+    var openTerminal: (() -> Void)?
     var rename: () -> Void
     var export: (() -> Void)?
     /// Nil unless the agent is mid-turn.
@@ -82,6 +83,9 @@ struct HapiCommands: Commands {
             Button("Session Files") { chat?.openFiles() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(chat == nil)
+            Button("Terminal") { chat?.openTerminal?() }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(chat?.openTerminal == nil)
             Divider()
             Button("Rename…") { chat?.rename() }
                 .disabled(chat == nil)

@@ -17,7 +17,8 @@ import { stableSerializeContent } from './compare'
  * - Duplicate runs: runners from before the source-side dedupe change
  *   collapsed adjacent identical messages, so the same run can have a
  *   different length on each side. Inside the prefix, an extra copy of the
- *   key just consumed is skipped on whichever side has it.
+ *   key just consumed is skipped on whichever side has it, unless uncompared
+ *   rows (tool activity) separate it from that key.
  * - The match ends when the stored keys run out; every transcript message
  *   after the last consumed key is the delta. A transcript copy past the
  *   stored end is growth, so an appended identical turn is kept.
@@ -79,18 +80,23 @@ export function collectImportCandidates(
 export type ContentPrefixMatchResult =
     | { status: 'ok'; targetSessionId: string | null; deltaStartIndex: number }
     | { status: 'session_active'; message: string }
+    | { status: 'transcript_diverged'; message: string; targetSessionId: string }
 
 function defaultCompareKey(content: unknown): string | null {
     return stableSerializeContent(truncateOversizedMessageContent(content))
 }
 
-type KeyEntry = { key: string; messageIndex: number }
+/** `gap`: uncompared rows (tool activity) sit between this key and the previous one. */
+type KeyEntry = { key: string; messageIndex: number; gap: boolean }
 
 function comparableKeys(messages: Array<{ content: unknown }>, compareKey: (content: unknown) => string | null): KeyEntry[] {
     const entries: KeyEntry[] = []
+    let previous = -1
     messages.forEach((message, index) => {
         const key = compareKey(message.content)
-        if (key !== null) entries.push({ key, messageIndex: index })
+        if (key === null) return
+        entries.push({ key, messageIndex: index, gap: index > previous + 1 && previous >= 0 })
+        previous = index
     })
     return entries
 }
@@ -117,12 +123,13 @@ function alignStoredPrefix(stored: KeyEntry[], transcript: KeyEntry[]): number |
                 transcriptIndex += 1
                 continue
             }
-            if (transcriptKey === lastKey) {
+            // A copy separated by tool activity is a repeated turn, not a duplicate run.
+            if (transcriptKey === lastKey && !transcript[transcriptIndex]!.gap) {
                 transcriptIndex += 1
                 continue
             }
         }
-        if (storedKey === lastKey) {
+        if (storedKey === lastKey && !stored[storedIndex]!.gap) {
             storedIndex += 1
             continue
         }
@@ -168,13 +175,22 @@ export function matchContentPrefix(options: {
     let bestSessionId: string | null = null
     let bestDeltaStart = -1
 
+    // Sessions that own the thread come before ones that only name it as their source (HAPI forks).
+    const owners = related.filter((candidate) => candidate.metadata?.[nativeIdKeys[0]!] === transcript.id)
     // Most recently updated first: on a tie the newest session wins.
-    const ordered = [...related].sort((a, b) => b.updatedAt - a.updatedAt)
+    const ordered = [...(owners.length > 0 ? owners : related)].sort((a, b) => b.updatedAt - a.updatedAt)
     for (const candidate of ordered) {
-        const storedKeys = comparableKeys(options.getAllMessages(candidate.sessionId), compareKey)
+        const storedMessages = options.getAllMessages(candidate.sessionId)
+        const storedKeys = comparableKeys(storedMessages, compareKey)
         const lastConsumed = alignStoredPrefix(storedKeys, transcriptKeys)
         if (lastConsumed === null) continue
-        const deltaStart = lastConsumed === -1 ? 0 : transcriptKeys[lastConsumed]!.messageIndex + 1
+        // Uncompared rows (tools, usage) stored after the last compared one are
+        // already in HAPI: skip as many transcript rows, up to its next compared row.
+        const storedTail = storedMessages.length - 1 - (storedKeys.at(-1)?.messageIndex ?? -1)
+        const deltaStart = Math.min(
+            (lastConsumed === -1 ? 0 : transcriptKeys[lastConsumed]!.messageIndex + 1) + storedTail,
+            transcriptKeys[lastConsumed + 1]?.messageIndex ?? transcript.messages.length
+        )
         // The candidate explaining the largest transcript prefix wins.
         if (deltaStart > bestDeltaStart) {
             bestDeltaStart = deltaStart
@@ -183,6 +199,20 @@ export function matchContentPrefix(options: {
     }
 
     if (bestSessionId === null || bestDeltaStart < 0) {
+        // A thread this machine already has in HAPI no longer matches (rewound,
+        // edited, or history HAPI cannot reconcile). A new row would hide the
+        // original in the sidebar (#2044), so refuse before writing. Rows that
+        // only name the thread as their source (HAPI forks) do not block.
+        const original = sourceMachineId
+            ? owners.find((candidate) => candidate.metadata?.machineId === sourceMachineId)
+            : undefined
+        if (original) {
+            return {
+                status: 'transcript_diverged',
+                targetSessionId: original.sessionId,
+                message: 'The local Codex history no longer matches the existing HAPI session, so nothing was imported and that session was left unchanged. To import this history as a separate session, delete the existing one first.'
+            }
+        }
         return { status: 'ok', targetSessionId: null, deltaStartIndex: 0 }
     }
     return { status: 'ok', targetSessionId: bestSessionId, deltaStartIndex: bestDeltaStart }
