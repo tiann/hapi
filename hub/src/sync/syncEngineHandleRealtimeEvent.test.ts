@@ -104,6 +104,51 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
         expect(dedupCalls).toEqual([])
     })
 
+    it('does not trigger dedup when a Kimi id changes, including on a row without a flavor', () => {
+        const { engine, cache, dedupCalls } = makeEngine()
+
+        for (const flavor of ['kimi', undefined] as const) {
+            const created = cache.getOrCreateSession(
+                `kimi-id-change-${flavor ?? 'legacy'}`,
+                { path: '/tmp', host: 'h', machineId: 'm1', flavor, kimiSessionId: 'kimi-old' },
+                null,
+                'default'
+            )
+            engine.handleRealtimeEvent({
+                type: 'session-updated',
+                sessionId: created.id,
+                data: {
+                    metadata: {
+                        version: created.metadataVersion + 1,
+                        value: { path: '/tmp', host: 'h', machineId: 'm1', flavor, kimiSessionId: 'kimi-new' }
+                    }
+                } satisfies SessionPatch
+            })
+            expect(cache.getSession(created.id)?.metadata?.kimiSessionId).toBe('kimi-new')
+        }
+
+        // A Kimi row never enters native id dedup, so a stale id of another
+        // flavor changing on it is not a trigger either.
+        const kimi = cache.getOrCreateSession(
+            'kimi-stale-codex-change',
+            { path: '/tmp', host: 'h', machineId: 'm1', flavor: 'kimi', kimiSessionId: 'kimi-1', codexSessionId: 'codex-old' },
+            null,
+            'default'
+        )
+        engine.handleRealtimeEvent({
+            type: 'session-updated',
+            sessionId: kimi.id,
+            data: {
+                metadata: {
+                    version: kimi.metadataVersion + 1,
+                    value: { path: '/tmp', host: 'h', machineId: 'm1', flavor: 'kimi', kimiSessionId: 'kimi-1', codexSessionId: 'codex-new' }
+                }
+            } satisfies SessionPatch
+        })
+
+        expect(dedupCalls).toEqual([])
+    })
+
     it('triggers dedup on the legacy refresh fallback path (no patch data)', () => {
         // Tighten the contract for the legacy refresh-from-DB branch:
         // a no-`data` session-updated event still needs to fire dedup
@@ -138,6 +183,34 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
         engine.handleRealtimeEvent(event)
 
         expect(dedupCalls).toEqual([created.id])
+    })
+})
+
+describe('SyncEngine.handleRealtimeEvent native id dedup outcome', () => {
+    it('keeps duplicates apart when a metadata patch changes no native id', async () => {
+        const engine = new SyncEngine(new Store(':memory:'), {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
+        const base = { path: '/tmp', host: 'h', machineId: 'm1', flavor: 'codex', codexSessionId: 'thread-shared' }
+        const first = cache.getOrCreateSession('name-only-1', base, null, 'default')
+        const second = cache.getOrCreateSession('name-only-2', base, null, 'default')
+
+        engine.handleRealtimeEvent({
+            type: 'session-updated',
+            sessionId: second.id,
+            data: {
+                metadata: {
+                    version: second.metadataVersion + 1,
+                    value: { ...base, name: 'renamed' }
+                }
+            }
+        })
+        // A name-only patch must not make either duplicate merge away. The
+        // engine starts dedup without awaiting it, so give a triggered pass
+        // time to run before asserting that nothing merged.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+
+        expect(cache.getSession(first.id)).toBeDefined()
+        expect(cache.getSession(second.id)).toBeDefined()
     })
 })
 
