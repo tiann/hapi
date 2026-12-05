@@ -56,6 +56,7 @@ const ITEM_SELECTOR = '[role="menuitemradio"], [role="menuitemcheckbox"], [role=
 function MenuRow(props: {
     role: 'menuitemradio' | 'menuitemcheckbox' | 'menuitem'
     label: string
+    count?: number
     checked?: boolean
     onSelect: () => void
 }) {
@@ -75,6 +76,11 @@ function MenuRow(props: {
                 {props.checked ? <CheckIcon className="h-4 w-4" /> : null}
             </span>
             <span className="min-w-0 flex-1 truncate">{props.label}</span>
+            {props.count !== undefined && props.count > 0 ? (
+                <span className="shrink-0 tabular-nums text-xs text-[var(--app-hint)]">
+                    ({props.count})
+                </span>
+            ) : null}
         </button>
     )
 }
@@ -102,6 +108,9 @@ export function SessionListViewMenu(props: {
     onActiveChange?: (value: boolean) => void
     workingOnly?: boolean
     onWorkingChange?: (value: boolean) => void
+    needsYouOnly?: boolean
+    onNeedsYouChange?: (value: boolean) => void
+    needsYouCount?: number
     customStart?: string
     customEnd?: string
     sessionActivityDates?: ReadonlySet<string>
@@ -122,7 +131,7 @@ export function SessionListViewMenu(props: {
     const [anchor, setAnchor] = useState<MachineFilterMenuAnchor | null>(null)
     const [menuLeft, setMenuLeft] = useState<number | null>(null)
     const customized = !isDefaultSessionListView(props.view)
-        || Boolean(props.scratchlistOnly || props.activeOnly || props.workingOnly || props.customStart || props.customEnd || props.machineFilter)
+        || Boolean(props.scratchlistOnly || props.activeOnly || props.workingOnly || props.needsYouOnly || props.customStart || props.customEnd || props.machineFilter)
     const closeDatePicker = useCallback(() => {
         setDatePickerOpen(false)
         dateFilterButtonRef.current?.focus()
@@ -303,6 +312,15 @@ export function SessionListViewMenu(props: {
                                     expanded={datePickerOpen}
                                     buttonRef={dateFilterButtonRef}
                                     onSelect={() => setDatePickerOpen(value => !value)}
+                                />
+                            ) : null}
+                            {props.onNeedsYouChange ? (
+                                <MenuRow
+                                    role="menuitemcheckbox"
+                                    label={t('sessions.view.needsYou')}
+                                    count={props.needsYouCount}
+                                    checked={props.needsYouOnly}
+                                    onSelect={() => props.onNeedsYouChange?.(!props.needsYouOnly)}
                                 />
                             ) : null}
                             {props.onActiveChange ? (

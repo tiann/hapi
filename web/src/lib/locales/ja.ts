@@ -130,6 +130,7 @@ export default {
   'sessions.view.status.active': 'アクティブのみ',
   'sessions.view.status.archived': 'アーカイブ済みのみ',
   'sessions.view.unreadOnly': '未読のみ',
+  'sessions.view.needsYou': '対応待ち',
   'sessions.view.reset': 'デフォルトに戻す',
   'sessions.view.fueTitle': '新機能：並べ替えとフィルター',
   'sessions.view.fueBody': '並べ替え順の変更、ステータスによる絞り込み、アクティブ/未読セッションの優先表示ができます。設定は保存されます。',
