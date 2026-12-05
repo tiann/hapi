@@ -169,7 +169,9 @@ import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { SessionRowSummary } from '@/components/SessionRowSummary'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
+    getArchivedFork,
     getPrimaryGithubPrRef,
+    getSessionListFork,
     isMachineScopedNativeIdField,
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
@@ -2339,9 +2341,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const supportsCurrentFork = s.active && s.metadata?.flavor === 'codex'
+    const supportsCurrentFork = s.active && getSessionListFork(s.metadata?.flavor) === 'current'
         && s.metadata?.conversationHistory?.forkCurrent === true
-    const supportsArchivedFork = !s.active && s.metadata?.flavor === 'codex'
+    const supportsArchivedFork = !s.active && getArchivedFork(s.metadata?.flavor) === 'codex-runner'
         && s.metadata?.lifecycleState === 'archived'
         && Boolean(s.metadata.agentSessionId && s.metadata.machineId)
     const supportsCompletedFork = s.metadata?.conversationHistory?.forkLatestCompleted === true
