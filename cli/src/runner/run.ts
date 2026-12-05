@@ -51,7 +51,8 @@ import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
 import { coalesceStopRequests } from './stopSessionRequests';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
-import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
+import { isUnifiedCursorCli } from '@/cursor/utils/cursorCliRuntime';
+import { agentUnavailableMessage, getAgentAvailability, getLaunchableAgentAvailability } from '@/agent/agentAvailability';
 import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
 
 /**
@@ -659,7 +660,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       const agent = options.agent ?? 'claude';
-      const availability = getAgentAvailability(agent);
+      const availability = agent === 'grok'
+        ? await getLaunchableAgentAvailability(agent)
+        : getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
         logger.debug(`[RUNNER RUN] Agent preflight failed: ${errorMessage}`);
@@ -689,6 +692,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       let directoryCreated = false;
       let spawnDirectory = directory;
       let worktreeInfo: WorktreeInfo | null = null;
+      let cursorNativeWorktree = false;
       let happyProcess: ReturnType<typeof spawnHappyCLI> | null = null;
       let copiedCodexConfigPath: string | null = null;
 
@@ -759,29 +763,21 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
 
       if (sessionType === 'worktree') {
-        // Cursor Agent has native `--worktree` under ~/.cursor/worktrees/. Prefer that
-        // over HAPI's sibling-directory worktree so Cursor sandbox/skills see the same layout.
-        // Exception: if `directory` is already a linked git worktree (e.g. HAPI feature
-        // worktree or driver/), nesting `--cursor-worktree` hangs ACP initialize (#1085).
-        if (agent === 'cursor') {
-          spawnDirectory = directory;
-          if (isLinkedGitWorktree(directory)) {
-            logger.debug(
-              `[RUNNER RUN] Directory is already a linked git worktree; skipping Cursor --worktree (cwd=${directory})`
-            );
-          } else {
-            logger.debug(`[RUNNER RUN] Cursor-native worktree requested (nameHint=${worktreeName ?? '(auto)'})`);
-          }
-        } else {
+        // Reuse an existing linked Cursor worktree. Nesting the legacy native flag hangs ACP (#1085).
+        const reuseCursorWorktree = agent === 'cursor' && isLinkedGitWorktree(directory);
+        cursorNativeWorktree = agent === 'cursor' && !reuseCursorWorktree && !(await isUnifiedCursorCli());
+        if (!reuseCursorWorktree && !cursorNativeWorktree) {
           const worktreeResult = await createWorktree({
             basePath: directory,
-            nameHint: worktreeName
+            nameHint: worktreeName,
+            validateDirectory: agent === 'cursor' || agent === 'grok' ? options.validateDirectory : undefined,
           });
           if (!worktreeResult.ok) {
             logger.debug(`[RUNNER RUN] Worktree creation failed: ${worktreeResult.error}`);
             return {
               type: 'error',
               errorMessage: worktreeResult.error,
+              ...(worktreeResult.code ? { code: worktreeResult.code } : {}),
               childStarted: false,
             };
           }
@@ -856,7 +852,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
         }
 
-        const args = buildCliArgs(agent, options, yolo);
+        const args = buildCliArgs(agent, options, yolo, cursorNativeWorktree);
 
         // sessionId reserved for future use
         const MAX_TAIL_CHARS = 4000;
@@ -2239,7 +2235,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 export function buildCliArgs(
   agent: string,
   options: SpawnSessionOptions,
-  yolo?: boolean
+  yolo?: boolean,
+  cursorNativeWorktree = false
 ): string[] {
   if (agent === 'gemini') {
     throw new Error('Gemini CLI is no longer supported and cannot be launched (Google sunset the consumer Gemini CLI on 2026-06-18).');
@@ -2332,15 +2329,11 @@ export function buildCliArgs(
       args.push('--yolo');
     }
   }
-  if (agent === 'cursor' && options.sessionType === 'worktree') {
-    // Nested Cursor --worktree inside an existing linked git worktree hangs ACP
-    // initialize (banner ignored, but never reaches protocolVersion / cursorSessionId).
-    if (!isLinkedGitWorktree(options.directory)) {
-      args.push('--cursor-worktree');
-      const name = options.worktreeName?.trim();
-      if (name) {
-        args.push(name);
-      }
+  if (cursorNativeWorktree) {
+    args.push('--cursor-worktree');
+    const name = options.worktreeName?.trim();
+    if (name) {
+      args.push(name);
     }
   }
   return args;

@@ -41,8 +41,9 @@ export class GrokSession extends AgentSessionBase<GrokMode> {
             mode: opts.mode,
             sessionLabel: 'GrokSession',
             sessionIdLabel: 'Grok',
-            applySessionIdToMetadata: (metadata, sessionId) => ({
+            applySessionIdToMetadata: (metadata, sessionId, extras) => ({
                 ...metadata,
+                ...extras,
                 grokSessionId: sessionId
             }),
             permissionMode: opts.permissionMode,
@@ -60,8 +61,8 @@ export class GrokSession extends AgentSessionBase<GrokMode> {
         this.nativeSessionExists = false
     }
 
-    registerExistingNativeSession = (sessionId: string): void => {
-        this.onSessionFound(sessionId)
+    registerExistingNativeSession = (sessionId: string, runtime?: 'unified'): void => {
+        this.onSessionFound(sessionId, runtime ? { grokRuntime: runtime } : undefined)
         this.nativeSessionExists = true
     }
 

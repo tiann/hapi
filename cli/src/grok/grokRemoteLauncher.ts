@@ -4,6 +4,7 @@ import React from 'react'
 import { logger } from '@/ui/logger'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { convertAgentMessage } from '@/agent/messageConverter'
+import type { GrokRuntime } from '@/agent/grokCliRuntime'
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types'
 import {
     RemoteLauncherBase,
@@ -16,6 +17,7 @@ import type { PermissionMode } from './types'
 import {
     createGrokBackend,
     formatGrokError,
+    isGrokAuthenticationError,
     isGrokBuildAuxiliaryQuotaError
 } from './utils/grokBackend'
 import { GrokPermissionHandler } from './utils/permissionHandler'
@@ -30,6 +32,7 @@ const PLAN_MODE_INSTRUCTION =
 type GrokRemoteLauncherOptions = {
     model?: string
     effort?: string
+    runtime?: GrokRuntime
     onModelRollback?: (model: string | null) => void
     onEffortRollback?: (effort: string | null) => void
     onPermissionModeRollback?: (mode: PermissionMode) => void
@@ -94,6 +97,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
 
     protected async runMainLoop(): Promise<void> {
         const session = this.session
+        const unified = this.opts.runtime?.kind === 'unified'
         const { server, mcpServers } = await buildHapiMcpBridge(session.client, {
             skillLookup: { workingDirectory: session.path, flavor: 'grok' }
         })
@@ -122,30 +126,51 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 return
             }
             logger.debug('[grok-remote] stderr error', error)
-            const message = formatGrokError(error.message)
+            const message = formatGrokError(error.message, this.opts.runtime)
             session.sendSessionEvent({ type: 'message', message })
             this.messageBuffer.addMessage(message, 'status')
         })
 
-        await backend.initialize()
-        if (this.shouldExit) return
-
         const acpMcpServers = toAcpMcpServers(mcpServers)
-        // Fork children must load the exact native id hub forked. Falling back to
-        // newSession() would leave hydrated HAPI history without matching model context.
-        const strictForkResume = session.client.getMetadata()?.forkedFrom != null
+        // A unified CLI may not recognize an older session id. Preserve the
+        // original conversation so the user can retry with the right runtime.
+        const strictResume = unified || session.client.getMetadata()?.forkedFrom != null
+        const openNativeSession = async (open: () => Promise<string>): Promise<string> => {
+            try {
+                return await open()
+            } catch (error) {
+                if (!unified || this.shouldExit || !isGrokAuthenticationError(error)) throw error
+                const offered = backend.getAuthMethodIds()
+                const methodId = ['cached_token', 'grok.com', 'cursor_login'].find((method) => offered.includes(method))
+                if (!methodId) throw error
+                try {
+                    await backend.sendExtensionRequest('authenticate', { methodId, _meta: { headless: true } }, { timeoutMs: 5_000 })
+                } catch (authError) {
+                    logger.debug('[grok-remote] Headless authentication failed', authError)
+                    throw error
+                }
+                if (this.shouldExit) throw error
+                return await open()
+            }
+        }
         let acpSessionId: string
         try {
+            await backend.initialize()
+            if (this.shouldExit) return
             if (session.sessionId) {
+                const resumeId = session.sessionId
                 try {
-                    acpSessionId = await backend.loadSession({
-                        sessionId: session.sessionId,
+                    acpSessionId = await openNativeSession(() => backend.loadSession({
+                        sessionId: resumeId,
                         cwd: session.path,
                         mcpServers: acpMcpServers
-                    })
+                    }))
+                    if (unified && acpSessionId !== resumeId) {
+                        throw new Error('Unified Grok Build returned a different session id when resuming')
+                    }
                 } catch (error) {
                     if (this.shouldExit) return
-                    if (strictForkResume) {
+                    if (strictResume) {
                         throw error
                     }
                     logger.warn('[grok-remote] resume failed, starting new session', error)
@@ -159,20 +184,30 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                     })
                 }
             } else {
-                acpSessionId = await backend.newSession({
+                acpSessionId = await openNativeSession(() => backend.newSession({
                     cwd: session.path,
                     mcpServers: acpMcpServers
-                })
+                }))
+            }
+            if (this.shouldExit) return
+            const upgradeRuntime = unified && session.client.getMetadata()?.grokRuntime !== 'unified'
+            session.registerExistingNativeSession(acpSessionId, upgradeRuntime ? 'unified' : undefined)
+            if (upgradeRuntime) {
+                const saved = await session.client.flushMetadata()
+                if (this.shouldExit) return
+                const metadata = session.client.getMetadata()
+                if (!saved || metadata?.grokRuntime !== 'unified' || metadata.grokSessionId !== acpSessionId) {
+                    throw new Error('Unable to persist the unified Grok Build session identity')
+                }
             }
         } catch (error) {
             if (this.shouldExit) return
-            const message = formatGrokError(error)
+            const message = formatGrokError(error, this.opts.runtime)
             session.sendSessionEvent({ type: 'message', message })
             throw new Error(message, { cause: error })
         }
 
         if (this.shouldExit) return
-        session.registerExistingNativeSession(acpSessionId)
         this.conversationHistory.setSession(acpSessionId, session.path)
         this.conversationHistory.setPublishCapabilities(async () => {
             const conversationHistory = this.conversationHistory.getCapabilitiesForMetadata()?.conversationHistory
@@ -220,12 +255,32 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             return await this.conversationHistory.rewind(payload.messageLocalId)
         })
         void this.conversationHistory.probeCapabilities().catch(() => {})
-        const modelMetadata = backend.getSessionModelsMetadata(acpSessionId)
-        const effortMetadata = backend.getThoughtLevelConfigOption(acpSessionId)
-        this.currentBackendModel = modelMetadata?.currentModelId ?? this.opts.model ?? null
+        this.currentBackendModel = backend.getSessionModelsMetadata(acpSessionId)?.currentModelId
+            ?? (unified ? null : this.opts.model ?? null)
+        if (unified && this.opts.model && this.opts.model !== this.currentBackendModel) {
+            try {
+                await this.applyUnifiedModel(backend, acpSessionId, this.opts.model)
+            } catch (error) {
+                logger.warn('[grok-remote] Initial unified model switch failed', error)
+                session.sendSessionEvent({ type: 'message', message: `Grok Build could not confirm model ${this.opts.model}.` })
+            }
+            if (this.shouldExit) return
+            this.currentBackendModel = backend.getSessionModelsMetadata(acpSessionId)?.currentModelId ?? null
+        }
         this.defaultBackendModel = this.currentBackendModel
-        this.currentBackendEffort = effortMetadata?.currentValue ?? this.opts.effort ?? null
+        const effortMetadata = backend.getThoughtLevelConfigOption(acpSessionId)
+        this.currentBackendEffort = effortMetadata?.currentValue ?? (unified ? null : this.opts.effort ?? null)
         this.defaultBackendEffort = this.currentBackendEffort
+        if (unified && this.opts.effort && this.opts.effort !== this.currentBackendEffort) {
+            try {
+                await this.applyUnifiedEffort(backend, acpSessionId, this.opts.effort)
+            } catch (error) {
+                logger.warn('[grok-remote] Initial unified effort switch failed', error)
+                session.sendSessionEvent({ type: 'message', message: `Grok Build could not confirm effort ${this.opts.effort}.` })
+            }
+            if (this.shouldExit) return
+            this.currentBackendEffort = backend.getThoughtLevelConfigOption(acpSessionId)?.currentValue ?? null
+        }
         this.opts.onConfigDiscovered?.({
             model: this.currentBackendModel,
             effort: this.currentBackendEffort
@@ -238,7 +293,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 success: true,
                 availableModels: metadata.availableModels,
                 currentModelId: metadata.currentModelId,
-                autoPermissionModeSupported: backend.hasAvailableCommand(acpSessionId, 'auto')
+                autoPermissionModeSupported: !unified && backend.hasAvailableCommand(acpSessionId, 'auto')
             }
         })
         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ListGrokReasoningEffortOptions, async () => {
@@ -301,16 +356,26 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                     : batch.mode.model
                 if (requestedModel && requestedModel !== this.currentBackendModel) {
                     try {
-                        await backend.setModel(acpSessionId, requestedModel, { flavor: 'grok' })
+                        if (unified) {
+                            await this.applyUnifiedModel(backend, acpSessionId, requestedModel)
+                        } else {
+                            await backend.setModel(acpSessionId, requestedModel, { flavor: 'grok' })
+                        }
                         this.currentBackendModel = requestedModel
                         batch.mode.model = requestedModel
                     } catch (error) {
                         logger.warn('[grok-remote] Inline model switch failed', error)
+                        if (unified) {
+                            this.currentBackendModel = backend.getSessionModelsMetadata(acpSessionId)?.currentModelId ?? null
+                        }
                         this.rollbackModel(batch, this.currentBackendModel)
                         session.sendSessionEvent({
                             type: 'message',
                             message: `Failed to switch Grok model to ${requestedModel}.`
                         })
+                    }
+                    if (unified) {
+                        this.currentBackendEffort = backend.getThoughtLevelConfigOption(acpSessionId)?.currentValue ?? null
                     }
                     if (this.shouldExit) {
                         break
@@ -326,11 +391,18 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                     : batch.mode.effort
                 if (requestedEffort && requestedEffort !== this.currentBackendEffort) {
                     try {
-                        await backend.setMode(acpSessionId, requestedEffort)
+                        if (unified) {
+                            await this.applyUnifiedEffort(backend, acpSessionId, requestedEffort)
+                        } else {
+                            await backend.setMode(acpSessionId, requestedEffort)
+                        }
                         this.currentBackendEffort = requestedEffort
                         batch.mode.effort = requestedEffort
                     } catch (error) {
                         logger.warn('[grok-remote] Inline effort switch failed', error)
+                        if (unified) {
+                            this.currentBackendEffort = backend.getThoughtLevelConfigOption(acpSessionId)?.currentValue ?? null
+                        }
                         this.rollbackEffort(batch, this.currentBackendEffort)
                         session.sendSessionEvent({
                             type: 'message',
@@ -456,7 +528,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 }
             } catch (error) {
                 if (this.shouldExit) break
-                const message = formatGrokError(error)
+                const message = formatGrokError(error, this.opts.runtime)
                 logger.warn('[grok-remote] prompt failed', error)
                 session.sendSessionEvent({ type: 'message', message: `Grok prompt failed: ${message}` })
                 this.messageBuffer.addMessage(`Grok prompt failed: ${message}`, 'status')
@@ -576,6 +648,38 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         this.opts.onEffortRollback?.(effort)
     }
 
+    private async applyUnifiedModel(
+        backend: ReturnType<typeof createGrokBackend>,
+        sessionId: string,
+        model: string
+    ): Promise<void> {
+        const config = backend.getConfigOptionByCategory(sessionId, 'model')
+        if (config?.options.some((option) => option.value === model)) {
+            await backend.setConfigOption(sessionId, config.id, model)
+        } else {
+            // Omit the legacy flavor's optimistic model update before checking the result.
+            await backend.setModel(sessionId, model)
+        }
+        if (backend.getSessionModelsMetadata(sessionId)?.currentModelId !== model) {
+            throw new Error(`Unified Grok Build did not confirm model ${model}`)
+        }
+    }
+
+    private async applyUnifiedEffort(
+        backend: ReturnType<typeof createGrokBackend>,
+        sessionId: string,
+        effort: string
+    ): Promise<void> {
+        const config = backend.getThoughtLevelConfigOption(sessionId)
+        if (!config?.options.some((option) => option.value === effort)) {
+            throw new Error(`Unified Grok Build did not advertise effort ${effort}`)
+        }
+        await backend.setConfigOption(sessionId, config.id, effort)
+        if (backend.getThoughtLevelConfigOption(sessionId)?.currentValue !== effort) {
+            throw new Error(`Unified Grok Build did not confirm effort ${effort}`)
+        }
+    }
+
     private rollbackPermissionMode(
         batch: { mode: { permissionMode: PermissionMode } },
         permissionMode: PermissionMode
@@ -591,6 +695,13 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         permissionMode: PermissionMode
     ): Promise<void> {
         if (!this.backend) return
+
+        if (this.opts.runtime?.kind === 'unified') {
+            if (permissionMode === 'auto') {
+                throw new Error('Grok Auto permission mode is unavailable over unified ACP')
+            }
+            return
+        }
 
         if (permissionMode === 'auto') {
             if (this.currentBackendPermissionMode === 'auto') return

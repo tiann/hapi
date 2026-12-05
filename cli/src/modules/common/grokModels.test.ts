@@ -1,9 +1,24 @@
-import { afterEach, describe, expect, test } from 'vitest'
-import { buildGrokModelsArgs, parseGrokInitializeModels, parseGrokModelsOutput } from './grokModels'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { AcpStdioTransport } from '@/agent/backends/acp/AcpStdioTransport'
+import { resolveGrokRuntime } from '@/agent/grokCliRuntime'
+import {
+    _resetGrokModelsCacheForTests,
+    buildGrokModelsArgs,
+    listGrokModelsForCwd,
+    parseGrokInitializeModels,
+    parseGrokModelsOutput
+} from './grokModels'
+
+vi.mock('@/agent/backends/acp/AcpStdioTransport', () => ({
+    AcpStdioTransport: { create: vi.fn() }
+}))
+vi.mock('@/agent/grokCliRuntime', () => ({ resolveGrokRuntime: vi.fn() }))
 
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
 
 afterEach(() => {
+    _resetGrokModelsCacheForTests()
+    vi.resetAllMocks()
     if (originalPlatformDescriptor) {
         Object.defineProperty(process, 'platform', originalPlatformDescriptor)
     }
@@ -70,5 +85,47 @@ Available models:
                 ]
             }]
         })
+    })
+
+    test('probes the resolved runtime in the requested cwd and keeps unified discovery separate', async () => {
+        const cwd = '/home/user/project'
+        const runtime = vi.mocked(resolveGrokRuntime)
+        const transport = vi.mocked(AcpStdioTransport.create)
+        runtime.mockResolvedValueOnce({ command: 'grok', kind: 'legacy' })
+            .mockResolvedValue({ command: 'agent', kind: 'unified' })
+        const discovered = (modelId: string) => ({
+            onNotification: vi.fn(),
+            sendRequest: vi.fn().mockResolvedValue({
+                _meta: {
+                    availableCommands: [{ name: 'auto' }],
+                    modelState: { currentModelId: modelId, availableModels: [{ modelId }] }
+                }
+            }),
+            close: vi.fn().mockResolvedValue(undefined)
+        }) as unknown as AcpStdioTransport
+        transport.mockResolvedValueOnce(discovered('legacy-model'))
+            .mockResolvedValueOnce(discovered('unified-model'))
+
+        await expect(listGrokModelsForCwd(cwd)).resolves.toMatchObject({
+            currentModelId: 'legacy-model',
+            autoPermissionModeSupported: true
+        })
+        await expect(listGrokModelsForCwd(cwd)).resolves.toMatchObject({
+            currentModelId: 'unified-model',
+            autoPermissionModeSupported: false
+        })
+        await expect(listGrokModelsForCwd(cwd)).resolves.toMatchObject({
+            currentModelId: 'unified-model'
+        })
+        expect(transport).toHaveBeenCalledTimes(2)
+        expect(transport).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            command: 'grok',
+            args: ['--cwd', cwd, 'agent', '--reasoning-effort', 'low', 'stdio']
+        }))
+        expect(transport).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            command: 'agent',
+            args: ['acp'],
+            cwd
+        }))
     })
 })

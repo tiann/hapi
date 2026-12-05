@@ -44,11 +44,10 @@ function mapDecisionToOutcome(
         const optionId = pickOptionId(request, ['allow_once', 'allow_always'])
         return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
     }
-    const optionId = pickOptionId(request, ['reject_once', 'reject_always'])
-    return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
+    return denyPermission(request)
 }
 
-function planDenial(request: PermissionRequest): PermissionResponse {
+function denyPermission(request: PermissionRequest): PermissionResponse {
     const optionId = pickOptionId(request, ['reject_once', 'reject_always'], { fallbackToFirst: false })
     return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
 }
@@ -124,7 +123,7 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
         toolName: string,
         toolInput: unknown
     ): Promise<void> {
-        const outcome = planDenial(request)
+        const outcome = denyPermission(request)
         await this.backend.respondToPermission(request.sessionId, request, outcome)
         const status = outcome.outcome === 'selected' ? 'denied' : 'canceled'
         const timestamp = Date.now()

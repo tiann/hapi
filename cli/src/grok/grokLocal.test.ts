@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { buildGrokLocalArgs } from './grokLocal'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard'
+import { buildGrokLocalArgs, grokLocal } from './grokLocal'
+
+vi.mock('@/utils/spawnWithTerminalGuard', () => ({ spawnWithTerminalGuard: vi.fn() }))
 
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
 
 afterEach(() => {
+    vi.clearAllMocks()
     if (originalPlatformDescriptor) {
         Object.defineProperty(process, 'platform', originalPlatformDescriptor)
     }
@@ -36,6 +40,47 @@ describe('buildGrokLocalArgs', () => {
             '--reasoning-effort', 'low',
             '--permission-mode', 'plan'
         ])
+    })
+
+    it.each([
+        ['plan', '--plan'],
+        ['bypassPermissions', '--always-approve']
+    ] as const)('uses unified effort and permission flags for %s', (permissionMode, flag) => {
+        expect(buildGrokLocalArgs({
+            runtime: { kind: 'unified', command: 'grok' },
+            sessionId: 'grok-session-1',
+            resume: true,
+            effort: 'low',
+            permissionMode
+        })).toEqual(['--resume', 'grok-session-1', '--effort', 'low', flag])
+    })
+
+    it('reports unavailable Auto mode before unified terminal launch', async () => {
+        await expect(grokLocal({
+            runtime: { kind: 'unified', command: 'agent' },
+            path: '/tmp/project',
+            abort: new AbortController().signal,
+            sessionId: 'grok-session-1',
+            resume: false,
+            permissionMode: 'auto'
+        })).rejects.toThrow('Auto permission mode is unavailable')
+        expect(spawnWithTerminalGuard).not.toHaveBeenCalled()
+    })
+
+    it('starts the TUI through the resolved unified alias in the session directory', async () => {
+        await grokLocal({
+            runtime: { kind: 'unified', command: 'agent' },
+            path: '/tmp/project',
+            abort: new AbortController().signal,
+            sessionId: 'grok-session-1',
+            resume: false
+        })
+
+        expect(spawnWithTerminalGuard).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'agent',
+            cwd: '/tmp/project',
+            args: ['--session-id', 'grok-session-1']
+        }))
     })
 
     it('rejects shell metacharacters in dynamic Windows arguments', () => {

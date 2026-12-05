@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { AgentState } from '@/api/types'
 import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types'
+import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { GrokPermissionHandler } from './permissionHandler'
 
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
@@ -97,5 +98,22 @@ describe('GrokPermissionHandler', () => {
             status: 'denied',
             decision: 'denied'
         })
+    })
+
+    it.each(['reject_once', 'reject_always', null] as const)('honors a user denial with the offered option %s', async (rejectKind) => {
+        const harness = createHarness('default')
+        const permission = request()
+        permission.options = permission.options.filter(option => option.kind.startsWith('allow_'))
+        if (rejectKind) permission.options.push({ optionId: 'reject', name: 'Reject', kind: rejectKind })
+        harness.emit(permission)
+
+        const respond = harness.rpcHandlers.get(RPC_METHODS.Permission)
+        if (!respond) throw new Error('Permission RPC handler was not registered')
+        await respond({ id: permission.id, approved: false, decision: 'denied' })
+
+        expect(harness.responses).toEqual([
+            rejectKind ? { outcome: 'selected', optionId: 'reject' } : { outcome: 'cancelled' },
+        ])
+        expect(harness.state().completedRequests?.[permission.id]).toMatchObject({ status: 'denied', decision: 'denied' })
     })
 })

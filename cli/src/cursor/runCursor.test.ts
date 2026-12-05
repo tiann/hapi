@@ -92,6 +92,11 @@ vi.mock('./cursorUserMessageQueue', () => ({
     enqueueCursorUserMessage: vi.fn()
 }));
 
+vi.mock('@/cursor/utils/cursorCliRuntime', () => ({
+    isUnifiedCursorCli: vi.fn()
+}));
+
+import { isUnifiedCursorCli } from '@/cursor/utils/cursorCliRuntime';
 import { runCursor } from './runCursor';
 import { enqueueCursorUserMessage } from './cursorUserMessageQueue';
 
@@ -113,6 +118,39 @@ describe('runCursor', () => {
         mockCursorSession.getModel.mockReset();
         mockCursorSession.getModel.mockReturnValue(undefined);
         vi.mocked(enqueueCursorUserMessage).mockReset();
+        vi.mocked(isUnifiedCursorCli).mockReset().mockResolvedValue(false);
+    });
+
+    it.each([true, 'feature-x'] as const)('rejects unified worktree request %s before bootstrapping', async (cursorWorktree) => {
+        vi.mocked(isUnifiedCursorCli).mockResolvedValue(true);
+
+        await expect(runCursor({ cursorWorktree })).rejects.toThrow(/--cursor-worktree.*existing Git worktree.*New Session/);
+
+        expect(harness.bootstrapArgs).toEqual([]);
+    });
+
+    it('rejects unified extra directories before bootstrapping an existing session', async () => {
+        vi.mocked(isUnifiedCursorCli).mockResolvedValue(true);
+
+        await expect(runCursor({ existingSessionId: 'old-session', cursorAddDirs: ['/tmp/shared'] }))
+            .rejects.toThrow(/--cursor-add-dir.*ACP/);
+
+        expect(harness.bootstrapArgs).toEqual([]);
+    });
+
+    it('passes workspace options through for legacy Cursor', async () => {
+        const workspaceOptions = { cursorWorktree: 'feature-x', cursorAddDirs: ['/tmp/shared'] };
+
+        await runCursor(workspaceOptions);
+
+        expect(harness.loopArgs).toEqual([expect.objectContaining(workspaceOptions)]);
+    });
+
+    it('does not probe the CLI for an ordinary reopen', async () => {
+        await runCursor({ existingSessionId: 'old-session', cursorWorktree: false, cursorAddDirs: [''] });
+
+        expect(isUnifiedCursorCli).not.toHaveBeenCalled();
+        expect(harness.bootstrapArgs).toEqual([expect.objectContaining({ sessionId: 'old-session' })]);
     });
 
     it('surfaces loop-level ACP failures to the web UI before archiving', async () => {

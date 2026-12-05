@@ -10,6 +10,7 @@ import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { resolveGrokRuntime } from './grokCliRuntime'
 
 type LaunchEnvironment = Record<string, string | undefined>
 type LaunchContext = 'runner' | 'terminal'
@@ -105,11 +106,22 @@ export function getAgentAvailability(
     }
 }
 
-export function getAgentAvailabilityResponse(
+export async function getLaunchableAgentAvailability(
+    agent: AgentFlavor,
     env: LaunchEnvironment = process.env,
-): AgentAvailabilityResponse {
+    context: LaunchContext = 'runner',
+): Promise<AgentAvailabilityEntry> {
+    if (agent !== 'grok') return getAgentAvailability(agent, env, context)
+    return await resolveGrokRuntime({ env })
+        ? { agent, available: true }
+        : { agent, available: false, reason: 'not_found' }
+}
+
+export async function getAgentAvailabilityResponse(
+    env: LaunchEnvironment = process.env,
+): Promise<AgentAvailabilityResponse> {
     return {
-        agents: CREATABLE_AGENT_FLAVORS.map((agent) => getAgentAvailability(agent, env)),
+        agents: await Promise.all(CREATABLE_AGENT_FLAVORS.map(agent => getLaunchableAgentAvailability(agent, env))),
     }
 }
 

@@ -3251,6 +3251,7 @@ export class SyncEngine {
             childMetadata.opencodeForkPending = true
         } else if (flavor === 'grok') {
             childMetadata.grokSessionId = rpcResult.nativeSessionId
+            if (source.metadata?.grokRuntime !== undefined) childMetadata.grokRuntime = source.metadata.grokRuntime
         } else if (flavor === 'pi') {
             childMetadata.piSessionId = rpcResult.nativeSessionId
         } else if (flavor === 'claude') {

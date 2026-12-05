@@ -30,6 +30,9 @@ const harness = vi.hoisted(() => ({
 vi.mock('@/agent/sessionFactory', () => ({
     bootstrapSession: async () => ({ api: {}, session: harness.session, metadata: {}, sessionInfo: {} })
 }))
+vi.mock('@/agent/grokCliRuntime', () => ({
+    resolveGrokRuntime: async () => ({ command: 'grok', kind: 'unified' })
+}))
 vi.mock('@/agent/runnerLifecycle', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./runnerLifecycle')>()
     return {
