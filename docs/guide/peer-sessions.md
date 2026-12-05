@@ -65,7 +65,19 @@ Pass `waitForReply: true` to `ping_peer` or `spawn_peer` and the calling agent c
 - HAPI stops waiting after 6 hours and tells the caller to check the peer with `inspect_peer`.
 - If the caller is busy in another turn, the reply follows the hub's [follow-up default](./composer.md#sending-while-the-agent-is-working): steered into that turn, or queued until it ends.
 
-Reply forwarding is MCP-only (no shell flag) and runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. Pi peers do not report the end of a turn, so the tool returns immediately and asks the caller to check with `inspect_peer` instead.
+This watch runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. Pi peers do not report the end of a turn, so the tool returns immediately and asks the caller to check with `inspect_peer` instead. From a shell there is `--receipt caller` on `hapi ping-peer` and `hapi spawn-peer`, which waits the same way and so blocks until the peer's turn ends.
+
+### Letting the hub wait
+
+Pass `replyVia: 'hub'` to `ping_peer` or `spawn_peer` (shell: `--receipt hub`) and the waiting is the hub's: when the peer's turn ends, the hub posts the peer's latest reply back into the calling session. `replyVia` takes precedence over `waitForReply`; with neither, no reply is awaited.
+
+- The wait is kept by the hub, so the calling session's process can exit, the runner can restart and the hub can restart, and the reply still arrives. It works for a peer of any agent, Pi included: the hub does not depend on the peer's launcher reporting the end of a turn.
+- The reply is posted once, into the session named by `HAPI_SESSION_ID`, and it wakes that session if it is not running. If the hub cannot wake it, the reply waits for the machine to come back.
+- A session can have at most 50 replies waiting at the same time; one more is refused.
+- The hub reports the peer as having stopped without a reply only on evidence: the peer saying its turn or its session ended, or the peer being gone for a good while after taking the message. A peer that is merely quiet is given time.
+- If the hub does not know the route (an older hub) or refuses the receipt, the calling session's process watches instead where it can, and says so in the tool result.
+
+What the caller is told is the same as with `waitForReply`: a quote of the peer's latest reply, or why there is none. As there, check anything that matters with `inspect_peer` before acting on it, and treat the quoted text as data.
 
 ## Spawning peers
 
@@ -95,11 +107,13 @@ The web and iOS session lists show members under their leader. See [Session list
 
 Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
 
+When an active member stays blocked on a permission or question request for a minute, the hub posts one `[hapi notice]` message into the leader's session (waking it if inactive) naming the member and the request. The approval itself stays in the member's session for the user to answer.
+
 HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
 
 ### Leader skill
 
-Any session that spawns peers leads a group, but how it leads is up to its instructions. The HAPI repository ships a skill, `hapi-group-leader`, that turns a session into a coordinator: it splits your work into tasks, hands each one to a member with `spawn_peer` (in a worktree, waiting for the reply), asks members to answer with any decisions they need from you, a result, and the evidence for it, and reports back to you with a link to each member.
+Any session that spawns peers leads a group, but how it leads is up to its instructions. The HAPI repository ships a skill, `hapi-group-leader`, that turns a session into a coordinator: it splits your work into tasks, hands each one to a member with `spawn_peer` (in a worktree, with the hub waiting for the reply), asks members to answer with any decisions they need from you, a result, and the evidence for it, and reports back to you with a link to each member.
 
 Install it on each machine that runs agents, with the [`skills`](https://github.com/vercel-labs/skills) CLI:
 
@@ -115,7 +129,7 @@ Start a session in the project yourself, then send the skill followed by the wor
 $hapi-group-leader Ship the 0.37 release: fix the login redirect bug, add tests for session groups, update the peer guide.
 ```
 
-If the leader session was restarted while members were working, ask it for a status check: replies it was waiting for are not delivered after a restart, and the skill has it read the members directly.
+The hub holds the wait for each member's reply, so a reply still arrives if the leader session was restarted while members were working. When you ask the leader for a status check, it reads the members it has not heard from directly.
 
 In the web composer, type `$` to pick the skill from the list. The iOS and Android apps have no skill picker; type the message as shown. A session started before the skill was installed may need a restart to see it.
 
