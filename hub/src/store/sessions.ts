@@ -659,7 +659,7 @@ export function updateSessionAgentState(
     namespace: string
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
-    const normalized = agentState ?? null
+    const normalized = dropAnsweredRequestInputs(agentState ?? null)
     const prior = prepareCached(db, 'SELECT agent_state FROM sessions WHERE id = ? AND namespace = ?')
         .get(id, namespace) as { agent_state: string | null } | undefined
 
@@ -683,6 +683,28 @@ export function updateSessionAgentState(
             touch_updated_at: hasNewAgentStateRequest(safeJsonParse(prior?.agent_state ?? null), normalized) ? 1 : 0
         }
     })
+}
+
+/**
+ * Clear the tool input copied into each answered request.
+ *
+ * Every answered permission or question stays in `completedRequests` for the
+ * life of the session, and the agent state is stored, acknowledged and
+ * broadcast whole on every change. The copied input is most of each entry and
+ * duplicates the tool call message, which is where clients render it from, so
+ * a long session would otherwise resend the same inputs on every update. The
+ * key stays (as `null`) because the shared schema requires it. Pending
+ * requests keep their input: clients build the answer form from it.
+ */
+export function dropAnsweredRequestInputs(agentState: unknown): unknown {
+    if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
+    const completed = agentState.completedRequests
+    if (!Object.values(completed).some((entry) => isPlainObject(entry) && entry.arguments != null)) return agentState
+    const compacted = Object.fromEntries(Object.entries(completed).map(([id, entry]) => [
+        id,
+        isPlainObject(entry) && entry.arguments != null ? { ...entry, arguments: null } : entry
+    ]))
+    return { ...agentState, completedRequests: compacted }
 }
 
 // Routine agent-state snapshots (usage, controlledByUser, request

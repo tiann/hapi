@@ -4,6 +4,7 @@ import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchem
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
+import { dropAnsweredRequestInputs } from '../store/sessions'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
@@ -443,7 +444,9 @@ export class SessionCache {
         })()
 
         const agentState = (() => {
-            const parsed = AgentStateSchema.safeParse(stored.agentState)
+            // Rows written before the hub cleared answered inputs on update
+            // still carry them; serve them the way new rows are stored.
+            const parsed = AgentStateSchema.safeParse(dropAnsweredRequestInputs(stored.agentState))
             return parsed.success ? parsed.data : null
         })()
 
