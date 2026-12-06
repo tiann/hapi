@@ -128,11 +128,20 @@ class QuestionDetailsTest {
         compose.onNodeWithTag("question-0-option-1").assertIsNotSelected().assertHasNoClickAction()
         compose.onNodeWithText("after tests").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("duplicate result").assertDoesNotExist()
+        Thread.getAllStackTraces().filterKeys { it.name.startsWith("DefaultDispatcher") }.forEach { (t, st) ->
+            android.util.Log.d("QDTDIAG", "default ${t.name} ${t.state}: " + st.take(12).joinToString(" | "))
+        }
         android.util.Log.d("QDTDIAG", "test: clicking source")
         compose.onNodeWithText("Source").performScrollTo().performClick()
         // Source JSON prepares off-main; wait for the content above Answers
         // to acquire its final height before checking scroll-to visibility.
         android.util.Log.d("QDTDIAG", "test: clicked source")
+        try {
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("duplicate result").fetchSemanticsNodes().isNotEmpty() }
+        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            val tree = compose.onRoot(useUnmergedTree = true).printToString(Int.MAX_VALUE)
+            throw AssertionError("QDTDIAG SOURCE-NOT-EXPANDED tree:\n$tree", e)
+        }
         try {
             compose.waitUntil(10_000) { compose.onAllNodesWithText("\"questions\"", substring = true).fetchSemanticsNodes().isNotEmpty() }
         } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
@@ -140,7 +149,7 @@ class QuestionDetailsTest {
             val threads = Thread.getAllStackTraces().entries
                 .filter { (t, _) -> t.name == "main" || t.name.startsWith("DefaultDispatcher") || t.name.contains("Instr") }
                 .joinToString("\n\n") { (t, st) -> "${t.name} ${t.state}\n" + st.take(30).joinToString("\n") }
-            throw AssertionError("QDTDIAG tree:\n$tree\n\nthreads:\n$threads", e)
+            throw AssertionError("QDTDIAG JSON-NOT-PUBLISHED tree:\n$tree\n\nthreads:\n$threads", e)
         }
         compose.onNodeWithText("Answers").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Source").performScrollTo().performClick()
