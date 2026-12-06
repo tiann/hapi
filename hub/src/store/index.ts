@@ -365,12 +365,14 @@ export class Store {
         if (currentVersion === SCHEMA_VERSION) {
             this.assertRequiredTablesPresent()
             this.ensureUsageScanParserVersion()
+            this.ensureUninvokedLocalMessageIndex()
             return
         }
 
         if (currentVersion === 0 && !this.hasAnyUserTables()) {
             this.createSchema()
             this.ensureUsageScanParserVersion()
+            this.ensureUninvokedLocalMessageIndex()
             this.setUserVersion(SCHEMA_VERSION)
             return
         }
@@ -467,6 +469,7 @@ export class Store {
         }
 
         this.ensureUsageScanParserVersion()
+        this.ensureUninvokedLocalMessageIndex()
         this.setUserVersion(SCHEMA_VERSION)
         console.log(`[Store] Database schema migration complete (${versions}).`)
     }
@@ -1434,6 +1437,19 @@ export class Store {
             this.db.exec('ALTER TABLE usage_scan_state ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 2')
             this.db.exec('DELETE FROM usage_scan_state')
         }
+    }
+
+    /**
+     * Unversioned so databases already at the current schema version pick it
+     * up without consuming a schema version that upstream may claim.
+     */
+    private ensureUninvokedLocalMessageIndex(): void {
+        if (this.getMessageColumnNames().size === 0) return
+        this.db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_messages_uninvoked_local
+                ON messages(session_id, seq)
+                WHERE invoked_at IS NULL AND local_id IS NOT NULL
+        `)
     }
 
     private getUserVersion(): number {
