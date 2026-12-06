@@ -1,7 +1,8 @@
 import '@assistant-ui/react-markdown/styles/dot.css'
 
 import type { ComponentPropsWithoutRef, ComponentType, MouseEvent, ReactNode } from 'react'
-import { Children, Fragment, cloneElement, isValidElement, useState, useCallback, useEffect, useMemo, createContext, useContext } from 'react'
+import { Children, Fragment, cloneElement, isValidElement, memo, useState, useCallback, useEffect, useMemo, createContext, useContext } from 'react'
+import { TextMessagePartProvider, useMessagePartText } from '@assistant-ui/react'
 import {
     MarkdownTextPrimitive,
     unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
@@ -14,7 +15,7 @@ import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import remarkDisableIndentedCode from '@/lib/remark-disable-indented-code'
-import remarkRepairTables from '@/lib/remark-repair-tables'
+import remarkRepairTables, { preprocessMarkdownSource } from '@/lib/remark-repair-tables'
 import remarkLatexBracketMath from '@/lib/remark-latex-bracket-math'
 import { useNavigate } from '@tanstack/react-router'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
@@ -22,7 +23,7 @@ import remarkStripCjkAutolink from '@/lib/remark-strip-cjk-autolink'
 import remarkNonHttpsAutolink from '@/lib/remark-non-https-autolink'
 import { cn, encodeBase64 } from '@/lib/utils'
 import { SyntaxHighlighter } from '@/components/assistant-ui/shiki-highlighter'
-import { MermaidDiagram } from '@/components/assistant-ui/mermaid-diagram'
+import { MermaidDiagram, MermaidStreamingContext } from '@/components/assistant-ui/mermaid-diagram'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { useCodeWrap, useCodeWrapToggle } from '@/hooks/useCodeWrap'
 import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
@@ -1063,18 +1064,225 @@ export const defaultComponents: DefaultComponentsMap = memoizeMarkdownComponents
     img: Image,
 } as const) as unknown as DefaultComponentsMap
 
+export const SMOOTH_STREAMING_MAX_CHARS = 2_048
+export const NARROW_MOBILE_VIEWPORT_MAX_PX = 768
+
+export type SplitStreamingMarkdownResult = {
+    completedBlocks: string[]
+    tailBlock: string
+    hasUnclosedFence: boolean
+}
+
+const REFERENCE_DEFINITION_LINE = /^ {0,3}\[[^\]]+\]:/m
+
+/**
+ * Split streaming Markdown at blank lines (`\n\n` / `\r\n\r\n`) outside open
+ * fenced code blocks (` ``` ` / ` ~~~ `) and open `$$` / `\[` math blocks.
+ * Completed blocks are memoized independently so streaming tokens only re-parse
+ * the active `tailBlock`.
+ */
+export function splitStreamingMarkdownBlocks(source: string): SplitStreamingMarkdownResult {
+    if (!source) {
+        return { completedBlocks: [], tailBlock: '', hasUnclosedFence: false }
+    }
+
+    const completedBlocks: string[] = []
+    let fenceChar: '`' | '~' | null = null
+    let fenceLength = 0
+    let inDollarMath = false
+    let inBracketMath = false
+    let blockStart = 0
+    let pos = 0
+    const len = source.length
+
+    while (pos < len) {
+        const lineStart = pos
+        const nlIdx = source.indexOf('\n', pos)
+        const lineEnd = nlIdx === -1
+            ? len
+            : (nlIdx > lineStart && source.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx)
+        const nextPos = nlIdx === -1 ? len : nlIdx + 1
+        const line = source.slice(lineStart, lineEnd)
+
+        const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/)
+        if (fenceMatch) {
+            const ch = fenceMatch[1][0] as '`' | '~'
+            const markerLen = fenceMatch[1].length
+            const rest = fenceMatch[2]
+            if (fenceChar === null) {
+                if (ch === '~' || !rest.includes('`')) {
+                    fenceChar = ch
+                    fenceLength = markerLen
+                }
+            } else if (ch === fenceChar && markerLen >= fenceLength && /^[ \t]*$/.test(rest)) {
+                fenceChar = null
+                fenceLength = 0
+            }
+        } else if (fenceChar === null) {
+            const trimmed = line.trim()
+            if (inDollarMath) {
+                if (trimmed.endsWith('$$')) {
+                    inDollarMath = false
+                }
+            } else if (inBracketMath) {
+                if (trimmed.includes('\\]')) {
+                    inBracketMath = false
+                }
+            } else if (trimmed.startsWith('$$')) {
+                if (trimmed.length === 2 || !trimmed.endsWith('$$')) {
+                    inDollarMath = true
+                }
+            } else if (trimmed.startsWith('\\[') && !trimmed.includes('\\]')) {
+                inBracketMath = true
+            }
+        }
+
+        if (
+            fenceChar === null
+            && !inDollarMath
+            && !inBracketMath
+            && nlIdx !== -1
+            && nextPos < len
+        ) {
+            const nextChar = source.charCodeAt(nextPos)
+            const isDoubleNewline = nextChar === 10
+                || (nextChar === 13 && nextPos + 1 < len && source.charCodeAt(nextPos + 1) === 10)
+            if (isDoubleNewline) {
+                const candidate = source.slice(blockStart, lineEnd)
+                if (candidate.trim().length > 0) {
+                    completedBlocks.push(candidate)
+                }
+                let afterSep = nextChar === 13 ? nextPos + 2 : nextPos + 1
+                while (afterSep < len) {
+                    const c = source.charCodeAt(afterSep)
+                    if (c === 10) {
+                        afterSep += 1
+                    } else if (c === 13 && afterSep + 1 < len && source.charCodeAt(afterSep + 1) === 10) {
+                        afterSep += 2
+                    } else {
+                        break
+                    }
+                }
+                blockStart = afterSep
+                pos = afterSep
+                continue
+            }
+        }
+
+        pos = nextPos
+    }
+
+    return {
+        completedBlocks,
+        tailBlock: source.slice(blockStart),
+        hasUnclosedFence: fenceChar !== null,
+    }
+}
+
+export function shouldEnableSmoothStreaming(
+    smooth: boolean | undefined,
+    textLength: number,
+    viewportWidth: number = typeof window !== 'undefined' ? window.innerWidth : 1024,
+): boolean {
+    if (!smooth) return false
+    if (textLength > SMOOTH_STREAMING_MAX_CHARS) return false
+    if (viewportWidth > 0 && viewportWidth < NARROW_MOBILE_VIEWPORT_MAX_PX) return false
+    return true
+}
+
+const COMPLETED_MERMAID_STREAMING = {
+    isStreaming: false,
+    hasUnclosedFence: false,
+} as const
+
+export const CompletedMarkdownBlock = memo(function CompletedMarkdownBlock({ content }: { content: string }) {
+    return (
+        <MermaidStreamingContext.Provider value={COMPLETED_MERMAID_STREAMING}>
+            <TextMessagePartProvider text={content} isRunning={false}>
+                <MarkdownTextPrimitive
+                    smooth={false}
+                    preprocess={preprocessMarkdownSource}
+                    remarkPlugins={MARKDOWN_PLUGINS}
+                    rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
+                    components={defaultComponents}
+                    componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
+                    urlTransform={denyOnlyTransform}
+                    className="aui-md-completed-block mb-2.5 last:mb-0"
+                />
+            </TextMessagePartProvider>
+        </MermaidStreamingContext.Provider>
+    )
+})
+
 export function MarkdownText({ smooth }: { smooth?: boolean } = {}) {
+    const messagePartText = useMessagePartText()
+    const text = messagePartText.text
+    const isStreaming = messagePartText.status.type === 'running'
+    const effectiveSmooth = shouldEnableSmoothStreaming(smooth, text.length)
+    const split = useMemo(
+        () => (isStreaming ? splitStreamingMarkdownBlocks(text) : null),
+        [isStreaming, text]
+    )
+    const useStreamingBlocks = Boolean(
+        isStreaming
+        && split
+        && split.completedBlocks.length > 0
+        && !REFERENCE_DEFINITION_LINE.test(text)
+    )
+    const mermaidStreaming = useMemo(
+        () => ({
+            isStreaming,
+            hasUnclosedFence: Boolean(split?.hasUnclosedFence),
+        }),
+        [isStreaming, split?.hasUnclosedFence]
+    )
+
+    if (useStreamingBlocks && split) {
+        return (
+            <UriConfirmProvider>
+                <div
+                    className={cn(MARKDOWN_CLASSNAME)}
+                    data-status={messagePartText.status.type}
+                    data-hapi-streaming-blocks="true"
+                >
+                    {split.completedBlocks.map((block, index) => (
+                        <CompletedMarkdownBlock key={index} content={block} />
+                    ))}
+                    {split.tailBlock.length > 0 ? (
+                        <MermaidStreamingContext.Provider value={mermaidStreaming}>
+                            <TextMessagePartProvider text={split.tailBlock} isRunning={true}>
+                                <MarkdownTextPrimitive
+                                    smooth={effectiveSmooth}
+                                    preprocess={preprocessMarkdownSource}
+                                    remarkPlugins={MARKDOWN_PLUGINS}
+                                    rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
+                                    components={defaultComponents}
+                                    componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
+                                    urlTransform={denyOnlyTransform}
+                                    className="aui-md-streaming-tail"
+                                />
+                            </TextMessagePartProvider>
+                        </MermaidStreamingContext.Provider>
+                    ) : null}
+                </div>
+            </UriConfirmProvider>
+        )
+    }
+
     return (
         <UriConfirmProvider>
-            <MarkdownTextPrimitive
-                smooth={smooth}
-                remarkPlugins={MARKDOWN_PLUGINS}
-                rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
-                components={defaultComponents}
-                componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
-                urlTransform={denyOnlyTransform}
-                className={cn(MARKDOWN_CLASSNAME)}
-            />
+            <MermaidStreamingContext.Provider value={mermaidStreaming}>
+                <MarkdownTextPrimitive
+                    smooth={effectiveSmooth}
+                    preprocess={preprocessMarkdownSource}
+                    remarkPlugins={MARKDOWN_PLUGINS}
+                    rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
+                    components={defaultComponents}
+                    componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
+                    urlTransform={denyOnlyTransform}
+                    className={cn(MARKDOWN_CLASSNAME)}
+                />
+            </MermaidStreamingContext.Provider>
         </UriConfirmProvider>
     )
 }

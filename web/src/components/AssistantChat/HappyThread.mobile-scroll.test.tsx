@@ -556,6 +556,7 @@ describe('explicit tail scrolling', () => {
 
         act(() => {
             resizeCallbacks.at(-1)?.()
+            vi.advanceTimersByTime(16)
         })
 
         expect(scrollIntoView).toHaveBeenCalledTimes(2)
@@ -624,12 +625,14 @@ describe('width reflow', () => {
         act(() => {
             vi.advanceTimersByTime(20)
             for (const callback of resizeCallbacks) callback()
+            vi.advanceTimersByTime(16)
         })
         expect(second.getBoundingClientRect().top - viewport.getBoundingClientRect().top).toBe(-50)
 
         width = 500
         act(() => {
             for (const callback of resizeCallbacks) callback()
+            vi.advanceTimersByTime(16)
         })
 
         expect(second.getBoundingClientRect().top - viewport.getBoundingClientRect().top).toBe(-50)
@@ -667,11 +670,13 @@ describe('width reflow inside a long message', () => {
         act(() => {
             vi.advanceTimersByTime(20)
             for (const callback of resizeCallbacks) callback()
+            vi.advanceTimersByTime(16)
         })
 
         width = 800
         act(() => {
             for (const callback of resizeCallbacks) callback()
+            vi.advanceTimersByTime(16)
         })
 
         // Still 70% into "a", not past its end into "b".
@@ -706,12 +711,14 @@ describe('width reflow inside a long message', () => {
         act(() => {
             vi.advanceTimersByTime(20)
             for (const callback of resizeCallbacks) callback()
+            vi.advanceTimersByTime(16)
         })
 
         // First drag step: the observer restores, and its scroll queues a frame.
         width = 650
         act(() => {
             for (const callback of resizeCallbacks) callback()
+            vi.advanceTimersByTime(16)
         })
         fireEvent.scroll(viewport)
         // Second step lands before that frame runs.
@@ -719,6 +726,7 @@ describe('width reflow inside a long message', () => {
         act(() => {
             vi.advanceTimersByTime(20)
             for (const callback of resizeCallbacks) callback()
+            vi.advanceTimersByTime(16)
         })
 
         expect(second.getBoundingClientRect().top - viewport.getBoundingClientRect().top).toBe(-50)
@@ -1406,6 +1414,7 @@ describe('session switch tail anchoring', () => {
         // older coverage immediately without waiting 1,800ms.
         act(() => {
             resizeCallbacks.at(-1)?.()
+            vi.advanceTimersByTime(16)
         })
         expect(onLoadMore).toHaveBeenCalledTimes(1)
 
