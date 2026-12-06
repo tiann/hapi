@@ -96,4 +96,41 @@ struct MarkdownRenderCacheTests {
         """)
         #expect(table.tsvText() == "Name\tRole\tScore\nAlice\tLead | iOS\t98\nBob\tBackend Hub\t95")
     }
+
+    @Test func reuseKindClassifiesProseCodeTableAndRichEntries() async {
+        let cache = MarkdownRenderCache()
+        let prose = "## Heading\n\nJust paragraphs and a list.\n\n- Item one\n- Item two"
+        let code = "Intro paragraph.\n\n```swift\nlet x = 1\n```"
+        let table = "| A | B |\n| - | - |\n| 1 | 2 |"
+        let rich = "> Quoted note\n\nTrailing paragraph."
+
+        await cache.prepare([prose, code, table, rich])
+        #expect(cache.cachedReuseKind(prose) == "prose")
+        #expect(cache.cachedReuseKind(code) == "code")
+        #expect(cache.cachedReuseKind(table) == "table")
+        #expect(cache.cachedReuseKind(rich) == "rich")
+
+        let streaming = "Streaming\n\n| K | V |\n| - | - |\n| a | b |"
+        await cache.prepare(settled: [], streaming: [.init(id: "s1", text: streaming)])
+        #expect(cache.cachedReuseKind(streaming) == "table")
+        #expect(cache.cachedReuseKind("not-cached") == nil)
+    }
+
+    @Test func highlightrCachedHighlightServesSynchronouslyAndSeparatesThemes() {
+        let engine = HighlightrEngine()
+        let code = "func greet(_ name: String) -> String { \"Hello, \\(name)\" }"
+        #expect(engine.cachedHighlight(code, language: "swift", dark: false) == nil)
+        #expect(engine.cachedHighlight(code, language: "text", dark: false) == nil)
+        #expect(engine.cachedHighlight(code, language: nil, dark: false) == nil)
+
+        let light = engine.highlight(code, language: "swift", dark: false)
+        #expect(light != nil)
+        #expect(engine.cachedHighlight(code, language: "swift", dark: false) == light)
+        #expect(engine.cachedHighlight(code, language: "SWIFT", dark: false) == light)
+        #expect(engine.cachedHighlight(code, language: "swift", dark: true) == nil)
+
+        let dark = engine.highlight(code, language: "swift", dark: true)
+        #expect(dark != nil)
+        #expect(engine.cachedHighlight(code, language: "swift", dark: true) == dark)
+    }
 }

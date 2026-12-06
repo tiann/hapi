@@ -28,6 +28,9 @@ public final class LastSeenStore {
     public private(set) var persistenceError: String?
     /// Sessions whose visible chat follows its tail; never persisted.
     public private(set) var followedTails: [String: Int] = [:]
+    /// Monotonic counter bumped whenever `state` or `followedTails` changes,
+    /// allowing derived list models to memoize without O(n) equality checks.
+    public private(set) var revision = 0
     @ObservationIgnored private let directory: URL?
     @ObservationIgnored private var namespace: String?
     @ObservationIgnored private let writer = ReadStateWriter()
@@ -68,6 +71,7 @@ public final class LastSeenStore {
             syncToken = nil
             self.namespace = namespace
             state = Self.load(directory: directory, namespace: namespace)
+            revision += 1
         }
         self.sender = sender
         sync()
@@ -85,8 +89,14 @@ public final class LastSeenStore {
     /// A followed tail acknowledges output as it lays out. Until that lands,
     /// rows hide its ordinary dot rather than flash it per message.
     public func setFollowingTail(_ sessionId: String, _ following: Bool) {
-        let count = (followedTails[sessionId] ?? 0) + (following ? 1 : -1)
-        followedTails[sessionId] = count > 0 ? count : nil
+        let previous = followedTails[sessionId]
+        let count = (previous ?? 0) + (following ? 1 : -1)
+        let next = count > 0 ? count : nil
+        guard previous != next else { return }
+        followedTails[sessionId] = next
+        if (previous != nil) != (next != nil) {
+            revision += 1
+        }
     }
 
     /// Every successful mark is already persisted; this waits for in-flight writes.
@@ -109,6 +119,7 @@ public final class LastSeenStore {
                 }
                 guard self.namespace == identity else { return }
                 self.state = next
+                self.revision += 1
                 self.persistenceError = nil
             } catch { self.persistenceError = error.localizedDescription }
         }
