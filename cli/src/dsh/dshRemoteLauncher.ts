@@ -173,13 +173,23 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         // This is separate from the MCP bridge: DSH's native tool waits for
         // the question answerer without the MCP tool-call timeout.
         if (shouldUseDshNativeQuestions(process.env)) {
-            this.questionBridge = await startDshQuestionBridge({
-                authorize: (token, sessionId) => !!this.questionBridge && !!this.backend && !!this.permissionHandler
-                    && !this.shouldExit && !this.abortController.signal.aborted
-                    && this.questionTokens.get(this.backend) === token
-                    && (sessionId === undefined || sessionId === this.acpSessionId),
-                ask: (input, signal, toolCallId) => this.askNativeQuestion(input, signal, toolCallId)
-            })
+            try {
+                this.questionBridge = await startDshQuestionBridge({
+                    authorize: (token, sessionId) => !!this.questionBridge && !!this.backend && !!this.permissionHandler
+                        && !this.shouldExit && !this.abortController.signal.aborted
+                        && this.questionTokens.get(this.backend) === token
+                        && (sessionId === undefined || sessionId === this.acpSessionId),
+                    ask: (input, signal, toolCallId) => this.askNativeQuestion(input, signal, toolCallId)
+                })
+            } catch {
+                // Temp-file or listen errors may embed host paths; neither the
+                // Hub notice nor startup diagnostics should reveal them.
+                if (process.env.HAPI_DSH_NATIVE_QUESTIONS?.trim() === '1') {
+                    throw new Error('Failed to start the required native DSH question bridge (HAPI_DSH_NATIVE_QUESTIONS=1)')
+                }
+                logger.warn('[dsh-acp] Native question bridge failed to start; continuing without native questions')
+                this.session.sendSessionEvent({ type: 'message', message: 'Native DSH questions are unavailable in this session.' })
+            }
         }
 
         // DSH 0.2.2 mounts HAPI's other MCP tools when the ACP session is

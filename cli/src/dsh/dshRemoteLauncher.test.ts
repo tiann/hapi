@@ -67,6 +67,7 @@ const harness = vi.hoisted(() => ({
     setConfigOptionCalls: [] as Array<{ sessionId: string; configId: string; value: string }>,
     configOptionError: null as Error | null,
     cancelAll: vi.fn(async (_reason?: string, _options?: { keepNativeQuestions?: boolean }) => {}),
+    questionBridgeError: null as Error | null,
     // Native ask-user surface of the mocked AcpPermissionHandler: parks by
     // default so only a test that drives a question settles it.
     askUserUntilCancelled: vi.fn((
@@ -217,9 +218,22 @@ vi.mock('@/modules/common/permission/AcpPermissionHandler', () => ({
     }
 }))
 
+vi.mock('./utils/dshQuestionBridge', async importOriginal => {
+    const actual = await importOriginal<typeof import('./utils/dshQuestionBridge')>()
+    return {
+        ...actual,
+        startDshQuestionBridge: vi.fn(async (...args: Parameters<typeof actual.startDshQuestionBridge>) => {
+            if (harness.questionBridgeError) throw harness.questionBridgeError
+            return await actual.startDshQuestionBridge(...args)
+        })
+    }
+})
+
 vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }))
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }))
 
+import { logger } from '@/ui/logger'
+import { startDshQuestionBridge } from './utils/dshQuestionBridge'
 import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport'
 import { DshRemoteLauncher } from './dshRemoteLauncher'
 
@@ -327,6 +341,9 @@ describe('DshRemoteLauncher', () => {
         harness.configOptionError = null
         harness.newSessionBlocker = null
         harness.cancelAll.mockReset().mockResolvedValue(undefined)
+        harness.questionBridgeError = null
+        vi.mocked(startDshQuestionBridge).mockClear()
+        vi.mocked(logger.warn).mockClear()
         harness.askUserUntilCancelled.mockReset().mockImplementation(() => new Promise<Record<string, unknown>>(() => {}))
         harness.setConfigOptionErrorQueue = []
         harness.supportsImages = false
@@ -1961,6 +1978,37 @@ describe('DshRemoteLauncher', () => {
         expect(harness.createCalls[0].opts?.questionBridge).toMatchObject({
             url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/question$/)
         })
+    })
+
+    it.each(['mkdtemp', 'listen'])('keeps running without native questions if automatic bridge setup fails at %s', async operation => {
+        vi.stubEnv('HAPI_DSH_NATIVE_QUESTIONS', undefined)
+        const privatePath = '/private/runner-home/bridge.patch.yml'
+        harness.questionBridgeError = new Error(`${operation} failed near ${privatePath}`)
+        const session = createSessionWithMode()
+        await new DshRemoteLauncher(session as never).launch()
+
+        expect(startDshQuestionBridge).toHaveBeenCalledOnce()
+        expect(harness.createCalls[0].opts?.questionBridge).toBeUndefined()
+        expect(harness.promptSessionIds).toHaveLength(1)
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: 'Native DSH questions are unavailable in this session.' })
+        expect(logger.warn).toHaveBeenCalledWith('[dsh-acp] Native question bridge failed to start; continuing without native questions')
+        expect(JSON.stringify(session.sendSessionEvent.mock.calls)).not.toContain(privatePath)
+        expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain(privatePath)
+    })
+
+    it('fails startup when native questions were explicitly required and does not leak the original error', async () => {
+        vi.stubEnv('HAPI_DSH_NATIVE_QUESTIONS', ' 1 ')
+        const error = new Error('private bridge paths should not be propagated')
+        harness.questionBridgeError = error
+        const session = createSessionWithMode()
+        const launchError = await new DshRemoteLauncher(session as never).launch().catch((failure: unknown) => failure)
+
+        expect(startDshQuestionBridge).toHaveBeenCalledOnce()
+        expect(launchError).toBeInstanceOf(Error)
+        expect((launchError as Error).message).toBe('Failed to start the required native DSH question bridge (HAPI_DSH_NATIVE_QUESTIONS=1)')
+        expect((launchError as Error).cause).toBeUndefined()
+        expect(harness.createCalls).toHaveLength(0)
+        expect(logger.warn).not.toHaveBeenCalled()
     })
 
     it('keeps the stock spawn for an explicitly configured ACP adapter', async () => {
