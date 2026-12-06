@@ -50,6 +50,8 @@ internal fun ResponseActions(
     onShowDetails: (VisibleChatBlock) -> Unit,
     modifier: Modifier = Modifier,
     onShare: (() -> Unit)? = null,
+    /** Shares the turn as an image; drawn right after the text share when present. */
+    onShareImage: (() -> Unit)? = null,
 ) {
     val copy = footer.copyText?.let { rememberFullTextCopy(it, revertAfterMs = 1_500) }
     val details = footer.detailsBlock
@@ -77,6 +79,16 @@ internal fun ResponseActions(
                 Icon(
                     painterResource(R.drawable.ic_sym_share),
                     contentDescription = stringResource(R.string.chat_message_share),
+                    tint = MaterialTheme.hapi.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        if (onShareImage != null) {
+            ResponseActionGlyph(onClick = onShareImage, tag = "chat-share-turn") {
+                Icon(
+                    painterResource(R.drawable.ic_sym_image),
+                    contentDescription = stringResource(R.string.chat_share_turn),
                     tint = MaterialTheme.hapi.textSecondary,
                     modifier = Modifier.size(16.dp),
                 )
