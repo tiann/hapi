@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { existsSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import type { DshMode } from './types'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
@@ -12,7 +14,10 @@ const harness = vi.hoisted(() => ({
     // backend from its replacement apart.
     backend: null as Record<string, ReturnType<typeof vi.fn>> | null,
     backends: [] as Array<Record<string, ReturnType<typeof vi.fn>>>,
-    createCalls: [] as Array<{ opts?: { permissionMode?: string } }>,
+    createCalls: [] as Array<{
+        env?: Record<string, string | undefined>
+        opts?: Parameters<typeof import('./utils/dshBackend').createDshBackend>[1]
+    }>,
     newSessionConfig: null as unknown,
     newSessionCalls: [] as unknown[],
     promptSessionIds: [] as string[],
@@ -61,7 +66,15 @@ const harness = vi.hoisted(() => ({
     } | null,
     setConfigOptionCalls: [] as Array<{ sessionId: string; configId: string; value: string }>,
     configOptionError: null as Error | null,
-    cancelAll: vi.fn(async (_reason?: string) => {}),
+    cancelAll: vi.fn(async (_reason?: string, _options?: { keepNativeQuestions?: boolean }) => {}),
+    // Native ask-user surface of the mocked AcpPermissionHandler: parks by
+    // default so only a test that drives a question settles it.
+    askUserUntilCancelled: vi.fn((
+        _id: string,
+        _toolName: string,
+        _input: unknown,
+        _signal: AbortSignal
+    ) => new Promise<Record<string, unknown>>(() => {})),
     // Per-call set_config_option failures (shifted off the front); a null
     // slot succeeds — lets tests stage apply-then-fail sequences.
     setConfigOptionErrorQueue: [] as Array<Error | null>,
@@ -72,7 +85,7 @@ const harness = vi.hoisted(() => ({
 }))
 
 vi.mock('./utils/dshBackend', () => ({
-    createDshBackend: vi.fn((_env?: unknown, opts?: { permissionMode?: string }) => {
+    createDshBackend: vi.fn((_env?: unknown, opts?: Parameters<typeof import('./utils/dshBackend').createDshBackend>[1]) => {
         harness.createCalls.push({ opts })
         const backend = {
             initialize: vi.fn(async () => {
@@ -188,7 +201,17 @@ vi.mock('@/modules/common/permission/AcpPermissionHandler', () => ({
             harness.permissionGetMode = getPermissionMode
             harness.permissionCancelIssued = options?.onCancelIssued ?? null
         }
-        async cancelAll(reason?: string): Promise<void> { await harness.cancelAll(reason) }
+        async cancelAll(reason?: string, options?: { keepNativeQuestions?: boolean }): Promise<void> {
+            await harness.cancelAll(reason, options)
+        }
+        askUserUntilCancelled(
+            id: string,
+            toolName: string,
+            input: unknown,
+            signal: AbortSignal
+        ): Promise<Record<string, unknown>> {
+            return harness.askUserUntilCancelled(id, toolName, input, signal)
+        }
     }
 }))
 
@@ -263,7 +286,17 @@ function createSessionWithMode(mode?: DshMode) {
 }
 
 describe('DshRemoteLauncher', () => {
+    // The native question bridge is unit-tested in its own file; the default
+    // here keeps the rest of this suite off the loopback server and hermetic
+    // against a runner that exports DSH ACP configuration of its own.
+    beforeEach(() => {
+        vi.stubEnv('HAPI_DSH_NATIVE_QUESTIONS', '0')
+        vi.stubEnv('HAPI_DSH_ACP_COMMAND', undefined)
+        vi.stubEnv('HAPI_DSH_ACP_ARGS_JSON', undefined)
+    })
+
     afterEach(() => {
+        vi.unstubAllEnvs()
         harness.backend = null
         harness.backends = []
         harness.createCalls = []
@@ -292,6 +325,7 @@ describe('DshRemoteLauncher', () => {
         harness.configOptionError = null
         harness.newSessionBlocker = null
         harness.cancelAll.mockReset().mockResolvedValue(undefined)
+        harness.askUserUntilCancelled.mockReset().mockImplementation(() => new Promise<Record<string, unknown>>(() => {}))
         harness.setConfigOptionErrorQueue = []
         harness.supportsImages = false
         harness.promptContentInputs = []
@@ -327,7 +361,7 @@ describe('DshRemoteLauncher', () => {
                 return call![1] as () => Promise<unknown>
             }
             aborted = handler(RPC_METHODS.Abort)()
-            await vi.waitFor(() => expect(harness.cancelAll).toHaveBeenCalledWith('User aborted'))
+            await vi.waitFor(() => expect(harness.cancelAll).toHaveBeenCalledWith('User aborted', { keepNativeQuestions: true }))
             expect(session.queue.pendingLocalIds()).toEqual(['pending-original'])
             expect(harness.prompts).toHaveLength(1)
             expect(harness.setConfigOptionCalls).toEqual([])
@@ -1897,6 +1931,101 @@ describe('DshRemoteLauncher', () => {
 
         expect(harness.createCalls).toHaveLength(1)
         expect(harness.createCalls[0].opts?.permissionMode).toBe('read-only')
+    })
+
+    it('threads the native question bridge into the official dsh child', async () => {
+        vi.stubEnv('HAPI_DSH_NATIVE_QUESTIONS', undefined)
+        const session = createSessionWithMode()
+        await new DshRemoteLauncher(session as never).launch()
+
+        expect(harness.createCalls).toHaveLength(1)
+        expect(harness.createCalls[0].opts?.questionBridge).toEqual({
+            patchPath: expect.stringMatching(/hapi-dsh-questions-.*[/\\]patch\.yml$/),
+            url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/question$/),
+            token: expect.any(String)
+        })
+        // The launcher teardown stops the bridge and removes its patch
+        // directory, so no overlay outlives the session.
+        expect(existsSync(dirname(harness.createCalls[0].opts?.questionBridge?.patchPath ?? ''))).toBe(false)
+    })
+
+    it('enables the native question bridge for a pinned official dsh argv', async () => {
+        vi.stubEnv('HAPI_DSH_NATIVE_QUESTIONS', undefined)
+        // A Runner that pins the official executable with its standard ACP
+        // arguments is still the stock composition.
+        vi.stubEnv('HAPI_DSH_ACP_COMMAND', 'dsh')
+        vi.stubEnv('HAPI_DSH_ACP_ARGS_JSON', '["--profile","acp"]')
+        const session = createSessionWithMode()
+        await new DshRemoteLauncher(session as never).launch()
+
+        expect(harness.createCalls[0].opts?.questionBridge).toMatchObject({
+            url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/question$/)
+        })
+    })
+
+    it('keeps the stock spawn for an explicitly configured ACP adapter', async () => {
+        vi.stubEnv('HAPI_DSH_ACP_COMMAND', '/custom/dsh-adapter')
+        const session = createSessionWithMode()
+        await new DshRemoteLauncher(session as never).launch()
+
+        expect(harness.createCalls).toHaveLength(1)
+        expect(harness.createCalls[0].opts?.questionBridge).toBeUndefined()
+    })
+
+    it('serves one native question through the loopback bridge', async () => {
+        vi.stubEnv('HAPI_DSH_NATIVE_QUESTIONS', undefined)
+        const questions = [{ id: 'q1', question: 'RED or BLUE?', options: [{ label: 'RED' }] }]
+        harness.askUserUntilCancelled.mockResolvedValueOnce({ decision: 'approved', answers: { '0': ['RED'] } })
+        let releasePrompt!: () => void
+        harness.promptBlocker = new Promise<void>(resolve => { releasePrompt = resolve })
+        const session = createSessionWithBatches([['pick one', {}]])
+        const launcher = new DshRemoteLauncher(session as never)
+        const launchPromise = launcher.launch()
+
+        try {
+            await vi.waitFor(() => expect(harness.promptSessionIds).toHaveLength(1))
+            const bridge = harness.createCalls[0].opts?.questionBridge
+            expect(bridge).toBeDefined()
+            const ask = (sessionId: string) => fetch(bridge!.url, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${bridge!.token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId, questions })
+            })
+            expect((await ask('foreign-session')).status).toBe(400)
+            expect(harness.askUserUntilCancelled).not.toHaveBeenCalled()
+
+            const response = await ask(session.sessionId!)
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({
+                status: 'answered',
+                answers: [{ id: 'q1', selected: ['RED'] }]
+            })
+            expect(harness.askUserUntilCancelled).toHaveBeenCalledWith(
+                expect.stringMatching(/^askuser-/), 'AskUserQuestion', { questions }, expect.any(AbortSignal)
+            )
+        } finally {
+            releasePrompt()
+            await launchPromise
+        }
+    })
+
+    it('keeps native question cards out of the Stop teardown', async () => {
+        vi.stubEnv('HAPI_DSH_NATIVE_QUESTIONS', undefined)
+        let releasePrompt!: () => void
+        harness.promptBlocker = new Promise<void>(resolve => { releasePrompt = resolve })
+        const session = createSessionWithBatches([['ask me', {}]], null, false)
+        const launcher = new DshRemoteLauncher(session as never)
+        const launchPromise = launcher.launch()
+
+        try {
+            await vi.waitFor(() => expect(harness.promptSessionIds).toHaveLength(1))
+            await launcher.kill()
+            expect(harness.cancelAll).toHaveBeenCalledWith('User aborted', { keepNativeQuestions: true })
+        } finally {
+            session.queue.close()
+            releasePrompt()
+            await launchPromise
+        }
     })
 
     it('upgrades image attachments to ACP image blocks when the backend advertises image prompts', async () => {

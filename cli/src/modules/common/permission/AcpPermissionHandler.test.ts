@@ -237,4 +237,84 @@ describe('AcpPermissionHandler questions for the user', () => {
         await expect(handler.cancelAll('Antigravity stopped')).rejects.toThrow('agy is gone')
         await expect(open).resolves.toEqual({ decision: 'abort' })
     })
+
+    it('keeps native questions through a scoped teardown and retires only the aborted request', async () => {
+        const { client, handler } = setupWithHandler('yolo')
+        const state = () => client.updateAgentState.mock.calls.reduce(
+            (state, [apply]) => apply(state), {} as {
+                requests: Record<string, unknown>
+                completedRequests: Record<string, { status?: string; decision?: string }>
+            }
+        )
+        const left = new AbortController()
+        const right = new AbortController()
+        const leftAnswer = handler.askUserUntilCancelled('native_left', 'AskUserQuestion', questionInput, left.signal)
+        const rightAnswer = handler.askUserUntilCancelled('native_right', 'AskUserQuestion', questionInput, right.signal)
+        const plain = handler.askUser('plain_1', 'AskUserQuestion', questionInput)
+        expect(Object.keys(state().requests)).toEqual(['native_left', 'native_right', 'plain_1'])
+
+        // A teardown that keeps native questions settles only the ordinary
+        // question; the native cards stay answerable because the agent-side
+        // abort retires them through their own signals.
+        await handler.cancelAll('Stopping ACP approvals', { keepNativeQuestions: true })
+        await expect(plain).resolves.toEqual({ decision: 'abort' })
+        expect(Object.keys(state().requests)).toEqual(['native_left', 'native_right'])
+        expect(state().completedRequests['plain_1']).toMatchObject({ status: 'canceled', decision: 'abort' })
+
+        // Only the aborted request's card is withdrawn; its sibling stays.
+        left.abort()
+        await expect(leftAnswer).resolves.toEqual({ decision: 'abort' })
+        expect(Object.keys(state().requests)).toEqual(['native_right'])
+        expect(state().completedRequests['native_left']).toMatchObject({ status: 'canceled', decision: 'abort' })
+
+        await answerQuestion(client, { id: 'native_right', approved: true, answers: { '0': ['RED'] } })
+        await expect(rightAnswer).resolves.toEqual({ decision: 'approved', answers: { '0': ['RED'] } })
+        expect(state().completedRequests['native_right']).toMatchObject({ status: 'approved' })
+        expect(handler.hasPendingRequests()).toBe(false)
+    })
+
+    it('settles a native question as an abort, never as a skip or denial, and drops late answers', async () => {
+        const { client, handler } = setupWithHandler('request-review')
+        const controller = new AbortController()
+        const answer = handler.askUserUntilCancelled('native_1', 'AskUserQuestion', questionInput, controller.signal)
+
+        // The wrapper settles only through the underlying askUser promise,
+        // so this await also proves the stored resolver ran (no leak of a
+        // permanently pending question promise).
+        controller.abort()
+        await expect(answer).resolves.toEqual({ decision: 'abort' })
+        expect(handler.hasPendingRequests()).toBe(false)
+
+        // A late human answer for the withdrawn card reaches no listener: it
+        // must not resurrect the question or flip its recorded outcome.
+        await answerQuestion(client, { id: 'native_1', approved: true, answers: { '0': ['RED'] } })
+        const state = client.updateAgentState.mock.calls.reduce(
+            (state, [apply]) => apply(state), {} as { completedRequests: Record<string, { status?: string; decision?: string }> }
+        )
+        expect(state.completedRequests['native_1']).toMatchObject({ status: 'canceled', decision: 'abort' })
+    })
+
+    it('stays clean across repeated cancellation of the same question', async () => {
+        const { client, handler } = setupWithHandler('request-review')
+        const controller = new AbortController()
+        const answer = handler.askUserUntilCancelled('native_1', 'AskUserQuestion', questionInput, controller.signal)
+
+        controller.abort()
+        controller.abort()
+        await expect(answer).resolves.toEqual({ decision: 'abort' })
+        // Teardowns after settlement find no registration and change nothing.
+        await handler.cancelAll('User aborted', { keepNativeQuestions: true })
+        await handler.cancelAll('Session ended')
+        await answerQuestion(client, { id: 'native_1', approved: true, answers: { '0': ['RED'] } })
+
+        const state = client.updateAgentState.mock.calls.reduce(
+            (state, [apply]) => apply(state), {} as {
+                requests: Record<string, unknown>
+                completedRequests: Record<string, { status?: string; decision?: string }>
+            }
+        )
+        expect(state.requests).toEqual({})
+        expect(state.completedRequests['native_1']).toMatchObject({ status: 'canceled', decision: 'abort' })
+        expect(handler.hasPendingRequests()).toBe(false)
+    })
 })
