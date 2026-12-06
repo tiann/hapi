@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { logger } from '@/ui/logger';
 import { AsyncLock } from '@/utils/lock';
+import { delay } from '@/utils/time';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { PermissionAdapter } from '@/agent/permissionAdapter';
@@ -608,7 +609,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             async (payload: unknown) => this.handleBridgeModelErrorRpc(payload)
         );
 
-                await this.setupConversationHistory();
+        await this.setupConversationHistory();
 
         // Soft steer = Cursor GUI "Send" (next-opportune / soft inject): fire a
         // concurrent session/prompt without canceling the in-flight turn. Abort
@@ -2725,9 +2726,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 throw new Error('Cursor could not load the rewind checkpoint');
             }
             session.onSessionFound(acpSessionId, { cursorSessionProtocol: 'acp', ...this.rewindMetadata });
-            if (!await session.client.flushMetadata()) {
-                await this.disconnectBackend(backend).catch(() => {});
-                throw new Error('Could not persist the Cursor session binding');
+            // A queued binding cannot be cancelled, so never fall back to the original chat once it is sent.
+            while (!await session.client.flushMetadata() && !this.sessionTeardownStarted && !this.shouldExit) {
+                await delay(1_000);
             }
         } else if (acpSessionId !== resumeSessionId) {
             session.onSessionFoundWithProtocol(acpSessionId, 'acp');

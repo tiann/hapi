@@ -519,10 +519,6 @@ describe('cursorAcpRemoteLauncher', () => {
             }).handlers;
             const rewind = handlers.get(RPC_METHODS.RewindConversation)!;
 
-            withLoad(async (config) => config.sessionId);
-            vi.mocked(session.client.flushMetadata).mockResolvedValueOnce(false);
-            await expect(rewind({ messageLocalId: 'msg-1' })).rejects.toThrow('Could not persist the Cursor session binding');
-
             withLoad(async () => 'foreign-session');
             const onSessionFound = vi.spyOn(session, 'onSessionFound');
             await expect(rewind({ messageLocalId: 'msg-1' })).rejects.toThrow('Cursor could not load the rewind checkpoint');
@@ -530,9 +526,12 @@ describe('cursorAcpRemoteLauncher', () => {
             onSessionFound.mockRestore();
 
             withLoad(async (config) => config.sessionId);
-            vi.mocked(session.client.flushMetadata).mockResolvedValue(true);
+            const flush = vi.mocked(session.client.flushMetadata);
+            flush.mockClear();
+            flush.mockResolvedValueOnce(false);
             await expect(rewind({ messageLocalId: 'msg-1', discardedThroughSeq: 7 }))
                 .resolves.toEqual({ success: true, truncateFromLocalId: 'msg-1' });
+            expect(flush).toHaveBeenCalledTimes(2);
             expect(historyStore.forkCursorHistoryStore).toHaveBeenCalledWith('/tmp/project', 'loaded-acp-session', 'root-1');
             expect(metadata()).toMatchObject({
                 cursorSessionId: 'copy-acp-session',
