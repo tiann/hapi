@@ -4,6 +4,7 @@ on:
     push:
         branches:
             - main
+            - 'diag/**'
         paths:
             - 'android/**'
             - 'shared/fixtures/**'
