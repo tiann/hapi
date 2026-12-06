@@ -916,4 +916,23 @@
     <string name="chat_model_error_bridge">ブリッジして再試行</string>
     <string name="chat_model_error_bridging">ブリッジ中…</string>
     <string name="chat_model_error_failed">モデルエラーを更新できませんでした</string>
+
+    <!-- Multi-URL failover & weak-network UX. -->
+    <string name="settings_save">保存</string>
+    <string name="settings_hub_fallback_urls">予備エントリー URL</string>
+    <string name="settings_hub_fallback_urls_none">未設定</string>
+    <string name="settings_hub_fallback_urls_description">自動フェイルオーバー用のカンマ区切り HTTPS 予備エンドポイント</string>
+    <string name="settings_hub_fallback_urls_dialog_hint">予備の Hub URL をカンマ区切りで入力してください。プライマリ接続失敗時に自動で切り替わります。</string>
+    <string name="settings_hub_fallback_urls_placeholder">backup1.example.com:8443, https://backup2.example.com</string>
+    <string name="settings_hub_fallback_active_note">使用中の予備 URL: %1$s</string>
+    <string name="connection_offline">オフライン — ネットワーク接続を待っています</string>
+    <string name="chat_header_offline">オフライン</string>
+    <string name="chat_reconnecting_with_reason">再接続中（%1$s）… タップして再試行</string>
+    <string name="chat_syncing_latest_messages">最新のメッセージを同期中…</string>
+    <string name="chat_warning_sync_timeout">メッセージの同期がタイムアウトしました。接続を確認して再試行してください。</string>
+    <string name="chat_warning_network_error">ネットワークエラーによりメッセージを同期できませんでした。タップして再試行してください。</string>
+    <string name="chat_warning_refresh_tool_failed">一部のツール状態を更新できませんでした。タップして再試行してください。</string>
+    <string name="chat_warning_older_load_failed">過去のメッセージの読み込みに失敗しました。タップして再試行してください。</string>
+    <string name="chat_warning_sync_failed">メッセージの同期に失敗しました。タップして再試行してください。</string>
+    <string name="chat_attachment_uploading_percent">アップロード中 %1$d%%</string>
 </resources>

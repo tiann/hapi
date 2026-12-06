@@ -101,6 +101,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
@@ -937,6 +939,8 @@ private class ChatViewModelHolder(
         drafts = hubGraph.chatDrafts,
         scratchlist = hubGraph.scratchlistStore,
         recentSkills = hubGraph.recentSkills(sessionId),
+        lifecycleForeground = hubGraph.lifecycleForeground,
+        globalConnectionNotice = hubGraph.connectionChrome.notice,
     )
 
     /**
@@ -1053,6 +1057,9 @@ private class SettingsViewModelHolder(
         updateFollowUpDefault = { hubGraph.session.api.setFollowUpDefault(it).followUpDefault },
         fetchSessionSummaries = { hubGraph.session.api.getHubSettings() },
         setSummaryContract = { hubGraph.session.api.setSessionSummaryContract(it) },
+        fallbackUrlsFlow = graph.hubRegistry.state.map { it.fallbackUrlsFor(hubGraph.hubUrl) }.distinctUntilChanged(),
+        activeBaseUrlFlow = hubGraph.endpointRouter.activeBaseUrl,
+        saveFallbackUrls = { urls -> graph.hubRegistry.setFallbackUrls(hubGraph.hubUrl, urls) },
     )
 
     override fun onCleared() {

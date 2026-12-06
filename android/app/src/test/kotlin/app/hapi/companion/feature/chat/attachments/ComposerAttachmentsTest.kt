@@ -31,14 +31,36 @@ private class FakeUploadApi : AttachmentUploadApi {
     /** When set, uploads park here until completed (in-flight state tests). */
     var gate: CompletableDeferred<Unit>? = null
 
+    /** Optional progress milestones to emit before settling. */
+    var progressMilestones: List<Pair<Long, Long>> = emptyList()
+
+    /** Incremented whenever an in-flight upload observes CancellationException. */
+    var cancelledCount = 0
+
     override suspend fun uploadFile(
         sessionId: String,
         filename: String,
         contentBase64: String,
         mimeType: String,
+    ): UploadFileResponse = uploadFile(sessionId, filename, contentBase64, mimeType, onProgress = null)
+
+    override suspend fun uploadFile(
+        sessionId: String,
+        filename: String,
+        contentBase64: String,
+        mimeType: String,
+        onProgress: ((bytesWritten: Long, totalBytes: Long) -> Unit)?,
     ): UploadFileResponse {
         uploads.value = uploads.value + UploadCall(sessionId, filename, contentBase64, mimeType)
-        gate?.await()
+        for ((written, total) in progressMilestones) {
+            onProgress?.invoke(written, total)
+        }
+        try {
+            gate?.await()
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            cancelledCount += 1
+            throw c
+        }
         val scripted = results.removeFirstOrNull()
             ?: Result.success(UploadFileResponse(success = true, path = "/uploads/$filename"))
         return scripted.getOrThrow()
@@ -193,7 +215,7 @@ class ComposerAttachmentsTest {
     }
 
     @Test
-    fun `removing a chip mid-upload deletes the orphan once the upload lands`() = runTest {
+    fun `removing a chip mid-upload immediately cancels the in-flight upload job`() = runTest {
         val api = FakeUploadApi()
         val gate = CompletableDeferred<Unit>()
         api.gate = gate
@@ -203,11 +225,32 @@ class ComposerAttachmentsTest {
         api.uploads.first { it.isNotEmpty() } // upload started, parked on the gate
         tray.remove("att-1")
         tray.items.first { it.isEmpty() }
-        gate.complete(Unit)
 
-        // The late-arriving path is deleted, and the chip never reappears.
-        assertEquals(listOf("/uploads/shot.jpg"), api.deletes.first { it.isNotEmpty() })
+        // The upload coroutine was immediately cancelled (cutting off the OkHttp Call)
+        // without waiting for gate completion or needing an orphan hub delete.
+        assertEquals(1, api.cancelledCount)
+        assertTrue(api.deletes.value.isEmpty())
         assertTrue(tray.items.value.isEmpty())
+    }
+
+    @Test
+    fun `upload progress updates ComposerAttachmentUi in real time and clears on Ready`() = runTest {
+        val api = FakeUploadApi()
+        val gate = CompletableDeferred<Unit>()
+        api.gate = gate
+        api.progressMilestones = listOf(0L to 1000L, 450L to 1000L)
+        val tray = harness(backgroundScope, api)
+
+        tray.add(prepared())
+        val uploading = tray.items.first {
+            it.size == 1 && it[0].status == ComposerAttachmentStatus.Uploading && it[0].uploadProgress == 0.45f
+        }[0]
+        assertEquals(450L, uploading.uploadedBytes)
+        assertEquals(1000L, uploading.uploadTotalBytes)
+
+        gate.complete(Unit)
+        val ready = tray.items.first { it.size == 1 && it[0].status == ComposerAttachmentStatus.Ready }[0]
+        assertNull(ready.uploadProgress)
     }
 
     @Test

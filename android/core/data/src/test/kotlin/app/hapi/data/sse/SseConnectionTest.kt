@@ -37,4 +37,15 @@ class SseConnectionTest {
         assertEquals("global", SseSubscriptionKey.Global.key)
         assertEquals("session:s-1", SseSubscriptionKey.Session("s-1").key)
     }
+
+    @Test
+    fun `OkHttpSseTransport configures 20s pingInterval, evictConnections, and closes cleanly`() {
+        val transport = OkHttpSseTransport()
+        kotlin.test.assertTrue(transport is java.io.Closeable)
+        assertEquals(20_000, transport.client.pingIntervalMillis)
+        assertEquals(0, transport.client.readTimeoutMillis)
+        transport.evictConnections()
+        transport.close()
+        kotlin.test.assertTrue(transport.client.dispatcher.executorService.isShutdown)
+    }
 }

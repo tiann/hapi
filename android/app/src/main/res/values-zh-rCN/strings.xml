@@ -916,4 +916,23 @@
     <string name="chat_model_error_bridge">桥接并重试</string>
     <string name="chat_model_error_bridging">正在桥接…</string>
     <string name="chat_model_error_failed">无法更新模型错误</string>
+
+    <!-- Multi-URL failover & weak-network UX. -->
+    <string name="settings_save">保存</string>
+    <string name="settings_hub_fallback_urls">备用入口 URL</string>
+    <string name="settings_hub_fallback_urls_none">未配置</string>
+    <string name="settings_hub_fallback_urls_description">逗号分隔的备用 HTTPS 入口，主入口故障时自动热切换</string>
+    <string name="settings_hub_fallback_urls_dialog_hint">输入逗号分隔的备用 Hub 地址，主入口连续失败时将自动切换。</string>
+    <string name="settings_hub_fallback_urls_placeholder">backup1.example.com:8443, https://backup2.example.com</string>
+    <string name="settings_hub_fallback_active_note">当前备用入口：%1$s</string>
+    <string name="connection_offline">当前已离线，等待网络恢复</string>
+    <string name="chat_header_offline">已离线</string>
+    <string name="chat_reconnecting_with_reason">重连中（%1$s）… 点按重试</string>
+    <string name="chat_syncing_latest_messages">正在同步最新消息…</string>
+    <string name="chat_warning_sync_timeout">同步消息超时，请检查网络后重试</string>
+    <string name="chat_warning_network_error">网络异常，暂时无法同步最新消息</string>
+    <string name="chat_warning_refresh_tool_failed">部分工具状态刷新失败，可点按重试</string>
+    <string name="chat_warning_older_load_failed">加载历史消息失败，请点按重试</string>
+    <string name="chat_warning_sync_failed">消息同步失败，请稍后重试</string>
+    <string name="chat_attachment_uploading_percent">上传中 %1$d%%</string>
 </resources>

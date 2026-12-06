@@ -114,4 +114,49 @@ class HubRegistryTest {
             legacy.state.value,
         )
     }
+
+    @Test
+    fun `HubProfile fallbackUrls persist round-trip and stay backward compatible with legacy JSON`() = runTest {
+        // Legacy JSON without fallbackUrlsByHub loads cleanly with empty fallbacks.
+        val legacyStorage = InMemoryHubRegistryStorage(
+            """{"hubs":["https://hub.example.com"],"activeHubUrl":"https://hub.example.com"}"""
+        )
+        val registry = HubRegistry(legacyStorage)
+        registry.load()
+        assertEquals(
+            listOf(HubProfile(id = "https://hub.example.com", primaryUrl = "https://hub.example.com", fallbackUrls = emptyList())),
+            registry.state.value.profiles,
+        )
+
+        // Parse comma-separated input (including bare host:port without scheme) and persist.
+        val parsed = HubRegistry.parseFallbackUrlsInput(
+            "backup1.example.com:8443, https://backup2.example.com/, http://insecure.drop, backup1.example.com:8443"
+        )
+        assertEquals(
+            listOf("https://backup1.example.com:8443", "https://backup2.example.com"),
+            parsed,
+        )
+
+        val stored = registry.setFallbackUrls(
+            "https://hub.example.com",
+            listOf("https://hub.example.com") + parsed,
+        )
+        assertEquals(listOf("https://backup1.example.com:8443", "https://backup2.example.com"), stored)
+        // Primary identity & activeHubUrl are preserved.
+        assertEquals("https://hub.example.com", registry.activeHubUrl)
+        assertEquals(
+            HubProfile(
+                id = "https://hub.example.com",
+                primaryUrl = "https://hub.example.com",
+                fallbackUrls = listOf("https://backup1.example.com:8443", "https://backup2.example.com"),
+            ),
+            registry.state.value.activeProfile,
+        )
+
+        // Reloading from storage restores the exact fallbackUrls.
+        val reloaded = HubRegistry(legacyStorage)
+        reloaded.load()
+        assertEquals(registry.state.value, reloaded.state.value)
+        assertEquals(stored, reloaded.state.value.fallbackUrlsFor("https://hub.example.com"))
+    }
 }

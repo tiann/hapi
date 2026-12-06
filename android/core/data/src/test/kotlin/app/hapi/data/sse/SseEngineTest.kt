@@ -651,4 +651,86 @@ class SseEngineTest {
         assertEquals(1_000L, testScheduler.currentTime)
         assertContains(conn.url, "token=jwt-late")
     }
+
+    @Test
+    fun `notifies onConnectionClosed on EOF, failure, and unsubscribe, and onUnsubscribed on unsubscribe`() = runTest {
+        val closed = mutableListOf<Pair<SseSubscriptionKey, String>>()
+        val unsubscribed = mutableListOf<SseSubscriptionKey>()
+        val transport = FakeSseTransport()
+        val engine = SseEngine(
+            baseUrl = "https://hub.example.com",
+            transport = transport,
+            tokenProvider = { "jwt-1" },
+            scope = backgroundScope,
+            nowMs = { testScheduler.currentTime },
+            random = ZeroRandom,
+            onConnectionClosed = { key, id -> closed += key to id },
+            onUnsubscribed = { key -> unsubscribed += key },
+        )
+
+        val key: SseSubscriptionKey = SseSubscriptionKey.Session("s-42")
+        val collector = backgroundScope.launch { engine.events(key).collect { } }
+        runCurrent()
+        engine.subscribe(key)
+
+        // 1. Clean EOF notifies closed with the handshaked subscriptionId.
+        val conn1 = transport.opened.receive()
+        conn1.handshake(subscriptionId = "sub-1")
+        runCurrent()
+        conn1.finish()
+        runCurrent()
+        assertEquals(listOf(key to "sub-1"), closed)
+
+        // 2. Transport failure notifies closed with the new subscriptionId.
+        val conn2 = transport.opened.receive()
+        conn2.handshake(subscriptionId = "sub-2")
+        runCurrent()
+        conn2.fail(503)
+        runCurrent()
+        assertEquals(listOf(key to "sub-1", key to "sub-2"), closed)
+
+        // 3. Unsubscribe notifies both onUnsubscribed and onConnectionClosed.
+        val conn3 = transport.opened.receive()
+        conn3.handshake(subscriptionId = "sub-3")
+        runCurrent()
+        engine.unsubscribe(key)
+        runCurrent()
+        assertEquals(listOf(key), unsubscribed)
+        assertEquals(listOf(key to "sub-1", key to "sub-2", key to "sub-3"), closed)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `dynamic baseUrlProvider switches SSE endpoint on reconnectAll without losing cursor`() = runTest {
+        val transport = FakeSseTransport()
+        var activeBaseUrl = "https://hub.example.com"
+        val engine = SseEngine(
+            baseUrlProvider = { activeBaseUrl },
+            transport = transport,
+            tokenProvider = { "jwt" },
+            scope = backgroundScope,
+            nowMs = { testScheduler.currentTime },
+            random = Random(0),
+        )
+        val key = SseSubscriptionKey.Global
+        val collector = backgroundScope.launch { engine.events(key).collect { } }
+        runCurrent()
+
+        engine.subscribe(key)
+        val conn1 = transport.opened.receive()
+        assertTrue(conn1.url.startsWith("https://hub.example.com/api/events?"))
+        conn1.handshake(subscriptionId = "sub-primary")
+        conn1.event("evt-42", SESSION_REMOVED)
+        runCurrent()
+
+        // Failover switches activeBaseUrl and calls reconnectAll().
+        activeBaseUrl = "https://backup1.example.com:8443"
+        engine.reconnectAll()
+        val conn2 = transport.opened.receive()
+        assertTrue(conn2.url.startsWith("https://backup1.example.com:8443/api/events?"))
+        assertEquals("evt-42", conn2.lastEventId)
+
+        collector.cancel()
+    }
 }

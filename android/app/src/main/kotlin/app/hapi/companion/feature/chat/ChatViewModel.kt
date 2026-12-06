@@ -24,11 +24,13 @@ import app.hapi.companion.ui.markdown.MarkdownRenderCache
 import app.hapi.protocol.chat.AgentTextBlock
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.AggregatedAssistantMeta
+import app.hapi.companion.feature.home.GlobalConnectionNotice
 import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.sessions.formatReopenError
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.sse.ConnectionState
+import app.hapi.data.sse.OutageNotice
 import app.hapi.data.sse.SseEngine
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.data.sse.SyncEventRouter
@@ -445,6 +447,12 @@ class ChatViewModel(
     private val localIdGenerator: () -> String = { "local-${UUID.randomUUID()}" },
     /** Serialized UI event loop; JVM tests inject their UI dispatcher. */
     uiDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    /** Process foreground state; cold-open auto-retry pauses while backgrounded. */
+    private val lifecycleForeground: StateFlow<Boolean> = MutableStateFlow(true),
+    /** Global connection banner state (Offline / Reconnecting / Syncing) for chat chrome. */
+    val globalConnectionNotice: StateFlow<GlobalConnectionNotice?> = MutableStateFlow(null),
+    /** Exponential backoff ladder for cold-open load failure retries. */
+    private val coldOpenRetryDelaysMs: List<Long> = DEFAULT_COLD_OPEN_RETRY_DELAYS_MS,
 ) {
     // The holder's scope is a Default worker scope, NOT the coordinator's
     // executor. Share its lifetime, but serialize all history/lifecycle state
@@ -462,6 +470,9 @@ class ChatViewModel(
     private var initJob: Job? = null
     private var olderJob: Job? = null
     private var jumpJob: Job? = null
+    private var coldRetryObserver: Job? = null
+    private var coldRetryJob: Job? = null
+    private var coldRetryAttempt: Int = 0
     private val mutableHistoryPaging = MutableStateFlow(ChatHistoryPagingState())
     val historyPaging: StateFlow<ChatHistoryPagingState> = mutableHistoryPaging.asStateFlow()
     private val mutableJumpToken = MutableStateFlow(0L)
@@ -480,6 +491,10 @@ class ChatViewModel(
     private val transcriptProjection = TranscriptProjection()
     val reconnecting: StateFlow<Boolean> = sseEngine.reconnecting(subscriptionKey)
         .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Session-pipe outage attribution (disconnect reason + optional HTTP code). */
+    val sessionOutageNotice: StateFlow<OutageNotice?> = sseEngine.connectionOutageNotice(subscriptionKey)
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     @MainThread
     internal fun setTranscriptVisible(visible: Boolean) {
@@ -947,6 +962,13 @@ class ChatViewModel(
                     scheduleHistoryPump()
                 }
             }
+            coldRetryObserver?.cancel()
+            coldRetryObserver = uiScope.launch {
+                combine(store.state, detailLoadFailed) { window, detailFailed -> window to detailFailed }
+                    .collect { (window, detailFailed) ->
+                        updateColdOpenAutoRetry(store, window, detailFailed)
+                    }
+            }
 
             // Subscribe only after the window exists: every routed message
             // event / gap resync then finds a peekable window, and the
@@ -986,6 +1008,11 @@ class ChatViewModel(
         started = false
         historyObserver?.cancel()
         historyObserver = null
+        coldRetryObserver?.cancel()
+        coldRetryObserver = null
+        coldRetryJob?.cancel()
+        coldRetryJob = null
+        coldRetryAttempt = 0
         sseJob?.cancel()
         sseJob = null
         initJob?.cancel()
@@ -994,6 +1021,8 @@ class ChatViewModel(
         jumpJob = null
         mutableJumpingLatest.value = false
         flushPendingDraft()
+        lastSeenStore.flush(sessionId)
+        windowStore.value?.flushSnapshotsAsync()
         sseEngine.unsubscribe(subscriptionKey)
         sessionStore.releaseDetail(sessionId)
         scratchlist?.release(sessionId)
@@ -1016,13 +1045,64 @@ class ChatViewModel(
         }
     }
 
-    /** Initial-load error state → try again (detail + tail). */
+    /** Initial-load error state → try again immediately and reset automatic backoff. */
     fun retry() {
+        coldRetryJob?.cancel()
+        coldRetryJob = null
+        coldRetryAttempt = 0
         sseEngine.requestReconnect(subscriptionKey)
         requestFeatures()
         scope.launch {
             loadDetail()
             windowStore.value?.let { store -> runCatching { store.syncTail(ensureAfterCurrent = true) } }
+        }
+    }
+
+    /**
+     * Exponential backoff auto-retry (`2s / 4s / 8s / 16s / 30s`) while a cold
+     * open sits in the empty-and-failed state, gated on page active + process
+     * foreground.
+     */
+    private fun updateColdOpenAutoRetry(
+        store: MessageWindowStore,
+        window: MessageWindowState,
+        detailFailed: Boolean,
+    ) {
+        if (!started || coldOpenRetryDelaysMs.isEmpty()) {
+            coldRetryJob?.cancel()
+            coldRetryJob = null
+            return
+        }
+        val syncSettled = window.syncGeneration > 0 && !window.isSyncingTail
+        val isColdFailed = window.messages.isEmpty() && syncSettled && (window.warning != null || detailFailed)
+        if (!isColdFailed) {
+            if (!window.isSyncingTail) {
+                // Settled without cold-open failure (or rows arrived): clear backoff.
+                coldRetryJob?.cancel()
+                coldRetryJob = null
+                coldRetryAttempt = 0
+            }
+            return
+        }
+        if (coldRetryJob?.isActive == true) return
+        val delayMs = coldOpenRetryDelaysMs[coldRetryAttempt.coerceAtMost(coldOpenRetryDelaysMs.lastIndex)]
+        coldRetryJob = uiScope.launch {
+            try {
+                lifecycleForeground.first { it }
+                delay(delayMs)
+                lifecycleForeground.first { it }
+                if (!started) return@launch
+                coldRetryAttempt += 1
+                withContext(workerContext) {
+                    loadDetail()
+                    runCatching { store.syncTail(ensureAfterCurrent = true) }
+                }
+            } finally {
+                coldRetryJob = null
+            }
+            // If the retry settled back into cold-open failure, arm the next step.
+            val current = store.state.value
+            updateColdOpenAutoRetry(store, current, detailLoadFailed.value)
         }
     }
 
@@ -2259,6 +2339,12 @@ class ChatViewModel(
                     permissionOverrides.update { it - requestId }
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionRequestFailed(error.message)))
                 }
+                // Refresh session detail (`agentState.requests`) best-effort so a
+                // permission that settled elsewhere or via a timed-out POST clears
+                // even when SSE is down or lagged.
+                scope.launch(workerContext) {
+                    runCatching { sessionStore.loadSessionDetail(sessionId) }
+                }
             }
         }
     }
@@ -2888,11 +2974,20 @@ class ChatViewModel(
 
     private fun positiveTimestamp(value: Long?): Long? = value?.takeIf { it > 0 }
 
-    private companion object {
+    companion object {
         /** Web-equivalent render batching for the pipeline (the "sample(100ms)"). */
-        const val PIPELINE_INTERVAL_MS: Long = 100
+        internal const val PIPELINE_INTERVAL_MS: Long = 100
 
-        const val DRAFT_SAVE_DEBOUNCE_MS: Long = 300
+        internal const val DRAFT_SAVE_DEBOUNCE_MS: Long = 300
+
+        /** Cold-open auto-retry exponential backoff ladder: 2s / 4s / 8s / 16s / 30s. */
+        val DEFAULT_COLD_OPEN_RETRY_DELAYS_MS: List<Long> = listOf(
+            2_000L,
+            4_000L,
+            8_000L,
+            16_000L,
+            30_000L,
+        )
 
         fun Exception.isSessionInactive(): Boolean =
             this is ApiError && status == 409 && code == "session_inactive"
