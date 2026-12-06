@@ -72,6 +72,20 @@ extension Sequence<CatalogOption> {
     public var selectable: [CatalogOption] {
         flatMap { $0.variants.isEmpty ? [$0] : $0.variants }
     }
+
+    /// Names a selectable value outside its menu. A variant labelled by its
+    /// params alone (`fast=true`) keeps its group's name in front.
+    public func selectionLabel(for value: String?) -> String? {
+        for option in self {
+            if option.variants.isEmpty {
+                if option.value == value { return option.label }
+            } else if let variant = option.variants.first(where: { $0.value == value }) {
+                return variant.label == option.label || variant.label == variant.value
+                    ? variant.label : "\(option.label) · \(variant.label)"
+            }
+        }
+        return nil
+    }
 }
 
 /// Option-list builders for the session config sheet.

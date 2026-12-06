@@ -225,6 +225,13 @@ struct AgentSessionConfigTests {
             "auto", "composer-2.5", "composer-2.5[fast=false]", "composer-2.5[fast=true]",
             "gpt-5.5", "opus[fast=true]", "opus[]",
         ])
+        // Outside the submenu a params-only variant keeps its model name.
+        #expect(options.selectionLabel(for: "composer-2.5[fast=true]") == "Composer 2.5 · fast=true")
+        #expect(options.selectionLabel(for: "opus[fast=true]") == "opus · fast=true")
+        #expect(options.selectionLabel(for: "composer-2.5") == "Composer 2.5")
+        #expect(options.selectionLabel(for: "opus[]") == "opus[]")
+        #expect(options.selectionLabel(for: "gpt-5.5") == "GPT-5.5")
+        #expect(options.selectionLabel(for: "composer-2.5-fast") == nil)
         // A stale current SKU shows as its raw id, not as a variant.
         #expect(AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt-5.5-high-fast")[1]
             == CatalogOption(value: "gpt-5.5-high-fast", label: "gpt-5.5-high-fast"))
