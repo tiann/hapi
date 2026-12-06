@@ -1,22 +1,33 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 describe('composer-drafts', () => {
-    let storage: Record<string, string>
+    let localData: Record<string, string>
+    let sessionData: Record<string, string>
+    let localSetItem: ReturnType<typeof vi.fn>
 
     beforeEach(() => {
-        storage = {}
-        vi.stubGlobal('sessionStorage', {
-            getItem: vi.fn((key: string) => storage[key] ?? null),
-            setItem: vi.fn((key: string, value: string) => { storage[key] = value }),
-            removeItem: vi.fn((key: string) => { delete storage[key] }),
+        vi.useFakeTimers()
+        localData = {}
+        sessionData = {}
+        localSetItem = vi.fn((key: string, value: string) => { localData[key] = value })
+        vi.stubGlobal('localStorage', {
+            getItem: vi.fn((key: string) => localData[key] ?? null),
+            setItem: localSetItem,
+            removeItem: vi.fn((key: string) => { delete localData[key] }),
         })
+        vi.stubGlobal('sessionStorage', {
+            getItem: vi.fn((key: string) => sessionData[key] ?? null),
+            setItem: vi.fn((key: string, value: string) => { sessionData[key] = value }),
+            removeItem: vi.fn((key: string) => { delete sessionData[key] }),
+        })
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
         // Force re-hydration by clearing the module's internal cache
-        // Re-import to reset the lazy-loaded cache
         vi.resetModules()
     })
 
     afterEach(() => {
         vi.unstubAllGlobals()
+        vi.useRealTimers()
     })
 
     it('returns empty string for unknown session', async () => {
@@ -30,11 +41,89 @@ describe('composer-drafts', () => {
         expect(mod.getDraft('session-1')).toBe('hello world')
     })
 
-    it('persists drafts to sessionStorage', async () => {
+    it('persists drafts to localStorage with 500ms debounce', async () => {
         const mod = await import('./composer-drafts')
+        mod.saveDraft('session-1', 't')
+        mod.saveDraft('session-1', 'te')
         mod.saveDraft('session-1', 'test')
-        const stored = JSON.parse(storage['hapi:composer-drafts'] ?? '{}')
+
+        expect(localSetItem).not.toHaveBeenCalled()
+
+        vi.advanceTimersByTime(mod.DRAFT_PERSIST_DEBOUNCE_MS)
+        expect(localSetItem).toHaveBeenCalledTimes(1)
+        const stored = JSON.parse(localData['hapi:composer-drafts'] ?? '{}')
         expect(stored['session-1']).toBe('test')
+    })
+
+    it('flushes pending drafts immediately on pagehide and visibilitychange:hidden', async () => {
+        const mod = await import('./composer-drafts')
+        mod.saveDraft('session-1', 'before hide')
+        expect(localSetItem).not.toHaveBeenCalled()
+
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+        expect(localSetItem).toHaveBeenCalledTimes(1)
+        expect(JSON.parse(localData['hapi:composer-drafts'] ?? '{}')['session-1']).toBe('before hide')
+
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+        mod.saveDraft('session-1', 'before pagehide')
+        expect(localSetItem).toHaveBeenCalledTimes(1)
+
+        window.dispatchEvent(new Event('pagehide'))
+        expect(localSetItem).toHaveBeenCalledTimes(2)
+        expect(JSON.parse(localData['hapi:composer-drafts'] ?? '{}')['session-1']).toBe('before pagehide')
+    })
+
+    it('migrates legacy sessionStorage drafts once into localStorage without overwriting newer localStorage entries', async () => {
+        localData['hapi:composer-drafts'] = JSON.stringify({ 's-shared': 'from-local' })
+        sessionData['hapi:composer-drafts'] = JSON.stringify({
+            's-shared': 'from-session-stale',
+            's-legacy': 'migrated-draft',
+        })
+        const mod = await import('./composer-drafts')
+
+        expect(mod.getDraft('s-shared')).toBe('from-local')
+        expect(mod.getDraft('s-legacy')).toBe('migrated-draft')
+        expect(sessionData['hapi:composer-drafts']).toBeUndefined()
+        expect(JSON.parse(localData['hapi:composer-drafts'] ?? '{}')).toEqual({
+            's-shared': 'from-local',
+            's-legacy': 'migrated-draft',
+        })
+    })
+
+    it('degrades gracefully without throwing when localStorage quota is exceeded', async () => {
+        localSetItem.mockImplementation((key: string, value: string) => {
+            if (value.length > 60) {
+                throw new DOMException('Quota exceeded', 'QuotaExceededError')
+            }
+            localData[key] = value
+        })
+        const mod = await import('./composer-drafts')
+        mod.saveDraft('s1', 'a'.repeat(40))
+        mod.saveDraft('s2', 'b'.repeat(20))
+        expect(() => mod.flushDrafts()).not.toThrow()
+        expect(mod.getDraft('s2')).toBe('b'.repeat(20))
+        expect(JSON.parse(localData['hapi:composer-drafts'] ?? '{}')).toEqual({ s2: 'b'.repeat(20) })
+    })
+
+    it('syncs drafts across tabs on storage events', async () => {
+        const mod = await import('./composer-drafts')
+        const listener = vi.fn()
+        const unsubscribe = mod.subscribeDrafts(listener)
+        mod.saveDraft('session-1', 'tab-1')
+        mod.flushDrafts()
+
+        const nextPayload = JSON.stringify({ 'session-1': 'from-tab-2', 'session-2': 'new-tab-2' })
+        localData['hapi:composer-drafts'] = nextPayload
+        window.dispatchEvent(new StorageEvent('storage', {
+            key: 'hapi:composer-drafts',
+            newValue: nextPayload,
+        }))
+
+        expect(mod.getDraft('session-1')).toBe('from-tab-2')
+        expect(mod.getDraft('session-2')).toBe('new-tab-2')
+        expect(listener).toHaveBeenCalledTimes(1)
+        unsubscribe()
     })
 
     it('clears a draft', async () => {
@@ -51,8 +140,9 @@ describe('composer-drafts', () => {
 
         mod.saveDraft('session-1', '   ')
         expect(mod.getDraft('session-1')).toBe('')
+        mod.flushDrafts()
 
-        const stored = JSON.parse(storage['hapi:composer-drafts'] ?? '{}')
+        const stored = JSON.parse(localData['hapi:composer-drafts'] ?? '{}')
         expect(stored).not.toHaveProperty('session-1')
     })
 
@@ -75,14 +165,14 @@ describe('composer-drafts', () => {
         expect(mod.getDraft('session-b')).toBe('text B')
     })
 
-    it('hydrates from existing sessionStorage data', async () => {
-        storage['hapi:composer-drafts'] = JSON.stringify({ 'existing': 'draft text' })
+    it('hydrates from existing localStorage data', async () => {
+        localData['hapi:composer-drafts'] = JSON.stringify({ 'existing': 'draft text' })
         const mod = await import('./composer-drafts')
         expect(mod.getDraft('existing')).toBe('draft text')
     })
 
-    it('recovers from invalid sessionStorage data', async () => {
-        storage['hapi:composer-drafts'] = 'not valid json'
+    it('recovers from invalid localStorage data', async () => {
+        localData['hapi:composer-drafts'] = 'not valid json'
         const mod = await import('./composer-drafts')
         expect(mod.getDraft('any')).toBe('')
         // Should still be able to save
@@ -91,7 +181,7 @@ describe('composer-drafts', () => {
     })
 
     it('ignores non-string values during hydration', async () => {
-        storage['hapi:composer-drafts'] = JSON.stringify({
+        localData['hapi:composer-drafts'] = JSON.stringify({
             'valid': 'text',
             'invalid-number': 42,
             'invalid-null': null,

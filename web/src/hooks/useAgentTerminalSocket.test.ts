@@ -112,4 +112,36 @@ describe('useAgentTerminalSocket subscribe gating', () => {
             lastSocket!.emitted.some((e) => e.event === 'agent-terminal:unsubscribe')
         ).toBe(true)
     })
+
+    it('keeps the live connection intact across token renewal and updates socket.auth', () => {
+        const { result, rerender } = renderHook(
+            ({ token, sessionId }) => useAgentTerminalSocket({ baseUrl: options.baseUrl, token, sessionId }),
+            { initialProps: { token: 'tok-1', sessionId: 'session-1' } }
+        )
+
+        act(() => result.current.connect())
+        const disconnectSpy = vi.spyOn(lastSocket!, 'disconnect')
+        const connectSpy = vi.spyOn(lastSocket!, 'connect')
+
+        rerender({ token: 'tok-2', sessionId: 'session-1' })
+
+        expect(lastSocket!.auth).toEqual({ token: 'tok-2' })
+        expect(disconnectSpy).not.toHaveBeenCalled()
+        expect(connectSpy).not.toHaveBeenCalled()
+    })
+
+    it('subscribes using the latest sessionIdRef.current on reconnect instead of a stale closure', () => {
+        const { result, rerender } = renderHook(
+            ({ sessionId }) => useAgentTerminalSocket({ baseUrl: options.baseUrl, token: 'tok-1', sessionId }),
+            { initialProps: { sessionId: 'session-old' } }
+        )
+
+        act(() => result.current.connect())
+        act(() => result.current.resubscribe())
+        rerender({ sessionId: 'session-new' })
+
+        act(() => lastSocket!.connect())
+        const subscribes = lastSocket!.emitted.filter((e) => e.event === 'agent-terminal:subscribe')
+        expect(subscribes.at(-1)?.data).toEqual({ sessionId: 'session-new' })
+    })
 })

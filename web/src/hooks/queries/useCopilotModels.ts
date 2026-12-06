@@ -18,9 +18,9 @@ export function useCopilotModels(args: {
         queryKey: args.sessionId
             ? queryKeys.sessionCopilotModels(args.sessionId)
             : ['session-copilot-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!args.api || !args.sessionId) throw new Error('Copilot session unavailable')
-            return await args.api.getSessionCopilotModels(args.sessionId)
+            return await args.api.getSessionCopilotModels(args.sessionId, { signal })
         },
         enabled,
         staleTime: 30_000,

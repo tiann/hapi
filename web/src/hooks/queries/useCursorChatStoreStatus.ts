@@ -34,11 +34,11 @@ export function useCursorChatStoreStatus(args: {
 
     const query = useQuery({
         queryKey: queryKeys.sessionCursorChatStore(sessionId),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !session) {
                 throw new Error('Cursor session unavailable')
             }
-            return await api.getCursorChatStoreStatus(session.id)
+            return await api.getCursorChatStoreStatus(session.id, { signal })
         },
         enabled,
         staleTime: 5_000,

@@ -43,6 +43,9 @@ export default {
   'message.rewind.fallbackFork': 'ここからフォーク',
   'message.rewind.fallbackForking': 'フォーク中…',
   'message.shareTurn': 'ターンを画像として共有',
+  'message.loadOlderFailed': '過去のメッセージを読み込めませんでした',
+  'message.loadNewerFailed': '新しいメッセージを読み込めませんでした',
+  'message.loadContextFailed': '対象のメッセージを表示できませんでした',
   'shareTurn.title': 'ターンを画像として共有',
   'shareTurn.badge': '共有されたターン',
   'shareTurn.generated': 'HAPI で生成',
@@ -780,7 +783,12 @@ export default {
   'media.displayed.audio': '表示された音声',
   'media.displayed.file': '表示されたファイル',
   'media.displayed.header': '{label}：{fileName}',
-  'media.displayed.unavailable': '{label}を利用できません。{error}',
+  'media.displayed.unavailable': '{label}は現在利用できません。',
+  'media.displayed.retry': '再試行',
+  'media.displayed.error.timeout': 'リクエストがタイムアウトしました',
+  'media.displayed.error.gatewayTimeout': 'エージェントの応答がタイムアウトしました（504）',
+  'media.displayed.error.offline': 'セッションが一時的に利用できません（503）',
+  'media.displayed.error.network': 'ネットワークエラー',
 
   // ツールカード
   'tool.askQuestion': 'その他',

@@ -13,6 +13,7 @@ import { createAppRouter } from './router'
 import { I18nProvider } from './lib/i18n-context'
 import { restoreSpaRedirect } from './lib/spaRedirect'
 import { installScrollRestorationGuard } from './lib/scrollStorageGuard'
+import { installVitePreloadErrorHandler } from './lib/lazyWithRetry'
 
 function getStartParam(): string | null {
     const query = new URLSearchParams(window.location.search)
@@ -36,6 +37,7 @@ function getInitialPath(): string {
 }
 
 async function bootstrap() {
+    installVitePreloadErrorHandler()
     installScrollRestorationGuard()
     initializeFontScale()
 

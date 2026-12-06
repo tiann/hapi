@@ -37,11 +37,11 @@ export function useSlashCommands(
     // Fetch user-defined commands from the CLI (requires active session)
     const query = useQuery({
         queryKey: queryKeys.slashCommands(resolvedSessionId),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            return await api.getSlashCommands(sessionId)
+            return await api.getSlashCommands(sessionId, { signal })
         },
         enabled: Boolean(api && sessionId),
         // Same reasoning as useSkills: the command list is near-static, so it

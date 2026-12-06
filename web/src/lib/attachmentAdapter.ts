@@ -5,7 +5,7 @@ import {
     MAX_CONFIGURABLE_UPLOAD_BYTES,
     UPLOAD_CHUNK_MAX_BYTES
 } from '@hapi/protocol/apiTypes'
-import { ApiError, type ApiClient } from '@/api/client'
+import { ApiError, ApiTimeoutError, type ApiClient } from '@/api/client'
 import type { AttachmentMetadata } from '@/types/api'
 import { isImageMimeType } from '@/lib/fileAttachments'
 import { randomId } from '@/lib/randomId'
@@ -14,8 +14,19 @@ import type { AttachmentDraftHandoff } from '@/lib/composer-draft-transfer'
 
 /** Client sanity ceiling matching the Hub/CLI max configurable byte limit (10 GiB). */
 export const MAX_UPLOAD_BYTES = MAX_CONFIGURABLE_UPLOAD_BYTES
-/** Files above 8 MiB stream in chunks instead of buffering base64 in browser memory. */
-export const CHUNKED_UPLOAD_THRESHOLD_BYTES = UPLOAD_CHUNK_MAX_BYTES
+/** Files above 2 MiB stream in chunks instead of buffering base64 in browser memory. */
+export const CHUNKED_UPLOAD_THRESHOLD_BYTES = 2 * 1024 * 1024
+/** Per-chunk HTTP timeout so a stalled TCP connection fails fast and retries. */
+export const CHUNK_UPLOAD_TIMEOUT_MS = 30_000
+/** Maximum retry attempts per chunk on transient network / 5xx / timeout errors. */
+export const CHUNK_UPLOAD_MAX_RETRIES = 3
+/** Base backoff delay (ms) before retrying a failed chunk (doubles each attempt). */
+export const CHUNK_UPLOAD_RETRY_BASE_MS = 500
+/** Maximum edge (px) for compressed inline image thumbnails sent in `previewUrl`. */
+export const PREVIEW_MAX_DIMENSION = 1280
+/** Target upper bound (bytes) for decoded thumbnail payload in `previewUrl`. */
+export const PREVIEW_TARGET_MAX_BYTES = 80 * 1024
+const PREVIEW_INITIAL_QUALITY = 0.78
 const MAX_PREVIEW_BYTES = 5 * 1024 * 1024
 
 type ActiveUploadEntry = {
@@ -31,6 +42,185 @@ function isNonRetryableUploadError(error: unknown, code?: string): boolean {
         return true
     }
     return error instanceof ApiError && (error.status === 413 || error.code === 'upload_too_large')
+}
+
+export function isRetryableChunkError(error: unknown, signal?: AbortSignal): boolean {
+    if (signal?.aborted) {
+        return false
+    }
+    if (error instanceof ApiTimeoutError) {
+        return true
+    }
+    if (error instanceof ApiError) {
+        return error.status >= 500 || error.status === 408 || error.status === 429
+    }
+    if (error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError') {
+        return false
+    }
+    return true
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0) return Promise.resolve()
+    if (signal?.aborted) {
+        return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer)
+            reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+        }
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort)
+            resolve()
+        }, ms)
+        signal?.addEventListener('abort', onAbort, { once: true })
+    })
+}
+
+function estimateDataUrlBytes(dataUrl: string): number {
+    const comma = dataUrl.indexOf(',')
+    if (comma < 0) return dataUrl.length
+    const base64Len = dataUrl.length - comma - 1
+    return Math.floor((base64Len * 3) / 4)
+}
+
+async function decodeImageForPreview(file: File): Promise<{
+    source: CanvasImageSource
+    width: number
+    height: number
+    cleanup: () => void
+} | null> {
+    if (typeof createImageBitmap === 'function') {
+        try {
+            const bitmap = await createImageBitmap(file)
+            if (bitmap.width > 0 && bitmap.height > 0) {
+                return {
+                    source: bitmap,
+                    width: bitmap.width,
+                    height: bitmap.height,
+                    cleanup: () => bitmap.close()
+                }
+            }
+            bitmap.close()
+        } catch {
+            // Fall through to HTMLImageElement decoding.
+        }
+    }
+    if (typeof Image === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        return null
+    }
+    const objectUrl = URL.createObjectURL(file)
+    try {
+        const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const img = new Image()
+            img.onload = () => resolve(img)
+            img.onerror = () => reject(new Error('Image decode failed'))
+            img.src = objectUrl
+        })
+        const width = image.naturalWidth || image.width
+        const height = image.naturalHeight || image.height
+        if (width <= 0 || height <= 0) {
+            URL.revokeObjectURL(objectUrl)
+            return null
+        }
+        return {
+            source: image,
+            width,
+            height,
+            cleanup: () => URL.revokeObjectURL(objectUrl)
+        }
+    } catch {
+        URL.revokeObjectURL(objectUrl)
+        return null
+    }
+}
+
+/**
+ * Generates a lightweight compressed thumbnail data URL (<=1280px, WebP preferred with
+ * JPEG fallback, targeting <=80 KB) for `previewUrl`. Original image bytes are still
+ * uploaded via `/upload` or chunked `/uploads` for the CLI.
+ *
+ * Returns `null` when canvas encoding is unavailable (e.g. headless/jsdom tests) so the
+ * caller can gracefully fall back to `fileToDataUrl`.
+ */
+export async function compressImagePreview(file: File): Promise<string | null> {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        return null
+    }
+    // Animated GIFs and SVGs should not be flattened through a static bitmap canvas.
+    if (file.type === 'image/gif' || file.type === 'image/svg+xml') {
+        return null
+    }
+    // Skip canvas probing in headless environments (like jsdom) where image decoding
+    // is unavailable and getContext('2d') emits a "Not implemented" warning.
+    if (typeof createImageBitmap !== 'function' && typeof URL?.createObjectURL !== 'function') {
+        return null
+    }
+    const canvas = document.createElement('canvas')
+    if (!canvas || typeof canvas.getContext !== 'function' || typeof canvas.toDataURL !== 'function') {
+        return null
+    }
+    const probeCtx = canvas.getContext('2d')
+    if (!probeCtx) {
+        return null
+    }
+
+    const decoded = await decodeImageForPreview(file)
+    if (!decoded) {
+        return null
+    }
+
+    try {
+        const encode = (maxDim: number, quality: number): string | null => {
+            const scale = Math.min(1, maxDim / Math.max(decoded.width, decoded.height))
+            const width = Math.max(1, Math.round(decoded.width * scale))
+            const height = Math.max(1, Math.round(decoded.height * scale))
+            canvas.width = width
+            canvas.height = height
+            const ctx = canvas.getContext('2d')
+            if (!ctx) return null
+            ctx.clearRect(0, 0, width, height)
+            ctx.drawImage(decoded.source, 0, 0, width, height)
+
+            const webp = canvas.toDataURL('image/webp', quality)
+            if (webp.startsWith('data:image/webp')) {
+                return webp
+            }
+            const jpeg = canvas.toDataURL('image/jpeg', quality)
+            if (jpeg.startsWith('data:image/jpeg')) {
+                return jpeg
+            }
+            return null
+        }
+
+        const attempts: Array<{ maxDim: number; quality: number }> = [
+            { maxDim: PREVIEW_MAX_DIMENSION, quality: PREVIEW_INITIAL_QUALITY },
+            { maxDim: PREVIEW_MAX_DIMENSION, quality: 0.62 },
+            { maxDim: 960, quality: 0.52 },
+            { maxDim: 640, quality: 0.45 },
+        ]
+
+        let best: string | null = null
+        let bestBytes = Infinity
+        for (const attempt of attempts) {
+            const candidate = encode(attempt.maxDim, attempt.quality)
+            if (!candidate) continue
+            const bytes = estimateDataUrlBytes(candidate)
+            if (bytes < bestBytes) {
+                best = candidate
+                bestBytes = bytes
+            }
+            if (bytes <= PREVIEW_TARGET_MAX_BYTES) {
+                return candidate
+            }
+        }
+        return best
+    } catch {
+        return null
+    } finally {
+        decoded.cleanup()
+    }
 }
 
 function isUnsupportedChunkedUploadError(error: unknown, code?: string): boolean {
@@ -122,13 +312,20 @@ export function createAttachmentAdapter(
             } as PendingUploadAttachment)
 
             let previewUrl: string | undefined
+            let previewIsOriginal = false
             let activeEntry: ActiveUploadEntry | undefined
             let finalized = false
 
             try {
                 if (isImageMimeType(contentType) && file.size <= MAX_PREVIEW_BYTES) {
                     try {
-                        previewUrl = await fileToDataUrl(file)
+                        const compressed = await compressImagePreview(file)
+                        if (compressed) {
+                            previewUrl = compressed
+                        } else {
+                            previewUrl = await fileToDataUrl(file)
+                            previewIsOriginal = true
+                        }
                     } catch {
                         // Preview generation is optional; retry the read for the upload payload below.
                     }
@@ -182,7 +379,8 @@ export function createAttachmentAdapter(
                     try {
                         initResult = await api.initChunkedUpload(
                             uploadSessionId,
-                            { filename: file.name, size: file.size, mimeType: contentType }
+                            { filename: file.name, size: file.size, mimeType: contentType },
+                            { signal: chunkController.signal }
                         )
                     } catch (error) {
                         if (cancelledAttachmentIds.has(id)) {
@@ -239,13 +437,31 @@ export function createAttachmentAdapter(
                             }
                             const start = index * chunkSize
                             const end = Math.min(start + chunkSize, file.size)
-                            const chunkRes = await api.uploadFileChunk(
-                                uploadSessionId,
-                                uploadId,
-                                index,
-                                file.slice(start, end),
-                                { signal: chunkController.signal }
-                            )
+                            const chunkBlob = file.slice(start, end)
+
+                            let chunkRes: Awaited<ReturnType<ApiClient['uploadFileChunk']>> | undefined
+                            for (let retry = 0; ; retry += 1) {
+                                try {
+                                    chunkRes = await api.uploadFileChunk(
+                                        uploadSessionId,
+                                        uploadId,
+                                        index,
+                                        chunkBlob,
+                                        { signal: chunkController.signal, timeoutMs: CHUNK_UPLOAD_TIMEOUT_MS }
+                                    )
+                                    break
+                                } catch (chunkError) {
+                                    if (
+                                        cancelledAttachmentIds.has(id)
+                                        || retry >= CHUNK_UPLOAD_MAX_RETRIES
+                                        || !isRetryableChunkError(chunkError, chunkController.signal)
+                                    ) {
+                                        throw chunkError
+                                    }
+                                    const delayMs = CHUNK_UPLOAD_RETRY_BASE_MS * (2 ** retry)
+                                    await sleepWithSignal(delayMs, chunkController.signal)
+                                }
+                            }
                             if (cancelledAttachmentIds.has(id)) {
                                 abortActiveChunkedUpload(activeEntry)
                                 return
@@ -270,7 +486,8 @@ export function createAttachmentAdapter(
                         activeEntry.finalizing = true
                         const finalResult = await api.finalizeChunkedUpload(
                             uploadSessionId,
-                            uploadId
+                            uploadId,
+                            { signal: chunkController.signal }
                         )
 
                         if (cancelledAttachmentIds.has(id)) {
@@ -309,13 +526,17 @@ export function createAttachmentAdapter(
                 }
 
                 if (useLegacySingleUpload) {
-                    const content = previewUrl
+                    const content = previewUrl && previewIsOriginal
                         ? base64FromDataUrl(previewUrl)
                         : await fileToBase64(file)
 
                     if (cancelledAttachmentIds.has(id)) {
                         return
                     }
+
+                    const singleController = new AbortController()
+                    activeEntry = { chunkController: singleController, uploadSessionId }
+                    activeUploads.set(id, activeEntry)
 
                     yield {
                         id,
@@ -327,7 +548,17 @@ export function createAttachmentAdapter(
                         previewUrl
                     } as PendingUploadAttachment
 
-                    const result = await api.uploadFile(uploadSessionId, file.name, content, contentType)
+                    if (cancelledAttachmentIds.has(id)) {
+                        return
+                    }
+
+                    const result = await api.uploadFile(
+                        uploadSessionId,
+                        file.name,
+                        content,
+                        contentType,
+                        { signal: singleController.signal }
+                    )
                     if (cancelledAttachmentIds.has(id)) {
                         if (result.success && result.path) {
                             await deleteUpload(result.path, uploadSessionId)

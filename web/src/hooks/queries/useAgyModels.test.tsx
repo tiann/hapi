@@ -28,14 +28,14 @@ describe('useAgyModels', () => {
         }), { wrapper: wrapper(queryClient) })
 
         await waitFor(() => expect(result.current.availableModels).toHaveLength(1))
-        expect(getMachineAgyModels).toHaveBeenLastCalledWith('machine-1', { refresh: false })
+        expect(getMachineAgyModels).toHaveBeenLastCalledWith('machine-1', expect.objectContaining({ refresh: false, signal: expect.any(AbortSignal) }))
 
         act(() => { result.current.refetch() })
         await waitFor(() => expect(getMachineAgyModels).toHaveBeenCalledTimes(2))
-        expect(getMachineAgyModels).toHaveBeenLastCalledWith('machine-1', { refresh: true })
+        expect(getMachineAgyModels).toHaveBeenLastCalledWith('machine-1', expect.objectContaining({ refresh: true, signal: expect.any(AbortSignal) }))
 
         await queryClient.refetchQueries({ queryKey: ['machine-agy-models', 'machine-1'] })
-        expect(getMachineAgyModels).toHaveBeenLastCalledWith('machine-1', { refresh: false })
+        expect(getMachineAgyModels).toHaveBeenLastCalledWith('machine-1', expect.objectContaining({ refresh: false, signal: expect.any(AbortSignal) }))
     })
 
     it('separates a catalog that is merely out of date from one that could not be loaded', async () => {

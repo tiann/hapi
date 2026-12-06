@@ -12,11 +12,11 @@ export function useScratchlistSessionIds(api: ApiClient | null, enabled: boolean
     const queryEnabled = Boolean(api && enabled)
     const query = useQuery({
         queryKey: queryKeys.scratchlistSessionIds,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 return []
             }
-            return await api.getScratchlistSessionIds()
+            return await api.getScratchlistSessionIds({ signal })
         },
         enabled: queryEnabled,
         staleTime: 30_000,

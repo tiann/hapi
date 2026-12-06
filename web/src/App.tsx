@@ -338,10 +338,7 @@ function AppInner() {
         if (!isFirstConnectRef.current) {
             reportSseDisconnect(reason)
         }
-        if (reason === 'closed') {
-            handleSseClosed()
-        }
-    }, [handleSseClosed, reportSseDisconnect])
+    }, [reportSseDisconnect])
 
     const handleSseEvent = useCallback((event: SyncEvent) => {
         if (event.type !== 'messages-invalidated') {
@@ -444,15 +441,20 @@ function AppInner() {
     )
     const sseEnabled = Boolean(api && token)
 
-    const { subscriptionId: globalSubscriptionId } = useSSE({
+    const {
+        subscriptionId: globalSubscriptionId,
+        isSharedFollower: globalIsSharedFollower
+    } = useSSE({
         enabled: sseEnabled,
         token: token ?? '',
         baseUrl,
         subscription: globalEventSubscription,
         scope: 'global',
+        summaryOnly: true,
         hubClock: api?.hubClock,
         onConnect: handleSseConnect,
         onDisconnect: handleSseDisconnect,
+        onAuthError: handleSseClosed,
         onEvent: () => {},
         onToast: handleToast
     })
@@ -463,7 +465,9 @@ function AppInner() {
         baseUrl,
         subscription: sessionEventSubscription ?? undefined,
         scope: 'full',
+        summaryOnly: false,
         onConnect: handleSessionSseConnect,
+        onAuthError: handleSseClosed,
         onEvent: handleSseEvent
     })
 
@@ -479,7 +483,7 @@ function AppInner() {
     useVisibilityReporter({
         api,
         subscriptionId: globalSubscriptionId,
-        enabled: sseEnabled
+        enabled: sseEnabled && !globalIsSharedFollower
     })
 
     useVisibilityReporter({
@@ -585,7 +589,7 @@ function AppInner() {
     }
 
     return (
-        <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable }}>
+        <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable, onAuthError: handleSseClosed }}>
             <VoiceProvider>
                 <SyncingBanner isSyncing={revealSyncing} />
                 <ReconnectingBanner

@@ -17,9 +17,9 @@ export function useAgentAvailability(args: {
     const enabled = Boolean((args.enabled ?? true) && args.api && args.machineId)
     const query = useQuery({
         queryKey: queryKeys.machineAgentAvailability(args.machineId ?? 'unknown'),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!args.api || !args.machineId) throw new Error('Agent availability target unavailable')
-            return await args.api.getMachineAgentAvailability(args.machineId)
+            return await args.api.getMachineAgentAvailability(args.machineId, { signal })
         },
         enabled,
         staleTime: 30_000,

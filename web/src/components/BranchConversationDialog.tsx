@@ -30,13 +30,13 @@ export function BranchConversationDialog(props: {
     const [attempt, setAttempt] = useState<{ fingerprint: string; requestId: string } | null>(null)
     const models = useQuery({
         queryKey: ['branch-models', props.machineId, agent],
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (agent === 'claude') {
-                const result = await props.api.getMachineClaudeModels(props.machineId)
+                const result = await props.api.getMachineClaudeModels(props.machineId, { signal })
                 if (!result.success) throw new Error(result.error ?? t('branch.modelsError'))
                 return (result.availableModels ?? []).map(item => ({ value: item.value, label: item.displayName ?? item.value }))
             }
-            const result = await props.api.getMachineCodexModels(props.machineId)
+            const result = await props.api.getMachineCodexModels(props.machineId, { signal })
             if (!result.success) throw new Error(result.error ?? t('branch.modelsError'))
             return (result.models ?? []).map(item => ({ value: item.id, label: item.displayName }))
         },

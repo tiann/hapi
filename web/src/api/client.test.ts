@@ -1,6 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProxyRedirectError } from './authProxy'
-import { ApiClient, ApiError, apiErrorMessage } from './client'
+import {
+    ApiClient,
+    ApiError,
+    ApiTimeoutError,
+    GENERATED_IMAGE_TIMEOUT_MS,
+    READ_REQUEST_TIMEOUT_MS,
+    SLEEP_WAKE_CLEANUP_THRESHOLD_MS,
+    apiErrorMessage
+} from './client'
+
+function hangingFetch() {
+    return vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal
+        if (!signal) return
+        const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+        if (signal.aborted) onAbort()
+        else signal.addEventListener('abort', onAbort, { once: true })
+    }))
+}
+
+function settled<T>(promise: Promise<T>): Promise<
+    | { status: 'fulfilled'; value: T }
+    | { status: 'rejected'; reason: unknown }
+> {
+    return promise.then(
+        (value) => ({ status: 'fulfilled' as const, value }),
+        (reason) => ({ status: 'rejected' as const, reason })
+    )
+}
 
 describe('ApiClient error mapping', () => {
     let originalFetch: typeof globalThis.fetch
@@ -65,9 +93,109 @@ describe('ApiClient error mapping', () => {
         const request = api.searchSessionFiles('session /', 'some path', 50, controller.signal)
         const rejected = expect(request).rejects.toMatchObject({ name: 'AbortError' })
         expect(fetchMock.mock.calls[0][0]).toBe('/api/sessions/session%20%2F/files?query=some+path&limit=50')
-        expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal)
+        const sentWith = fetchMock.mock.calls[0][1].signal as AbortSignal
+        expect(sentWith.aborted).toBe(false)
         controller.abort()
         await rejected
+        expect(sentWith.aborted).toBe(true)
+    })
+
+    it('times out a standard GET read after READ_REQUEST_TIMEOUT_MS while allowing explicit null exemption', async () => {
+        vi.useFakeTimers()
+        try {
+            const line = hangingFetch()
+            globalThis.fetch = line as unknown as typeof globalThis.fetch
+            const api = new ApiClient('test-token')
+            const readOutcome = settled(api.getSession('session-1'))
+            const exportOutcome = settled(api.getSessionExport('session-1'))
+
+            await vi.advanceTimersByTimeAsync(READ_REQUEST_TIMEOUT_MS - 1)
+            expect(await Promise.race([readOutcome, Promise.resolve({ status: 'pending' as const })])).toEqual({ status: 'pending' })
+
+            await vi.advanceTimersByTimeAsync(1)
+            expect(await readOutcome).toMatchObject({
+                status: 'rejected',
+                reason: { name: 'ApiTimeoutError', timedOut: true, method: 'GET', timeoutMs: READ_REQUEST_TIMEOUT_MS },
+            })
+            expect((line.mock.calls[0]?.[1]?.signal as AbortSignal | undefined)?.aborted).toBe(true)
+
+            // Large export explicitly opts out with `timeoutMs: null` and stays pending.
+            await vi.advanceTimersByTimeAsync(READ_REQUEST_TIMEOUT_MS * 2)
+            expect(await Promise.race([exportOutcome, Promise.resolve({ status: 'pending' as const })])).toEqual({ status: 'pending' })
+            expect(line.mock.calls[1]?.[1]?.signal).toBeUndefined()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('cleans up overdue read requests on visibilitychange -> visible after a long sleep', async () => {
+        const line = hangingFetch()
+        globalThis.fetch = line as unknown as typeof globalThis.fetch
+        let fakeNow = 1_000_000
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
+        const setVisibility = (state: DocumentVisibilityState) => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+            document.dispatchEvent(new Event('visibilitychange'))
+        }
+        try {
+            setVisibility('visible')
+            const api = new ApiClient('test-token')
+            const outcome = settled(api.getSession('session-sleep'))
+
+            setVisibility('hidden')
+            fakeNow += Math.max(SLEEP_WAKE_CLEANUP_THRESHOLD_MS, READ_REQUEST_TIMEOUT_MS) + 5_000
+            setVisibility('visible')
+
+            expect(await outcome).toMatchObject({
+                status: 'rejected',
+                reason: { name: 'ApiTimeoutError', timedOut: true, method: 'GET', timeoutMs: READ_REQUEST_TIMEOUT_MS },
+            })
+        } finally {
+            setVisibility('visible')
+            nowSpy.mockRestore()
+        }
+    })
+
+    it('applies 25s read timeout, signal, and 401 refresh to scratchlist attachment blobs', async () => {
+        const onUnauthorized = vi.fn().mockResolvedValue('fresh-token')
+        fetchMock
+            .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+            .mockResolvedValueOnce(new Response('scratch-bytes', { status: 200 }))
+
+        const api = new ApiClient('stale-token', { onUnauthorized })
+        const scratch = await api.fetchScratchlistAttachmentBlob('session-1', 'att-2')
+        expect(scratch.size).toBe(13)
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('authorization')).toBe('Bearer fresh-token')
+
+        vi.useFakeTimers()
+        try {
+            const line = hangingFetch()
+            globalThis.fetch = line as unknown as typeof globalThis.fetch
+            const timedOutScratch = settled(api.fetchScratchlistAttachmentBlob('session-1', 'att-2'))
+            await vi.advanceTimersByTimeAsync(READ_REQUEST_TIMEOUT_MS)
+            expect(await timedOutScratch).toMatchObject({
+                status: 'rejected',
+                reason: { name: 'ApiTimeoutError', method: 'GET', timeoutMs: READ_REQUEST_TIMEOUT_MS },
+            })
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('forwards keepalive: true to onUnauthorized and authenticate for keepalive requests', async () => {
+        const onUnauthorized = vi.fn().mockResolvedValue('fresh-keepalive-token')
+        fetchMock
+            .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ token: 't2', user: { id: 'u1' } }), { status: 200 }))
+
+        const api = new ApiClient('stale-token', { onUnauthorized })
+        await api.setVisibility({ subscriptionId: 'sub-1', visibility: 'hidden' })
+        expect(onUnauthorized).toHaveBeenCalledWith({ keepalive: true })
+
+        await api.authenticate({ accessToken: 'fixture' }, { keepalive: true })
+        expect(fetchMock.mock.calls[2]?.[1]?.keepalive).toBe(true)
     })
 
     it('prefers the stable `code` field over the human-readable `error` message in ApiError.code', async () => {
@@ -684,6 +812,47 @@ describe('ApiClient auth proxy redirect', () => {
         const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
         await expect(api.getGeneratedImageBlob('session-1', 'image-1')).rejects.toBeInstanceOf(AuthProxyRedirectError)
         expect(fetchMock.mock.calls[1][1]).toMatchObject({ cache: 'force-cache', redirect: 'manual' })
+    })
+
+    it('getGeneratedImageBlob times out after GENERATED_IMAGE_TIMEOUT_MS with ApiTimeoutError', async () => {
+        vi.useFakeTimers()
+        try {
+            expect(GENERATED_IMAGE_TIMEOUT_MS).toBe(25_000)
+            const hang = hangingFetch()
+            vi.stubGlobal('fetch', hang)
+
+            const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+            const outcome = settled(api.getGeneratedImageBlob('session-1', 'image-1'))
+
+            await vi.advanceTimersByTimeAsync(GENERATED_IMAGE_TIMEOUT_MS - 1)
+            expect(hang.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+
+            await vi.advanceTimersByTimeAsync(1)
+            const result = await outcome
+            expect(result.status).toBe('rejected')
+            if (result.status !== 'rejected') throw new Error('Expected rejection')
+            expect(result.reason).toBeInstanceOf(ApiTimeoutError)
+            expect((result.reason as ApiTimeoutError).timeoutMs).toBe(GENERATED_IMAGE_TIMEOUT_MS)
+            expect((result.reason as ApiTimeoutError).method).toBe('GET')
+        } finally {
+            vi.unstubAllGlobals()
+            vi.useRealTimers()
+        }
+    })
+
+    it('getGeneratedImageBlob honours caller AbortSignal and aborts in-flight fetch', async () => {
+        const hang = hangingFetch()
+        globalThis.fetch = hang as unknown as typeof globalThis.fetch
+
+        const controller = new AbortController()
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        const pending = api.getGeneratedImageBlob('session-1', 'image-2', { signal: controller.signal })
+
+        expect(hang.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+        controller.abort(new DOMException('left viewport', 'AbortError'))
+
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        expect(hang.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
     })
 
     // An auth gateway can answer a POST with an HTML sign-in page at status

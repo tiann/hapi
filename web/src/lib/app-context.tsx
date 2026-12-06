@@ -6,6 +6,7 @@ type AppContextValue = {
     token: string
     baseUrl: string
     titleSuggestionAvailable?: boolean
+    onAuthError?: () => Promise<string | null>
 }
 
 const AppContext = createContext<AppContextValue | null>(null)

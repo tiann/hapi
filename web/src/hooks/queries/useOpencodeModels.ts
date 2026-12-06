@@ -44,14 +44,14 @@ export function useOpencodeModels(args: {
         queryKey: sessionId
             ? queryKeys.sessionOpencodeModels(sessionId)
             : ['session-opencode-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (!sessionId) {
                 throw new Error('OpenCode models target unavailable')
             }
-            return await api.getSessionOpencodeModels(sessionId)
+            return await api.getSessionOpencodeModels(sessionId, { signal })
         },
         enabled,
         staleTime: 30_000,

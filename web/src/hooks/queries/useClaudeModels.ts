@@ -24,11 +24,11 @@ export function useClaudeModels(args: {
         queryKey: machineId
             ? queryKeys.machineClaudeModels(machineId)
             : ['machine-claude-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !machineId) {
                 throw new Error('Claude models target unavailable')
             }
-            const response = await api.getMachineClaudeModels(machineId)
+            const response = await api.getMachineClaudeModels(machineId, { signal })
             // A failed probe arrives as success:false; as a query error it is
             // not cached as an answer, so the next picker to open asks again.
             if (!response.success) {

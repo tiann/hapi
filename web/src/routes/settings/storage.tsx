@@ -11,9 +11,9 @@ export default function SettingsStoragePage() {
     const { t } = useTranslation()
     const query = useQuery({
         queryKey: queryKeys.sqliteStorage,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) throw new Error('API unavailable')
-            return await api.getSqliteStorageUsage()
+            return await api.getSqliteStorageUsage({ signal })
         },
         enabled: Boolean(api),
         staleTime: 0,

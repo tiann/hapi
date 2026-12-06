@@ -2,7 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { registerSW } from 'virtual:pwa-register'
 
 export const PWA_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000
+export const PWA_UPDATE_VISIBILITY_COOLDOWN_MS = 5 * 60 * 1000
 export const PWA_UPDATE_RELOAD_FALLBACK_MS = 2000
+
+async function notifyWaitingServiceWorkerSkipWaiting(): Promise<void> {
+    try {
+        const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
+        if (!sw || typeof sw.getRegistration !== 'function') {
+            return
+        }
+        const registration = await sw.getRegistration()
+        registration?.waiting?.postMessage({ type: 'SKIP_WAITING' })
+    } catch {
+        // Best-effort: updateSW(true) below also triggers skipWaiting when available.
+    }
+}
 
 export async function requestPwaUpdateReload(
     updateSW: ((reloadPage?: boolean) => Promise<void>) | null | undefined,
@@ -17,6 +31,7 @@ export async function requestPwaUpdateReload(
     const clearTimeoutFn = options.clearTimeoutFn ?? clearTimeout
 
     if (!updateSW) {
+        await notifyWaitingServiceWorkerSkipWaiting()
         reloadPage()
         return
     }
@@ -40,6 +55,7 @@ export async function requestPwaUpdateReload(
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined
 
     try {
+        void notifyWaitingServiceWorkerSkipWaiting()
         await updateSW(true)
     } catch (error) {
         console.error('PWA update failed', error)
@@ -60,14 +76,28 @@ export async function requestPwaUpdateReload(
 export function setupRegistrationUpdateChecks(
     registration: ServiceWorkerRegistration,
 ): () => void {
+    let lastCheckAt = 0
+    const safeUpdate = () => {
+        lastCheckAt = Date.now()
+        try {
+            void Promise.resolve(registration.update()).catch(() => {})
+        } catch {
+            // Ignore synchronous throws from mock or invalid registrations.
+        }
+    }
+
     const intervalId = window.setInterval(() => {
-        void registration.update()
+        safeUpdate()
     }, PWA_UPDATE_CHECK_INTERVAL_MS)
 
     const handleVisibilityChange = () => {
-        if (document.visibilityState === 'visible') {
-            void registration.update()
+        if (document.visibilityState !== 'visible') {
+            return
         }
+        if (lastCheckAt > 0 && Date.now() - lastCheckAt < PWA_UPDATE_VISIBILITY_COOLDOWN_MS) {
+            return
+        }
+        safeUpdate()
     }
 
     document.addEventListener('visibilitychange', handleVisibilityChange)

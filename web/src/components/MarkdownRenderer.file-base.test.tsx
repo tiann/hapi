@@ -76,9 +76,9 @@ describe('MarkdownRenderer standalone file base', () => {
         await waitFor(() => {
             expect(screen.getByAltText('Local')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0K')
         })
-        expect(listSessionDirectory).toHaveBeenCalledWith('session-1', 'docs/images')
-        expect(readSessionFile).toHaveBeenCalledWith('session-1', 'docs/images/page-001.png')
-        expect(readSessionFile).not.toHaveBeenCalledWith('session-1', 'docs/images/huge.png')
+        expect(listSessionDirectory).toHaveBeenCalledWith('session-1', 'docs/images', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+        expect(readSessionFile).toHaveBeenCalledWith('session-1', 'docs/images/page-001.png', undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+        expect(readSessionFile).not.toHaveBeenCalledWith('session-1', 'docs/images/huge.png', undefined, expect.anything())
         expect(screen.getByAltText('Huge')).not.toHaveAttribute('src')
         expect(screen.getByAltText('Remote')).toHaveAttribute('src', 'https://example.com/image.png')
     })

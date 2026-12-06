@@ -33,7 +33,7 @@ export function useAgyModels(args: {
         queryKey: machineId
             ? queryKeys.machineAgyModels(machineId)
             : ['machine-agy-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             const refresh = forceRefreshRef.current
             forceRefreshRef.current = false
             if (!api) {
@@ -42,7 +42,7 @@ export function useAgyModels(args: {
             if (!machineId) {
                 throw new Error('Agy models target unavailable')
             }
-            return await api.getMachineAgyModels(machineId, { refresh })
+            return await api.getMachineAgyModels(machineId, { refresh, signal })
         },
         enabled,
         staleTime: 60_000,

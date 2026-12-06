@@ -82,14 +82,14 @@ export function useOpencodeReasoningEffortOptions(args: {
         queryKey: sessionId
             ? queryKeys.sessionOpencodeReasoningEffortOptions(sessionId)
             : ['session-opencode-reasoning-effort-options', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (!sessionId) {
                 throw new Error('OpenCode reasoning effort target unavailable')
             }
-            return await api.getSessionOpencodeReasoningEffortOptions(sessionId)
+            return await api.getSessionOpencodeReasoningEffortOptions(sessionId, { signal })
         },
         enabled,
         staleTime: 30_000,

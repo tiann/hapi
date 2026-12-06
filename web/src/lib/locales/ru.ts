@@ -24,6 +24,9 @@ export default {
   'message.rewind.fallbackFork': 'Форк здесь',
   'message.rewind.fallbackForking': 'Создание форка…',
   'message.shareTurn': 'Поделиться ходом как изображением',
+  'message.loadOlderFailed': 'Не удалось загрузить более ранние сообщения',
+  'message.loadNewerFailed': 'Не удалось загрузить более новые сообщения',
+  'message.loadContextFailed': 'Не удалось найти целевое сообщение',
   'shareTurn.title': 'Поделиться ходом как изображением',
   'shareTurn.badge': 'Общий ход',
   'shareTurn.generated': 'Создано в HAPI',
@@ -699,6 +702,10 @@ export default {
   'media.displayed.header': '{label}: {fileName}',
   'media.displayed.unavailable': '{label} недоступно.',
   'media.displayed.retry': 'Повторить',
+  'media.displayed.error.timeout': 'Превышено время ожидания запроса',
+  'media.displayed.error.gatewayTimeout': 'Истекло время ожидания ответа агента (504)',
+  'media.displayed.error.offline': 'Сессия временно недоступна (503)',
+  'media.displayed.error.network': 'Ошибка сети',
 
   // Карточка инструмента
   'tool.askQuestion': 'Другое',

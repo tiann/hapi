@@ -36,6 +36,11 @@ export type NewerLoadOutcome =
         reason: 'unavailable' | 'busy' | 'invalidated' | 'epoch-reset' | 'exhausted' | 'failed'
     }
 
+export type PageLoadError = {
+    kind: 'older' | 'newer' | 'context'
+    targetMessageId?: string
+}
+
 export type MessageWindowState = {
     readThroughRevision?: number
     sessionId: string
@@ -56,6 +61,12 @@ export type MessageWindowState = {
     preferLatestOnActivation: boolean
     isLoadingMore: boolean
     warning: string | null
+    /**
+     * Structured failure for history paging (`fetchOlderMessages`,
+     * `fetchNewerMessages`, or `loadMessageContext`) so the UI can show a
+     * localized notice with an explicit retry button regardless of scroll offset.
+     */
+    pageLoadError?: PageLoadError | null
     viewMode: MessageViewMode
     // A history window may be intentionally retained while its latest-tail
     // cursor is invalid. Consumers must treat that window as provisional
@@ -88,6 +99,50 @@ const INITIAL_CONTEXT_WAIT_MS = 500
 // rows through the message-context endpoint (newest first). Live calls are a
 // handful; the bound keeps a pathological window from fanning out requests.
 const GAP_ROW_REFRESH_LIMIT = 20
+
+/** Timeout for history paging requests (`fetchOlderMessages`, `fetchNewerMessages`, `loadMessageContext`). */
+export const MESSAGE_PAGE_TIMEOUT_MS = 20_000
+export const MESSAGE_PAGE_TIMEOUT_MESSAGE = 'Message page request timed out'
+
+const pageLoadRequests = new Map<string, AbortController>()
+
+function cutPageLoadRequest(sessionId: string): void {
+    const request = pageLoadRequests.get(sessionId)
+    if (!request) return
+    pageLoadRequests.delete(sessionId)
+    request.abort(new DOMException('The page load was superseded', 'AbortError'))
+}
+
+async function requestMessagePage<T>(
+    supersededBy: AbortSignal,
+    start: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+    if (supersededBy.aborted) throw supersededBy.reason
+    const controller = new AbortController()
+    let rejectSuperseded: ((reason?: unknown) => void) | null = null
+    const superseded = new Promise<never>((_resolve, reject) => {
+        rejectSuperseded = reject
+    })
+    const cut = () => {
+        controller.abort(supersededBy.reason)
+        rejectSuperseded?.(supersededBy.reason)
+    }
+    supersededBy.addEventListener('abort', cut, { once: true })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+            const error = new Error(MESSAGE_PAGE_TIMEOUT_MESSAGE)
+            controller.abort(error)
+            reject(error)
+        }, MESSAGE_PAGE_TIMEOUT_MS)
+    })
+    try {
+        return await Promise.race([start(controller.signal), timeout, superseded])
+    } finally {
+        clearTimeout(timer)
+        supersededBy.removeEventListener('abort', cut)
+    }
+}
 
 type MessagePosition = {
     at: number
@@ -443,6 +498,7 @@ function createState(sessionId: string): InternalState {
         isSyncingTail: false,
         isLoadingMore: false,
         warning: null,
+        pageLoadError: null,
         viewMode: 'tail',
         messagesVersion: 0,
         historyVersion: 0,
@@ -626,6 +682,7 @@ function buildState(
         | 'isSyncingTail'
         | 'isLoadingMore'
         | 'warning'
+        | 'pageLoadError'
         | 'viewMode'
         | 'oldestPositionAt'
         | 'oldestPositionSeq'
@@ -1597,15 +1654,19 @@ export async function fetchOlderMessages(
     updateState(sessionId, (previous) => buildState(previous, {
         olderGeneration: generation,
         isLoadingMore: true,
-        warning: null
+        warning: null,
+        pageLoadError: null
     }))
+    cutPageLoadRequest(sessionId)
+    const cut = new AbortController()
+    pageLoadRequests.set(sessionId, cut)
 
     try {
-        const response = await api.getMessages(sessionId, {
+        const response = await requestMessagePage(cut.signal, (signal) => api.getMessages(sessionId, {
             beforeAt: before.at,
             beforeSeq: before.seq,
             limit: PAGE_SIZE
-        })
+        }, signal))
         if (getState(sessionId).olderGeneration !== generation) {
             return { kind: 'stopped', reason: 'invalidated' }
         }
@@ -1635,7 +1696,8 @@ export async function fetchOlderMessages(
                 return buildState(previous, {
                     olderGeneration: previous.olderGeneration + 1,
                     isLoadingMore: false,
-                    warning: null
+                    warning: null,
+                    pageLoadError: null
                 })
             }
             const merged = mergeIntoWindow(previous, response.messages, {
@@ -1653,7 +1715,8 @@ export async function fetchOlderMessages(
                 oldestPositionSeq: response.page.nextBeforeSeq,
                 isLoadingMore: false,
                 historyVersion,
-                warning: null
+                warning: null,
+                pageLoadError: null
             })
         }, true)
         if (applyRejected || historyVersion === 0) {
@@ -1676,10 +1739,15 @@ export async function fetchOlderMessages(
             if (previous.olderGeneration !== generation) return previous
             return buildState(previous, {
                 isLoadingMore: false,
-                warning: loadError.message
+                warning: loadError.message,
+                pageLoadError: { kind: 'older' }
             })
-        })
+        }, true)
         return { kind: 'failed', error: loadError }
+    } finally {
+        if (pageLoadRequests.get(sessionId) === cut) {
+            pageLoadRequests.delete(sessionId)
+        }
     }
 }
 
@@ -1715,11 +1783,17 @@ export async function loadMessageContext(
     updateState(sessionId, (previous) => buildState(previous, {
         olderGeneration: generation,
         isLoadingMore: true,
-        warning: null
+        warning: null,
+        pageLoadError: null
     }), true)
+    cutPageLoadRequest(sessionId)
+    const cut = new AbortController()
+    pageLoadRequests.set(sessionId, cut)
 
     try {
-        const response = await api.getMessageContext(sessionId, messageId)
+        const response = await requestMessagePage(cut.signal, (signal) => (
+            api.getMessageContext(sessionId, messageId, { signal })
+        ))
         if (getState(sessionId).olderGeneration !== generation) {
             return false
         }
@@ -1802,7 +1876,8 @@ export async function loadMessageContext(
                 requiresLatestReset: true,
                 isLoadingMore: false,
                 historyVersion: previous.historyVersion + 1,
-                warning: null
+                warning: null,
+                pageLoadError: null
             })
         }, true)
         return applied
@@ -1814,10 +1889,15 @@ export async function loadMessageContext(
             if (previous.olderGeneration !== generation) return previous
             return buildState(previous, {
                 isLoadingMore: false,
-                warning: error instanceof Error ? error.message : 'Failed to load the searched message'
+                warning: error instanceof Error ? error.message : 'Failed to load the searched message',
+                pageLoadError: { kind: 'context', targetMessageId: messageId }
             })
         }, true)
         return false
+    } finally {
+        if (pageLoadRequests.get(sessionId) === cut) {
+            pageLoadRequests.delete(sessionId)
+        }
     }
 }
 
@@ -1858,15 +1938,19 @@ export async function fetchNewerMessages(
     updateState(sessionId, (previous) => buildState(previous, {
         olderGeneration: generation,
         isLoadingMore: true,
-        warning: null
+        warning: null,
+        pageLoadError: null
     }))
+    cutPageLoadRequest(sessionId)
+    const cut = new AbortController()
+    pageLoadRequests.set(sessionId, cut)
 
     try {
-        const response = await api.getMessages(sessionId, {
+        const response = await requestMessagePage(cut.signal, (signal) => api.getMessages(sessionId, {
             afterAt: after.at,
             afterSeq: after.seq,
             limit: PAGE_SIZE
-        })
+        }, signal))
         if (getState(sessionId).olderGeneration !== generation) {
             return { kind: 'stopped', reason: 'invalidated' }
         }
@@ -1938,7 +2022,8 @@ export async function fetchNewerMessages(
                 ...(head ? { newestPositionAt: head.at, newestPositionSeq: head.seq } : {}),
                 hasMoreNewer: !caughtUp,
                 historyVersion: previous.historyVersion + 1,
-                warning: null
+                warning: null,
+                pageLoadError: null
             })
         }, true)
 
@@ -1954,10 +2039,15 @@ export async function fetchNewerMessages(
             if (previous.olderGeneration !== generation) return previous
             return buildState(previous, {
                 isLoadingMore: false,
-                warning: error instanceof Error ? error.message : 'Failed to load newer messages'
+                warning: error instanceof Error ? error.message : 'Failed to load newer messages',
+                pageLoadError: { kind: 'newer' }
             })
         }, true)
         return { kind: 'stopped', reason: 'failed' }
+    } finally {
+        if (pageLoadRequests.get(sessionId) === cut) {
+            pageLoadRequests.delete(sessionId)
+        }
     }
 }
 
@@ -1969,9 +2059,11 @@ export function cancelOlderMessageLoad(sessionId: string): void {
         return buildState(previous, {
             olderGeneration: previous.olderGeneration + 1,
             isLoadingMore: false,
-            warning: null
+            warning: null,
+            pageLoadError: null
         })
     }, true)
+    cutPageLoadRequest(sessionId)
 }
 
 export function setMessageViewMode(sessionId: string, mode: MessageViewMode): void {
@@ -2035,6 +2127,7 @@ export function subscribeMessageWindow(sessionId: string, listener: () => void):
 }
 
 export function clearMessageWindow(sessionId: string): void {
+    cutPageLoadRequest(sessionId)
     messageWindowTargetLocks.delete(sessionId)
     tailSyncControllers.delete(sessionId)
     const previous = states.get(sessionId)

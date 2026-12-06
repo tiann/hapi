@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     PWA_UPDATE_CHECK_INTERVAL_MS,
     PWA_UPDATE_RELOAD_FALLBACK_MS,
+    PWA_UPDATE_VISIBILITY_COOLDOWN_MS,
     requestPwaUpdateReload,
     setupRegistrationUpdateChecks,
     usePwaUpdate,
@@ -78,6 +79,32 @@ describe('setupRegistrationUpdateChecks', () => {
         document.dispatchEvent(new Event('visibilitychange'))
         expect(registration.update).toHaveBeenCalledTimes(1)
 
+        // Repeated foreground switches within the 5-minute cooldown are skipped.
+        vi.advanceTimersByTime(PWA_UPDATE_VISIBILITY_COOLDOWN_MS - 1000)
+        document.dispatchEvent(new Event('visibilitychange'))
+        expect(registration.update).toHaveBeenCalledTimes(1)
+
+        // Past the 5-minute cooldown, foreground switch checks again.
+        vi.advanceTimersByTime(1000)
+        document.dispatchEvent(new Event('visibilitychange'))
+        expect(registration.update).toHaveBeenCalledTimes(2)
+
+        cleanup()
+    })
+
+    it('swallows rejected registration.update() promises without unhandled rejections', async () => {
+        const registration = {
+            update: vi.fn().mockRejectedValue(new TypeError('Failed to update SW')),
+        } as unknown as ServiceWorkerRegistration
+
+        const cleanup = setupRegistrationUpdateChecks(registration)
+        Object.defineProperty(document, 'visibilityState', {
+            configurable: true,
+            value: 'visible',
+        })
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+        expect(registration.update).toHaveBeenCalledTimes(1)
         cleanup()
     })
 

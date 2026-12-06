@@ -117,7 +117,7 @@ describe('AgentQuotaStatus', () => {
         getMachineAgentQuotasMock.mockResolvedValue(response)
         renderStatus('claude')
         const chip = await screen.findByRole('button', { name: '5h 12% · 7d 40%' })
-        expect(getMachineAgentQuotasMock).toHaveBeenCalledWith('machine-1')
+        expect(getMachineAgentQuotasMock).toHaveBeenCalledWith('machine-1', undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }))
         // Narrow screens keep only the 5h window on the chip; 7d is sm+ only.
         expect(screen.getByText('5h 12%').className).toBe('')
         expect(chip.textContent).toContain('7d 40%')

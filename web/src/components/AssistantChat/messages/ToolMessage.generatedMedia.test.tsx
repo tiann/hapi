@@ -1,25 +1,79 @@
-import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { ApiError, ApiTimeoutError, type ApiClient } from '@/api/client'
 import { HappyChatProvider } from '@/components/AssistantChat/context'
 import { computeTinyImageScale, GeneratedImageCard } from '@/components/AssistantChat/messages/ToolMessage'
 import { I18nProvider } from '@/lib/i18n-context'
-import type { ApiClient } from '@/api/client'
 import type { HappyChatContextValue } from '@/components/AssistantChat/context'
 
-function renderCard(options: {
-    mimeType: string | null
-    locale?: 'en' | 'zh-CN' | 'ru'
-    getGeneratedImageBlob?: ReturnType<typeof vi.fn>
-}) {
-    if (options.locale) {
-        localStorage.setItem('hapi-lang', options.locale)
-    } else {
-        localStorage.removeItem('hapi-lang')
+type IntersectionRecord = {
+    callback: IntersectionObserverCallback
+    options: IntersectionObserverInit | undefined
+    elements: Set<Element>
+    disconnected: boolean
+}
+
+let observerRecords: IntersectionRecord[] = []
+
+function installControlledIntersectionObserver() {
+    observerRecords = []
+    class ControlledIntersectionObserver implements IntersectionObserver {
+        readonly root: Element | Document | null = null
+        readonly rootMargin: string
+        readonly thresholds: ReadonlyArray<number> = [0]
+        private readonly record: IntersectionRecord
+
+        constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+            this.rootMargin = options?.rootMargin ?? ''
+            this.record = {
+                callback,
+                options,
+                elements: new Set(),
+                disconnected: false,
+            }
+            observerRecords.push(this.record)
+        }
+
+        observe(target: Element): void {
+            this.record.elements.add(target)
+        }
+
+        unobserve(target: Element): void {
+            this.record.elements.delete(target)
+        }
+
+        disconnect(): void {
+            this.record.disconnected = true
+            this.record.elements.clear()
+        }
+
+        takeRecords(): IntersectionObserverEntry[] {
+            return []
+        }
     }
 
-    const getGeneratedImageBlob = options.getGeneratedImageBlob ?? vi.fn(async () => new Blob(['x'], { type: options.mimeType ?? 'image/png' }))
+    vi.stubGlobal('IntersectionObserver', ControlledIntersectionObserver)
+}
+
+function triggerIntersection(isIntersecting: boolean, element?: Element) {
+    for (const record of [...observerRecords]) {
+        if (record.disconnected) continue
+        const targets = element
+            ? (record.elements.has(element) ? [element] : [])
+            : Array.from(record.elements)
+        if (targets.length === 0) continue
+        act(() => {
+            record.callback(
+                targets.map((target) => ({ isIntersecting, target } as IntersectionObserverEntry)),
+                {} as IntersectionObserver
+            )
+        })
+    }
+}
+
+function createContextValue(getGeneratedImageBlob: ReturnType<typeof vi.fn>): HappyChatContextValue {
     const api = { getGeneratedImageBlob } as unknown as ApiClient
-    const value: HappyChatContextValue = {
+    return {
         api,
         sessionId: 'session-1',
         metadata: null,
@@ -32,18 +86,36 @@ function renderCard(options: {
         isLoadingMoreMessages: false,
         loadOlderMessagesPreservingScroll: async () => 'loaded',
     }
+}
 
-    render(
+function renderCard(options: {
+    mimeType: string | null
+    locale?: 'en' | 'zh-CN' | 'ru'
+    imageId?: string
+    fileName?: string
+    autoIntersect?: boolean
+    getGeneratedImageBlob?: ReturnType<typeof vi.fn>
+}) {
+    if (options.locale) {
+        localStorage.setItem('hapi-lang', options.locale)
+    } else {
+        localStorage.removeItem('hapi-lang')
+    }
+
+    const getGeneratedImageBlob = options.getGeneratedImageBlob ?? vi.fn(async () => new Blob(['x'], { type: options.mimeType ?? 'image/png' }))
+    const value = createContextValue(getGeneratedImageBlob)
+
+    const result = render(
         <I18nProvider>
             <HappyChatProvider value={value}>
                 <GeneratedImageCard
                     block={{
                         kind: 'generated-image',
-                        id: 'block-1',
+                        id: `block-${options.imageId ?? '1'}`,
                         localId: null,
                         createdAt: 1,
-                        imageId: 'img-1',
-                        fileName: 'clip.mp4',
+                        imageId: options.imageId ?? 'img-1',
+                        fileName: options.fileName ?? 'clip.mp4',
                         mimeType: options.mimeType,
                     }}
                 />
@@ -51,8 +123,22 @@ function renderCard(options: {
         </I18nProvider>
     )
 
-    return { getGeneratedImageBlob }
+    if (options.autoIntersect !== false) {
+        triggerIntersection(true)
+    }
+
+    return { getGeneratedImageBlob, ...result }
 }
+
+beforeEach(() => {
+    installControlledIntersectionObserver()
+})
+
+afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+})
 
 describe('GeneratedImageCard media fetch', () => {
     it('labels displayed images in English without implying AI generation', () => {
@@ -83,15 +169,24 @@ describe('GeneratedImageCard media fetch', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Load video' }))
 
         await waitFor(() => {
-            expect(getGeneratedImageBlob).toHaveBeenCalledWith('session-1', 'img-1')
+            expect(getGeneratedImageBlob).toHaveBeenCalledWith(
+                'session-1',
+                'img-1',
+                expect.objectContaining({ signal: expect.any(AbortSignal) })
+            )
         })
     })
 
-    it('still fetches images on mount', async () => {
-        const { getGeneratedImageBlob } = renderCard({ mimeType: 'image/png' })
+    it('still fetches images on mount when IntersectionObserver is unavailable', async () => {
+        vi.stubGlobal('IntersectionObserver', undefined)
+        const { getGeneratedImageBlob } = renderCard({ mimeType: 'image/png', autoIntersect: false })
 
         await waitFor(() => {
-            expect(getGeneratedImageBlob).toHaveBeenCalledWith('session-1', 'img-1')
+            expect(getGeneratedImageBlob).toHaveBeenCalledWith(
+                'session-1',
+                'img-1',
+                expect.objectContaining({ signal: expect.any(AbortSignal) })
+            )
         })
     })
 
@@ -366,5 +461,163 @@ describe('GeneratedImageCard media fetch', () => {
         })
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ }).closest('[data-hapi-generated-media-id]')).toHaveAttribute('data-hapi-generated-media-loaded', 'true')
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ })).toHaveAttribute('data-hapi-generated-media-download', 'true')
+    })
+
+    it('lazy-loads images only after entering the viewport (with 200px rootMargin)', async () => {
+        const { getGeneratedImageBlob } = renderCard({ mimeType: 'image/png', fileName: 'chart.png', autoIntersect: false })
+
+        expect(observerRecords).toHaveLength(1)
+        expect(observerRecords[0]?.options?.rootMargin).toBe('200px')
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(getGeneratedImageBlob).not.toHaveBeenCalled()
+
+        triggerIntersection(true)
+
+        await waitFor(() => {
+            expect(getGeneratedImageBlob).toHaveBeenCalledWith(
+                'session-1',
+                'img-1',
+                expect.objectContaining({ signal: expect.any(AbortSignal) })
+            )
+        })
+    })
+
+    it('aborts an in-flight image request when the card leaves the viewport or unmounts', async () => {
+        const capturedSignals: AbortSignal[] = []
+        const getGeneratedImageBlob = vi.fn((_sessionId: string, _imageId: string, opts?: { signal?: AbortSignal }) => {
+            if (opts?.signal) capturedSignals.push(opts.signal)
+            return new Promise<Blob>((_resolve, reject) => {
+                opts?.signal?.addEventListener('abort', () => reject(opts.signal?.reason), { once: true })
+            })
+        })
+
+        const { unmount } = renderCard({ mimeType: 'image/png', getGeneratedImageBlob, autoIntersect: false })
+        triggerIntersection(true)
+
+        await waitFor(() => {
+            expect(capturedSignals).toHaveLength(1)
+        })
+        expect(capturedSignals[0]?.aborted).toBe(false)
+
+        triggerIntersection(false)
+        expect(capturedSignals[0]?.aborted).toBe(true)
+
+        triggerIntersection(true)
+        await waitFor(() => {
+            expect(capturedSignals).toHaveLength(2)
+        })
+        expect(capturedSignals[1]?.aborted).toBe(false)
+
+        unmount()
+        expect(capturedSignals[1]?.aborted).toBe(true)
+    })
+
+    it('bounds concurrent in-flight generated image requests to 3 and cancels queued cards leaving viewport', async () => {
+        installControlledIntersectionObserver()
+        const resolvers = new Map<string, (blob: Blob) => void>()
+        let inFlight = 0
+        let maxInFlight = 0
+        const startedIds: string[] = []
+
+        const getGeneratedImageBlob = vi.fn((_sessionId: string, imageId: string, opts?: { signal?: AbortSignal }) => {
+            startedIds.push(imageId)
+            inFlight += 1
+            maxInFlight = Math.max(maxInFlight, inFlight)
+            return new Promise<Blob>((resolve, reject) => {
+                const finish = () => {
+                    inFlight -= 1
+                    resolvers.delete(imageId)
+                }
+                resolvers.set(imageId, (blob) => {
+                    finish()
+                    resolve(blob)
+                })
+                opts?.signal?.addEventListener('abort', () => {
+                    finish()
+                    reject(opts.signal?.reason)
+                }, { once: true })
+            })
+        })
+
+        const value = createContextValue(getGeneratedImageBlob)
+        const blocks = ['img-1', 'img-2', 'img-3', 'img-4', 'img-5'].map((imageId) => ({
+            kind: 'generated-image' as const,
+            id: `block-${imageId}`,
+            localId: null,
+            createdAt: 1,
+            imageId,
+            fileName: `${imageId}.png`,
+            mimeType: 'image/png',
+        }))
+
+        const { container } = render(
+            <I18nProvider>
+                <HappyChatProvider value={value}>
+                    {blocks.map((block) => <GeneratedImageCard key={block.id} block={block} />)}
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        triggerIntersection(true)
+
+        await waitFor(() => {
+            expect(startedIds).toHaveLength(3)
+        })
+        expect(maxInFlight).toBe(3)
+        expect(startedIds).toEqual(['img-1', 'img-2', 'img-3'])
+
+        const card4 = container.querySelector('[data-hapi-generated-media-id="img-4"]')!
+        triggerIntersection(false, card4)
+
+        act(() => {
+            resolvers.get('img-1')?.(new Blob(['1'], { type: 'image/png' }))
+            resolvers.get('img-2')?.(new Blob(['2'], { type: 'image/png' }))
+            resolvers.get('img-3')?.(new Blob(['3'], { type: 'image/png' }))
+        })
+
+        await waitFor(() => {
+            expect(startedIds).toEqual(['img-1', 'img-2', 'img-3', 'img-5'])
+        })
+        expect(maxInFlight).toBe(3)
+
+        act(() => {
+            resolvers.get('img-5')?.(new Blob(['5'], { type: 'image/png' }))
+        })
+    })
+
+    it('shows localized weak-network error details (504/timeout/503/network) with Retry', async () => {
+        const getGeneratedImageBlob = vi.fn()
+            .mockRejectedValueOnce(new ApiError('HTTP 504', 504))
+            .mockRejectedValueOnce(new ApiTimeoutError('GET', 25_000))
+            .mockRejectedValueOnce(new ApiError('HTTP 503', 503))
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+            .mockResolvedValueOnce(new Blob(['ok'], { type: 'image/png' }))
+
+        renderCard({ mimeType: 'image/png', locale: 'zh-CN', fileName: 'plot.png', getGeneratedImageBlob })
+
+        await waitFor(() => {
+            expect(screen.getByText('等待会话响应超时（504）')).toBeInTheDocument()
+        })
+        fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+
+        await waitFor(() => {
+            expect(screen.getByText('请求超时')).toBeInTheDocument()
+        })
+        fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+
+        await waitFor(() => {
+            expect(screen.getByText('会话暂时不可用（503）')).toBeInTheDocument()
+        })
+        fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+
+        await waitFor(() => {
+            expect(screen.getByText('网络错误')).toBeInTheDocument()
+        })
+        fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+
+        await waitFor(() => {
+            expect(screen.getByAltText('plot.png')).toBeInTheDocument()
+        })
+        expect(getGeneratedImageBlob).toHaveBeenCalledTimes(5)
     })
 })

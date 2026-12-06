@@ -4,6 +4,7 @@ import type { ChatBlock } from '@/chat/types'
 import type { GeneratedImageBlock, ToolCallBlock } from '@/chat/types'
 import type { ToolGroupBlock } from '@/chat/toolGroups'
 import { isObject, safeStringify } from '@hapi/protocol'
+import { ApiError, ApiTimeoutError } from '@/api/client'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { ToolGroupCard } from '@/components/ToolCard/ToolGroupCard'
 import { getEventPresentation } from '@/chat/presentation'
@@ -16,6 +17,7 @@ import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } from '@/components/AssistantChat/messages/user-bubble'
 import { ImagePreview } from '@/components/ImagePreview'
 import { FileIcon } from '@/components/FileIcon'
+import { generatedMediaPool } from '@/lib/generatedMediaPool'
 import { useTranslation } from '@/lib/use-translation'
 import { inlineMediaLabelKey, isInlineAudioMimeType, isInlineImageMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
 
@@ -53,6 +55,42 @@ function isGeneratedImageBlock(value: unknown): value is GeneratedImageBlock {
 }
 
 const MIN_INLINE_IMAGE_DIMENSION = 64
+const GENERATED_MEDIA_ROOT_MARGIN = '200px'
+
+type GeneratedMediaErrorDetail = 'timeout' | 'gatewayTimeout' | 'offline' | 'network' | null
+
+function classifyGeneratedMediaError(error: unknown): GeneratedMediaErrorDetail {
+    if (error instanceof ApiTimeoutError) {
+        return 'timeout'
+    }
+    if (error instanceof ApiError) {
+        if (error.status === 504) return 'gatewayTimeout'
+        if (error.status === 503) return 'offline'
+        return null
+    }
+    if (error instanceof TypeError) {
+        return 'network'
+    }
+    return null
+}
+
+function formatGeneratedMediaErrorDetail(
+    detail: GeneratedMediaErrorDetail,
+    t: ReturnType<typeof useTranslation>['t']
+): string | null {
+    switch (detail) {
+        case 'timeout':
+            return t('media.displayed.error.timeout')
+        case 'gatewayTimeout':
+            return t('media.displayed.error.gatewayTimeout')
+        case 'offline':
+            return t('media.displayed.error.offline')
+        case 'network':
+            return t('media.displayed.error.network')
+        default:
+            return null
+    }
+}
 
 /** Scale tiny icons up for readability without exploding skinny/tall images. */
 export function computeTinyImageScale(width: number, height: number): number {
@@ -67,15 +105,19 @@ export function computeTinyImageScale(width: number, height: number): number {
 export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const ctx = useHappyChatContext()
     const { t } = useTranslation()
+    const mediaKey = `${ctx.sessionId}\0${props.block.imageId}`
     const [objectUrl, setObjectUrl] = useState<string | null>(null)
     const [fileSize, setFileSize] = useState<number | undefined>(undefined)
     const [hasError, setHasError] = useState(false)
+    const [errorDetail, setErrorDetail] = useState<GeneratedMediaErrorDetail>(null)
     const [imageStyle, setImageStyle] = useState<CSSProperties | undefined>(undefined)
     const [loadMedia, setLoadMedia] = useState(false)
+    const [inViewport, setInViewport] = useState<boolean>(() => typeof IntersectionObserver === 'undefined')
     const [loadRetryCount, setLoadRetryCount] = useState(0)
     const [isFetching, setIsFetching] = useState(false)
     const objectUrlRef = useRef<string | null>(null)
-    const loadedImageIdRef = useRef(props.block.imageId)
+    const loadedKeyRef = useRef<string | null>(null)
+    const prevMediaKeyRef = useRef<string>(mediaKey)
     const cardRef = useRef<HTMLDivElement | null>(null)
     const retryButtonRef = useRef<HTMLButtonElement | null>(null)
     const restoreFocusRef = useRef(false)
@@ -85,8 +127,10 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const isFile = !isVideo && !isAudio && !isImage
     const mediaLabel = t(inlineMediaLabelKey(props.block.mimeType))
     const mediaHeader = t('media.displayed.header', { label: mediaLabel, fileName: props.block.fileName })
-    // Non-image media can be tens of MB; wait for explicit user intent before downloading.
-    const shouldFetch = isImage || loadMedia
+    const hasLoaded = objectUrl !== null && loadedKeyRef.current === mediaKey
+    // Images lazy-load when near the viewport; non-image media can be tens of MB and waits for explicit user click.
+    const shouldFetch = isImage ? inViewport : loadMedia
+    const errorDetailText = formatGeneratedMediaErrorDetail(errorDetail, t)
 
     useEffect(() => {
         return () => {
@@ -94,46 +138,87 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                 URL.revokeObjectURL(objectUrlRef.current)
                 objectUrlRef.current = null
             }
+            loadedKeyRef.current = null
         }
     }, [])
+
+    useEffect(() => {
+        if (prevMediaKeyRef.current === mediaKey) {
+            return
+        }
+        prevMediaKeyRef.current = mediaKey
+        if (objectUrlRef.current) {
+            URL.revokeObjectURL(objectUrlRef.current)
+            objectUrlRef.current = null
+        }
+        loadedKeyRef.current = null
+        setObjectUrl(null)
+        setFileSize(undefined)
+        setImageStyle(undefined)
+        setHasError(false)
+        setErrorDetail(null)
+        setLoadMedia(false)
+        setInViewport(typeof IntersectionObserver === 'undefined')
+    }, [mediaKey])
+
+    useEffect(() => {
+        if (!isImage || hasLoaded) {
+            return
+        }
+        if (typeof IntersectionObserver === 'undefined') {
+            setInViewport(true)
+            return
+        }
+        const node = cardRef.current
+        if (!node) {
+            return
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                const latest = entries[entries.length - 1]
+                if (!latest) return
+                setInViewport(latest.isIntersecting)
+            },
+            { rootMargin: GENERATED_MEDIA_ROOT_MARGIN }
+        )
+        observer.observe(node)
+        return () => {
+            observer.disconnect()
+        }
+    }, [isImage, hasLoaded, mediaKey])
 
     useEffect(() => {
         if (!shouldFetch) {
             return
         }
+        if (loadedKeyRef.current === mediaKey && objectUrlRef.current) {
+            return
+        }
 
         let disposed = false
-
-        if (objectUrlRef.current) {
-            URL.revokeObjectURL(objectUrlRef.current)
-            objectUrlRef.current = null
-        }
-        setObjectUrl(null)
-        setFileSize(undefined)
-        setImageStyle(undefined)
+        const controller = new AbortController()
         setIsFetching(true)
-        // Clear a previous failure only when we moved to a different block. On a
-        // retry the error state stays, which keeps the Retry button mounted so
-        // keyboard focus survives the second failure.
-        if (loadedImageIdRef.current !== props.block.imageId) {
-            loadedImageIdRef.current = props.block.imageId
-            setHasError(false)
-        }
 
-        void ctx.api.getGeneratedImageBlob(ctx.sessionId, props.block.imageId)
+        void generatedMediaPool.run(
+            (signal) => ctx.api.getGeneratedImageBlob(ctx.sessionId, props.block.imageId, { signal }),
+            controller.signal
+        )
             .then((blob) => {
-                if (disposed) return
+                if (disposed || controller.signal.aborted) return
                 const nextObjectUrl = URL.createObjectURL(blob)
                 if (objectUrlRef.current) {
                     URL.revokeObjectURL(objectUrlRef.current)
                 }
                 objectUrlRef.current = nextObjectUrl
+                loadedKeyRef.current = mediaKey
                 // Revalidate while the Retry button is still mounted: focus may have
                 // moved to another control, or been blurred, while the request ran.
                 // Both land on document.body once the error branch is replaced, so
                 // decide here instead of guessing afterwards.
                 restoreFocusRef.current = restoreFocusRef.current
                     && document.activeElement === retryButtonRef.current
+                setHasError(false)
+                setErrorDetail(null)
                 setObjectUrl(nextObjectUrl)
                 setFileSize(blob.size)
                 if (isImage) {
@@ -153,9 +238,10 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                     probe.src = nextObjectUrl
                 }
             })
-            .catch(() => {
-                if (disposed) return
+            .catch((err: unknown) => {
+                if (disposed || controller.signal.aborted) return
                 setHasError(true)
+                setErrorDetail(classifyGeneratedMediaError(err))
             })
             .finally(() => {
                 if (disposed) return
@@ -164,8 +250,9 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
 
         return () => {
             disposed = true
+            controller.abort()
         }
-    }, [ctx.api, ctx.sessionId, props.block.imageId, isImage, shouldFetch, loadRetryCount])
+    }, [ctx.api, ctx.sessionId, props.block.imageId, mediaKey, isImage, shouldFetch, loadRetryCount])
 
     useEffect(() => {
         if (!objectUrl || !restoreFocusRef.current) return
@@ -238,6 +325,9 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             ) : hasError ? (
                 <div className="flex min-h-32 w-72 max-w-full flex-col items-center justify-center gap-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-3 text-center text-sm text-[var(--app-hint)]">
                     <span>{t('media.displayed.unavailable', { label: mediaLabel })}</span>
+                    {errorDetailText ? (
+                        <span className="text-xs opacity-80">{errorDetailText}</span>
+                    ) : null}
                     <button
                         type="button"
                         // Share Turn snapshots copy markup without React handlers, so the

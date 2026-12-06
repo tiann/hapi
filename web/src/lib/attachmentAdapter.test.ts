@@ -146,7 +146,13 @@ describe('attachmentAdapter', () => {
         const { emitted, uploadFile } = await collectAdditions(file)
 
         expect(readCount).toBe(2)
-        expect(uploadFile).toHaveBeenCalledWith('session-1', 'proof.png', 'dXBsb2Fk', 'image/png')
+        expect(uploadFile).toHaveBeenCalledWith(
+            'session-1',
+            'proof.png',
+            'dXBsb2Fk',
+            'image/png',
+            { signal: expect.any(AbortSignal) }
+        )
         expect(emitted.at(-1)).toMatchObject({
             status: { type: 'requires-action', reason: 'composer-send' },
             path: '/uploads/file'
@@ -351,13 +357,15 @@ describe('attachmentAdapter image previews', () => {
         expect(uploadFile).not.toHaveBeenCalled()
         expect(initChunkedUpload).toHaveBeenCalledWith(
             'session-1',
-            { filename: 'archive.zip', size: tenMiB, mimeType: 'application/zip' }
+            { filename: 'archive.zip', size: tenMiB, mimeType: 'application/zip' },
+            { signal: expect.any(AbortSignal) }
         )
         expect(uploadFileChunk).toHaveBeenCalledTimes(3)
         expect(chunkSizes).toEqual([fourMiB, fourMiB, 2 * 1024 * 1024])
         expect(finalizeChunkedUpload).toHaveBeenCalledWith(
             'session-1',
-            'upload-123'
+            'upload-123',
+            { signal: expect.any(AbortSignal) }
         )
         expect(emitted.at(-1)).toMatchObject({
             status: { type: 'requires-action', reason: 'composer-send' },
@@ -586,5 +594,142 @@ describe('attachmentAdapter image previews', () => {
         expect(remaining).toEqual([])
         expect(abortChunkedUpload).not.toHaveBeenCalled()
         expect(deleteUploadFile).toHaveBeenCalledWith('session-1', '/tmp/blobs/pending-fin.bin')
+    })
+
+    it('uses a 2 MiB chunked threshold and retries transient chunk failures with backoff', async () => {
+        vi.useFakeTimers()
+        try {
+            const { ApiError, ApiTimeoutError } = await import('@/api/client')
+            const {
+                CHUNKED_UPLOAD_THRESHOLD_BYTES,
+                CHUNK_UPLOAD_TIMEOUT_MS,
+                createAttachmentAdapter
+            } = await import('./attachmentAdapter')
+            expect(CHUNKED_UPLOAD_THRESHOLD_BYTES).toBe(2 * 1024 * 1024)
+
+            const threeMiB = 3 * 1024 * 1024
+            const file = new File([new Uint8Array(threeMiB)], 'photo-raw.bin', { type: 'application/octet-stream' })
+
+            const initChunkedUpload = vi.fn().mockResolvedValue({
+                success: true,
+                uploadId: 'upload-retry',
+                chunkSize: 2 * 1024 * 1024,
+            })
+            let chunk0Attempts = 0
+            const uploadFileChunk = vi.fn(async (_sid: string, _uid: string, index: number, _chunk: Blob, opts?: { timeoutMs?: number | null }) => {
+                expect(opts?.timeoutMs).toBe(CHUNK_UPLOAD_TIMEOUT_MS)
+                if (index === 0) {
+                    chunk0Attempts += 1
+                    if (chunk0Attempts === 1) throw new ApiTimeoutError('POST', CHUNK_UPLOAD_TIMEOUT_MS)
+                    if (chunk0Attempts === 2) throw new ApiError('HTTP 502 Bad Gateway', 502)
+                }
+                return { success: true, receivedBytes: 1 }
+            })
+            const finalizeChunkedUpload = vi.fn().mockResolvedValue({ success: true, path: '/uploads/photo-raw.bin' })
+
+            const adapter = createAttachmentAdapter({
+                initChunkedUpload,
+                uploadFileChunk,
+                finalizeChunkedUpload,
+            } as never, 'session-1')
+
+            const emitted: Record<string, unknown>[] = []
+            const run = (async () => {
+                for await (const item of adapter.add({ file }) as AsyncIterable<Record<string, unknown>>) {
+                    emitted.push(item)
+                }
+            })()
+
+            await vi.runAllTimersAsync()
+            await run
+
+            expect(chunk0Attempts).toBe(3)
+            expect(uploadFileChunk).toHaveBeenCalledTimes(4) // 3 attempts for chunk 0 + 1 for chunk 1
+            expect(emitted.at(-1)).toMatchObject({
+                status: { type: 'requires-action', reason: 'composer-send' },
+                path: '/uploads/photo-raw.bin',
+            })
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('does not retry 4xx chunk errors', async () => {
+        const { ApiError } = await import('@/api/client')
+        const { createAttachmentAdapter } = await import('./attachmentAdapter')
+        const file = new File([new Uint8Array(3 * 1024 * 1024)], 'bad-chunk.bin', { type: 'application/octet-stream' })
+
+        const initChunkedUpload = vi.fn().mockResolvedValue({
+            success: true,
+            uploadId: 'upload-400',
+            chunkSize: 2 * 1024 * 1024,
+        })
+        const uploadFileChunk = vi.fn().mockRejectedValue(new ApiError('HTTP 400 Bad Request', 400))
+        const abortChunkedUpload = vi.fn().mockResolvedValue({ success: true })
+
+        const adapter = createAttachmentAdapter({
+            initChunkedUpload,
+            uploadFileChunk,
+            abortChunkedUpload,
+        } as never, 'session-1')
+
+        const emitted: Record<string, unknown>[] = []
+        for await (const item of adapter.add({ file }) as AsyncIterable<Record<string, unknown>>) {
+            emitted.push(item)
+        }
+
+        expect(uploadFileChunk).toHaveBeenCalledTimes(1)
+        expect(abortChunkedUpload).toHaveBeenCalledWith('session-1', 'upload-400')
+        expect(emitted.at(-1)).toMatchObject({
+            status: { type: 'incomplete', reason: 'error' },
+        })
+    })
+
+    it('compresses image previewUrl via canvas while uploading original bytes', async () => {
+        const { createAttachmentAdapter } = await import('./attachmentAdapter')
+        const originalCreateElement = document.createElement.bind(document)
+        const drawImage = vi.fn()
+        const clearRect = vi.fn()
+        const fakeCanvas = {
+            width: 0,
+            height: 0,
+            getContext: vi.fn(() => ({ drawImage, clearRect })),
+            toDataURL: vi.fn((type: string) => type === 'image/webp' ? 'data:image/webp;base64,dGh1bWI=' : 'data:image/jpeg;base64,anBn'),
+        }
+        const createElementSpy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+            if (tag === 'canvas') return fakeCanvas as unknown as HTMLCanvasElement
+            return originalCreateElement(tag)
+        }) as typeof document.createElement)
+        const closeBitmap = vi.fn()
+        vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ width: 2560, height: 1440, close: closeBitmap }))
+
+        try {
+            const file = new File(['original-full-res-bytes'], 'photo.png', { type: 'image/png' })
+            const uploadFile = vi.fn().mockResolvedValue({ success: true, path: '/uploads/photo.png' })
+            const adapter = createAttachmentAdapter({ uploadFile } as never, 'session-1')
+            const emitted: Record<string, unknown>[] = []
+            for await (const item of adapter.add({ file }) as AsyncIterable<Record<string, unknown>>) {
+                emitted.push(item)
+            }
+
+            // Downscaled to max 1280px edge, WebP previewUrl used.
+            expect(fakeCanvas.width).toBe(1280)
+            expect(fakeCanvas.height).toBe(720)
+            expect(closeBitmap).toHaveBeenCalledTimes(1)
+            expect(emitted.at(-1)).toMatchObject({
+                previewUrl: 'data:image/webp;base64,dGh1bWI=',
+                path: '/uploads/photo.png',
+            })
+            // Original file bytes (not compressed thumbnail base64!) were uploaded to /upload.
+            expect(uploadFile).toHaveBeenCalledWith(
+                'session-1',
+                'photo.png',
+                btoa('original-full-res-bytes'),
+                'image/png',
+                { signal: expect.any(AbortSignal) }
+            )
+        } finally {
+            createElementSpy.mockRestore()
+        }
     })
 })

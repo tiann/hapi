@@ -31,6 +31,11 @@ import {
     isNewerVersionedPatch,
     isRenderIrrelevantSessionPatch
 } from '@/lib/sessionPatch'
+import {
+    createGlobalSseCoordinator,
+    isGlobalSseSharingSupported,
+    type GlobalSseLeaderHandle
+} from '@/lib/globalSseLeader'
 
 // Pure patch-application rules live in @/lib/sessionPatch (React-free, shared
 // with the fixture generator); re-exported here so hook consumers and existing
@@ -207,13 +212,17 @@ function buildEventsUrl(
     token: string,
     subscription: SSESubscription,
     visibility: VisibilityState,
-    lastEventId: string | null
+    lastEventId: string | null,
+    summaryOnly?: boolean
 ): string {
     const params = new URLSearchParams()
     params.set('token', token)
     params.set('visibility', visibility)
     if (subscription.all) {
         params.set('all', 'true')
+    }
+    if (summaryOnly) {
+        params.set('summaryOnly', '1')
     }
     if (subscription.sessionId) {
         params.set('sessionId', subscription.sessionId)
@@ -239,6 +248,8 @@ export function useSSE(options: {
     baseUrl: string
     subscription?: SSESubscription
     scope?: SSEScope
+    /** When true, appends `summaryOnly=1` so the hub skips non-selected message bodies on global streams. */
+    summaryOnly?: boolean
     hubClock?: import('@/lib/hubClock').HubClock
     onEvent: (event: SyncEvent) => void
     /**
@@ -248,13 +259,22 @@ export function useSSE(options: {
      */
     onConnect?: (info: { resumed: boolean }) => void
     onDisconnect?: (reason: string) => void
+    /** Called before scheduling a reconnect on `closed` (401 / auth failure) so a refreshed token is awaited first. */
+    onAuthError?: () => Promise<string | null> | void
     onError?: (error: unknown) => void
     onToast?: (event: ToastEvent) => void
-}): { subscriptionId: string | null } {
+}): { subscriptionId: string | null; isSharedFollower: boolean } {
     const queryClient = useQueryClient()
+    const lastPropTokenRef = useRef(options.token)
+    const tokenRef = useRef(options.token)
+    if (options.token !== lastPropTokenRef.current) {
+        lastPropTokenRef.current = options.token
+        tokenRef.current = options.token
+    }
     const onEventRef = useRef(options.onEvent)
     const onConnectRef = useRef(options.onConnect)
     const onDisconnectRef = useRef(options.onDisconnect)
+    const onAuthErrorRef = useRef(options.onAuthError)
     const onErrorRef = useRef(options.onError)
     const onToastRef = useRef(options.onToast)
     const eventSourceRef = useRef<EventSource | null>(null)
@@ -298,18 +318,71 @@ export function useSSE(options: {
     }, [options.onDisconnect])
 
     useEffect(() => {
+        onAuthErrorRef.current = options.onAuthError
+    }, [options.onAuthError])
+
+    useEffect(() => {
         onToastRef.current = options.onToast
     }, [options.onToast])
 
+    const hasToken = Boolean(options.token)
+
     const subscription = options.subscription ?? {}
     const scope = options.scope ?? 'full'
+    const summaryOnly = Boolean(options.summaryOnly)
 
     const subscriptionKey = useMemo(() => {
-        return `${scope}|${subscription.all ? '1' : '0'}|${subscription.sessionId ?? ''}|${subscription.machineId ?? ''}`
-    }, [scope, subscription.all, subscription.sessionId, subscription.machineId])
+        return `${scope}|${subscription.all ? '1' : '0'}|${summaryOnly ? '1' : '0'}|${subscription.sessionId ?? ''}|${subscription.machineId ?? ''}`
+    }, [scope, subscription.all, summaryOnly, subscription.sessionId, subscription.machineId])
+
+    const useSharedLeader = Boolean(options.enabled && subscription.all && isGlobalSseSharingSupported())
+    const [sharedRole, setSharedRole] = useState<'pending' | 'leader' | 'follower'>('pending')
+    const coordinatorRef = useRef<GlobalSseLeaderHandle | null>(null)
+    const forwardedHandlersRef = useRef<{
+        onEvent: (rawData: string, lastEventId?: string) => void
+        onConnect: (info: { subscriptionId: string | null; resumed: boolean }) => void
+        onDisconnect: (reason: string) => void
+    } | null>(null)
+    const coordinatorChannelKey = `${options.baseUrl}|${subscriptionKey}`
+
+    useEffect(() => {
+        if (!useSharedLeader) {
+            coordinatorRef.current?.close()
+            coordinatorRef.current = null
+            setSharedRole('pending')
+            return
+        }
+        setSharedRole('pending')
+        const coordinator = createGlobalSseCoordinator({
+            channelKey: coordinatorChannelKey,
+            onRoleChange: (nextRole) => {
+                setSharedRole(nextRole)
+            },
+            onForwardedEvent: (rawData, lastEventId) => {
+                forwardedHandlersRef.current?.onEvent(rawData, lastEventId)
+            },
+            onForwardedConnect: (info) => {
+                forwardedHandlersRef.current?.onConnect(info)
+            },
+            onForwardedDisconnect: (reason) => {
+                forwardedHandlersRef.current?.onDisconnect(reason)
+            }
+        })
+        coordinatorRef.current = coordinator
+        return () => {
+            coordinator.close()
+            if (coordinatorRef.current === coordinator) {
+                coordinatorRef.current = null
+            }
+        }
+    }, [useSharedLeader, coordinatorChannelKey])
+
+    const effectiveRole: 'direct' | 'pending' | 'leader' | 'follower' = useSharedLeader ? sharedRole : 'direct'
+    const isSharedFollower = effectiveRole === 'follower'
 
     useEffect(() => {
         if (!options.enabled) {
+            forwardedHandlersRef.current = null
             eventSourceRef.current?.close()
             eventSourceRef.current = null
             if (invalidationTimerRef.current) {
@@ -331,19 +404,19 @@ export function useSSE(options: {
             return
         }
 
-        setSubscriptionId(null)
-        const resumeCursor = lastEventCursorRef.current?.key === subscriptionKey
-            ? lastEventCursorRef.current.id
-            : null
-        const url = buildEventsUrl(options.baseUrl, options.token, {
-            ...subscription,
-            sessionId: subscription.sessionId ?? undefined
-        }, getVisibilityState(), resumeCursor)
-        const eventSource = new EventSource(url)
+        let tornDown = false
+        let eventSource: EventSource | null = null
+        let handshakeReceived = false
+        let connectDeadlineTimer: ReturnType<typeof setTimeout> | null = null
+        const clearConnectDeadline = () => {
+            if (connectDeadlineTimer !== null) {
+                clearTimeout(connectDeadlineTimer)
+                connectDeadlineTimer = null
+            }
+        }
+
         let disconnectNotified = false
         let reconnectRequested = false
-        eventSourceRef.current = eventSource
-        lastActivityAtRef.current = Date.now()
 
         const scheduleReconnect = () => {
             // Nobody is looking at a hidden tab, and every retry through the
@@ -383,6 +456,9 @@ export function useSSE(options: {
                 return
             }
             disconnectNotified = true
+            if (effectiveRole === 'leader') {
+                coordinatorRef.current?.broadcastDisconnect(reason)
+            }
             onDisconnectRef.current?.(reason)
         }
 
@@ -391,12 +467,33 @@ export function useSSE(options: {
                 return
             }
             reconnectRequested = true
+            clearConnectDeadline()
             notifyDisconnect(reason)
-            eventSource.close()
-            if (eventSourceRef.current === eventSource) {
-                eventSourceRef.current = null
+            if (eventSource) {
+                eventSource.close()
+                if (eventSourceRef.current === eventSource) {
+                    eventSourceRef.current = null
+                }
             }
             setSubscriptionId(null)
+            // On `closed` (typically 401 JWT expiry), await token refresh before
+            // scheduling the reconnect so the new EventSource does not race out
+            // with the stale expired token and climb the backoff ladder.
+            if (reason === 'closed' && onAuthErrorRef.current) {
+                void Promise.resolve(onAuthErrorRef.current())
+                    .then((refreshed) => {
+                        if (typeof refreshed === 'string' && refreshed) {
+                            tokenRef.current = refreshed
+                        }
+                    })
+                    .catch(() => {})
+                    .finally(() => {
+                        if (!tornDown) {
+                            scheduleReconnect()
+                        }
+                    })
+                return
+            }
             scheduleReconnect()
         }
 
@@ -684,10 +781,14 @@ export function useSSE(options: {
             }
 
             if (event.type === 'connection-changed') {
+                handshakeReceived = true
+                clearConnectDeadline()
                 const data = event.data
+                let handshakeSubscriptionId: string | null = null
                 if (data && typeof data === 'object' && 'subscriptionId' in data) {
                     const nextId = (data as { subscriptionId?: unknown }).subscriptionId
                     if (typeof nextId === 'string' && nextId.length > 0) {
+                        handshakeSubscriptionId = nextId
                         setSubscriptionId(nextId)
                     }
                 }
@@ -697,6 +798,9 @@ export function useSSE(options: {
                 // the field, which safely reads as a full resync.
                 const resumed = data && typeof data === 'object'
                     && (data as { resume?: unknown }).resume === 'ok'
+                if (effectiveRole === 'leader') {
+                    coordinatorRef.current?.broadcastConnect(handshakeSubscriptionId, Boolean(resumed))
+                }
                 onConnectRef.current?.({ resumed: Boolean(resumed) })
             }
 
@@ -860,6 +964,11 @@ export function useSSE(options: {
 
             handleSyncEvent(parsed as SyncEvent)
 
+            // Forward non-handshake frames from Leader to Followers over BroadcastChannel.
+            if (effectiveRole === 'leader' && parsed.type !== 'connection-changed') {
+                coordinatorRef.current?.broadcastEvent(message.data, message.lastEventId || undefined)
+            }
+
             // Track the hub's replay cursor - after handling, so a throwing
             // handler leaves the cursor behind the event and the hub replays
             // it on the next reconnect (at-least-once). EventSource keeps
@@ -870,25 +979,76 @@ export function useSSE(options: {
             }
         }
 
-        eventSource.onmessage = handleMessage
-        // A connection attempt that never reaches OPEN within CONNECT_TIMEOUT_MS
-        // is likely hung on a dead pooled socket (common right after a
-        // suspended mobile tab resumes). Abandon it and retry on a fresh
-        // connection. force bypasses the one-shot reconnectRequested guard: a
-        // hung attempt is a new attempt cycle, not a duplicate of the previous
-        // reconnect request.
-        const connectDeadlineTimer = setTimeout(() => {
-            if (eventSourceRef.current !== eventSource) {
+        // Multi-tab follower (or pending election): receive events & connection
+        // status forwarded by the Leader over BroadcastChannel instead of opening
+        // a second global EventSource.
+        if (effectiveRole === 'pending' || effectiveRole === 'follower') {
+            forwardedHandlersRef.current = {
+                onEvent: (rawData, lastEventId) => {
+                    if (tornDown) return
+                    handleMessage({ data: rawData, lastEventId: lastEventId ?? '' } as MessageEvent<string>)
+                },
+                onConnect: ({ subscriptionId: forwardedSubId, resumed }) => {
+                    if (tornDown) return
+                    lastActivityAtRef.current = Date.now()
+                    setSubscriptionId(forwardedSubId ?? 'shared-global')
+                    onConnectRef.current?.({ resumed })
+                },
+                onDisconnect: (reason) => {
+                    if (tornDown) return
+                    setSubscriptionId(null)
+                    onDisconnectRef.current?.(reason)
+                }
+            }
+            return () => {
+                tornDown = true
+                forwardedHandlersRef.current = null
+                if (invalidationTimerRef.current) {
+                    clearTimeout(invalidationTimerRef.current)
+                    invalidationTimerRef.current = null
+                }
+                pendingInvalidationsRef.current.sessions = false
+                pendingInvalidationsRef.current.machines = false
+                pendingInvalidationsRef.current.sessionIds.clear()
+                pendingInvalidationsRef.current.scratchlistSessionIds.clear()
+                pendingInvalidationsRef.current.scratchlistStatus = false
+                setSubscriptionId(null)
+            }
+        }
+
+        forwardedHandlersRef.current = null
+        setSubscriptionId(null)
+        const resumeCursor = lastEventCursorRef.current?.key === subscriptionKey
+            ? lastEventCursorRef.current.id
+            : null
+        const url = buildEventsUrl(options.baseUrl, tokenRef.current, {
+            ...subscription,
+            sessionId: subscription.sessionId ?? undefined
+        }, getVisibilityState(), resumeCursor, summaryOnly)
+        const liveEventSource = new EventSource(url)
+        eventSource = liveEventSource
+        eventSourceRef.current = liveEventSource
+        lastActivityAtRef.current = Date.now()
+
+        liveEventSource.onmessage = handleMessage
+        // A connection attempt that never receives the initial `connection-changed`
+        // handshake within CONNECT_TIMEOUT_MS is likely hung on a dead pooled socket
+        // or stalled between HTTP 200 `onopen` and the first SSE frame. Abandon it
+        // and retry on a fresh connection. force bypasses the one-shot
+        // reconnectRequested guard: a hung attempt is a new attempt cycle, not a
+        // duplicate of the previous reconnect request.
+        connectDeadlineTimer = setTimeout(() => {
+            connectDeadlineTimer = null
+            if (eventSourceRef.current !== liveEventSource) {
                 return
             }
-            if (eventSource.readyState === EventSource.OPEN) {
+            if (handshakeReceived) {
                 return
             }
             requestReconnect('connect-timeout', true)
         }, CONNECT_TIMEOUT_MS)
 
-        eventSource.onopen = () => {
-            clearTimeout(connectDeadlineTimer)
+        liveEventSource.onopen = () => {
             if (reconnectTimerRef.current) {
                 clearTimeout(reconnectTimerRef.current)
                 reconnectTimerRef.current = null
@@ -897,12 +1057,15 @@ export function useSSE(options: {
             reconnectDeferredRef.current = false
             disconnectNotified = false
             lastActivityAtRef.current = Date.now()
+            // connectDeadlineTimer is intentionally NOT cleared here: HTTP 200
+            // headers alone do not guarantee the first `connection-changed`
+            // handshake frame arrives. It is cleared when that handshake lands.
             // onConnect intentionally does NOT fire here: it fires on the
             // connection-changed handshake, which carries the resume verdict.
         }
-        eventSource.onerror = (error) => {
+        liveEventSource.onerror = (error) => {
             onErrorRef.current?.(error)
-            if (eventSource.readyState === EventSource.CLOSED) {
+            if (liveEventSource.readyState === EventSource.CLOSED) {
                 requestReconnect('closed')
                 return
             }
@@ -915,7 +1078,7 @@ export function useSSE(options: {
         }
 
         const watchdogTimer = setInterval(() => {
-            if (eventSourceRef.current !== eventSource) {
+            if (eventSourceRef.current !== liveEventSource) {
                 return
             }
             if (getVisibilityState() === 'hidden') {
@@ -943,7 +1106,7 @@ export function useSSE(options: {
                 setReconnectNonce((value) => value + 1)
                 return
             }
-            if (eventSourceRef.current !== eventSource) return
+            if (eventSourceRef.current !== liveEventSource) return
             if (Date.now() - lastActivityAtRef.current >= VISIBILITY_RESUME_STALE_MS) {
                 requestReconnect('visibility-recovery')
             }
@@ -951,8 +1114,9 @@ export function useSSE(options: {
         document.addEventListener('visibilitychange', onVisibilityChange)
 
         return () => {
+            tornDown = true
             clearInterval(watchdogTimer)
-            clearTimeout(connectDeadlineTimer)
+            clearConnectDeadline()
             document.removeEventListener('visibilitychange', onVisibilityChange)
             if (invalidationTimerRef.current) {
                 clearTimeout(invalidationTimerRef.current)
@@ -967,13 +1131,13 @@ export function useSSE(options: {
                 clearTimeout(reconnectTimerRef.current)
                 reconnectTimerRef.current = null
             }
-            eventSource.close()
-            if (eventSourceRef.current === eventSource) {
+            liveEventSource.close()
+            if (eventSourceRef.current === liveEventSource) {
                 eventSourceRef.current = null
             }
             setSubscriptionId(null)
         }
-    }, [options.baseUrl, options.enabled, options.scope, options.token, options.hubClock, scope, subscriptionKey, queryClient, reconnectNonce])
+    }, [options.baseUrl, options.enabled, options.scope, hasToken, options.hubClock, scope, summaryOnly, subscriptionKey, effectiveRole, queryClient, reconnectNonce])
 
-    return { subscriptionId }
+    return { subscriptionId, isSharedFollower }
 }

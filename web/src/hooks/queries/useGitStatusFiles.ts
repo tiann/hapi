@@ -13,12 +13,12 @@ export function useGitStatusFiles(api: ApiClient | null, sessionId: string | nul
     const resolvedSessionId = sessionId ?? 'unknown'
     const query = useQuery({
         queryKey: queryKeys.gitStatus(resolvedSessionId),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
 
-            const statusResult = await api.getGitStatus(sessionId)
+            const statusResult = await api.getGitStatus(sessionId, { signal })
             if (!statusResult.success) {
                 return {
                     status: null,
@@ -27,8 +27,8 @@ export function useGitStatusFiles(api: ApiClient | null, sessionId: string | nul
             }
 
             const [unstagedResult, stagedResult] = await Promise.all([
-                api.getGitDiffNumstat(sessionId, false),
-                api.getGitDiffNumstat(sessionId, true)
+                api.getGitDiffNumstat(sessionId, false, { signal }),
+                api.getGitDiffNumstat(sessionId, true, { signal })
             ])
 
             const status = buildGitStatusFiles(

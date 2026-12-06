@@ -22,14 +22,14 @@ export function useCursorModelsForMachine(args: {
         queryKey: machineId
             ? queryKeys.machineCursorModels(machineId)
             : ['machine-cursor-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (!machineId) {
                 throw new Error('Cursor models target unavailable')
             }
-            return await api.getMachineCursorModels(machineId)
+            return await api.getMachineCursorModels(machineId, { signal })
         },
         enabled,
         staleTime: 60_000,

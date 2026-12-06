@@ -18,11 +18,11 @@ export function useSessions(api: ApiClient | null, options: UseSessionsOptions =
     const queryClient = useQueryClient()
     const query = useQuery({
         queryKey: queryKeys.sessions,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
-            const response = await api.getSessions()
+            const response = await api.getSessions({ signal })
             // SSE may have delivered newer input while this GET was in flight.
             // Retain its monotonic ordering clock, not deleted rows or stale data.
             const current = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)

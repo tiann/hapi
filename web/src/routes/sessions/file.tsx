@@ -238,26 +238,28 @@ export default function FilePage() {
     const htmlFile = useMemo(() => isHtmlFile(filePath), [filePath])
     const previewableFile = markdownFile || htmlFile
 
+    const [displayMode, setDisplayMode] = useState<'diff' | 'file'>(() => (imageMimeType ? 'file' : 'diff'))
+
     const diffQuery = useQuery({
         queryKey: queryKeys.gitFileDiff(sessionId, filePath, staged),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId || !filePath) {
                 throw new Error('Missing session or path')
             }
-            return await api.getGitDiffFile(sessionId, filePath, staged)
+            return await api.getGitDiffFile(sessionId, filePath, staged, { signal })
         },
-        enabled: Boolean(api && sessionId && filePath)
+        enabled: Boolean(api && sessionId && filePath) && !imageMimeType && displayMode === 'diff'
     })
 
     const fileQuery = useQuery({
         queryKey: queryKeys.sessionFile(sessionId, filePath),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId || !filePath) {
                 throw new Error('Missing session or path')
             }
-            return await api.readSessionFile(sessionId, filePath)
+            return await api.readSessionFile(sessionId, filePath, undefined, { signal })
         },
-        enabled: Boolean(api && sessionId && filePath)
+        enabled: Boolean(api && sessionId && filePath) && displayMode === 'file'
     })
 
     const diffContent = diffQuery.data?.success ? (diffQuery.data.stdout ?? '') : ''
@@ -295,7 +297,6 @@ export default function FilePage() {
 
     const canDownload = fileContentResult?.success === true && Boolean(fileContentResult.content)
 
-    const [displayMode, setDisplayMode] = useState<'diff' | 'file'>('diff')
     const { codeWrap, setCodeWrap } = useCodeWrap()
     const fileScrollRef = useRef<HTMLDivElement>(null)
     const restoredScrollKeyRef = useRef<string | null>(null)
@@ -390,7 +391,7 @@ export default function FilePage() {
         }
     }, [diffSuccess, diffFailed, diffContent, imageMimeType])
 
-    const loading = diffQuery.isLoading || fileQuery.isLoading
+    const loading = displayMode === 'diff' ? diffQuery.isLoading : fileQuery.isLoading
     const fileError = fileContentResult && !fileContentResult.success
         ? (fileContentResult.error ?? 'Failed to read file')
         : null

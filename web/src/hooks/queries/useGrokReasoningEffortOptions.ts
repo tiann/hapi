@@ -18,9 +18,9 @@ export function useGrokReasoningEffortOptions(args: {
         queryKey: args.sessionId
             ? queryKeys.sessionGrokReasoningEffortOptions(args.sessionId)
             : ['session-grok-reasoning-effort-options', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!args.api || !args.sessionId) throw new Error('Grok session unavailable')
-            return await args.api.getSessionGrokReasoningEffortOptions(args.sessionId)
+            return await args.api.getSessionGrokReasoningEffortOptions(args.sessionId, { signal })
         },
         enabled,
         staleTime: 30_000,

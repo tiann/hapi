@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
-import { precacheAndRoute } from 'workbox-precaching'
-import { registerRoute } from 'workbox-routing'
-import { CacheFirst, NetworkFirst } from 'workbox-strategies'
+import { createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching'
+import { NavigationRoute, registerRoute } from 'workbox-routing'
+import { CacheFirst } from 'workbox-strategies'
 import { ExpirationPlugin } from 'workbox-expiration'
 import {
     cleanupExpiredShareTransfers,
@@ -9,7 +9,7 @@ import {
     putShareTransfer,
 } from './lib/shareTransfer'
 import { shareTargetPathname } from './lib/sharePath'
-import { cacheOkResponsesOnly, cacheJavaScriptOnly } from './lib/swCachePolicy'
+import { cacheJavaScriptOnly } from './lib/swCachePolicy'
 import { focusOrOpenNotificationClient, resolveNotificationTarget } from './lib/notificationClick'
 
 const sharePath = shareTargetPathname()
@@ -33,6 +33,14 @@ type PushPayload = {
 
 precacheAndRoute(self.__WB_MANIFEST)
 
+// Offline SPA shell fallback: serve precached index.html for client-side routes
+// while excluding API, CLI, Socket.IO, and static hashed asset paths.
+registerRoute(
+    new NavigationRoute(createHandlerBoundToURL('index.html'), {
+        denylist: [/^\/api\//, /^\/cli\//, /^\/socket\.io\//, /^\/assets\//],
+    }),
+)
+
 registerRoute(
     ({ url }) => url.origin === self.location.origin && /\/assets\/shiki-[^/]+\.js$/.test(url.pathname),
     new CacheFirst({
@@ -44,50 +52,34 @@ registerRoute(
     }),
 )
 
+// On-demand lazy JS chunks (Mermaid, Cytoscape, Wardley, html2canvas, Voice,
+// Terminal, non-core locales, etc.) excluded from initial precache to keep SW
+// installation lightweight on slow networks. Hashed filenames are immutable.
 registerRoute(
-    ({ url }) => url.pathname === '/api/sessions',
-    new NetworkFirst({
-        cacheName: 'api-sessions',
-        networkTimeoutSeconds: 10,
+    ({ url }) => url.origin === self.location.origin && /\/assets\/[^/]+\.js$/.test(url.pathname),
+    new CacheFirst({
+        cacheName: 'lazy-app-chunks',
         plugins: [
-            cacheOkResponsesOnly,
-            new ExpirationPlugin({
-                maxEntries: 10,
-                maxAgeSeconds: 60 * 5
-            })
-        ]
-    })
+            cacheJavaScriptOnly,
+            new ExpirationPlugin({ maxEntries: 160, maxAgeSeconds: 60 * 60 * 24 * 30 }),
+        ],
+    }),
 )
 
+// On-demand fonts (e.g. legacy .woff fallback or lazy KaTeX fonts).
 registerRoute(
-    ({ url }) => /^\/api\/sessions\/[^/]+$/.test(url.pathname),
-    new NetworkFirst({
-        cacheName: 'api-session-detail',
-        networkTimeoutSeconds: 10,
+    ({ url }) => url.origin === self.location.origin && /\.(?:woff2?|ttf)$/.test(url.pathname),
+    new CacheFirst({
+        cacheName: 'lazy-fonts',
         plugins: [
-            cacheOkResponsesOnly,
-            new ExpirationPlugin({
-                maxEntries: 20,
-                maxAgeSeconds: 60 * 5
-            })
-        ]
-    })
+            new ExpirationPlugin({ maxEntries: 64, maxAgeSeconds: 60 * 60 * 24 * 60 }),
+        ],
+    }),
 )
 
-registerRoute(
-    ({ url }) => url.pathname === '/api/machines',
-    new NetworkFirst({
-        cacheName: 'api-machines',
-        networkTimeoutSeconds: 10,
-        plugins: [
-            cacheOkResponsesOnly,
-            new ExpirationPlugin({
-                maxEntries: 5,
-                maxAgeSeconds: 60 * 10
-            })
-        ]
-    })
-)
+// Note: `/api/*` requests intentionally bypass Workbox `NetworkFirst` 10s
+// caching so slow networks never receive 5-10 minute stale 200 OK JSON that
+// silently overwrites fresher SSE / React Query state or leaks across accounts.
 
 registerRoute(
     /^https:\/\/cdn\.socket\.io\/.*/,

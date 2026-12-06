@@ -96,7 +96,7 @@ export function AgentQuotaStatus(props: { machineId: string; agentFlavor: string
     const now = useNow(COUNTDOWN_TICK_MS)
     const query = useQuery({
         queryKey: queryKeys.machineAgentQuotas(props.machineId),
-        queryFn: async () => await api.getMachineAgentQuotas(props.machineId),
+        queryFn: async ({ signal }) => await api.getMachineAgentQuotas(props.machineId, undefined, { signal }),
         staleTime: 60_000,
         refetchInterval: QUOTA_REFRESH_INTERVAL_MS,
         retry: false

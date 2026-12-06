@@ -19,11 +19,11 @@ export function usePiModelsForMachine(args: {
         queryKey: machineId
             ? queryKeys.machinePiModels(machineId)
             : ['machine-pi-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !machineId) {
                 throw new Error('Pi models target unavailable')
             }
-            return await api.getMachinePiModels(machineId)
+            return await api.getMachinePiModels(machineId, { signal })
         },
         enabled,
         staleTime: 60_000,

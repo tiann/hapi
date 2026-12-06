@@ -29,7 +29,7 @@ import { ShareTurnDialog } from '@/components/AssistantChat/ShareTurnDialog'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'
-import type { OlderLoadOutcome } from '@/lib/message-window-store'
+import type { OlderLoadOutcome, PageLoadError } from '@/lib/message-window-store'
 import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
@@ -730,6 +730,8 @@ export function HappyThread(props: {
      */
     cachedTailFirstFrame?: boolean
     messagesWarning: string | null
+    /** Structured failure from older/newer/context paging for localized retry affordance. */
+    pageLoadError?: PageLoadError | null
     hasMoreMessages: boolean
     /** A context window still has messages between it and the session head. */
     hasMoreNewerMessages?: boolean
@@ -818,7 +820,7 @@ export function HappyThread(props: {
     const { terminalToolDisplayMode } = getToolCardDisplayPresentation(toolCardDisplayMode)
     const hubSettingsQuery = useQuery({
         queryKey: queryKeys.hubSettings,
-        queryFn: async () => props.api.getHubSettings(),
+        queryFn: async ({ signal }) => props.api.getHubSettings({ signal }),
         enabled: Boolean(props.api),
         staleTime: 30_000,
         refetchInterval: 30_000,
@@ -2885,6 +2887,38 @@ export function HappyThread(props: {
         })
     }, [props.session])
 
+    const handleRetryPageLoad = useMemo<(() => void) | undefined>(() => {
+        const pageError = props.pageLoadError
+        if (!pageError) return undefined
+        if (pageError.kind === 'older') {
+            return () => {
+                void loadOlderFromConsumer()
+            }
+        }
+        if (pageError.kind === 'newer') {
+            return props.onLoadNewer
+                ? () => {
+                    void props.onLoadNewer?.()
+                }
+                : undefined
+        }
+        if (pageError.targetMessageId && props.onLoadMessageContext) {
+            const targetId = pageError.targetMessageId
+            return () => {
+                void props.onLoadMessageContext?.(targetId)
+            }
+        }
+        return props.onRefresh
+    }, [loadOlderFromConsumer, props.onLoadMessageContext, props.onLoadNewer, props.onRefresh, props.pageLoadError])
+
+    const pageLoadErrorLabel = props.pageLoadError?.kind === 'older'
+        ? t('message.loadOlderFailed')
+        : props.pageLoadError?.kind === 'newer'
+            ? t('message.loadNewerFailed')
+            : props.pageLoadError?.kind === 'context'
+                ? t('message.loadContextFailed')
+                : null
+
     return (
         <HappyChatProvider codeWrapScroll={codeWrapScroll} value={{
             api: props.api,
@@ -2970,6 +3004,24 @@ export function HappyThread(props: {
                         <Spinner size="sm" label={null} className="text-current" />
                         <span>{t('misc.locatingMessage')}</span>
                     </div>
+                ) : props.pageLoadError && pageLoadErrorLabel && !props.isLoadingMoreMessages ? (
+                    <div
+                        data-testid="messages-page-load-failed"
+                        role="status"
+                        aria-live="polite"
+                        className={`pointer-events-auto absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--app-border)] bg-[var(--app-bg)]/95 px-3 py-1 text-xs text-[var(--app-hint)] shadow-sm backdrop-blur ${hasSearchTarget ? 'top-12' : 'top-3'}`}
+                    >
+                        <span>{pageLoadErrorLabel}</span>
+                        {handleRetryPageLoad ? (
+                            <button
+                                type="button"
+                                onClick={handleRetryPageLoad}
+                                className="rounded-full bg-[var(--app-secondary-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--app-fg)] transition-opacity hover:opacity-85"
+                            >
+                                {t('button.retry')}
+                            </button>
+                        ) : null}
+                    </div>
                 ) : props.isCatchingUpFromCache && props.rawMessagesCount > 0 ? (
                     <div
                         data-testid="tail-sync-status"
@@ -3018,7 +3070,7 @@ export function HappyThread(props: {
                                 <MessageSkeleton />
                             ) : (
                                 <>
-                                    {props.messagesWarning ? (
+                                    {props.messagesWarning && !props.pageLoadError ? (
                                         <div className="mb-3 rounded-md bg-amber-500/10 p-2 text-xs">
                                             {props.messagesWarning}
                                         </div>

@@ -21,11 +21,11 @@ export function useSessionFileSearch(
 
     const result = useQuery({
         queryKey: queryKeys.sessionFiles(resolvedSessionId, query),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            const response = await api.searchSessionFiles(sessionId, query, limit)
+            const response = await api.searchSessionFiles(sessionId, query, limit, signal)
             if (!response.success) {
                 return {
                     files: [],

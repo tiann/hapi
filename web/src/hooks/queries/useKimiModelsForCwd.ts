@@ -22,11 +22,11 @@ export function useKimiModelsForCwd(args: {
         queryKey: machineId && trimmedCwd
             ? queryKeys.machineKimiModelsForCwd(machineId, trimmedCwd)
             : ['machine-kimi-models', 'unknown', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !machineId || !trimmedCwd) {
                 throw new Error('Kimi models target unavailable')
             }
-            return await api.getMachineKimiModelsForCwd(machineId, trimmedCwd)
+            return await api.getMachineKimiModelsForCwd(machineId, trimmedCwd, { signal })
         },
         enabled,
         staleTime: 60_000,
