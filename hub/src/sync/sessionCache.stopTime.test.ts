@@ -61,7 +61,7 @@ describe('stop time on session stop transitions', () => {
     it('sends and persists the last keepalive, not the sweep time, when a session expires', () => {
         const { cache, sessionId, inactivePatch, reloadedActiveAt } = setup('session-stop-expire')
 
-        withClock(baseTime + 31_000, () => expect(cache.expireInactive(baseTime + 31_000)).toEqual([sessionId]))
+        withClock(baseTime + 46_000, () => expect(cache.expireInactive(baseTime + 46_000)).toEqual([sessionId]))
 
         expect(cache.getSession(sessionId)?.activeAt).toBe(baseTime)
         expect(inactivePatch()?.activeAt).toBe(baseTime)

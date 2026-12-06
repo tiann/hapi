@@ -23,6 +23,8 @@ const jwtPayloadSchema = z.object({
 
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
 const DEFAULT_MAX_TERMINALS = 4
+export const SOCKET_PING_INTERVAL_MS = 15_000
+export const SOCKET_PING_TIMEOUT_MS = 10_000
 
 function resolveEnvNumber(name: string, fallback: number): number {
     const raw = process.env[name]
@@ -68,13 +70,17 @@ export function createSocketServer(deps: SocketServerDeps): {
 
     const io = new Server<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, SocketData>({
         cors: corsOptions,
-        maxHttpBufferSize: SOCKET_MAX_HTTP_BUFFER_SIZE
+        maxHttpBufferSize: SOCKET_MAX_HTTP_BUFFER_SIZE,
+        pingInterval: SOCKET_PING_INTERVAL_MS,
+        pingTimeout: SOCKET_PING_TIMEOUT_MS
     })
 
     const engine = new Engine({
         path: '/socket.io/',
         cors: corsOptions,
         maxHttpBufferSize: SOCKET_MAX_HTTP_BUFFER_SIZE,
+        pingInterval: SOCKET_PING_INTERVAL_MS,
+        pingTimeout: SOCKET_PING_TIMEOUT_MS,
         allowRequest: async (req) => {
             const origin = req.headers.get('origin')
             if (!origin || allowAllOrigins || corsOrigins.includes(origin)) {
@@ -99,6 +105,13 @@ export function createSocketServer(deps: SocketServerDeps): {
         // doesn't accumulate in the hub for the process's life. Reconnect
         // re-registers skip this (remove(id, false)) to keep their buffer.
         onRemove: (entry) => clearUserTerminalBuffer(entry.sessionId, entry.terminalId),
+        onCliGraceExpired: (entry) => {
+            const terminalSocket = terminalNs.sockets.get(entry.socketId)
+            terminalSocket?.emit('terminal:error', {
+                terminalId: entry.terminalId,
+                message: 'CLI disconnected.'
+            })
+        },
         onIdle: (entry) => {
             const terminalSocket = terminalNs.sockets.get(entry.socketId)
             terminalSocket?.emit('terminal:error', {

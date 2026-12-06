@@ -3,12 +3,21 @@
  */
 
 /**
+ * Optional execution context supplied to RPC handlers (e.g. cancellation signal).
+ */
+export interface RpcHandlerContext {
+    signal?: AbortSignal;
+    callId?: string;
+}
+
+/**
  * Generic RPC handler function type
  * @template TRequest - The request data type
  * @template TResponse - The response data type
  */
 export type RpcHandler<TRequest = any, TResponse = any> = (
-    data: TRequest
+    data: TRequest,
+    context?: RpcHandlerContext
 ) => TResponse | Promise<TResponse>;
 
 /**
@@ -22,6 +31,7 @@ export type RpcHandlerMap = Map<string, RpcHandler>;
 export interface RpcRequest {
     method: string;
     params: string; // JSON string
+    callId?: string;
 }
 
 /**

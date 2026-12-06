@@ -170,3 +170,29 @@ describe('MachineCache.refreshMachine activity merge', () => {
         expect((refreshed?.activeAt ?? 0) > (machine.activeAt ?? machine.createdAt)).toBe(true)
     })
 })
+
+describe('MachineCache.expireInactive (60s threshold)', () => {
+    it('keeps a machine active through 60s and expires it once >60s silent', () => {
+        const originalDateNow = Date.now
+        const baseTime = 1_780_000_000_000
+        Date.now = () => baseTime
+        try {
+            const { store, cache } = createCache()
+            seedMachine(store, BASE_METADATA)
+            cache.reloadAll()
+            cache.handleMachineAlive({ machineId: 'machine-1', time: baseTime })
+            expect(cache.getMachine('machine-1')?.active).toBe(true)
+
+            cache.expireInactive(baseTime + 45_001)
+            expect(cache.getMachine('machine-1')?.active).toBe(true)
+
+            cache.expireInactive(baseTime + 60_000)
+            expect(cache.getMachine('machine-1')?.active).toBe(true)
+
+            cache.expireInactive(baseTime + 60_001)
+            expect(cache.getMachine('machine-1')?.active).toBe(false)
+        } finally {
+            Date.now = originalDateNow
+        }
+    })
+})

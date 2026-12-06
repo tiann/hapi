@@ -1,9 +1,16 @@
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000
+/** Fast control operations (abort, permission, switch, ping): fail fast instead of stalling 30s. */
+export const CONTROL_RPC_TIMEOUT_MS = 10_000
+/** Large payload transfers (e.g. ReadGeneratedImage, UploadFile) over weak links. */
+export const LARGE_TRANSFER_RPC_TIMEOUT_MS = 60_000
+/** Model/command list discovery operations. */
+export const LIST_RPC_TIMEOUT_MS = 60_000
 
 /** expiresAt uses the Runner/target machine's monotonic milliseconds, not wall time. */
 export type SessionStopPreparationLease = { id: string; expiresAt: number }
 
 export const RPC_METHODS = {
+    Ping: 'ping',
     Permission: 'permission',
     Abort: 'abort',
     Switch: 'switch',

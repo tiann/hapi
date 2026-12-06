@@ -29,6 +29,8 @@ export interface SpawnSessionOptions {
     forkSession?: boolean
     /** Claude: resume truncated to the entry with this uuid (v2.1.223+). */
     resumeSessionAt?: string
+    /** Runner's currently active hub entry URL so newly spawned sessions avoid split-brain. */
+    hubEntry?: string
     /** Runner-internal post-create containment revalidation. Never serialized. */
     validateDirectory?: (path: string) => Promise<boolean>
 }

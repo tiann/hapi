@@ -48,6 +48,11 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
     }
 
     const resolveCliSocket = (entry: TerminalRegistryEntry, reportError: boolean): SocketWithData | null => {
+        if (entry.cliDetached) {
+            // CLI is within its transient disconnect grace period — do not tear down
+            // the terminal entry or scrollback buffer while waiting for terminal:reattach.
+            return null
+        }
         const cliSocket = cliNamespace.sockets.get(entry.cliSocketId)
         if (!cliSocket || cliSocket.data.namespace !== namespace) {
             terminalRegistry.remove(entry.terminalId)
@@ -263,16 +268,33 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
         if (!isAuthorizedSession(sessionId)) {
             return
         }
-        socket.join(agentTerminalRoom(sessionId))
+        const room = agentTerminalRoom(sessionId)
+        const existingRoom = socket.nsp?.adapter?.rooms?.get(room)
+        const hasOtherViewers = Boolean(
+            existingRoom && (existingRoom.size > 1 || (existingRoom.size === 1 && !existingRoom.has(socket.id)))
+        )
+        socket.join(room)
         subscribedAgentSessions.add(sessionId)
+        // If another viewer is already subscribed, the CLI is already actively
+        // streaming live output into the hub's ring buffer. Unicast the buffer
+        // directly to this newly subscribed socket without disturbing existing
+        // viewers with a room-wide 256 KiB replay or SIGWINCH flicker.
+        if (hasOtherViewers) {
+            const buffered = getAgentTerminalReplay(sessionId)
+            if (buffered) {
+                socket.emit('agent-terminal:output', { sessionId, terminalId: 'agent', data: buffered })
+                return
+            }
+        }
         // Full-screen TUIs (agy's bubbletea alt-screen, claude's ink) can't always
         // be reconstructed from a byte-ring replay (truncated alt-screen enter,
         // stale alt-screen-exit from a prior spawn). Ask the CLI to repaint the
-        // current screen so a freshly (re)subscribed viewer never sees black.
-        const askedCliToRepaint = emitToCliForSession(sessionId, 'agent-terminal:refresh', { sessionId })
-        // That repaint is rebroadcast through this same room, so emitting the
-        // buffered copy as well would push the whole screen into the ring twice
-        // on every toggle. Fall back to the buffer only when no CLI can repaint.
+        // current screen and unicast its local replay to this socket (`targetSocketId`).
+        const askedCliToRepaint = emitToCliForSession(sessionId, 'agent-terminal:refresh', {
+            sessionId,
+            targetSocketId: socket.id
+        })
+        // Fall back to the hub buffer when no CLI is connected to repaint.
         // terminalId must match the web client's filter ('agent'), not a
         // synthetic id, otherwise the replayed data is silently dropped.
         if (!askedCliToRepaint) {

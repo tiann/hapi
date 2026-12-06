@@ -1,8 +1,8 @@
 import axios from 'axios'
 import type { ExternalRef, GithubPrExternalRef } from '@hapi/protocol'
-import { configuration } from '@/configuration'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
+import { getSharedHubEntryManager } from '@/api/hubEntryManager'
 
 export type UpsertSessionExternalRefResult = {
     ok: boolean
@@ -15,17 +15,19 @@ export async function upsertSessionExternalRef(
     sessionId: string,
     ref: GithubPrExternalRef
 ): Promise<UpsertSessionExternalRefResult> {
-    const response = await axios.post(
-        `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/external-refs/upsert`,
-        { ref },
-        {
-            headers: buildHubRequestHeaders({
-                Authorization: `Bearer ${getAuthToken()}`,
-                'Content-Type': 'application/json'
-            }),
-            timeout: 30_000,
-            validateStatus: () => true
-        }
+    const response = await getSharedHubEntryManager().executeRestWithFailover((baseUrl) =>
+        axios.post(
+            `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}/external-refs/upsert`,
+            { ref },
+            {
+                headers: buildHubRequestHeaders({
+                    Authorization: `Bearer ${getAuthToken()}`,
+                    'Content-Type': 'application/json'
+                }),
+                timeout: 30_000,
+                validateStatus: () => true
+            }
+        )
     )
 
     if (response.status >= 200 && response.status < 300) {

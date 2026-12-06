@@ -198,3 +198,97 @@ describe('TerminalManager Windows support', () => {
         expect(terminal.write).toHaveBeenCalledWith('echo one\r')
     })
 })
+
+describe('TerminalManager disconnect grace, output coalescing & high-watermark flow control', () => {
+    it('keeps PTYs alive during disconnect grace window, cancels timer on reconnect, and kills on expiry', async () => {
+        const terminal = { write: vi.fn(), resize: vi.fn(), close: vi.fn() } as unknown as Bun.Terminal
+        const proc = { terminal, killed: false, exitCode: null, signalCode: null, kill: vi.fn() } as unknown as Bun.Subprocess
+        const previousBun = globalWithBun.Bun
+        globalWithBun.Bun = { spawn: vi.fn(() => proc) }
+        try {
+            const manager = new TerminalManager({
+                sessionId: 'sess-grace',
+                getSessionPath: () => '/tmp',
+                onReady: () => {},
+                onOutput: () => {},
+                onExit: () => {},
+                onError: () => {},
+                idleTimeoutMs: 0,
+                disconnectGraceMs: 40
+            })
+            manager.create('t1', 80, 24)
+            expect(manager.getActiveTerminalIds()).toEqual(['t1'])
+
+            // Transient disconnect does not kill the PTY immediately.
+            manager.onDisconnect()
+            expect(proc.kill).not.toHaveBeenCalled()
+            expect(manager.getActiveTerminalIds()).toEqual(['t1'])
+
+            // Reconnect before grace window expires keeps PTY alive and returns surviving ids.
+            expect(manager.onReconnect()).toEqual(['t1'])
+            await new Promise((resolve) => setTimeout(resolve, 70))
+            expect(proc.kill).not.toHaveBeenCalled()
+            expect(manager.getActiveTerminalIds()).toEqual(['t1'])
+
+            // Disconnect without reconnect kills PTY once grace expires.
+            manager.onDisconnect()
+            await new Promise((resolve) => setTimeout(resolve, 70))
+            expect(proc.kill).toHaveBeenCalledTimes(1)
+            expect(manager.getActiveTerminalIds()).toEqual([])
+        } finally {
+            globalWithBun.Bun = previousBun
+        }
+    })
+
+    it('coalesces small PTY bursts into <=32 KiB frames on a 20ms window and caps backlog under flood', async () => {
+        const terminal = { write: vi.fn(), resize: vi.fn(), close: vi.fn() } as unknown as Bun.Terminal
+        const proc = { terminal, killed: false, exitCode: null, signalCode: null, kill: vi.fn() } as unknown as Bun.Subprocess
+        let ptyDataCb: ((term: unknown, data: Uint8Array) => void) | null = null
+        const spawnMock = vi.fn((_cmd: string[], opts: { terminal?: { data?: (term: unknown, data: Uint8Array) => void } }) => {
+            ptyDataCb = opts.terminal?.data ?? null
+            return proc
+        })
+        const previousBun = globalWithBun.Bun
+        globalWithBun.Bun = { spawn: spawnMock }
+        const emitted: string[] = []
+        const enc = new TextEncoder()
+        try {
+            const manager = new TerminalManager({
+                sessionId: 'sess-coalesce',
+                getSessionPath: () => '/tmp',
+                onReady: () => {},
+                onOutput: (payload) => emitted.push(payload.data),
+                onExit: () => {},
+                onError: () => {},
+                idleTimeoutMs: 0,
+                coalesceMs: 15,
+                maxFrameBytes: 32,
+                maxPendingBytes: 64
+            })
+            manager.create('t1', 80, 24)
+            expect(ptyDataCb).not.toBeNull()
+
+            // 1) Coalescing small chunks within one window into a single emitted frame.
+            ptyDataCb!(terminal, enc.encode('hel'))
+            ptyDataCb!(terminal, enc.encode('lo '))
+            ptyDataCb!(terminal, enc.encode('world'))
+            expect(emitted).toEqual([])
+            await new Promise((resolve) => setTimeout(resolve, 35))
+            expect(emitted).toEqual(['hello world'])
+
+            // 2) Flood > maxPendingBytes (64): trims oldest bytes and emits <= maxFrameBytes (32) per frame.
+            emitted.length = 0
+            ptyDataCb!(terminal, enc.encode('A'.repeat(40)))
+            ptyDataCb!(terminal, enc.encode('B'.repeat(40)))
+            ptyDataCb!(terminal, enc.encode('C'.repeat(40)))
+            await new Promise((resolve) => setTimeout(resolve, 80))
+            expect(emitted.every((chunk) => chunk.length <= 32)).toBe(true)
+            const combined = emitted.join('')
+            expect(combined.length).toBeLessThanOrEqual(64)
+            expect(combined.endsWith('C'.repeat(40))).toBe(true)
+            manager.closeAll()
+        } finally {
+            globalWithBun.Bun = previousBun
+        }
+    })
+})

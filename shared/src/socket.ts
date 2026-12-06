@@ -45,7 +45,8 @@ export const AgentTerminalResizePayloadSchema = z.object({
 export type AgentTerminalResizePayload = z.infer<typeof AgentTerminalResizePayloadSchema>
 
 export const AgentTerminalRefreshPayloadSchema = z.object({
-    sessionId: z.string().min(1)
+    sessionId: z.string().min(1),
+    targetSocketId: z.string().min(1).optional()
 })
 
 export type AgentTerminalRefreshPayload = z.infer<typeof AgentTerminalRefreshPayloadSchema>
@@ -78,10 +79,18 @@ export type TerminalReadyPayload = z.infer<typeof TerminalReadyPayloadSchema>
 export const TerminalOutputPayloadSchema = z.object({
     sessionId: z.string().min(1),
     terminalId: z.string().min(1),
-    data: z.string()
+    data: z.string(),
+    targetSocketId: z.string().min(1).optional()
 })
 
 export type TerminalOutputPayload = z.infer<typeof TerminalOutputPayloadSchema>
+
+export const TerminalReattachPayloadSchema = z.object({
+    sessionId: z.string().min(1),
+    terminalIds: z.array(z.string().min(1))
+})
+
+export type TerminalReattachPayload = z.infer<typeof TerminalReattachPayloadSchema>
 
 export const TerminalExitPayloadSchema = z.object({
     sessionId: z.string().min(1),
@@ -235,7 +244,8 @@ export type MachineUpdateStateAck = {
 
 export interface ServerToClientEvents {
     update: (data: Update, ack?: (response: CancelQueuedMessageAck & { accepted?: boolean }) => void) => void
-    'rpc-request': (data: { method: string; params: string }, callback: (response: string) => void) => void
+    'rpc-request': (data: { method: string; params: string; callId?: string }, callback: (response: string) => void) => void
+    'rpc-cancel': (data: { callId: string }) => void
     'terminal:open': (data: TerminalOpenPayload) => void
     'terminal:write': (data: TerminalWritePayload) => void
     'terminal:resize': (data: TerminalResizePayload) => void
@@ -286,7 +296,7 @@ export interface ClientToServerEvents {
         processStartMarker?: string
         time: number
     }) => void
-    'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
+    'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }, cb: (response: { ok: boolean }) => void) => void
     'messages-indeterminate': (data: { sid: string; localIds: string[] }) => void
     /** Native shared-engine queue projection. null = positively acknowledged removal. */
     'native-queue-message': (data: { sid: string; localId: string; text: string | null }) => void
@@ -304,6 +314,7 @@ export interface ClientToServerEvents {
     'terminal:output': (data: TerminalOutputPayload) => void
     'terminal:exit': (data: TerminalExitPayload) => void
     'terminal:error': (data: TerminalErrorPayload) => void
+    'terminal:reattach': (data: TerminalReattachPayload) => void
     'agent-terminal:output': (data: TerminalOutputPayload) => void
     // Drop the hub's scrollback buffer for this session (a new agent PTY just
     // spawned, e.g. after archive→restart, so old output must not replay).

@@ -132,7 +132,7 @@ describe('derived tool work flag', () => {
             cache.noteDerivedWork(session.id, true)
             events.length = 0
 
-            const expired = cache.expireInactive(baseTime + 30_001)
+            const expired = cache.expireInactive(baseTime + 45_001)
             expect(expired).toEqual([session.id])
 
             const after = cache.getSession(session.id)!

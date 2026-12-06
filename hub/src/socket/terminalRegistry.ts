@@ -1,14 +1,20 @@
+export const DEFAULT_CLI_DISCONNECT_GRACE_MS = 180_000
+
 export type TerminalRegistryEntry = {
     terminalId: string
     sessionId: string
     socketId: string
     cliSocketId: string
     idleTimer: ReturnType<typeof setTimeout> | null
+    cliGraceTimer: ReturnType<typeof setTimeout> | null
+    cliDetached: boolean
 }
 
 type TerminalRegistryOptions = {
     idleTimeoutMs: number
+    cliGraceTimeoutMs?: number
     onIdle?: (entry: TerminalRegistryEntry) => void
+    onCliGraceExpired?: (entry: TerminalRegistryEntry) => void
     // Fired whenever an entry is genuinely removed (close / idle / CLI gone), but NOT on a same-id reconnect re-register, so per-terminal
     // resources (e.g. the scrollback buffer) are released without wiping a
     // reconnecting client's state.
@@ -21,12 +27,16 @@ export class TerminalRegistry {
     private readonly terminalsBySession = new Map<string, Set<string>>()
     private readonly terminalsByCliSocket = new Map<string, Set<string>>()
     private readonly idleTimeoutMs: number
+    private readonly cliGraceTimeoutMs: number
     private readonly onIdle?: (entry: TerminalRegistryEntry) => void
+    private readonly onCliGraceExpired?: (entry: TerminalRegistryEntry) => void
     private readonly onRemove?: (entry: TerminalRegistryEntry) => void
 
     constructor(options: TerminalRegistryOptions) {
         this.idleTimeoutMs = options.idleTimeoutMs
+        this.cliGraceTimeoutMs = options.cliGraceTimeoutMs ?? DEFAULT_CLI_DISCONNECT_GRACE_MS
         this.onIdle = options.onIdle
+        this.onCliGraceExpired = options.onCliGraceExpired
         this.onRemove = options.onRemove
     }
 
@@ -34,6 +44,16 @@ export class TerminalRegistry {
         const existing = this.terminals.get(terminalId)
         if (existing) {
             if (existing.socketId === socketId) {
+                if (existing.cliSocketId !== cliSocketId || existing.cliDetached) {
+                    this.removeFromIndex(this.terminalsByCliSocket, existing.cliSocketId, terminalId)
+                    existing.cliSocketId = cliSocketId
+                    existing.cliDetached = false
+                    if (existing.cliGraceTimer) {
+                        clearTimeout(existing.cliGraceTimer)
+                        existing.cliGraceTimer = null
+                    }
+                    this.addToIndex(this.terminalsByCliSocket, cliSocketId, terminalId)
+                }
                 return existing
             }
             if (existing.sessionId !== sessionId) {
@@ -52,7 +72,9 @@ export class TerminalRegistry {
             sessionId,
             socketId,
             cliSocketId,
-            idleTimer: null
+            idleTimer: null,
+            cliGraceTimer: null,
+            cliDetached: false
         }
 
         this.terminals.set(terminalId, entry)
@@ -88,6 +110,11 @@ export class TerminalRegistry {
         this.removeFromIndex(this.terminalsByCliSocket, entry.cliSocketId, terminalId)
         if (entry.idleTimer) {
             clearTimeout(entry.idleTimer)
+            entry.idleTimer = null
+        }
+        if (entry.cliGraceTimer) {
+            clearTimeout(entry.cliGraceTimer)
+            entry.cliGraceTimer = null
         }
         if (fireOnRemove) {
             this.onRemove?.(entry)
@@ -106,6 +133,84 @@ export class TerminalRegistry {
             .filter(Boolean) as TerminalRegistryEntry[]
         this.terminalsBySocket.delete(socketId)
         return entries
+    }
+
+    /**
+     * Detach terminals owned by a disconnected CLI socket without killing their
+     * registry entries or scrollback buffers immediately. Each entry gets a
+     * grace window (default 180s) for the CLI socket to reconnect and send
+     * `terminal:reattach`; only after the grace window expires are they removed.
+     */
+    detachByCliSocket(cliSocketId: string): TerminalRegistryEntry[] {
+        const ids = this.terminalsByCliSocket.get(cliSocketId)
+        if (!ids || ids.size === 0) {
+            return []
+        }
+        const entries = Array.from(ids)
+            .map((terminalId) => this.terminals.get(terminalId))
+            .filter(Boolean) as TerminalRegistryEntry[]
+        this.terminalsByCliSocket.delete(cliSocketId)
+
+        for (const entry of entries) {
+            entry.cliDetached = true
+            if (entry.cliGraceTimer) {
+                clearTimeout(entry.cliGraceTimer)
+                entry.cliGraceTimer = null
+            }
+            if (this.cliGraceTimeoutMs <= 0) {
+                this.onCliGraceExpired?.(entry)
+                this.remove(entry.terminalId)
+                continue
+            }
+            entry.cliGraceTimer = setTimeout(() => {
+                const current = this.terminals.get(entry.terminalId)
+                if (!current || !current.cliDetached) {
+                    return
+                }
+                this.onCliGraceExpired?.(current)
+                this.remove(entry.terminalId)
+            }, this.cliGraceTimeoutMs)
+            entry.cliGraceTimer.unref?.()
+        }
+
+        return entries
+    }
+
+    /**
+     * Rebind surviving terminals for `sessionId` to a reconnected CLI socket.
+     * Detached entries missing from `aliveTerminalIds` are removed immediately.
+     */
+    reattachBySession(
+        sessionId: string,
+        newCliSocketId: string,
+        aliveTerminalIds: ReadonlySet<string>
+    ): { reattached: TerminalRegistryEntry[]; expired: TerminalRegistryEntry[] } {
+        const ids = this.terminalsBySession.get(sessionId)
+        if (!ids || ids.size === 0) {
+            return { reattached: [], expired: [] }
+        }
+        const reattached: TerminalRegistryEntry[] = []
+        const expired: TerminalRegistryEntry[] = []
+        for (const terminalId of Array.from(ids)) {
+            const entry = this.terminals.get(terminalId)
+            if (!entry) continue
+            if (aliveTerminalIds.has(terminalId)) {
+                this.removeFromIndex(this.terminalsByCliSocket, entry.cliSocketId, terminalId)
+                entry.cliSocketId = newCliSocketId
+                entry.cliDetached = false
+                if (entry.cliGraceTimer) {
+                    clearTimeout(entry.cliGraceTimer)
+                    entry.cliGraceTimer = null
+                }
+                this.addToIndex(this.terminalsByCliSocket, newCliSocketId, terminalId)
+                this.scheduleIdle(entry)
+                reattached.push(entry)
+            } else if (entry.cliDetached) {
+                const removed = this.remove(terminalId)
+                if (removed) expired.push(removed)
+            }
+        }
+        return { reattached, expired }
     }
 
     removeByCliSocket(socketId: string): TerminalRegistryEntry[] {

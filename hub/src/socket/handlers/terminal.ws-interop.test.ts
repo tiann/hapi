@@ -227,7 +227,10 @@ describe('Socket.IO /terminal direct-WebSocket interop (native iOS framing)', ()
             // 4. Agent PTY flow: subscribe -> CLI refresh -> output -> input -> resize -> unsubscribe
             term1.send(`42/terminal,${JSON.stringify(['agent-terminal:subscribe', { sessionId }])}`)
             const refreshOnCli = await cli.waitForFrame((f) => parseEventFrame(f, '/cli')?.event === 'agent-terminal:refresh')
-            expect(parseEventFrame(refreshOnCli, '/cli')?.payload).toEqual({ sessionId })
+            expect(parseEventFrame(refreshOnCli, '/cli')?.payload).toMatchObject({
+                sessionId,
+                targetSocketId: expect.any(String)
+            })
 
             cli.send(`42/cli,${JSON.stringify(['agent-terminal:output', { sessionId, terminalId: 'agent', data: '\x1b[?1049h\x1b[HAgent TUI' }])}`)
             const agentOut = await term1.waitForFrame((f) => parseEventFrame(f, '/terminal')?.event === 'agent-terminal:output')

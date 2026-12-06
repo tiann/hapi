@@ -3,13 +3,14 @@ import {
     TerminalErrorPayloadSchema,
     TerminalExitPayloadSchema,
     TerminalOutputPayloadSchema,
-    TerminalReadyPayloadSchema
+    TerminalReadyPayloadSchema,
+    TerminalReattachPayloadSchema
 } from '@hapi/protocol'
 import type { StoredSession } from '../../../store'
 import type { TerminalRegistry } from '../../terminalRegistry'
 import type { CliSocketWithData, SocketServer } from '../../socketTypes'
 import type { AccessErrorReason, AccessResult } from './types'
-import { appendAgentTerminalOutput, clearAgentTerminalBuffer } from '../../agentTerminalBuffer'
+import { appendAgentTerminalOutput, clearAgentTerminalBuffer, getAgentTerminalReplay } from '../../agentTerminalBuffer'
 import { appendUserTerminalOutput } from '../../userTerminalBuffer'
 
 type ResolveSessionAccess = (sessionId: string) => AccessResult<StoredSession>
@@ -22,6 +23,7 @@ const terminalReadySchema = TerminalReadyPayloadSchema
 const terminalOutputSchema = TerminalOutputPayloadSchema
 const terminalExitSchema = TerminalExitPayloadSchema
 const terminalErrorSchema = TerminalErrorPayloadSchema
+const terminalReattachSchema = TerminalReattachPayloadSchema
 
 export type TerminalHandlersDeps = {
     terminalRegistry: TerminalRegistry
@@ -96,13 +98,54 @@ export function registerTerminalHandlers(socket: CliSocketWithData, deps: Termin
             emitAccessError('session', parsed.data.sessionId, sessionAccess.reason)
             return
         }
+        const { targetSocketId, ...wirePayload } = parsed.data
+        if (targetSocketId) {
+            // Unicast local replay directly to the newly subscribed viewer so
+            // existing viewers in the room do not receive duplicate 256 KiB replays.
+            if (!getAgentTerminalReplay(wirePayload.sessionId)) {
+                appendAgentTerminalOutput(wirePayload.sessionId, wirePayload.data)
+            }
+            terminalNamespace.sockets.get(targetSocketId)?.emit('agent-terminal:output', wirePayload)
+            return
+        }
         // Keep a scrollback buffer so a web client that subscribes later can be
         // replayed the current screen (avoids the black-screen-until-keystroke).
-        appendAgentTerminalOutput(parsed.data.sessionId, parsed.data.data)
+        appendAgentTerminalOutput(wirePayload.sessionId, wirePayload.data)
         // Broadcast to the agent-terminal room (distinct from the user-terminal's
         // `session:${id}` room) so only agent-terminal viewers receive PTY output
         // and the streaming-teardown viewer count stays accurate.
-        terminalNamespace.to(`agent-session:${parsed.data.sessionId}`).emit('agent-terminal:output', parsed.data)
+        terminalNamespace.to(`agent-session:${wirePayload.sessionId}`).emit('agent-terminal:output', wirePayload)
+    })
+
+    socket.on('terminal:reattach', (data: unknown) => {
+        const parsed = terminalReattachSchema.safeParse(data)
+        if (!parsed.success) {
+            return
+        }
+        const { sessionId, terminalIds } = parsed.data
+        if (!ownsAgentSession(sessionId)) return
+        const sessionAccess = resolveSessionAccess(sessionId)
+        if (!sessionAccess.ok) {
+            emitAccessError('session', sessionId, sessionAccess.reason)
+            return
+        }
+        const { reattached, expired } = terminalRegistry.reattachBySession(
+            sessionId,
+            socket.id,
+            new Set(terminalIds)
+        )
+        for (const entry of reattached) {
+            terminalNamespace.sockets.get(entry.socketId)?.emit('terminal:ready', {
+                sessionId: entry.sessionId,
+                terminalId: entry.terminalId
+            })
+        }
+        for (const entry of expired) {
+            terminalNamespace.sockets.get(entry.socketId)?.emit('terminal:error', {
+                terminalId: entry.terminalId,
+                message: 'CLI disconnected.'
+            })
+        }
     })
 
     socket.on('agent-terminal:reset', (data: unknown) => {
@@ -166,12 +209,8 @@ export function registerTerminalHandlers(socket: CliSocketWithData, deps: Termin
 }
 
 export function cleanupTerminalHandlers(socket: CliSocketWithData, deps: { terminalRegistry: TerminalRegistry; terminalNamespace: SocketNamespace }): void {
-    const removed = deps.terminalRegistry.removeByCliSocket(socket.id)
-    for (const entry of removed) {
-        const terminalSocket = deps.terminalNamespace.sockets.get(entry.socketId)
-        terminalSocket?.emit('terminal:error', {
-            terminalId: entry.terminalId,
-            message: 'CLI disconnected.'
-        })
-    }
+    // Keep terminals and their scrollback buffers alive across transient CLI
+    // reconnects for the grace period; onCliGraceExpired notifies viewers if
+    // the CLI never comes back to reattach them.
+    deps.terminalRegistry.detachByCliSocket(socket.id)
 }

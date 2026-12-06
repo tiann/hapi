@@ -39,10 +39,11 @@ vi.mock('@/cursor/cursorChatStoreStatus', () => ({
 import {
     ApiMachineClient,
     DEFAULT_FAILOVER_AFTER,
-    PRIMARY_ENTRY_RETRY_DELAY_MS,
+    PRIMARY_ENTRY_PROBE_INTERVAL_MS,
     buildHubEntryRotation,
     resolveFailoverThreshold
 } from './apiMachine'
+import { DEFAULT_SOCKET_CONNECT_TIMEOUT_MS, normalizeHubEntryUrl } from './hubEntryManager'
 import { configuration } from '@/configuration'
 import { logger } from '@/ui/logger'
 import type { Machine } from './types'
@@ -64,7 +65,7 @@ function makeMachine(id: string): Machine {
 }
 
 describe('buildHubEntryRotation', () => {
-    it('returns only the primary entry when the fallback env is unset', () => {
+    it('returns only the normalized primary entry when the fallback env is unset', () => {
         expect(buildHubEntryRotation('https://primary.example', undefined))
             .toEqual(['https://primary.example'])
     })
@@ -79,19 +80,20 @@ describe('buildHubEntryRotation', () => {
             .toEqual(['https://primary.example', 'https://a.example', 'https://b.example'])
     })
 
-    it('strips trailing slashes from fallback entries but keeps the primary verbatim', () => {
+    it('strictly strips trailing slashes from both primary and fallback entries', () => {
         expect(buildHubEntryRotation('https://primary.example/', 'https://a.example/,,https://b.example///'))
-            .toEqual(['https://primary.example/', 'https://a.example', 'https://b.example'])
+            .toEqual(['https://primary.example', 'https://a.example', 'https://b.example'])
     })
 
-    it('drops duplicates against the primary and within the fallback list', () => {
-        expect(buildHubEntryRotation('https://primary.example', 'https://primary.example,https://a.example,https://a.example/'))
+    it('drops duplicates against the primary (even with differing trailing slashes) and within the fallback list', () => {
+        expect(buildHubEntryRotation('https://primary.example/', 'https://primary.example,https://a.example,https://a.example/'))
             .toEqual(['https://primary.example', 'https://a.example'])
     })
 })
 
 describe('resolveFailoverThreshold', () => {
     it(`defaults to ${DEFAULT_FAILOVER_AFTER} for unset, blank, non-numeric or non-positive values`, () => {
+        expect(DEFAULT_FAILOVER_AFTER).toBe(3)
         expect(resolveFailoverThreshold(undefined)).toBe(DEFAULT_FAILOVER_AFTER)
         expect(resolveFailoverThreshold('')).toBe(DEFAULT_FAILOVER_AFTER)
         expect(resolveFailoverThreshold('   ')).toBe(DEFAULT_FAILOVER_AFTER)
@@ -101,15 +103,17 @@ describe('resolveFailoverThreshold', () => {
     })
 
     it('accepts positive integers and trims whitespace', () => {
-        expect(resolveFailoverThreshold('3')).toBe(3)
+        expect(resolveFailoverThreshold('2')).toBe(2)
         expect(resolveFailoverThreshold(' 12 ')).toBe(12)
     })
 })
 
 type FakeSocket = {
+    connected: boolean
     on: ReturnType<typeof vi.fn>
     emit: ReturnType<typeof vi.fn>
     emitWithAck: ReturnType<typeof vi.fn>
+    timeout: ReturnType<typeof vi.fn>
     removeAllListeners: ReturnType<typeof vi.fn>
     close: ReturnType<typeof vi.fn>
 }
@@ -121,31 +125,29 @@ type CreatedSocket = {
     fire: (event: string, ...args: unknown[]) => void
 }
 
-/**
- * Creates a minimal socket.io double that records `on` handlers so tests can
- * fire connect/connect_error like the real client would, and tracks every
- * socket the client creates (URL + options) via the io mock.
- */
 function trackSockets(): CreatedSocket[] {
     const created: CreatedSocket[] = []
     ioMock.mockImplementation((url: string, options: Record<string, unknown>) => {
         const handlers = new Map<string, (...args: unknown[]) => void>()
-        const socket = {
+        const emitWithAck = vi.fn().mockResolvedValue({
+            result: 'success',
+            version: 1,
+            runnerState: { status: 'running', capabilities: {} }
+        })
+        const socket: FakeSocket = {
+            connected: false,
             on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
                 handlers.set(event, handler)
             }),
             emit: vi.fn(),
-            // Valid success ack for machine-update-state so the connect
-            // handler's backoff-wrapped RPC settles immediately.
-            emitWithAck: vi.fn().mockResolvedValue({
-                result: 'success',
-                version: 1,
-                runnerState: { status: 'running', capabilities: {} }
-            }),
+            emitWithAck,
+            timeout: vi.fn(() => ({ emitWithAck })),
             removeAllListeners: vi.fn(),
             close: vi.fn()
         }
         const fire = (event: string, ...args: unknown[]) => {
+            if (event === 'connect') socket.connected = true
+            if (event === 'disconnect' || event === 'connect_error') socket.connected = false
             const handler = handlers.get(event)
             if (!handler) throw new Error(`No fake-socket handler registered for "${event}"`)
             handler(...args)
@@ -158,10 +160,6 @@ function trackSockets(): CreatedSocket[] {
 
 function fireConnectError(entry: CreatedSocket, message = 'websocket error'): void {
     entry.fire('connect_error', new Error(message))
-}
-
-function primaryRetryTimerOf(client: ApiMachineClient): unknown {
-    return (client as unknown as { primaryEntryRetryTimer: unknown }).primaryEntryRetryTimer
 }
 
 describe('ApiMachineClient hub entry failover', () => {
@@ -200,7 +198,7 @@ describe('ApiMachineClient hub entry failover', () => {
             }
 
             expect(ioMock).toHaveBeenCalledTimes(1)
-            expect(created[0].url).toBe(`${configuration.apiUrl}/cli`)
+            expect(created[0].url).toBe(`${normalizeHubEntryUrl(configuration.apiUrl)}/cli`)
             expect(created[0].socket.close).not.toHaveBeenCalled()
             expect(created[0].socket.removeAllListeners).not.toHaveBeenCalled()
         } finally {
@@ -224,7 +222,7 @@ describe('ApiMachineClient hub entry failover', () => {
         }
     })
 
-    it('rebuilds the socket on the fallback origin after the 5th consecutive connect failure', () => {
+    it('rebuilds the socket on the fallback origin after 3 consecutive connect failures with 8s connect timeout', () => {
         process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example,https://fallback-b.example'
         const created = trackSockets()
         const machine = makeMachine('failover-rotate')
@@ -232,25 +230,23 @@ describe('ApiMachineClient hub entry failover', () => {
 
         try {
             client.connect()
-            for (let i = 0; i < 4; i++) {
+            for (let i = 0; i < 2; i++) {
                 fireConnectError(created[0])
             }
             expect(ioMock).toHaveBeenCalledTimes(1)
 
-            fireConnectError(created[0]) // 5th consecutive failure
+            fireConnectError(created[0]) // 3rd consecutive failure
             expect(ioMock).toHaveBeenCalledTimes(2)
-            expect(created[0].url).toBe(`${configuration.apiUrl}/cli`)
+            expect(created[0].url).toBe(`${normalizeHubEntryUrl(configuration.apiUrl)}/cli`)
             expect(created[1].url).toBe('https://fallback-a.example/cli')
-            // Old socket is torn down so its own reconnection loop cannot interfere.
             expect(created[0].socket.removeAllListeners).toHaveBeenCalled()
             expect(created[0].socket.close).toHaveBeenCalled()
-            // Rotation log line in the file's established style.
             expect(debugSpy).toHaveBeenCalledWith(
-                `[API MACHINE] rotating hub entry ${configuration.apiUrl} -> https://fallback-a.example after 5 connect failures`
+                `[API MACHINE] hub entry switched ${normalizeHubEntryUrl(configuration.apiUrl)} -> https://fallback-a.example (reason=connect-failure)`
             )
-            // The rebuilt socket carries identical origin-independent options.
             expect(created[1].options).toMatchObject({
                 path: '/socket.io/',
+                timeout: DEFAULT_SOCKET_CONNECT_TIMEOUT_MS,
                 auth: {
                     token: 'cli-token',
                     clientType: 'machine-scoped',
@@ -262,21 +258,21 @@ describe('ApiMachineClient hub entry failover', () => {
         }
     })
 
-    it('rotates around the ring and eventually wraps back to the primary entry', () => {
+    it('rotates around the ring and wraps back to primary after 3 failures per entry', () => {
         process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example,https://fallback-b.example'
         const created = trackSockets()
         const client = new ApiMachineClient('cli-token', makeMachine('failover-ring'))
 
         try {
             client.connect()
-            for (let i = 0; i < 5; i++) fireConnectError(created[0])
+            for (let i = 0; i < 3; i++) fireConnectError(created[0])
             expect(created[1].url).toBe('https://fallback-a.example/cli')
 
-            for (let i = 0; i < 5; i++) fireConnectError(created[1])
+            for (let i = 0; i < 3; i++) fireConnectError(created[1])
             expect(created[2].url).toBe('https://fallback-b.example/cli')
 
-            for (let i = 0; i < 5; i++) fireConnectError(created[2])
-            expect(created[3].url).toBe(`${configuration.apiUrl}/cli`)
+            for (let i = 0; i < 3; i++) fireConnectError(created[2])
+            expect(created[3].url).toBe(`${normalizeHubEntryUrl(configuration.apiUrl)}/cli`)
             expect(ioMock).toHaveBeenCalledTimes(4)
         } finally {
             client.shutdown()
@@ -301,27 +297,33 @@ describe('ApiMachineClient hub entry failover', () => {
         }
     })
 
-    it('resets the failure streak after a successful connect', () => {
+    it('resets connect failure streak on connect but still fails over on repeated short-lived disconnect flaps', () => {
         process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example'
         const created = trackSockets()
-        const client = new ApiMachineClient('cli-token', makeMachine('failover-reset'))
+        const client = new ApiMachineClient('cli-token', makeMachine('failover-flap'))
 
         try {
             client.connect()
-            for (let i = 0; i < 3; i++) {
-                fireConnectError(created[0])
-            }
-
-            // A completed handshake on the current entry clears the streak.
+            // 2 connect errors then a successful connect clears the error streak.
+            fireConnectError(created[0])
+            fireConnectError(created[0])
             created[0].fire('connect')
 
-            for (let i = 0; i < 4; i++) {
-                fireConnectError(created[0])
-            }
+            // Repeated short-lived disconnects (1s lifetime) inside 5 minutes trigger flap failover.
+            vi.advanceTimersByTime(1_000)
+            created[0].fire('disconnect', 'transport close')
             expect(ioMock).toHaveBeenCalledTimes(1)
 
-            // The 5th failure after the reset triggers the rotation.
-            fireConnectError(created[0])
+            vi.advanceTimersByTime(2_000)
+            created[0].fire('connect')
+            vi.advanceTimersByTime(1_000)
+            created[0].fire('disconnect', 'transport close')
+            expect(ioMock).toHaveBeenCalledTimes(1)
+
+            vi.advanceTimersByTime(2_000)
+            created[0].fire('connect')
+            vi.advanceTimersByTime(1_000)
+            created[0].fire('disconnect', 'transport close')
             expect(ioMock).toHaveBeenCalledTimes(2)
             expect(created[1].url).toBe('https://fallback-a.example/cli')
         } finally {
@@ -329,91 +331,95 @@ describe('ApiMachineClient hub entry failover', () => {
         }
     })
 
-    it('arms the primary retry timer after connecting on a fallback and returns to the primary when it fires', () => {
+    it('probes primary /health out-of-band on fallback and only fails back after 2 consecutive healthy checks', async () => {
         process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example'
         const created = trackSockets()
-        const client = new ApiMachineClient('cli-token', makeMachine('failover-primary-retry'))
+        const probeStatuses = [503, 200, 500, 200, 200]
+        const probeFetch = vi.fn(async () => {
+            const status = probeStatuses.shift() ?? 200
+            return new Response(JSON.stringify({ ok: status === 200 }), { status })
+        })
+        const client = new ApiMachineClient('cli-token', makeMachine('failover-mbb'), undefined, {
+            primaryProbeFetch: probeFetch as unknown as typeof globalThis.fetch
+        })
 
         try {
             client.connect()
-            for (let i = 0; i < 5; i++) fireConnectError(created[0])
+            for (let i = 0; i < 3; i++) fireConnectError(created[0])
             expect(created[1].url).toBe('https://fallback-a.example/cli')
-
-            // No timer while never connected on the fallback.
-            expect(primaryRetryTimerOf(client)).toBeNull()
+            expect(client.getHubEntryManager()?.isPrimaryProbeArmed()).toBe(false)
 
             created[1].fire('connect')
-            expect(primaryRetryTimerOf(client)).not.toBeNull()
+            expect(client.getHubEntryManager()?.isPrimaryProbeArmed()).toBe(true)
 
-            // One ms before the dwell elapses: still on the fallback.
-            vi.advanceTimersByTime(PRIMARY_ENTRY_RETRY_DELAY_MS - 1)
+            // Probe 1 (503) -> fallback connection untouched!
+            await vi.advanceTimersByTimeAsync(PRIMARY_ENTRY_PROBE_INTERVAL_MS)
+            expect(probeFetch).toHaveBeenCalledTimes(1)
+            expect(ioMock).toHaveBeenCalledTimes(2)
+            expect(created[1].socket.close).not.toHaveBeenCalled()
+
+            // Probe 2 (200, 1/2) -> still on fallback, NOT torn down!
+            await vi.advanceTimersByTimeAsync(PRIMARY_ENTRY_PROBE_INTERVAL_MS)
+            expect(probeFetch).toHaveBeenCalledTimes(2)
+            expect(ioMock).toHaveBeenCalledTimes(2)
+            expect(created[1].socket.close).not.toHaveBeenCalled()
+
+            // Probe 3 (500, resets streak) -> fallback still alive!
+            await vi.advanceTimersByTimeAsync(PRIMARY_ENTRY_PROBE_INTERVAL_MS)
+            expect(probeFetch).toHaveBeenCalledTimes(3)
+            expect(ioMock).toHaveBeenCalledTimes(2)
+            expect(created[1].socket.close).not.toHaveBeenCalled()
+
+            // Probe 4 (200, 1/2) -> still on fallback
+            await vi.advanceTimersByTimeAsync(PRIMARY_ENTRY_PROBE_INTERVAL_MS)
+            expect(probeFetch).toHaveBeenCalledTimes(4)
             expect(ioMock).toHaveBeenCalledTimes(2)
 
-            vi.advanceTimersByTime(1)
+            // Probe 5 (200, 2/2) -> smooth Make-Before-Break failback to primary!
+            await vi.advanceTimersByTimeAsync(PRIMARY_ENTRY_PROBE_INTERVAL_MS)
+            expect(probeFetch).toHaveBeenCalledTimes(5)
             expect(ioMock).toHaveBeenCalledTimes(3)
-            expect(created[2].url).toBe(`${configuration.apiUrl}/cli`)
+            expect(created[2].url).toBe(`${normalizeHubEntryUrl(configuration.apiUrl)}/cli`)
             expect(created[1].socket.close).toHaveBeenCalled()
-            expect(primaryRetryTimerOf(client)).toBeNull()
 
-            // Dwelling on the primary never re-arms a retry timer.
+            // Dwelling on primary does not arm any probe timer
             created[2].fire('connect')
-            expect(primaryRetryTimerOf(client)).toBeNull()
-            vi.advanceTimersByTime(PRIMARY_ENTRY_RETRY_DELAY_MS * 2)
-            expect(ioMock).toHaveBeenCalledTimes(3)
+            expect(client.getHubEntryManager()?.isPrimaryProbeArmed()).toBe(false)
+            await vi.advanceTimersByTimeAsync(PRIMARY_ENTRY_PROBE_INTERVAL_MS * 2)
+            expect(probeFetch).toHaveBeenCalledTimes(5)
         } finally {
             client.shutdown()
         }
     })
 
-    it('clears the pending primary retry timer when the connection rotates again, then re-arms on the new fallback', () => {
+    it('clears the pending primary probe timer on rotation and on shutdown', async () => {
         process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example,https://fallback-b.example'
         const created = trackSockets()
-        const client = new ApiMachineClient('cli-token', makeMachine('failover-timer-cleanup'))
+        const probeFetch = vi.fn(async () => new Response('{}', { status: 503 }))
+        const client = new ApiMachineClient('cli-token', makeMachine('failover-timer-cleanup'), undefined, {
+            primaryProbeFetch: probeFetch as unknown as typeof globalThis.fetch
+        })
 
         try {
             client.connect()
-            for (let i = 0; i < 5; i++) fireConnectError(created[0])
-            created[1].fire('connect') // connected on fallback-a, timer armed
-            expect(primaryRetryTimerOf(client)).not.toBeNull()
-
-            vi.advanceTimersByTime(10 * 60 * 1000)
-
-            // Fallback-a dies too: rotation must clear its pending timer first.
-            for (let i = 0; i < 5; i++) fireConnectError(created[1])
-            expect(created[2].url).toBe('https://fallback-b.example/cli')
-            expect(primaryRetryTimerOf(client)).toBeNull()
-
-            // Nothing fires from the stale timer.
-            vi.advanceTimersByTime(PRIMARY_ENTRY_RETRY_DELAY_MS)
-            expect(ioMock).toHaveBeenCalledTimes(3)
-
-            // Connecting on fallback-b arms a fresh 30min timer.
-            created[2].fire('connect')
-            expect(primaryRetryTimerOf(client)).not.toBeNull()
-            vi.advanceTimersByTime(PRIMARY_ENTRY_RETRY_DELAY_MS)
-            expect(ioMock).toHaveBeenCalledTimes(4)
-            expect(created[3].url).toBe(`${configuration.apiUrl}/cli`)
-        } finally {
-            client.shutdown()
-        }
-    })
-
-    it('clears the pending primary retry timer on shutdown', () => {
-        process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example'
-        const created = trackSockets()
-        const client = new ApiMachineClient('cli-token', makeMachine('failover-shutdown'))
-
-        try {
-            client.connect()
-            for (let i = 0; i < 5; i++) fireConnectError(created[0])
+            for (let i = 0; i < 3; i++) fireConnectError(created[0])
             created[1].fire('connect')
-            expect(primaryRetryTimerOf(client)).not.toBeNull()
+            expect(client.getHubEntryManager()?.isPrimaryProbeArmed()).toBe(true)
 
+            // Rotate again to fallback-b: probe timer cleared until fallback-b connects
+            for (let i = 0; i < 3; i++) fireConnectError(created[1])
+            expect(created[2].url).toBe('https://fallback-b.example/cli')
+            expect(client.getHubEntryManager()?.isPrimaryProbeArmed()).toBe(false)
+
+            await vi.advanceTimersByTimeAsync(PRIMARY_ENTRY_PROBE_INTERVAL_MS)
+            expect(probeFetch).toHaveBeenCalledTimes(0)
+
+            // Connect on fallback-b -> re-arms probe; shutdown clears it cleanly
+            created[2].fire('connect')
+            expect(client.getHubEntryManager()?.isPrimaryProbeArmed()).toBe(true)
             client.shutdown()
-            expect(primaryRetryTimerOf(client)).toBeNull()
-
-            vi.advanceTimersByTime(PRIMARY_ENTRY_RETRY_DELAY_MS * 2)
-            expect(ioMock).toHaveBeenCalledTimes(2)
+            await vi.advanceTimersByTimeAsync(PRIMARY_ENTRY_PROBE_INTERVAL_MS * 2)
+            expect(probeFetch).toHaveBeenCalledTimes(0)
         } finally {
             client.shutdown()
         }

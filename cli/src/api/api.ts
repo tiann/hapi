@@ -20,20 +20,31 @@ import {
     MetadataSchema,
     ResumableSessionsResponseSchema
 } from '@/api/types'
-import { configuration } from '@/configuration'
 import { getAuthToken } from '@/api/auth'
 import { apiValidationError } from '@/utils/errorUtils'
 import { ApiMachineClient } from './apiMachine'
 import { ApiSessionClient, type ApiSessionClientOptions } from './apiSession'
 import { buildHubRequestHeaders } from './hubExtraHeaders'
+import { getSharedHubEntryManager, type HubEntryManager } from './hubEntryManager'
 import { monotonicTimeMs } from '@/utils/time'
 
 export class ApiClient {
-    static async create(): Promise<ApiClient> {
-        return new ApiClient(getAuthToken())
+    static async create(options?: { hubEntryManager?: HubEntryManager }): Promise<ApiClient> {
+        return new ApiClient(getAuthToken(), options?.hubEntryManager)
     }
 
-    private constructor(private readonly token: string) { }
+    private readonly explicitHubEntryManager?: HubEntryManager
+
+    private constructor(
+        private readonly token: string,
+        hubEntryManager?: HubEntryManager
+    ) {
+        this.explicitHubEntryManager = hubEntryManager
+    }
+
+    getHubEntryManager(): HubEntryManager {
+        return this.explicitHubEntryManager ?? getSharedHubEntryManager()
+    }
 
     private authHeaders(): Record<string, string> {
         return buildHubRequestHeaders({
@@ -45,9 +56,11 @@ export class ApiClient {
     async prepareOpenCodeSessionStop(sessionId: string, machineId: string, pid: number, processStartMarker: string): Promise<number | undefined> {
         const preparationLease = { id: randomUUID(), expiresAt: monotonicTimeMs() + DEFAULT_RPC_TIMEOUT_MS }
         try {
-            const response = await axios.post<{ status: string; preparationLease?: SessionStopPreparationLease }>(
-                `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/prepare-stop`,
-                { machineId, pid, processStartMarker, preparationLease }, { headers: this.authHeaders(), timeout: 60_000 }
+            const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+                axios.post<{ status: string; preparationLease?: SessionStopPreparationLease }>(
+                    `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}/prepare-stop`,
+                    { machineId, pid, processStartMarker, preparationLease }, { headers: this.authHeaders(), timeout: 60_000 }
+                )
             )
             if (response.data.status !== 'ready' && response.data.status !== 'not_required') {
                 throw new Error('Session shutdown preparation was not confirmed')
@@ -85,33 +98,35 @@ export class ApiClient {
         timeoutMs?: number
         signal?: AbortSignal
     }): Promise<Session> {
-        const response = await axios.post<CreateSessionResponse>(
-            `${configuration.apiUrl}/cli/sessions`,
-            {
-                id: opts.id,
-                ...(opts.adopt === true ? { adopt: true } : {}),
-                tag: opts.tag,
-                metadata: opts.metadata,
-                agentState: opts.state,
-                model: opts.model,
-                modelReasoningEffort: opts.modelReasoningEffort,
-                effort: opts.effort,
-                machine: opts.machine
-                    ? {
-                        id: opts.machine.id,
-                        metadata: opts.machine.metadata,
-                        runnerState: opts.machine.runnerState ?? null
-                    }
-                    : undefined
-            },
-            {
-                headers: buildHubRequestHeaders({
-                    Authorization: `Bearer ${this.token}`,
-                    'Content-Type': 'application/json'
-                }),
-                timeout: opts.timeoutMs ?? 60_000,
-                signal: opts.signal
-            }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.post<CreateSessionResponse>(
+                `${baseUrl}/cli/sessions`,
+                {
+                    id: opts.id,
+                    ...(opts.adopt === true ? { adopt: true } : {}),
+                    tag: opts.tag,
+                    metadata: opts.metadata,
+                    agentState: opts.state,
+                    model: opts.model,
+                    modelReasoningEffort: opts.modelReasoningEffort,
+                    effort: opts.effort,
+                    machine: opts.machine
+                        ? {
+                            id: opts.machine.id,
+                            metadata: opts.machine.metadata,
+                            runnerState: opts.machine.runnerState ?? null
+                        }
+                        : undefined
+                },
+                {
+                    headers: buildHubRequestHeaders({
+                        Authorization: `Bearer ${this.token}`,
+                        'Content-Type': 'application/json'
+                    }),
+                    timeout: opts.timeoutMs ?? 60_000,
+                    signal: opts.signal
+                }
+            )
         )
 
         const parsed = CreateSessionResponseSchema.safeParse(response.data)
@@ -165,12 +180,14 @@ export class ApiClient {
     }
 
     async getSession(sessionId: string): Promise<Session> {
-        const response = await axios.get(
-            `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}`,
-            {
-                headers: this.authHeaders(),
-                timeout: 60_000
-            }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.get(
+                `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}`,
+                {
+                    headers: this.authHeaders(),
+                    timeout: 60_000
+                }
+            )
         )
 
         const parsed = GetSessionResponseSchema.safeParse(response.data)
@@ -226,20 +243,22 @@ export class ApiClient {
         metadata: MachineMetadata
         runnerState?: RunnerState
     }): Promise<Machine> {
-        const response = await axios.post<CreateMachineResponse>(
-            `${configuration.apiUrl}/cli/machines`,
-            {
-                id: opts.machineId,
-                metadata: opts.metadata,
-                runnerState: opts.runnerState ?? null
-            },
-            {
-                headers: buildHubRequestHeaders({
-                    Authorization: `Bearer ${this.token}`,
-                    'Content-Type': 'application/json'
-                }),
-                timeout: 60_000
-            }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.post<CreateMachineResponse>(
+                `${baseUrl}/cli/machines`,
+                {
+                    id: opts.machineId,
+                    metadata: opts.metadata,
+                    runnerState: opts.runnerState ?? null
+                },
+                {
+                    headers: buildHubRequestHeaders({
+                        Authorization: `Bearer ${this.token}`,
+                        'Content-Type': 'application/json'
+                    }),
+                    timeout: 60_000
+                }
+            )
         )
 
         const parsed = CreateMachineResponseSchema.safeParse(response.data)
@@ -278,12 +297,14 @@ export class ApiClient {
 
     async listResumableSessions(machineId?: string): Promise<ResumableSession[]> {
         const qs = machineId ? `?machineId=${encodeURIComponent(machineId)}` : ''
-        const response = await axios.get(
-            `${configuration.apiUrl}/cli/sessions/resumable${qs}`,
-            {
-                headers: this.authHeaders(),
-                timeout: 60_000
-            }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.get(
+                `${baseUrl}/cli/sessions/resumable${qs}`,
+                {
+                    headers: this.authHeaders(),
+                    timeout: 60_000
+                }
+            )
         )
         const parsed = ResumableSessionsResponseSchema.safeParse(response.data)
         if (!parsed.success) {
@@ -293,12 +314,14 @@ export class ApiClient {
     }
 
     async getLocalResumeTarget(sessionId: string): Promise<LocalResumeTarget> {
-        const response = await axios.get(
-            `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/resume-target`,
-            {
-                headers: this.authHeaders(),
-                timeout: 60_000
-            }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.get(
+                `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}/resume-target`,
+                {
+                    headers: this.authHeaders(),
+                    timeout: 60_000
+                }
+            )
         )
         const parsed = LocalResumeTargetResponseSchema.safeParse(response.data)
         if (!parsed.success) {
@@ -317,12 +340,14 @@ export class ApiClient {
     ): Promise<LocalResumeTargetByAgentResponse> {
         const params = new URLSearchParams({ flavor: 'claude', agentSessionId })
         if (machineId) params.set('machineId', machineId)
-        const response = await axios.get(
-            `${configuration.apiUrl}/cli/sessions/resume-target-by-agent?${params.toString()}`,
-            {
-                headers: this.authHeaders(),
-                timeout: 60_000
-            }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.get(
+                `${baseUrl}/cli/sessions/resume-target-by-agent?${params.toString()}`,
+                {
+                    headers: this.authHeaders(),
+                    timeout: 60_000
+                }
+            )
         )
         const parsed = LocalResumeTargetByAgentResponseSchema.safeParse(response.data)
         if (!parsed.success) {
@@ -336,13 +361,15 @@ export class ApiClient {
      * hub-authored archive (which `--existing-session-id` bootstrap refuses).
      */
     async prepareSessionForLocalResume(sessionId: string): Promise<void> {
-        const response = await axios.post(
-            `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/prepare-local-resume`,
-            {},
-            {
-                headers: this.authHeaders(),
-                timeout: 60_000
-            }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.post(
+                `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}/prepare-local-resume`,
+                {},
+                {
+                    headers: this.authHeaders(),
+                    timeout: 60_000
+                }
+            )
         )
         const parsed = LocalResumePrepareResponseSchema.safeParse(response.data)
         if (!parsed.success || !parsed.data.ok) {
@@ -351,13 +378,15 @@ export class ApiClient {
     }
 
     async handoffSessionToLocal(sessionId: string): Promise<void> {
-        const response = await axios.post(
-            `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/handoff-local`,
-            {},
-            {
-                headers: this.authHeaders(),
-                timeout: 60_000
-            }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.post(
+                `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}/handoff-local`,
+                {},
+                {
+                    headers: this.authHeaders(),
+                    timeout: 60_000
+                }
+            )
         )
         const parsed = LocalHandoffResponseSchema.safeParse(response.data)
         if (!parsed.success || !parsed.data.ok) {
@@ -366,13 +395,15 @@ export class ApiClient {
     }
 
     async clearOpenCodeSession(sessionId: string): Promise<string> {
-        const response = await axios.post<ClearOpencodeSessionResponse>(
-            `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode`,
-            {},
-            {
-                headers: this.authHeaders(),
-                timeout: 60_000
-            }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.post<ClearOpencodeSessionResponse>(
+                `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode`,
+                {},
+                {
+                    headers: this.authHeaders(),
+                    timeout: 60_000
+                }
+            )
         )
         const parsed = ClearOpencodeSessionResponseSchema.safeParse(response.data)
         if (!parsed.success) {
@@ -382,9 +413,11 @@ export class ApiClient {
     }
 
     async reserveOpenCodeClearSession(sessionId: string): Promise<string> {
-        const response = await axios.post<ClearOpencodeSessionResponse>(
-            `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode/reserve`, {},
-            { headers: this.authHeaders(), timeout: 60_000 }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.post<ClearOpencodeSessionResponse>(
+                `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode/reserve`, {},
+                { headers: this.authHeaders(), timeout: 60_000 }
+            )
         )
         const parsed = ClearOpencodeSessionResponseSchema.safeParse(response.data)
         if (!parsed.success) throw apiValidationError('Invalid clear reservation response', response)
@@ -392,10 +425,12 @@ export class ApiClient {
     }
 
     async abortOpenCodeClearSession(sessionId: string, replacementSessionId: string): Promise<string> {
-        const response = await axios.post<ClearOpencodeSessionResponse>(
-            `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode/abort`,
-            { replacementSessionId } satisfies ClearOpencodeSessionCallbackRequest,
-            { headers: this.authHeaders(), timeout: 60_000 }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.post<ClearOpencodeSessionResponse>(
+                `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode/abort`,
+                { replacementSessionId } satisfies ClearOpencodeSessionCallbackRequest,
+                { headers: this.authHeaders(), timeout: 60_000 }
+            )
         )
         const parsed = ClearOpencodeSessionResponseSchema.safeParse(response.data)
         if (!parsed.success) throw apiValidationError('Invalid clear abort response', response)
@@ -403,10 +438,12 @@ export class ApiClient {
     }
 
     async confirmOpenCodeClearCleanup(sessionId: string, replacementSessionId: string): Promise<string> {
-        const response = await axios.post<ClearOpencodeSessionResponse>(
-            `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode/confirm-cleanup`,
-            { replacementSessionId } satisfies ClearOpencodeSessionCallbackRequest,
-            { headers: this.authHeaders(), timeout: 60_000 }
+        const response = await this.getHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.post<ClearOpencodeSessionResponse>(
+                `${baseUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode/confirm-cleanup`,
+                { replacementSessionId } satisfies ClearOpencodeSessionCallbackRequest,
+                { headers: this.authHeaders(), timeout: 60_000 }
+            )
         )
         const parsed = ClearOpencodeSessionResponseSchema.safeParse(response.data)
         if (!parsed.success) throw apiValidationError('Invalid clear cleanup confirmation response', response)
@@ -414,10 +451,28 @@ export class ApiClient {
     }
 
     sessionSyncClient(session: Session, options?: ApiSessionClientOptions): ApiSessionClient {
-        return new ApiSessionClient(this.token, session, options)
+        const mergedOptions: ApiSessionClientOptions | undefined =
+            this.explicitHubEntryManager && !options?.hubEntryManager
+                ? { ...options, hubEntryManager: this.explicitHubEntryManager }
+                : options
+        return new ApiSessionClient(this.token, session, mergedOptions)
     }
 
-    machineSyncClient(machine: Machine, options?: { workspaceRoots?: string[] }): ApiMachineClient {
-        return new ApiMachineClient(this.token, machine, options?.workspaceRoots)
+    machineSyncClient(machine: Machine, options?: {
+        workspaceRoots?: string[]
+        hubEntryManager?: HubEntryManager
+        persistActiveHubEntry?: boolean
+    }): ApiMachineClient {
+        const hubEntryManager = options?.hubEntryManager ?? this.explicitHubEntryManager
+        const deps = {
+            ...(hubEntryManager ? { hubEntryManager } : {}),
+            ...(options?.persistActiveHubEntry !== undefined ? { persistActiveHubEntry: options.persistActiveHubEntry } : {}),
+        }
+        return new ApiMachineClient(
+            this.token,
+            machine,
+            options?.workspaceRoots,
+            Object.keys(deps).length > 0 ? deps : undefined
+        )
     }
 }
