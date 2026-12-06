@@ -110,8 +110,7 @@ object HrefPolicy {
         val bytes = ByteArrayOutputStream(value.length)
         var i = 0
         while (i < value.length) {
-            val c = value[i]
-            if (c == '%') {
+            if (value[i] == '%') {
                 if (i + 3 > value.length) return null
                 val hi = Character.digit(value[i + 1], 16)
                 val lo = Character.digit(value[i + 2], 16)
@@ -119,8 +118,12 @@ object HrefPolicy {
                 bytes.write((hi shl 4) or lo)
                 i += 3
             } else {
-                for (b in c.toString().toByteArray(Charsets.UTF_8)) bytes.write(b.toInt())
-                i += 1
+                val start = i
+                while (i < value.length && value[i] != '%') {
+                    i += 1
+                }
+                val b = value.substring(start, i).toByteArray(Charsets.UTF_8)
+                bytes.write(b, 0, b.size)
             }
         }
         return bytes.toByteArray().toString(Charsets.UTF_8)
