@@ -20,6 +20,7 @@ import { SessionStore } from './sessionStore'
 import { UserStore } from './userStore'
 import { PASSKEY_CREDENTIALS_TABLE_SQL, PasskeyStore } from './passkeyStore'
 import { TurnStore } from './turnStore'
+import { SESSION_RECEIPTS_TABLE_SQL, SessionReceiptStore } from './sessionReceipts'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import {
@@ -53,6 +54,8 @@ export { SessionStore } from './sessionStore'
 export { UserStore } from './userStore'
 export { PasskeyStore } from './passkeyStore'
 export type { StoredPasskeyCredential } from './passkeyStore'
+export { SessionReceiptStore } from './sessionReceipts'
+export type { StoredSessionReceipt } from './sessionReceipts'
 export { TurnStore } from './turnStore'
 export type { SessionTurn, SessionTurnEndReason, SessionTurnTrigger } from './turns'
 export { UsageStore } from './usageStore'
@@ -63,7 +66,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 41
+export const SCHEMA_VERSION: number = 42
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -83,7 +86,8 @@ const REQUIRED_TABLES = [
     'event_links',
     'session_turns',
     'session_redirects',
-    'passkey_credentials'
+    'passkey_credentials',
+    'session_receipts'
 ] as const
 
 export class Store {
@@ -98,6 +102,7 @@ export class Store {
     readonly passkeys: PasskeyStore
     readonly push: PushStore
     readonly fcm: FcmStore
+    readonly sessionReceipts: SessionReceiptStore
     readonly scratchlist: ScratchlistStore
     readonly sessionJobs: SessionJobsStore
     readonly sessionRedirects: SessionRedirectStore
@@ -156,6 +161,7 @@ export class Store {
         this.passkeys = new PasskeyStore(this.db)
         this.push = new PushStore(this.db)
         this.fcm = new FcmStore(this.db)
+        this.sessionReceipts = new SessionReceiptStore(this.db)
         this.scratchlist = new ScratchlistStore(this.db)
         this.sessionJobs = new SessionJobsStore(this.db)
         this.sessionRedirects = new SessionRedirectStore(this.db)
@@ -396,8 +402,7 @@ export class Store {
 
         if (currentVersion === 0 && !this.hasAnyUserTables()) {
             this.createSchema()
-            this.ensureUsageScanParserVersion()
-            this.setUserVersion(SCHEMA_VERSION)
+            this.finishSchemaUpgrade()
             return
         }
 
@@ -435,7 +440,9 @@ export class Store {
             // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
             // #1717 blocker-footer identity hardening at v37→v38/v38→v39/v39→v40;
             // per-device push preferences_json at v40→v41 (renumbered past
-            // #1717's chain — upstream's own v37→v38 collided with ours).
+            // #1717's chain — upstream's own v37→v38 collided with ours);
+            // session receipts at v41→v42 (renumbered past both — upstream's
+            // own v38→v39 collided with the renumbered push-prefs step too).
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -460,6 +467,9 @@ export class Store {
             // Upstream per-device push preferences_json, renumbered from its
             // original v37→v38 to run after #1717's chain.
             40: () => this.migrateFromV40ToV41(),
+            // Upstream session receipts, renumbered from its original v38→v39
+            // to run after the renumbered push-prefs step.
+            41: () => this.migrateFromV41ToV42(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -476,36 +486,48 @@ export class Store {
                 stepMigrations[v]?.()
             }
             this.createSchema()
-        } else if (currentVersion === 26) {
+            this.finishSchemaUpgrade()
+        } else {
             // A v26 database predates all three derived-index refinements. Create
             // the final schema and rebuild once instead of running the v26→v27
             // rebuild, v28→v29 short-index backfill, and v29→v30 rebuild in turn.
-            // Keep the individual steps below for databases that resume from an
+            // Keep the individual steps for databases that resume from an
             // intermediate schema version after an interrupted upgrade.
-            this.migrateFromV26ToV30()
-            // ...then run the REMAINING ladder by index rather than by hand.
-            // This branch used to list each later step explicitly, so a
-            // migration added to `stepMigrations` but not copied here was
-            // silently skipped while the database was still stamped at
-            // SCHEMA_VERSION — the row then claimed a version whose columns it
-            // did not have, and the hub failed to start. Driving the ladder
-            // from the same source removes that whole class.
-            for (let v = 29; v < SCHEMA_VERSION; v++) {
-                const step = stepMigrations[v]
-                if (!step) throw this.buildSchemaMismatchError(currentVersion)
-                step()
+            if (currentVersion === 26) {
+                this.migrateFromV26ToV30()
             }
-        } else {
-            for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
-                const step = stepMigrations[v]
-                if (!step) throw this.buildSchemaMismatchError(currentVersion)
-                step()
-            }
+            this.runStepMigrations(stepMigrations, currentVersion === 26 ? 29 : currentVersion, currentVersion)
         }
+        console.log(`[Store] Database schema migration complete (${versions}).`)
+    }
 
+    /**
+     * Runs every step from `from` up to SCHEMA_VERSION, then stamps the
+     * version. The fast path from v26 joins the same ladder at 29: a list of
+     * steps written out beside it would stop short of whatever is added
+     * after it, and a database coming from v26 would be stamped with the new
+     * version without the tables the last step adds.
+     */
+    private runStepMigrations(steps: Record<number, () => void>, from: number, found: number): void {
+        for (let v = from; v < SCHEMA_VERSION; v++) {
+            const step = steps[v]
+            if (!step) throw this.buildSchemaMismatchError(found)
+            step()
+        }
+        this.finishSchemaUpgrade()
+    }
+
+    /**
+     * Stamps SCHEMA_VERSION, once every table this build opens exists: a
+     * version is never stamped for a schema that was not reached. An upgrade
+     * that stopped short, or a fresh schema missing a table, would otherwise
+     * start without it and fail later, at the first query that names it.
+     * Every path that stamps the version goes through here.
+     */
+    private finishSchemaUpgrade(): void {
+        this.assertRequiredTablesPresent()
         this.ensureUsageScanParserVersion()
         this.setUserVersion(SCHEMA_VERSION)
-        console.log(`[Store] Database schema migration complete (${versions}).`)
     }
 
     private createSchema(): void {
@@ -693,6 +715,9 @@ export class Store {
                 ON session_redirects(namespace, new_id);
 
             ${PASSKEY_CREDENTIALS_TABLE_SQL}
+
+
+            ${SESSION_RECEIPTS_TABLE_SQL}
 
             CREATE TABLE IF NOT EXISTS usage_events (
                 session_id TEXT NOT NULL,
@@ -1565,6 +1590,17 @@ export class Store {
         if (!cols.some((c) => c.name === 'preferences_json')) {
             this.db.exec('ALTER TABLE fcm_devices ADD COLUMN preferences_json TEXT')
         }
+    }
+
+    /**
+     * v41→v42: session receipts (the hub's promise to post a worker's reply
+     * back into the session that messaged it). Idempotent. Renumbered from
+     * its original v38→v39 slot, which collided with #1717's own
+     * v38→v39 blocked-ack migration above.
+     * Rollback: `DROP TABLE session_receipts; PRAGMA user_version = 41;`
+     */
+    private migrateFromV41ToV42(): void {
+        this.db.exec(SESSION_RECEIPTS_TABLE_SQL)
     }
 
     private ensureUsageScanParserVersion(): void {
