@@ -2467,6 +2467,8 @@ export class SessionCache {
             }
             this.agentProgressAtBySessionId.delete(oldSessionId)
             this.attachedJobEmitVersion.delete(oldSessionId)
+            // So do the receipts waiting on it, or on a session that messaged it.
+            this.store.sessionReceipts.transfer(oldSessionId, newSessionId)
             this.hooks.onSessionMergedAway?.(oldSessionId, newSessionId)
         } else {
             this.refreshSession(oldSessionId)

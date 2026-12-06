@@ -6,11 +6,16 @@ import app.hapi.protocol.wire.FileReadResponse
 import java.util.Base64
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // ------------------------------------------------------------- UI models --
@@ -25,6 +30,7 @@ enum class ViewerMode { DIFF, FILE }
 class FileViewerStrings(
     val loadDiffFailed: String = "Failed to load diff",
     val readFileFailed: String = "Failed to read file",
+    val downloadFailedDefault: String = "Failed to download file.",
 )
 
 sealed interface DiffUiState {
@@ -71,6 +77,17 @@ data class FileViewerUiState(
     val focusLine: Int? = null,
 )
 
+/** Viewer download pipeline (web `file.tsx` download button). */
+data class ViewerDownloadUiState(
+    val fetching: Boolean = false,
+    /** Completed fetch waiting for the SAF picker; consumed by the UI. */
+    val ready: FileDownload? = null,
+    /** Populated when the fetch failed. */
+    val error: String? = null,
+    /** True once the startup check against persisted pending downloads has settled. */
+    val recoveryChecked: Boolean = false,
+)
+
 /**
  * One file, two modes (web `file.tsx`): **diff** — `git-diff-file` stdout
  * through `UnifiedDiffParser` into `DiffView`, with a staged/unstaged toggle —
@@ -88,6 +105,13 @@ class FileViewerViewModel(
     private val gateway: FilesGateway,
     private val scope: CoroutineScope,
     private val strings: FileViewerStrings = FileViewerStrings(),
+    /**
+     * Pending-download recovery across process recreation: a surviving
+     * persisted request re-runs the fetch once on start so a download
+     * interrupted while the SAF picker was open can complete or report failure.
+     */
+    private val pendingDownloadSource: Flow<PendingDownloadRequest?> = flowOf(null),
+    private val onPendingDownloadChanged: suspend (PendingDownloadRequest?) -> Unit = {},
 ) {
     private val stateFlow = MutableStateFlow(
         FileViewerUiState(
@@ -100,8 +124,19 @@ class FileViewerViewModel(
     )
     val state: StateFlow<FileViewerUiState> = stateFlow.asStateFlow()
 
+    private val downloadState = MutableStateFlow(ViewerDownloadUiState())
+    val download: StateFlow<ViewerDownloadUiState> = downloadState.asStateFlow()
+
     /** Explicit mode choice (initial `mode` arg or a chip tap) disables auto-fallback. */
     private var modeChosen = initialMode != null
+    /** Serializes startup recovery checks against main-thread download actions. */
+    private val downloadLock = Any()
+    private var recoveryReadCompleted = false
+    private var pendingClearAfterRecovery = false
+    /** Written from the main thread, read by the startup check on [scope]. */
+    @Volatile private var downloadInteracted = false
+    private var downloadJob: Job? = null
+    private val pendingDownloadPersist = OrderedWriteQueue(scope)
     private var started = false
     private var diffJob: Job? = null
 
@@ -110,11 +145,251 @@ class FileViewerViewModel(
         started = true
         loadDiff()
         loadContent()
+        scope.launch {
+            // Check the persisted request once on startup so a recreated process
+            // resumes an interrupted download without risking post-consume echo loops.
+            val persisted = pendingDownloadSource.firstOrNull()
+            // Only a request whose picker actually opened is resumed: the system
+            // still owes that picker's result, so this screen re-fetches the bytes
+            // and waits for it. A request without the marker was left behind by a
+            // download abandoned before its picker opened (the user left while the
+            // bytes were loading) — resuming it would pop a picker nobody asked
+            // for — so it is dropped instead. Once the user has acted here, their
+            // own request write or clear owns the persisted slot.
+            //
+            // If the system redelivered the picker result before this read settled
+            // (cold process recreation), markPickerResultReceived deferred clearing
+            // DataStore until we captured `persisted`; flush that clear now.
+            var resumeJob: Job? = null
+            var clearPersisted = false
+            synchronized(downloadLock) {
+                recoveryReadCompleted = true
+                val pickerResultPending = pendingClearAfterRecovery
+                pendingClearAfterRecovery = false
+                val idle = downloadState.value.let { !it.fetching && it.ready == null && it.error == null }
+                when {
+                    downloadInteracted -> downloadState.update { it.copy(recoveryChecked = true) }
+                    persisted != null && persisted.pickerLaunched && idle -> {
+                        downloadState.value = ViewerDownloadUiState(
+                            fetching = true,
+                            recoveryChecked = true,
+                        )
+                        resumeJob = createDownloadJob(
+                            fileName = persisted.fileName.ifBlank { stateFlow.value.fileName },
+                            persist = false,
+                        )
+                        clearPersisted = pickerResultPending
+                    }
+                    persisted != null && idle -> {
+                        downloadState.update { it.copy(recoveryChecked = true) }
+                        clearPersisted = true
+                    }
+                    else -> {
+                        downloadState.update { it.copy(recoveryChecked = true) }
+                        clearPersisted = pickerResultPending
+                    }
+                }
+            }
+            if (clearPersisted) {
+                clearPersistedPendingDownload(ifUntouched = true)
+            }
+            resumeJob?.start()
+        }
     }
 
     fun refresh() {
         loadDiff()
         loadContent()
+    }
+
+    // ------------------------------------------------------------- download --
+
+    /**
+     * Whether the download action is offered (web `canDownload`: the file read
+     * succeeded and carries content — binary files still download).
+     */
+    fun isDownloadable(): Boolean = when (stateFlow.value.content) {
+        is FileContentUiState.Image, is FileContentUiState.Text, FileContentUiState.Binary -> true
+        FileContentUiState.Loading, is FileContentUiState.Failed, FileContentUiState.Empty -> false
+    }
+
+    /**
+     * Re-fetches the file's bytes for saving. The bytes are deliberately NOT
+     * taken from [FileContentUiState]: the Text state holds a UTF-8-decoded
+     * string (re-encoding corrupts non-UTF-8 files) and the Binary state drops
+     * the bytes entirely — the fresh read is the only lossless source (and the
+     * web's: the same `readSessionFile` payload). The request is persisted
+     * before the picker launches and cleared on completion, cancellation, or
+     * reported failure so process death mid-flow recovers.
+     */
+    fun requestDownload() {
+        val job = synchronized(downloadLock) {
+            if (downloadState.value.fetching || downloadState.value.ready != null) return
+            downloadInteracted = true
+            downloadState.update { ViewerDownloadUiState(fetching = true, recoveryChecked = it.recoveryChecked) }
+            createDownloadJob(fileName = stateFlow.value.fileName, persist = true)
+        }
+        job.start()
+    }
+
+    /**
+     * Records that the SAF picker has been launched for the ready payload, so a
+     * remount or process death while the picker is open never launches a second
+     * one: the in-memory flag survives a composition remount (the ViewModel is
+     * retained), and the persisted marker survives process death. Called right
+     * before `launch`.
+     */
+    fun markPickerLaunched(ready: FileDownload) {
+        pendingDownloadPersist.enqueue {
+            try {
+                onPendingDownloadChanged(
+                    PendingDownloadRequest(path = path, fileName = ready.fileName, pickerLaunched = true),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort marker; the in-memory picker still works.
+            }
+        }
+    }
+
+    /**
+     * The picker returned a destination for the ready payload. From here the
+     * save needs no process-death recovery — the returned Uri is retained by the
+     * screen and the bytes are in memory — so the request is cleared now rather
+     * than after the write: a screen that goes away mid-write would otherwise
+     * leave a request that the next visit resumes with a picker nobody asked
+     * for. A write that fails from here reports through the error snackbar.
+     *
+     * On cold process recreation the redelivered picker result can arrive
+     * before [start]'s initial DataStore read completes; defer clearing until
+     * that read settles so we never delete the persisted request before
+     * recovery reads it.
+     */
+    fun markPickerResultReceived() {
+        val shouldClearNow = synchronized(downloadLock) {
+            if (recoveryReadCompleted || downloadInteracted) {
+                true
+            } else {
+                pendingClearAfterRecovery = true
+                false
+            }
+        }
+        if (shouldClearNow) {
+            clearPersistedPendingDownload()
+        }
+    }
+
+    /** Caller must hold [downloadLock]; returns a lazy job to start outside the lock. */
+    private fun createDownloadJob(fileName: String, persist: Boolean): Job {
+        downloadJob?.cancel()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            if (persist) {
+                try {
+                    pendingDownloadPersist.runOrdered {
+                        onPendingDownloadChanged(PendingDownloadRequest(path, fileName))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Persistence failure must not block the in-memory download.
+                }
+            }
+            val state = try {
+                val response = gateway.readFile(sessionId, path)
+                when {
+                    !response.success || response.content == null -> ViewerDownloadUiState(
+                        error = response.error?.takeIf { it.isNotBlank() } ?: strings.downloadFailedDefault,
+                    )
+                    else -> {
+                        val bytes = try {
+                            Base64.getMimeDecoder().decode(response.content)
+                        } catch (_: IllegalArgumentException) {
+                            null
+                        }
+                        if (bytes == null) {
+                            ViewerDownloadUiState(error = strings.downloadFailedDefault)
+                        } else {
+                            ViewerDownloadUiState(
+                                ready = FileDownload(
+                                    fileName = fileName,
+                                    mimeType = FileDownloads.downloadMimeType(path),
+                                    bytes = bytes,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ViewerDownloadUiState(error = e.message?.takeIf { it.isNotBlank() } ?: strings.downloadFailedDefault)
+            }
+            // Guard the write the way the cancel guards its reset: a job cancelled
+            // after `readFile` returned has no suspension point left, so it would
+            // otherwise land `ready` (or an error) on top of the reset state and
+            // the screen would relaunch the picker. Checking under downloadLock
+            // means a cancel landing mid-way still wins.
+            val landed = synchronized(downloadLock) {
+                if (isActive) {
+                    downloadState.update { current -> state.copy(recoveryChecked = current.recoveryChecked) }
+                    true
+                } else {
+                    false
+                }
+            }
+            if (landed && state.error != null) {
+                clearPersistedPendingDownload()
+            }
+        }
+        downloadJob = job
+        return job
+    }
+
+    /** Clears a consumed payload after the SAF picker saved the file. */
+    fun consumeReadyDownload() {
+        val shouldClear = synchronized(downloadLock) {
+            downloadInteracted = true
+            if (downloadState.value.ready != null) {
+                downloadState.update { ViewerDownloadUiState(recoveryChecked = it.recoveryChecked) }
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldClear) {
+            clearPersistedPendingDownload()
+        }
+    }
+
+    /** Cancels any active, ready, or persisted download (e.g., picker cancelled). */
+    fun cancelPendingDownload() {
+        synchronized(downloadLock) {
+            downloadInteracted = true
+            downloadJob?.cancel()
+            downloadJob = null
+            downloadState.update { ViewerDownloadUiState(recoveryChecked = it.recoveryChecked) }
+        }
+        clearPersistedPendingDownload()
+    }
+
+    private fun clearPersistedPendingDownload(ifUntouched: Boolean = false) {
+        pendingDownloadPersist.enqueue {
+            // Decided at write time, not at check time: a download the user
+            // started in the meantime queued its own request ahead of this clear.
+            if (ifUntouched && downloadInteracted) return@enqueue
+            try {
+                onPendingDownloadChanged(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort clear; UI state is already reset.
+            }
+        }
+    }
+
+    fun clearDownloadError() {
+        downloadState.update { it.copy(error = null) }
     }
 
     fun setMode(mode: ViewerMode) {
