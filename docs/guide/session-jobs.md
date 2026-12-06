@@ -96,7 +96,7 @@ hapi job attach "$HAPI_SESSION_ID" xfer \
 # Verify: hapi job list "$HAPI_SESSION_ID"   # must show xfer running
 ```
 
-The supervisor heartbeats until the PID exits, then marks `completed` (exit code unknown — attach is not the parent). Prefer `job run` when you can wrap the command from the start.
+The supervisor heartbeats until the PID exits, then marks `completed` and keeps the last `--detail`; stderr notes that the exit code is unknown (attach is not the parent). Prefer `job run` when you can wrap the command from the start.
 
 #### `job set` warning
 

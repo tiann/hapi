@@ -27,7 +27,9 @@ differences, pairing and features currently available through the web.
   replace navigation with the returned ID.
 - **Composer:** optimistic send, queue/steer where supported, drafts and
   attachments uploaded on selection. Slash suggestions combine session
-  metadata and the slash-command RPC; the skills `$` picker has no UI.
+  metadata and the slash-command RPC. Type `$` in a chat draft to browse the
+  current session's skills, type part of a name to filter, and tap a skill to
+  insert `$name` without sending the message.
 - **Incoming shares:** Android Share → HAPI accepts single/multiple files,
   captions, text and links. Choose a session on the current or another paired
   hub; stopped sessions require explicit restore before upload. Content is
@@ -495,6 +497,10 @@ machines; names/IDs determine ordering, never counts. Duplicate names include
 IDs; unnamed and unknown machines are labeled. **Reset** clears the filters (not
 the order); filters are transient per home/hub and cleared when no longer valid.
 The share picker reuses the list model with the base order.
+
+A session with an unresolved model error shows it in the list and as a banner
+in chat. **Dismiss** acknowledges it; on an active, idle Cursor session **Bridge
+& retry** resends the last message for an eligible error.
 
 Each row's agent icon carries the web presence badge (one mark per state):
 solid green pulsing while working, solid blue pulsing when only background
