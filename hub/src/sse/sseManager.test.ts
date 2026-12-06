@@ -454,3 +454,288 @@ describe('SSEManager agy catalog announcements', () => {
         }
     })
 })
+
+describe('SSEManager summaryOnly and inline image preview stripping', () => {
+    it('skips regular message-received events for all+summaryOnly connections during live broadcast and replay while preserving scheduled messages and metadata events', () => {
+        const manager = new SSEManager(0, new VisibilityTracker())
+        const summaryEvents: SyncEvent[] = []
+        const fullAllEvents: SyncEvent[] = []
+        const sessionEvents: SyncEvent[] = []
+        const cursorIds: string[] = []
+
+        manager.subscribe({
+            id: 'global-summary',
+            namespace: 'default',
+            all: true,
+            summaryOnly: true,
+            visibility: 'visible',
+            send: (event, eventId) => {
+                summaryEvents.push(event)
+                if (eventId) cursorIds.push(eventId)
+            },
+            sendHeartbeat: () => {}
+        })
+        manager.subscribe({
+            id: 'global-legacy',
+            namespace: 'default',
+            all: true,
+            visibility: 'visible',
+            send: (event) => { fullAllEvents.push(event) },
+            sendHeartbeat: () => {}
+        })
+        manager.subscribe({
+            id: 'session-s1',
+            namespace: 'default',
+            all: false,
+            sessionId: 's1',
+            visibility: 'visible',
+            send: (event) => { sessionEvents.push(event) },
+            sendHeartbeat: () => {}
+        })
+
+        manager.broadcast({ type: 'session-updated', sessionId: 'anchor', namespace: 'default' })
+        const anchorCursor = cursorIds[0]
+        expect(anchorCursor).toBeTruthy()
+
+        manager.broadcast({
+            type: 'message-received',
+            sessionId: 's1',
+            namespace: 'default',
+            message: { id: 'm1', seq: 1, localId: null, content: { role: 'agent', content: { type: 'text', text: 'hello' } }, createdAt: 1 }
+        })
+        manager.broadcast({
+            type: 'message-received',
+            sessionId: 's2',
+            namespace: 'default',
+            message: { id: 'm2', seq: 1, localId: null, scheduledAt: 999999, content: { role: 'user', content: { type: 'text', text: 'later' } }, createdAt: 2 }
+        })
+        manager.broadcast({
+            type: 'session-updated',
+            sessionId: 's1',
+            namespace: 'default'
+        })
+        manager.broadcast({
+            type: 'scheduled-matured',
+            sessionId: 's2',
+            namespace: 'default',
+            messageId: 'm2'
+        } as SyncEvent)
+
+        expect(summaryEvents.map((e) => e.type)).toEqual(['session-updated', 'message-received', 'session-updated', 'scheduled-matured'])
+        expect(summaryEvents[1]?.type === 'message-received' ? summaryEvents[1].message.id : null).toBe('m2')
+        expect(fullAllEvents.map((e) => e.type)).toEqual(['session-updated', 'message-received', 'message-received', 'session-updated', 'scheduled-matured'])
+        expect(sessionEvents.map((e) => e.type)).toEqual(['message-received', 'session-updated'])
+
+        // Replaying with summaryOnly=true also filters out regular message-received events.
+        const resumed = manager.subscribe({
+            id: 'global-summary-resumed',
+            namespace: 'default',
+            all: true,
+            summaryOnly: true,
+            resumeFrom: anchorCursor,
+            send: () => {},
+            sendHeartbeat: () => {}
+        })
+        expect(resumed.resume).toBe('ok')
+        expect(resumed.replay.map((entry) => entry.event.type)).toEqual([
+            'message-received',
+            'session-updated',
+            'scheduled-matured'
+        ])
+        expect(resumed.replay[0]?.event.type === 'message-received' ? resumed.replay[0].event.message.id : null).toBe('m2')
+        manager.stop()
+    })
+
+    it('strips large inline image previews from all broadcast message-received events without mutating input', () => {
+        const manager = new SSEManager(0, new VisibilityTracker())
+        const received: Array<{ event: SyncEvent; serialized?: string }> = []
+        manager.subscribe({
+            id: 's1',
+            namespace: 'default',
+            sessionId: 's1',
+            visibility: 'visible',
+            send: (event, _eventId, serialized) => {
+                received.push({ event, serialized })
+            },
+            sendHeartbeat: () => {}
+        })
+
+        const bigPreview = `data:image/png;base64,${'A'.repeat(30 * 1024)}`
+        const smallPreview = 'data:image/png;base64,tiny'
+        const originalMessage = {
+            id: 'm-img',
+            seq: 1,
+            localId: null,
+            createdAt: 100,
+            content: {
+                role: 'user',
+                content: {
+                    type: 'text',
+                    text: 'see image',
+                    attachments: [
+                        { id: 'att-big', name: 'big.png', previewUrl: bigPreview },
+                        { id: 'att-small', name: 'small.png', previewUrl: smallPreview }
+                    ]
+                }
+            }
+        }
+
+        manager.broadcast({
+            type: 'message-received',
+            sessionId: 's1',
+            namespace: 'default',
+            message: originalMessage
+        })
+
+        expect(received).toHaveLength(1)
+        const delivered = received[0]!
+        expect(delivered.event.type).toBe('message-received')
+        const deliveredAttachments = ((delivered.event as Extract<SyncEvent, { type: 'message-received' }>).message.content as {
+            content: { attachments: Array<Record<string, unknown>> }
+        }).content.attachments
+        expect(deliveredAttachments[0]).toEqual({ id: 'att-big', name: 'big.png', hasPreview: true })
+        expect(deliveredAttachments[1]).toEqual({ id: 'att-small', name: 'small.png', previewUrl: smallPreview })
+        expect(delivered.serialized).not.toContain(bigPreview)
+        // Original input object is never mutated.
+        expect(originalMessage.content.content.attachments[0]?.previewUrl).toBe(bigPreview)
+        manager.stop()
+    })
+})
+
+describe('SSEManager reliability hardening (heartbeat close, in-place ring folding, drain write timeout)', () => {
+    function liveSnapshot(sessionId: string, streamId: string, text: string, n: number): SyncEvent {
+        return {
+            type: 'message-received',
+            sessionId,
+            namespace: 'alpha',
+            message: {
+                id: `snap-${streamId}-${n}`,
+                seq: n,
+                localId: null,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: { type: 'message', message: text, id: streamId, streamSnapshot: true, live: true }
+                    }
+                },
+                createdAt: 1_700_000_000_000 + n
+            }
+        } as unknown as SyncEvent
+    }
+
+    it('closes underlying connection stream when heartbeat rejects or throws', async () => {
+        const manager = new SSEManager(10, new VisibilityTracker())
+        let asyncClosed = 0
+        let syncClosed = 0
+
+        manager.subscribe({
+            id: 'hb-async-fail',
+            namespace: 'alpha',
+            all: true,
+            send: () => {},
+            sendHeartbeat: () => Promise.reject(new Error('socket closed')),
+            close: () => { asyncClosed += 1 }
+        })
+        manager.subscribe({
+            id: 'hb-sync-fail',
+            namespace: 'alpha',
+            all: true,
+            send: () => {},
+            sendHeartbeat: () => { throw new Error('broken pipe') },
+            close: () => { syncClosed += 1 }
+        })
+
+        await new Promise((resolve) => setTimeout(resolve, 60))
+
+        expect(manager.hasSubscription('hb-async-fail')).toBe(false)
+        expect(manager.hasSubscription('hb-sync-fail')).toBe(false)
+        expect(asyncClosed).toBe(1)
+        expect(syncClosed).toBe(1)
+        manager.stop()
+    })
+
+    it('folds same-stream live snapshots in-place in the replay ring so long streams do not overflow the ring budget or trigger false gaps', () => {
+        const manager = new SSEManager(0, new VisibilityTracker())
+        const sent: Array<{ event: SyncEvent; eventId?: string }> = []
+        manager.subscribe({
+            id: 'initial',
+            namespace: 'alpha',
+            all: true,
+            visibility: 'visible',
+            send: (event, eventId) => { sent.push({ event, eventId }) },
+            sendHeartbeat: () => {}
+        })
+
+        manager.broadcast({ type: 'session-updated', sessionId: 'anchor', namespace: 'alpha' })
+        const cursor = sent[0]?.eventId
+        expect(cursor).toBeTruthy()
+
+        // Broadcast 100 snapshots of ~30 KiB each (~3.0 MiB raw > 2 MiB ring budget)
+        // on the same live stream, interleaved with another session's lifecycle event.
+        manager.broadcast({ type: 'session-updated', sessionId: 'other-session', namespace: 'alpha' })
+        for (let i = 1; i <= 100; i += 1) {
+            manager.broadcast(liveSnapshot('s1', 'stream-long', 'x'.repeat(30_000) + `-${i}`, i))
+        }
+        manager.unsubscribe('initial')
+
+        const reconnect = manager.subscribe({
+            id: 'resumed',
+            namespace: 'alpha',
+            all: true,
+            visibility: 'visible',
+            resumeFrom: cursor,
+            send: () => {},
+            sendHeartbeat: () => {}
+        })
+
+        expect(reconnect.resume).toBe('ok')
+        expect(reconnect.replay).toHaveLength(2)
+        expect(reconnect.replay[0]?.event).toMatchObject({ type: 'session-updated', sessionId: 'other-session' })
+        expect(reconnect.replay[1]?.event.type).toBe('message-received')
+        expect(
+            reconnect.replay[1]?.event.type === 'message-received'
+                ? reconnect.replay[1].event.message.id
+                : null
+        ).toBe('snap-stream-long-100')
+    })
+
+    it('aborts drainPending and closes the subscriber when a single write exceeds drainWriteTimeoutMs', async () => {
+        const manager = new SSEManager(0, new VisibilityTracker(), { drainWriteTimeoutMs: 40 })
+        const sent: Array<{ eventId?: string }> = []
+        manager.subscribe({
+            id: 'seed',
+            namespace: 'alpha',
+            all: true,
+            send: (_event, eventId) => { sent.push({ eventId }) },
+            sendHeartbeat: () => {}
+        })
+        manager.broadcast({ type: 'session-updated', sessionId: 's0', namespace: 'alpha' })
+        const cursor = sent[0]?.eventId
+        manager.unsubscribe('seed')
+        manager.broadcast({ type: 'session-updated', sessionId: 's1', namespace: 'alpha' })
+
+        let closed = 0
+        const resumed = manager.subscribe({
+            id: 'hung-drain',
+            namespace: 'alpha',
+            all: true,
+            resumeFrom: cursor,
+            send: () => new Promise<void>(() => {}), // never resolves (half-open dead stream)
+            sendHeartbeat: () => {},
+            close: () => { closed += 1 }
+        })
+        expect(resumed.replay).toHaveLength(1)
+
+        // Queue a live event while pending is active, then drain.
+        manager.broadcast({ type: 'session-updated', sessionId: 's2', namespace: 'alpha' })
+
+        const startedAt = Date.now()
+        await manager.drainPending('hung-drain')
+        const elapsedMs = Date.now() - startedAt
+
+        expect(elapsedMs).toBeLessThan(1_000)
+        expect(manager.hasSubscription('hung-drain')).toBe(false)
+        expect(closed).toBe(1)
+    })
+})

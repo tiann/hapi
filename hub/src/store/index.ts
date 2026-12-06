@@ -136,6 +136,10 @@ export class Store {
         this.db.exec('PRAGMA synchronous = NORMAL')
         this.db.exec('PRAGMA foreign_keys = ON')
         this.db.exec('PRAGMA busy_timeout = 5000')
+        // 32 MiB SQLite page cache + in-memory temp B-trees to speed up cold
+        // reads and content search on larger databases.
+        this.db.exec('PRAGMA cache_size = -32000')
+        this.db.exec('PRAGMA temp_store = MEMORY')
         this.initSchema()
 
         if (dbPath !== ':memory:' && !dbPath.startsWith('file::memory:')) {

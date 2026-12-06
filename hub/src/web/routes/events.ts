@@ -48,6 +48,7 @@ export function createEventsRoutes(
 
         const query = c.req.query()
         const all = parseBoolean(query.all)
+        const summaryOnly = parseBoolean(query.summaryOnly)
         const sessionId = parseOptionalId(query.sessionId)
         const machineId = parseOptionalId(query.machineId)
         const subscriptionId = randomUUID()
@@ -84,6 +85,7 @@ export function createEventsRoutes(
             }
         }
 
+        c.header('X-Accel-Buffering', 'no')
         const response = streamSSE(c, async (stream) => {
             // Reconnects supply the last SSE id they saw; when the manager
             // still has everything after it, the missed events are replayed
@@ -92,6 +94,7 @@ export function createEventsRoutes(
                 id: subscriptionId,
                 namespace,
                 all,
+                summaryOnly,
                 sessionId: resolvedSessionId,
                 machineId,
                 visibility,
