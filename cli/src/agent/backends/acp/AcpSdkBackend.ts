@@ -169,6 +169,8 @@ export class AcpSdkBackend implements AgentBackend {
     private initializeInFlight: Promise<void> | null = null;
     private initializeRetryAbort: AbortController | null = null;
     private transportOpening: Promise<AcpStdioTransport> | null = null;
+    /** Keep the verification result even after the transport detaches. */
+    private disconnectResult: Promise<boolean> | null = null;
     private setModeSupported: boolean | undefined = undefined;
     private isProcessingMessage = false;
     private promptRequestInFlight = false;
@@ -323,6 +325,7 @@ export class AcpSdkBackend implements AgentBackend {
         }
 
         this.transport = transport;
+        this.disconnectResult = null;
 
         this.transport.onNotification((method, params) => {
             this.handleNotification(method, params);
@@ -570,7 +573,10 @@ export class AcpSdkBackend implements AgentBackend {
         return sessionId;
     }
 
-    async loadSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
+    async loadSession(
+        config: AgentSessionConfig & { sessionId: string },
+        options?: { timeoutMs?: number; retry?: boolean }
+    ): Promise<string> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -581,9 +587,11 @@ export class AcpSdkBackend implements AgentBackend {
                 cwd: config.cwd,
                 mcpServers: config.mcpServers,
                 ...(config.meta ? { _meta: config.meta } : {})
-            }),
+            }, options?.timeoutMs === undefined ? undefined : { timeoutMs: options.timeoutMs }),
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
+                // DSH must not send a second load while a timed-out request may still replay.
+                ...(options?.retry === false ? { maxAttempts: 1 } : {}),
                 onRetry: (error, attempt, nextDelayMs) => {
                     logger.debug(`[ACP] session/load attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
                 }
@@ -1391,14 +1399,26 @@ export class AcpSdkBackend implements AgentBackend {
     }
 
     async disconnect(options?: { waitForTransport?: boolean; requireAgentExit?: boolean }): Promise<void> {
-        if (options?.waitForTransport) {
+        if (options?.waitForTransport || options?.requireAgentExit) {
             this.initializeRetryAbort?.abort();
             if (!this.transport) {
                 // Wait for process ownership, without waiting for the ACP initialize reply.
                 await this.transportOpening?.catch(() => undefined);
             }
         }
-        if (!this.transport) return;
+        const transport = this.transport;
+        if (!transport && !options?.requireAgentExit) return;
+        // Share the original tree check with concurrent callers. Rescanning a
+        // vanished root later cannot prove that its original descendants exited.
+        if (transport) this.disconnectResult ??= this.disconnectTransport(transport);
+        if (!this.disconnectResult) return;
+        const agentEnded = await this.disconnectResult;
+        if (options?.requireAgentExit && !agentEnded) {
+            throw new Error('ACP agent exit was not confirmed');
+        }
+    }
+
+    private async disconnectTransport(transport: AcpStdioTransport): Promise<boolean> {
         for (const timer of this.sessionInfoRefreshTimers.values()) {
             clearTimeout(timer);
         }
@@ -1426,7 +1446,7 @@ export class AcpSdkBackend implements AgentBackend {
         this.settlePendingElicitations();
         let agentEnded = false;
         try {
-            agentEnded = (await this.transport.close()) === true;
+            agentEnded = (await transport.close()) === true;
         } finally {
             this.transport = null;
             // Delete transition: only once the agent process tree is confirmed
@@ -1435,9 +1455,7 @@ export class AcpSdkBackend implements AgentBackend {
             // record stays for a restore.
             this.settleToolCallLifetimeRecord(recordSessionId, agentEnded);
         }
-        if (options?.requireAgentExit && !agentEnded) {
-            throw new Error('ACP agent exit was not confirmed');
-        }
+        return agentEnded;
     }
 
     /**

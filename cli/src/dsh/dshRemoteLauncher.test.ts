@@ -596,26 +596,114 @@ describe('DshRemoteLauncher', () => {
         await done
     })
 
-    it('never starts an empty session when migration fails, even on the retry', async () => {
+    it('backs off when the old child cannot close, without interrupting its turns', async () => {
+        const { profileDir, queue, session, done } = await launchWithProfile()
+        const old = harness.backends[0]
+        old.supportsSessionClose.mockReturnValue(false)
+        try {
+            writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: update\n')
+            queue.push('first turn after the edit', {})
+            await vi.waitFor(() => expect(old.prompt).toHaveBeenCalledTimes(1))
+            queue.push('second turn on the same generation', {})
+            await vi.waitFor(() => expect(old.prompt).toHaveBeenCalledTimes(2))
+
+            expect(old.supportsSessionClose).toHaveBeenCalledTimes(1)
+            expect(sessionEventMessages(session).filter(message => message.includes('cannot safely close'))).toHaveLength(1)
+            expect(old.closeSessionForHandoff).not.toHaveBeenCalled()
+            expect(old.disconnect).not.toHaveBeenCalled()
+            expect(harness.backends).toHaveLength(1)
+        } finally {
+            queue.close()
+            await done
+        }
+    })
+
+    it('does not restore on this or a later generation when the old child exit is unconfirmed', async () => {
+        const { profileDir, queue, session, done } = await launchWithProfile()
+        const old = harness.backends[0]
+        old.closeSessionForHandoff.mockRejectedValue(new Error('close timed out'))
+        old.disconnect.mockRejectedValue(new Error('ACP agent exit was not confirmed'))
+        try {
+            writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: update\n')
+            queue.push('held during the unsafe handoff', {})
+            await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }))
+            expect(old.disconnect).toHaveBeenCalledExactlyOnceWith({ waitForTransport: true, requireAgentExit: true })
+            expect(harness.backends).toHaveLength(2) // old child and preflight only
+            expect(harness.backends[1].disconnect).toHaveBeenCalledOnce()
+            expect(sessionEventMessages(session)).not.toContain('DSH connection lost; reconnecting…')
+
+            // A repair bypasses fingerprint cooldown, not strict retirement.
+            writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: another-update\n')
+            queue.push('must not bypass the failed retirement', {})
+            await vi.waitFor(() => expect(sessionEventMessages(session)).toContain('DSH reconnect failed: ACP agent exit was not confirmed'))
+            expect(old.disconnect).toHaveBeenNthCalledWith(2, { waitForTransport: true, requireAgentExit: true })
+            expect(harness.backends).toHaveLength(2)
+            expect(harness.resumeCalls).toHaveLength(1) // original attach only
+            expect(harness.loadCalls).toHaveLength(0)
+            expect(harness.newSessionCalls).toHaveLength(0)
+            expect(harness.prompts).toHaveLength(0)
+            expect(session.sessionId).toBe('dsh-stored-1')
+        } finally {
+            queue.close()
+            await done
+        }
+    })
+
+    it('uses a bounded single legacy load under replay suppression during handoff', async () => {
+        const { profileDir, queue, done } = await launchWithProfile()
+        harness.supportsResume = false
+        harness.supportsLoad = true
+        try {
+            writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: update\n')
+            queue.push('continue on the load-only version', {})
+            await vi.waitFor(() => expect(harness.promptSessionIds).toEqual(['dsh-stored-1']))
+            const [old, replacement] = harness.backends
+            expect(replacement.resumeSession).not.toHaveBeenCalled()
+            expect(replacement.loadSession).toHaveBeenCalledExactlyOnceWith({
+                sessionId: 'dsh-stored-1', cwd: '/tmp/dsh-test', mcpServers: []
+            }, { timeoutMs: 120_000, retry: false })
+            expect(old.closeSessionForHandoff.mock.invocationCallOrder[0]).toBeLessThan(replacement.loadSession.mock.invocationCallOrder[0]!)
+            expect(replacement.suppressUpdatesDuring.mock.invocationCallOrder[0]).toBeLessThan(replacement.loadSession.mock.invocationCallOrder[0]!)
+            expect(harness.newSessionCalls).toHaveLength(0)
+        } finally {
+            queue.close()
+            await done
+        }
+    })
+
+    it('keeps the same session ID without rebuilding twice in one batch after a failed migration', async () => {
         // A new DSH that cannot read the old session log is a continuity
         // failure of this HAPI row: report it and keep retrying the SAME id —
         // never answer it with a blank conversation.
         const { profileDir, queue, session, done } = await launchWithProfile()
-        harness.resumeError = new Error('Unsupported session log version')
-        writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: llm-pi-ai\n')
-        queue.push('must not run without previous context', {})
-        await vi.waitFor(() => expect(sessionEventMessages(session)).toContain('DSH reconnect failed: Unsupported session log version'))
-        expect(harness.newSessionCalls).toHaveLength(0)
-        expect(harness.prompts).toEqual([])
-        expect(harness.resumeCalls).toHaveLength(3) // initial attach and both recovery attempts
-        expect(harness.resumeCalls).toEqual(harness.resumeCalls.map(() => expect.objectContaining({ sessionId: 'dsh-stored-1' })))
+        try {
+            harness.resumeError = new Error('Unsupported session log version')
+            writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: llm-pi-ai\n')
+            queue.push('must not run without previous context', {})
+            await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }))
+            expect(sessionEventMessages(session)).toContain('DSH reload after a profile change failed: Unsupported session log version. Kept the DSH session ID; a later message can retry that same session.')
+            expect(sessionEventMessages(session)).not.toContain('DSH connection lost; reconnecting…')
+            expect(harness.newSessionCalls).toHaveLength(0)
+            expect(harness.prompts).toEqual([])
+            expect(harness.backends).toHaveLength(2)
+            expect(harness.resumeCalls).toHaveLength(2) // initial attach and one restore
 
-        harness.resumeError = null
-        queue.push('run after repair', {})
-        await vi.waitFor(() => expect(harness.promptSessionIds).toEqual(['dsh-stored-1']))
-        expect(harness.newSessionCalls).toHaveLength(0)
-        queue.close()
-        await done
+            queue.push('do not rebuild during cooldown', {})
+            await vi.waitFor(() => expect(sessionEventMessages(session)).toContain('DSH reconnect failed: The updated DSH is cooling down after a failed restore; try again shortly'))
+            expect(harness.backends).toHaveLength(2)
+            expect(harness.resumeCalls).toHaveLength(2)
+
+            harness.resumeError = null
+            writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: repaired-plugin\n')
+            queue.push('run after repair', {})
+            await vi.waitFor(() => expect(harness.promptSessionIds).toEqual(['dsh-stored-1']))
+            expect(harness.resumeCalls).toEqual(Array(3).fill(expect.objectContaining({ sessionId: 'dsh-stored-1' })))
+            expect(harness.newSessionCalls).toHaveLength(0)
+            expect(harness.backends).toHaveLength(3)
+        } finally {
+            queue.close()
+            await done
+        }
     })
 
     it('does not run a message that was held through a reload when a stop lands', async () => {

@@ -99,6 +99,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * received session/close, and kill()/teardown must still reach it while
      * `backend` is temporarily null. */
     private retiringBackend: ReturnType<typeof createDshBackend> | null = null
+    /** Old child whose session close and process exit were both unconfirmed. */
+    private unconfirmedRetirement: ReturnType<typeof createDshBackend> | null = null
     private retiringPermissionHandler: AcpPermissionHandler | null = null
     /** HAPI MCP bridge HTTP server; mounted into every (re)established session. */
     private happyServer: { stop: () => void } | null = null
@@ -282,13 +284,15 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     await this.handoffBackend(signal, canSwitch, candidate)
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error)
-                    const status = this.backend ? 'Continuing on the previous DSH process.' : 'Kept the DSH session ID; reconnect will retry that same session.'
+                    const status = this.backend
+                        ? 'Continuing on the previous DSH process.'
+                        : this.unconfirmedRetirement
+                            ? 'Kept the DSH session ID; reconnect requires a confirmed exit of the old process.'
+                            : 'Kept the DSH session ID; a later message can retry that same session.'
                     logger.warn('[dsh-acp] reload after a profile change failed', { message })
                     const notice = `DSH reload after a profile change failed: ${message}. ${status}`
                     this.session.sendSessionEvent({ type: 'message', message: notice })
                     this.messageBuffer.addMessage(notice, 'status')
-                    // Whatever happens next starts over: the plain reconnect
-                    // below with its own status line, or the loop idling.
                     this.session.onThinkingChange(false)
                 }
             }
@@ -304,6 +308,15 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // have resent from the hub's still-queued row.
                 this.messageBuffer.addMessage('Stopped while the DSH session was reloading; dropping the queued message', 'status')
                 this.session.onThinkingChange(false)
+                if (this.session.queue.size() === 0 && !this.shouldExit) {
+                    this.session.sendSessionEvent({ type: 'ready' })
+                }
+                continue
+            }
+
+            // Once the handoff sent close, a failed cutover cannot continue
+            // this unacknowledged batch on the old child or try a second rebuild.
+            if (attemptedUpdate && (!this.backend || !this.acpSessionId)) {
                 if (this.session.queue.size() === 0 && !this.shouldExit) {
                     this.session.sendSessionEvent({ type: 'ready' })
                 }
@@ -765,7 +778,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         // cannot re-emit it as a duplicate turn.
         const restored = canResume
             ? await backend.resumeSession(config)
-            : await backend.suppressUpdatesDuring(() => backend.loadSession(config))
+            : await backend.suppressUpdatesDuring(() => backend.loadSession(config, { timeoutMs: 120_000, retry: false }))
         if (restored !== sessionId) {
             throw new Error('DSH returned a different session ID than this conversation')
         }
@@ -786,7 +799,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         const gate = this.reloadGate
         if (!old || !id || !gate || !canSwitch()) return false
         if (gate.isCandidateCoolingDown(fingerprint) || await gate.capture() !== fingerprint || !canSwitch()) return false
-        if (!old.supportsSessionClose()) throw new Error('The current DSH cannot safely close and flush this session')
+        if (!old.supportsSessionClose()) {
+            gate.noteCandidateFailure(fingerprint)
+            throw new Error('The current DSH cannot safely close and flush this session')
+        }
 
         const statusMessage = 'DSH profile changed; reloading the session…'
         this.session.sendSessionEvent({ type: 'message', message: statusMessage })
@@ -843,7 +859,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
                 logger.warn('[dsh-acp] session/close during the update did not confirm', { message })
-                const warning = 'DSH did not confirm that it saved the old session. Reconnecting to the same session ID.'
+                const warning = 'DSH did not confirm that it saved the old session. Reconnect requires the old process to exit.'
                 this.session.sendSessionEvent({ type: 'message', message: warning })
                 this.messageBuffer.addMessage(warning, 'status')
             } finally {
@@ -859,7 +875,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 try {
                     await old.disconnect({ waitForTransport: true, ...(closeConfirmed ? {} : { requireAgentExit: true }) })
                 } catch (error) {
-                    if (!closeConfirmed) throw error
+                    if (!closeConfirmed) {
+                        this.unconfirmedRetirement = old
+                        this.modelsReadiness?.reject(error)
+                        throw error
+                    }
                     logger.debug('[dsh-acp] disconnect of the flushed old child failed', error)
                 } finally {
                     this.retiringBackend = null
@@ -913,6 +933,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         // replacement child is judged against.
         const fingerprint = opts.prepared?.fingerprint ?? await this.reloadGate?.capture()
         if (this.reloadGate && !fingerprint) throw new Error('DSH profile is being updated; wait for the installation to finish')
+        const recoveryFingerprint = !opts.prepared && this.pendingHandoffSessionId ? fingerprint : undefined
+        if (recoveryFingerprint && this.reloadGate?.isCandidateCoolingDown(recoveryFingerprint)) {
+            throw new Error('The updated DSH is cooling down after a failed restore; try again shortly')
+        }
         const backend = opts.prepared?.backend ?? createDshBackend(process.env, { permissionMode: this.opts.permissionMode })
         this.backend = backend
         this.acpSessionId = null
@@ -973,6 +997,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 logger.warn(`[dsh-acp] dshSessionId metadata write did not ACK within the flush window (acpSessionId=${acpSessionId})`)
             }
         } catch (error) {
+            if (recoveryFingerprint) this.reloadGate?.noteCandidateFailure(recoveryFingerprint)
             readiness.reject(error)
             throw error
         }
@@ -1136,6 +1161,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 await deadBackend?.disconnect()
             } catch (error) {
                 logger.debug('[dsh-acp] disconnect of dead backend failed', error)
+            }
+            const retirement = this.unconfirmedRetirement
+            if (retirement) {
+                await retirement.disconnect({ waitForTransport: true, requireAgentExit: true })
+                this.unconfirmedRetirement = null
             }
             if (this.shouldExit) throw new Error('HAPI session is closing')
             await this.establishBackend({ respawn: true, prepared: opts.prepared })

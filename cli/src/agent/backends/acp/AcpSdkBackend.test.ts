@@ -1637,6 +1637,33 @@ describe('AcpSdkBackend', () => {
         expect(backend.supportsSessionResume()).toBe(false);
     });
 
+    it.each([false, undefined])('passes the legacy load timeout and preserves default retries (retry: %s)', async retry => {
+        const backend = new AcpSdkBackend({ command: 'dsh' });
+        const timeout = new Error("ACP request 'session/load' timed out after 15000ms");
+        const sendRequest = vi.fn().mockRejectedValueOnce(timeout).mockResolvedValue({});
+        const internal = backend as unknown as { transport: { sendRequest: typeof sendRequest } };
+        internal.transport = { sendRequest };
+        const config = { sessionId: 'dsh-stored-1', cwd: '/tmp', mcpServers: [] };
+
+        vi.useFakeTimers();
+        try {
+            if (retry === false) {
+                const result = expect(backend.loadSession(config, { timeoutMs: 15_000, retry })).rejects.toBe(timeout);
+                await vi.advanceTimersByTimeAsync(1_500);
+                await result;
+                expect(sendRequest).toHaveBeenCalledExactlyOnceWith('session/load', config, { timeoutMs: 15_000 });
+            } else {
+                const result = expect(backend.loadSession(config)).resolves.toBe(config.sessionId);
+                await vi.advanceTimersByTimeAsync(1_500);
+                await result;
+                expect(sendRequest).toHaveBeenCalledTimes(2);
+                expect(sendRequest).toHaveBeenLastCalledWith('session/load', config, undefined);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('resumeSession sends DSH session/resume and returns the native id', async () => {
         const backend = new AcpSdkBackend({ command: 'dsh' });
         const calls: Array<{ method: string; params: unknown }> = [];
@@ -1745,6 +1772,32 @@ describe('AcpSdkBackend', () => {
         };
 
         await expect(backend.disconnect({ requireAgentExit: true })).rejects.toThrow('ACP agent exit was not confirmed');
+    });
+
+    it.each([true, false, new Error('tree verification failed')])('preserves shutdown proof across concurrent and later strict callers (%s)', async (result) => {
+        const backend = new AcpSdkBackend({ command: 'dsh' });
+        const closing = Promise.withResolvers<boolean>();
+        const close = vi.fn(() => closing.promise);
+        const internal = backend as unknown as { transport: { close: typeof close } | null };
+        internal.transport = { close };
+        const requireAgentExit = { requireAgentExit: true };
+        const verify = () => result === true
+            ? expect(backend.disconnect(requireAgentExit)).resolves.toBeUndefined()
+            : expect(backend.disconnect(requireAgentExit)).rejects.toThrow(
+                result instanceof Error ? result.message : 'ACP agent exit was not confirmed'
+            );
+
+        const bestEffort = result instanceof Error
+            ? expect(backend.disconnect()).rejects.toBe(result)
+            : expect(backend.disconnect()).resolves.toBeUndefined();
+        const strict = verify();
+        if (result instanceof Error) closing.reject(result);
+        else closing.resolve(result);
+        await Promise.all([bestEffort, strict]);
+        expect(internal.transport).toBeNull();
+        await expect(backend.disconnect()).resolves.toBeUndefined();
+        await verify();
+        expect(close).toHaveBeenCalledOnce();
     });
 
     it('closeSessionForHandoff refuses when the agent did not advertise session/close', async () => {
