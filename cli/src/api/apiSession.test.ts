@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Session } from './types'
+import type { AgentState, Session } from './types'
+import type { AgentBackend } from '@/agent/types'
+import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
+import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -2492,5 +2495,121 @@ describe('ApiSessionClient metadata cancellation and reconnect ordering', () => 
         } finally {
             vi.useRealTimers()
         }
+    })
+})
+
+describe('ApiSessionClient update-state ACK', () => {
+    it.each([false, true])('recovers on the same socket after a lost ACK (persisted=%s) without an answer deadline', async (persisted) => {
+        vi.useFakeTimers()
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+        const client = new ApiSessionClient('token', createSession({
+            metadata: { path: '/tmp', host: 'h', flavor: 'dsh' }
+        }))
+        const transportAbort = new AbortController()
+        try {
+            const socket = socketHarness.sockets[0]!
+            const attempts: Array<{ expectedVersion: number; agentState: AgentState }> = []
+            let hubState = client.getAgentStateSnapshot()!
+            let hubVersion = 0
+            socket.emitWithAckImpl = async (event, payload) => {
+                if (event !== 'update-state') return {}
+                const update = payload as typeof attempts[number]
+                attempts.push(update)
+                const dropAck = attempts.length === 1
+                if (!dropAck || persisted) {
+                    if (update.expectedVersion !== hubVersion) {
+                        return { result: 'version-mismatch', version: hubVersion, agentState: hubState }
+                    }
+                    hubState = update.agentState
+                    hubVersion++
+                }
+                if (dropAck) return new Promise<never>(() => {})
+                return { result: 'success', version: hubVersion, agentState: hubState }
+            }
+            const backend = { onPermissionRequest: vi.fn(), respondToPermission: vi.fn() } as unknown as AgentBackend
+            const handler = new AcpPermissionHandler(client, backend, () => 'yolo')
+            const id = 'askuser-11111111-1111-4111-8111-111111111111'
+            const delivered = vi.fn()
+            const answer = handler.askUserUntilCancelled(id, 'AskUserQuestion', { questions: [] }, transportAbort.signal)
+            void answer.then(delivered)
+            client.updateAgentState((state) => ({ ...state, controlledByUser: true }))
+
+            await vi.advanceTimersByTimeAsync(4_999)
+            expect(attempts).toHaveLength(1)
+            await vi.advanceTimersByTimeAsync(2_101)
+            expect(socket.connected).toBe(true)
+            expect(attempts.map(({ expectedVersion }) => expectedVersion)).toEqual(persisted ? [0, 0, 1, 2] : [0, 0, 1])
+            expect(hubState.requests?.[id]?.tool).toBe('AskUserQuestion')
+            expect(hubState.controlledByUser).toBe(true)
+            expect(client.getAgentStateSnapshot()).toEqual(hubState)
+            expect(socket.timeoutEmits.filter(({ event }) => event === 'update-state').map(({ ms }) => ms))
+                .toEqual(attempts.map(() => 5_000))
+
+            await vi.advanceTimersByTimeAsync(61_000)
+            expect(delivered).not.toHaveBeenCalled()
+            const answers = { '0': ['RED'] }
+            const reply = () => new Promise<string>(resolve => socket.trigger('rpc-request', {
+                method: `${client.sessionId}:${RPC_METHODS.Permission}`,
+                params: JSON.stringify({ id, approved: true, answers })
+            }, resolve))
+            await expect(reply()).resolves.toBeUndefined()
+            await expect(answer).resolves.toEqual({ decision: 'approved', answers })
+            await expect(reply()).resolves.toBe(JSON.stringify({ error: PERMISSION_REQUEST_NOT_FOUND_MESSAGE }))
+            await vi.advanceTimersByTimeAsync(0)
+            expect(hubState.requests).toEqual({})
+            expect(hubState.completedRequests).toMatchObject({ [id]: { status: 'approved', answers } })
+            expect(delivered).toHaveBeenCalledTimes(1)
+        } finally {
+            transportAbort.abort()
+            client.close()
+            vi.useRealTimers()
+        }
+    })
+
+    it('returns HTTP 409 while the real Hub permissions route still sees a canceled DSH card', () => {
+        const moduleUrl = (path: string) => JSON.stringify(new URL(path, import.meta.url).href)
+        const source = `
+            import { createRequire } from 'node:module';
+            import { AcpPermissionHandler } from ${moduleUrl('../modules/common/permission/AcpPermissionHandler.ts')};
+            import { RpcHandlerManager } from ${moduleUrl('./rpc/RpcHandlerManager.ts')};
+            import { RpcGateway } from ${moduleUrl('../../../hub/src/sync/rpcGateway.ts')};
+            import { createPermissionsRoutes } from ${moduleUrl('../../../hub/src/web/routes/permissions.ts')};
+            const { Hono } = createRequire(${moduleUrl('../../../hub/package.json')})('hono');
+            const id = 'askuser-11111111-1111-4111-8111-111111111111';
+            const session = { id: 'session', active: true, agentState: {} };
+            const stateUpdates = [];
+            const publish = () => {
+                for (const update of stateUpdates.splice(0)) session.agentState = update(session.agentState);
+            };
+            const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: session.id, logger() {} });
+            const client = { rpcHandlerManager, getMetadata: () => ({ flavor: 'dsh' }), updateAgentState: (update) => stateUpdates.push(update) };
+            const handler = new AcpPermissionHandler(client, { onPermissionRequest() {} }, () => 'default');
+            const controller = new AbortController();
+            const answer = handler.askUserUntilCancelled(id, 'AskUserQuestion', { questions: [] }, controller.signal);
+            publish();
+            controller.abort();
+            const outcome = await answer;
+            const socket = { timeout: () => ({ emitWithAck: (_, request) => rpcHandlerManager.handleRequest(request) }) };
+            const gateway = new RpcGateway({ of: () => ({ sockets: { get: () => socket } }) }, { getSocketIdForMethod: () => 'socket' });
+            const engine = { resolveSessionAccess: () => ({ ok: true, sessionId: session.id, session }), approvePermission: gateway.approvePermission.bind(gateway) };
+            const app = new Hono();
+            app.use('*', async (c, next) => { c.set('namespace', 'default'); await next(); });
+            app.route('/', createPermissionsRoutes(() => engine));
+            const approve = () => app.request('/sessions/' + session.id + '/permissions/' + id + '/approve', {
+                method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers: { '0': ['RED'] } })
+            });
+            const cached = !!session.agentState.requests[id];
+            const late = await approve();
+            publish();
+            const retired = await approve();
+            console.log(JSON.stringify({ outcome, cached, late: { status: late.status, body: await late.json() }, retired: retired.status }));`
+        const result = spawnSync('bun', ['--eval', source], { encoding: 'utf8', timeout: 10_000 })
+        expect(result.status, result.stderr).toBe(0)
+        expect(JSON.parse(result.stdout.trim().split('\n').at(-1)!)).toEqual({
+            outcome: { decision: 'abort' }, cached: true,
+            late: { status: 409, body: { error: 'Permission request is no longer active: askuser-11111111-1111-4111-8111-111111111111' } },
+            retired: 404
+        })
     })
 })

@@ -1,6 +1,7 @@
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types'
 import type { PermissionMode } from '@hapi/protocol/types'
+import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE } from '@hapi/protocol/rpcMethods'
 import { deriveToolInput, deriveToolName } from '@/agent/utils'
 import { logger } from '@/ui/logger'
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
@@ -60,11 +61,12 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     // them through the supplied signal (turn abort, transport death) and
     // that directed cancel retires the card.
     private readonly nativeAskIds = new Set<string>()
-    // Clients hide a pending request whose id was already completed.
-    private readonly usedIds = new Set<string>()
+    // Clients hide a pending request whose id was already completed. Keep
+    // the request's kind here even after its live resolver has been removed.
+    private readonly usedIds = new Map<string, 'ordinary' | 'native'>()
 
     constructor(
-        session: ApiSessionClient,
+        private readonly session: ApiSessionClient,
         private readonly backend: AgentBackend,
         private readonly getPermissionMode: () => PermissionMode | undefined,
         private readonly options: {
@@ -126,7 +128,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         }
 
         this.pendingBackendRequests.set(request.id, request)
-        this.usedIds.add(request.id)
+        this.usedIds.set(request.id, 'ordinary')
         this.startUserWait(request.id)
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
@@ -167,7 +169,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     askUser(id: string, toolName: string, input: unknown, toolCallId?: string): Promise<UserAnswer> {
         return new Promise((resolve) => {
             this.userQuestions.set(id, resolve)
-            this.usedIds.add(id)
+            this.usedIds.set(id, this.nativeAskIds.has(id) ? 'native' : 'ordinary')
             this.startUserWait(id)
             this.addPendingRequest(id, toolName, input, { resolve: () => {}, reject: () => {} }, toolCallId)
         })
@@ -240,8 +242,28 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         }
     }
 
+    protected onResponseReceived(response: PermissionResponseMessage): void {
+        // cancelAll removes question resolvers before awaiting backend replies;
+        // the base class's pending card can still exist during that window.
+        if (!this.userQuestions.has(response.id) && this.isNativeQuestionId(response.id)) {
+            throw new Error(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
+        }
+    }
+
     protected handleMissingPendingResponse(response: PermissionResponseMessage): void {
+        if (this.isNativeQuestionId(response.id)) {
+            throw new Error(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
+        }
         logger.debug('[ACP] Permission response received for unknown request', response.id)
+    }
+
+    private isNativeQuestionId(id: string): boolean {
+        const kind = this.usedIds.get(id)
+        if (kind !== undefined) return kind === 'native'
+        // A newly established DSH handler can receive a stale card from an
+        // earlier process. The native bridge allocates these reserved v4 ids.
+        return /^askuser-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(id)
+            && this.session.getMetadata()?.flavor === 'dsh'
     }
 
     private startUserWait(id: string): void {
