@@ -15,7 +15,7 @@ import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { createDshBackend } from './utils/dshBackend'
 import { shouldUseDshNativeQuestions, startDshQuestionBridge, type DshQuestionBridge } from './utils/dshQuestionBridge'
-import { dshQuestionOutcomeFromAnswer, type DshQuestionOutcome } from './utils/dshQuestionAnswers'
+import { dshQuestionOutcomeFromAnswer, formatDshQuestionHistory, type DshQuestionOutcome } from './utils/dshQuestionAnswers'
 import { buildDshPromptContent } from './utils/dshPromptContent'
 import type { DshSession } from './session'
 
@@ -803,7 +803,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // detector for that cancel, mirroring handleAbort.
                 onCancelIssued: () => {
                     this.cancelSinceEstablishment = true
-                }
+                },
+                formatNativeQuestionHistory: formatDshQuestionHistory
             }
         )
     }
@@ -839,7 +840,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         if (!handler) return { status: 'canceled' }
         // The card's request ID is unique to this wait; toolCallId links it to
         // the authored tool call without conflating retries or stale replies.
-        const answer = await handler.askUserUntilCancelled(`askuser-${randomUUID()}`, 'AskUserQuestion', input, signal, toolCallId)
+        const answer = await handler.askUserUntilCancelled(
+            `askuser-${randomUUID()}`, 'AskUserQuestion', { ...input, hapiDshQuestionVersion: 1 }, signal, toolCallId
+        )
         return dshQuestionOutcomeFromAnswer(input, answer)
     }
 

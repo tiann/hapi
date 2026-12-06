@@ -70,6 +70,69 @@ function SessionKeyedWrapper(props: { sessionId: string; tool: ChatToolCall }) {
     )
 }
 
+describe('native DSH questions', () => {
+    it('skips just the middle question and preserves a custom answer matching an option', async () => {
+        const tool = makeHeaderTool([{ question: 'First?' }, { question: 'Second?' }, { question: 'Third?' }])
+        tool.input = { ...(tool.input as object), hapiDshQuestionVersion: 1 }
+        const { approvePermission, denyPermission } = renderFooter('native-session', tool)
+        fireEvent.click(screen.getByRole('radio', { name: /tool.other/ }))
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Alpha' } })
+        fireEvent.click(screen.getByRole('button', { name: 'tool.next' }))
+        fireEvent.click(screen.getByRole('button', { name: 'tool.skip' }))
+        expect(screen.getByText('Third?')).toBeVisible()
+        expect(approvePermission).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('radio', { name: /Beta/ }))
+        fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
+        expect(denyPermission).not.toHaveBeenCalled()
+        await vi.waitFor(() => expect(approvePermission).toHaveBeenCalledWith('native-session', 'permission-1', { answers: {
+            0: ['Alpha'], 1: [], 2: ['Beta'],
+            __hapi_dsh_ask_user_v1: [JSON.stringify({ 0: { selected: [], custom: 'Alpha' }, 1: { selected: [] }, 2: { selected: ['Beta'] } })],
+        } }))
+    })
+
+    it('submits Skip on the final step as an empty native answer, not a denial', async () => {
+        const tool = makeTool('skip-only')
+        tool.input = { ...(tool.input as object), hapiDshQuestionVersion: 1 }
+        const { approvePermission, denyPermission } = renderFooter('native-skip-only', tool)
+        fireEvent.click(screen.getByRole('button', { name: 'tool.skip' }))
+        await vi.waitFor(() => expect(approvePermission).toHaveBeenCalledWith('native-skip-only', 'permission-1', { answers: {
+            0: [], __hapi_dsh_ask_user_v1: ['{"0":{"selected":[]}}'],
+        } }))
+        expect(denyPermission).not.toHaveBeenCalled()
+    })
+
+    it('persists a draft on pagehide and leaves it in place when the RPC rejects a stale answer', async () => {
+        const tool = makeTool('draft-native')
+        tool.input = { ...(tool.input as object), hapiDshQuestionVersion: 1 }
+        const approve = vi.fn().mockRejectedValue(new Error('409: This question is no longer active'))
+        renderFooter('native-draft', tool, approve)
+        fireEvent.click(screen.getByRole('radio', { name: /tool\.other/ }))
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'do not lose my answer' } })
+        window.dispatchEvent(new Event('pagehide'))
+        const storedDraft = () => JSON.parse(sessionStorage.getItem('hapi:ask-user-question-drafts') ?? '{}')['native-draft:permission-1']
+        expect(storedDraft()).toMatchObject({ otherTextByQuestion: ['do not lose my answer'] })
+
+        fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
+        expect(await screen.findByText('409: This question is no longer active')).toBeVisible()
+        expect(screen.getByRole('textbox')).toHaveValue('do not lose my answer')
+        expect(storedDraft()).toMatchObject({ otherTextByQuestion: ['do not lose my answer'] })
+    })
+
+    it('renders custom text and a skip distinctly on a completed native card', () => {
+        const tool = makeHeaderTool([{ question: 'First?' }, { question: 'Second?' }])
+        tool.input = { ...(tool.input as object), hapiDshQuestionVersion: 1 }
+        tool.permission = { id: 'permission-1', status: 'approved', answers: {
+            0: ['Alpha'], 1: [],
+            __hapi_dsh_ask_user_v1: ['{"0":{"selected":[],"custom":"Alpha"},"1":{"selected":[]}}']
+        } }
+        render(<AskUserQuestionView block={{ kind: 'tool-call', id: 'q', localId: null, createdAt: 1, children: [], tool }} metadata={null} />)
+        const selected = [...document.querySelectorAll('div[class*="border-[var(--app-md-quote-border)]"][class*="p-[2px]"]')]
+        expect(selected.map(card => card.textContent)).toEqual([expect.stringContaining('(custom answer)')])
+        expect(selected[0]).toHaveTextContent('Alpha')
+        expect(screen.getByText('tool.questionSkipped')).toBeVisible()
+    })
+})
+
 describe('AskUserQuestionFooter draft persistence (hapi#1734)', () => {
     it('restores an in-progress answer after a session-switch remount', () => {
         const tool = makeTool('tool-1')

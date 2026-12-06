@@ -18,12 +18,12 @@ interface PermissionResponseMessage {
     approved: boolean
     decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
     reason?: string
-    answers?: Record<string, string[]>
+    answers?: PermissionCompletion['answers']
 }
 
 export type UserAnswer = {
     decision: NonNullable<PermissionResponseMessage['decision']>
-    answers?: Record<string, string[]>
+    answers?: PermissionResponseMessage['answers']
 }
 
 function pickOptionId(request: PermissionRequest, preferredKinds: string[]): string | null {
@@ -88,6 +88,9 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             // close the session on session/cancel — use this to arm their
             // detector for that cancel.
             onCancelIssued?: () => void
+            // Optional history projection for questions using the native
+            // cancellable wait. The resolver still receives the wire payload.
+            formatNativeQuestionHistory?: (input: unknown, answer: UserAnswer) => PermissionCompletion['answers']
             // Optional per-request auto-approval override evaluated when `requiresUser` is false.
             resolveAutoApproval?: (
                 request: PermissionRequest,
@@ -213,14 +216,16 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         if (question) {
             this.userQuestions.delete(response.id)
             const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
+            const answer = response.answers ? { decision, answers: response.answers } : { decision }
+            const formatHistory = this.nativeAskIds.has(response.id) ? this.options.formatNativeQuestionHistory : undefined
             this.endUserWait(response.id)
-            question(response.answers ? { decision, answers: response.answers } : { decision })
+            question(answer)
             pending.resolve()
             return {
                 status: response.approved ? 'approved' : 'denied',
                 decision,
                 reason: response.reason,
-                answers: response.answers
+                answers: formatHistory ? formatHistory(pending.input, answer) : response.answers
             }
         }
         const request = this.pendingBackendRequests.get(response.id)

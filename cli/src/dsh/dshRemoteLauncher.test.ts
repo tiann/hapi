@@ -2002,7 +2002,7 @@ describe('DshRemoteLauncher', () => {
                 answers: [{ id: 'q1', selected: ['RED'] }]
             })
             expect(harness.askUserUntilCancelled).toHaveBeenCalledWith(
-                expect.stringMatching(/^askuser-/), 'AskUserQuestion', { questions }, expect.any(AbortSignal), toolCallId
+                expect.stringMatching(/^askuser-/), 'AskUserQuestion', { questions, hapiDshQuestionVersion: 1 }, expect.any(AbortSignal), toolCallId
             )
         } finally {
             releasePrompt()

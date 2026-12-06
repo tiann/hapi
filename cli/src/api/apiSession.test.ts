@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentState, Session } from './types'
 import type { AgentBackend } from '@/agent/types'
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
+import { dshQuestionOutcomeFromAnswer, formatDshQuestionHistory } from '@/dsh/utils/dshQuestionAnswers'
 import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -2528,10 +2529,11 @@ describe('ApiSessionClient update-state ACK', () => {
                 return { result: 'success', version: hubVersion, agentState: hubState }
             }
             const backend = { onPermissionRequest: vi.fn(), respondToPermission: vi.fn() } as unknown as AgentBackend
-            const handler = new AcpPermissionHandler(client, backend, () => 'yolo')
+            const handler = new AcpPermissionHandler(client, backend, () => 'yolo', { formatNativeQuestionHistory: formatDshQuestionHistory })
             const id = 'askuser-11111111-1111-4111-8111-111111111111'
             const delivered = vi.fn()
-            const answer = handler.askUserUntilCancelled(id, 'AskUserQuestion', { questions: [] }, transportAbort.signal)
+            const input = { hapiDshQuestionVersion: 1, questions: [{ id: 'color', options: [{ label: 'RED' }] }] }
+            const answer = handler.askUserUntilCancelled(id, 'AskUserQuestion', input, transportAbort.signal, 'dsh-call-1')
             void answer.then(delivered)
             client.updateAgentState((state) => ({ ...state, controlledByUser: true }))
 
@@ -2548,7 +2550,8 @@ describe('ApiSessionClient update-state ACK', () => {
 
             await vi.advanceTimersByTimeAsync(61_000)
             expect(delivered).not.toHaveBeenCalled()
-            const answers = { '0': ['RED'] }
+            const explicit = [JSON.stringify({ 0: { selected: [], custom: 'RED' } })]
+            const answers = { '0': ['not the authoritative answer'], __hapi_dsh_ask_user_v1: explicit }
             const reply = () => new Promise<string>(resolve => socket.trigger('rpc-request', {
                 method: `${client.sessionId}:${RPC_METHODS.Permission}`,
                 params: JSON.stringify({ id, approved: true, answers })
@@ -2558,7 +2561,13 @@ describe('ApiSessionClient update-state ACK', () => {
             await expect(reply()).resolves.toBe(JSON.stringify({ error: PERMISSION_REQUEST_NOT_FOUND_MESSAGE }))
             await vi.advanceTimersByTimeAsync(0)
             expect(hubState.requests).toEqual({})
-            expect(hubState.completedRequests).toMatchObject({ [id]: { status: 'approved', answers } })
+            expect(dshQuestionOutcomeFromAnswer(input, await answer)).toEqual({
+                status: 'answered', answers: [{ id: 'color', selected: [], custom: 'RED' }]
+            })
+            expect(hubState.completedRequests).toMatchObject({ [id]: {
+                status: 'approved', toolCallId: 'dsh-call-1', arguments: input,
+                answers: { '0': ['RED'], __hapi_dsh_ask_user_v1: explicit }
+            } })
             expect(delivered).toHaveBeenCalledTimes(1)
         } finally {
             transportAbort.abort()
