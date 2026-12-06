@@ -9,6 +9,7 @@ import type { DshQuestionOutcome } from './dshQuestionAnswers'
 // public user-questions waterfall: the stock tool supplies validation, exact
 // agent ownership, answer shape, and the turn's cancellation signal.
 const answerer = String.raw`
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { request as post } from 'node:http'
 
 function ask(url, token, input, signal) {
@@ -39,8 +40,17 @@ function ask(url, token, input, signal) {
 }
 
 export const name = 'hapi-user-questions'
-export const inject = ['userQuestions']
+export const inject = ['userQuestions', 'tools']
 export function apply(ctx) {
+    const callContext = new AsyncLocalStorage()
+    // Preserve the stock tool's schema, signal and outcome while carrying its
+    // identity across awaits. Concurrent questions do not share call IDs.
+    ctx.on('tools/execute', (execution, next) => callContext.run(
+        execution.name === 'ask_user_question' && execution.agent
+            ? { id: execution.callId, agent: execution.agent }
+            : undefined,
+        next,
+    ))
     const url = process.env.HAPI_DSH_QUESTIONS_URL
     const token = process.env.HAPI_DSH_QUESTIONS_TOKEN
     delete process.env.HAPI_DSH_QUESTIONS_TOKEN
@@ -51,7 +61,9 @@ export function apply(ctx) {
         // reviews, permission decisions, or another provider's timed waits.
         if (!request.agent || request.wait?.timed || request.questions.some(q => q.intent)) return next()
         const { questions } = request
-        const outcome = await ask(url, token, { sessionId: request.agent.id, questions }, request.signal)
+        const call = callContext.getStore()
+        const toolCallId = call?.agent === request.agent ? call.id : undefined
+        const outcome = await ask(url, token, { sessionId: request.agent.id, questions, toolCallId }, request.signal)
         if (outcome.status === 'answered') return { answers: outcome.answers }
         if (outcome.status === 'denied') return { answers: questions.map(q => ({ id: q.id, selected: [] })) }
         // Cancellation is not a human answer. A real Stop also aborts the
@@ -69,18 +81,32 @@ export interface DshQuestionBridge {
 }
 
 export function shouldUseDshNativeQuestions(env: NodeJS.ProcessEnv): boolean {
-    if (env.HAPI_DSH_NATIVE_QUESTIONS === '1') return true
-    if (env.HAPI_DSH_NATIVE_QUESTIONS === '0') return false
+    const preference = env.HAPI_DSH_NATIVE_QUESTIONS?.trim()
+    if (preference === '1') return true
+    if (preference === '0') return false
     const command = env.HAPI_DSH_ACP_COMMAND?.trim()
     const args = env.HAPI_DSH_ACP_ARGS_JSON?.trim()
     if (!command && !args) return true
-    // Some Runners pin the official npm executable and its standard ACP
-    // arguments. Treat that exact shape as stock, not as a legacy adapter.
+    // Only recognize documented official profile/overlay flags. An arbitrary
+    // adapter (or an alternate profile) must explicitly opt in.
     if (command && !/(?:^|[\\/])dsh(?:\.cmd|\.exe)?$/i.test(command)) return false
     if (!args) return false
     try {
         const values: unknown = JSON.parse(args)
-        return Array.isArray(values) && values.length === 2 && values[0] === '--profile' && values[1] === 'acp'
+        if (!Array.isArray(values) || !values.every(value => typeof value === 'string')) return false
+        let profile: string | undefined
+        for (let i = 0; i < values.length; i++) {
+            const arg = values[i]
+            if (arg === '--profile' || arg.startsWith('--profile=')) {
+                if (profile !== undefined) return false
+                profile = arg === '--profile' ? values[++i] : arg.slice('--profile='.length)
+                if (profile !== 'acp') return false
+            } else if (arg === '--patch' || arg.startsWith('--patch=')) {
+                const path: string | undefined = arg === '--patch' ? values[++i] : arg.slice('--patch='.length)
+                if (!path?.trim() || path.startsWith('-')) return false
+            } else return false
+        }
+        return profile === 'acp'
     } catch {
         return false
     }
@@ -88,7 +114,7 @@ export function shouldUseDshNativeQuestions(env: NodeJS.ProcessEnv): boolean {
 
 export async function startDshQuestionBridge(handlers: {
     authorize(token: string, sessionId?: string): boolean
-    ask(input: { questions: unknown[] }, signal: AbortSignal): Promise<DshQuestionOutcome>
+    ask(input: { questions: unknown[] }, signal: AbortSignal, toolCallId?: string): Promise<DshQuestionOutcome>
 }): Promise<DshQuestionBridge> {
     const directory = await mkdtemp(join(tmpdir(), 'hapi-dsh-questions-'))
     const patchPath = join(directory, 'patch.yml')
@@ -116,12 +142,17 @@ export async function startDshQuestionBridge(handlers: {
             }
             const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
             if (!isObject(body) || typeof body.sessionId !== 'string' || !Array.isArray(body.questions)
-                || body.questions.length === 0 || body.questions.length > 8 || !handlers.authorize(token, body.sessionId)) {
+                || body.questions.length === 0 || !handlers.authorize(token, body.sessionId)) {
+                response.writeHead(400).end()
+                return
+            }
+            const toolCallId = body.toolCallId
+            if (toolCallId !== undefined && (typeof toolCallId !== 'string' || !toolCallId.trim() || toolCallId.length > 256)) {
                 response.writeHead(400).end()
                 return
             }
             signal.throwIfAborted()
-            const result = await handlers.ask({ questions: body.questions }, signal)
+            const result = await handlers.ask({ questions: body.questions }, signal, toolCallId)
             if (!response.destroyed) response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
         } catch {
             if (!response.destroyed) response.writeHead(400).end()

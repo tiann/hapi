@@ -248,16 +248,18 @@ describe('AcpPermissionHandler questions for the user', () => {
         const { client, handler } = setupWithHandler('yolo')
         const state = () => client.updateAgentState.mock.calls.reduce(
             (state, [apply]) => apply(state), {} as {
-                requests: Record<string, unknown>
-                completedRequests: Record<string, { status?: string; decision?: string }>
+                requests: Record<string, { toolCallId?: string }>
+                completedRequests: Record<string, { status?: string; decision?: string; toolCallId?: string }>
             }
         )
         const left = new AbortController()
         const right = new AbortController()
-        const leftAnswer = handler.askUserUntilCancelled('native_left', 'AskUserQuestion', questionInput, left.signal)
-        const rightAnswer = handler.askUserUntilCancelled('native_right', 'AskUserQuestion', questionInput, right.signal)
+        const leftAnswer = handler.askUserUntilCancelled('native_left', 'AskUserQuestion', questionInput, left.signal, 'tool-left')
+        const rightAnswer = handler.askUserUntilCancelled('native_right', 'AskUserQuestion', questionInput, right.signal, 'tool-right')
         const plain = handler.askUser('plain_1', 'AskUserQuestion', questionInput)
         expect(Object.keys(state().requests)).toEqual(['native_left', 'native_right', 'plain_1'])
+        expect(state().requests['native_right']?.toolCallId).toBe('tool-right')
+        expect(state().requests['plain_1']?.toolCallId).toBeUndefined()
 
         // A teardown that keeps native questions settles only the ordinary
         // question; the native cards stay answerable because the agent-side
@@ -271,13 +273,13 @@ describe('AcpPermissionHandler questions for the user', () => {
         left.abort()
         await expect(leftAnswer).resolves.toEqual({ decision: 'abort' })
         expect(Object.keys(state().requests)).toEqual(['native_right'])
-        expect(state().completedRequests['native_left']).toMatchObject({ status: 'canceled', decision: 'abort' })
+        expect(state().completedRequests['native_left']).toMatchObject({ status: 'canceled', decision: 'abort', toolCallId: 'tool-left' })
 
         const approved = { id: 'native_right', approved: true, answers: { '0': ['RED'] } }
         await answerQuestion(client, approved)
         await expect(rightAnswer).resolves.toEqual({ decision: 'approved', answers: { '0': ['RED'] } })
         await expect(answerQuestion(client, approved)).rejects.toThrow(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
-        expect(state().completedRequests['native_right']).toMatchObject({ status: 'approved' })
+        expect(state().completedRequests['native_right']).toMatchObject({ status: 'approved', toolCallId: 'tool-right' })
         expect(handler.hasPendingRequests()).toBe(false)
     })
 

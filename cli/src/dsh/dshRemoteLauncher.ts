@@ -178,7 +178,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     && !this.shouldExit && !this.abortController.signal.aborted
                     && this.questionTokens.get(this.backend) === token
                     && (sessionId === undefined || sessionId === this.acpSessionId),
-                ask: (input, signal) => this.askNativeQuestion(input, signal)
+                ask: (input, signal, toolCallId) => this.askNativeQuestion(input, signal, toolCallId)
             })
         }
 
@@ -832,10 +832,14 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * has already mapped its schema onto the card dialect's question items,
      * so the questions are forwarded unchanged.
      */
-    private async askNativeQuestion(input: { questions: unknown[] }, signal: AbortSignal): Promise<DshQuestionOutcome> {
+    private async askNativeQuestion(
+        input: { questions: unknown[] }, signal: AbortSignal, toolCallId?: string
+    ): Promise<DshQuestionOutcome> {
         const handler = this.permissionHandler
         if (!handler) return { status: 'canceled' }
-        const answer = await handler.askUserUntilCancelled(`askuser-${randomUUID()}`, 'AskUserQuestion', input, signal)
+        // The card's request ID is unique to this wait; toolCallId links it to
+        // the authored tool call without conflating retries or stale replies.
+        const answer = await handler.askUserUntilCancelled(`askuser-${randomUUID()}`, 'AskUserQuestion', input, signal, toolCallId)
         return dshQuestionOutcomeFromAnswer(input, answer)
     }
 

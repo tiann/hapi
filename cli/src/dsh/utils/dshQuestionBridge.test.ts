@@ -1,7 +1,10 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { request } from 'node:http'
+import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import { shouldUseDshNativeQuestions, startDshQuestionBridge, type DshQuestionBridge } from './dshQuestionBridge'
 import type { DshQuestionOutcome } from './dshQuestionAnswers'
 
@@ -57,6 +60,32 @@ describe('shouldUseDshNativeQuestions', () => {
         })).toBe(true)
     })
 
+    it.each([
+        { args: ['--profile=acp'] },
+        { args: ['--profile', 'acp', '--patch', '/tmp/custom.patch.yml'] },
+        { args: ['--patch=one.patch.yml', '--profile=acp', '--patch', 'two.patch.yml'] }
+    ])('recognizes official profile and overlay flags: $args', ({ args }) => {
+        expect(shouldUseDshNativeQuestions({
+            HAPI_DSH_ACP_COMMAND: '/usr/local/bin/dsh', HAPI_DSH_ACP_ARGS_JSON: JSON.stringify(args)
+        })).toBe(true)
+    })
+
+    it.each([
+        { args: [] },
+        { args: ['--patch', 'one.patch.yml'] },
+        { args: ['--profile=tui', '--patch', 'one.patch.yml'] },
+        { args: ['--profile=acp', '--profile', 'acp'] },
+        { args: ['--profile=acp', '--patch'] },
+        { args: ['--profile=acp', '--patch='] },
+        { args: ['--patch', '--profile=acp'] },
+        { args: ['--profile=acp', '--unexpected'] },
+        { args: ['--profile=acp', 12] }
+    ])('does not opt ambiguous or custom argv into native questions: $args', ({ args }) => {
+        expect(shouldUseDshNativeQuestions({
+            HAPI_DSH_ACP_COMMAND: 'dsh', HAPI_DSH_ACP_ARGS_JSON: JSON.stringify(args)
+        })).toBe(false)
+    })
+
     it('keeps custom ACP adapters on the stock HAPI behavior', () => {
         expect(shouldUseDshNativeQuestions({ HAPI_DSH_ACP_COMMAND: 'dsh-acp-demo' })).toBe(false)
         expect(shouldUseDshNativeQuestions({
@@ -84,9 +113,9 @@ describe('shouldUseDshNativeQuestions', () => {
             HAPI_DSH_ACP_COMMAND: 'dsh-acp-demo'
         })).toBe(true)
         expect(shouldUseDshNativeQuestions({
-            HAPI_DSH_NATIVE_QUESTIONS: '0',
+            HAPI_DSH_NATIVE_QUESTIONS: ' 0 ',
             HAPI_DSH_ACP_COMMAND: 'dsh',
-            HAPI_DSH_ACP_ARGS_JSON: '["--profile","acp"]'
+            HAPI_DSH_ACP_ARGS_JSON: '["--profile=acp","--patch=one.patch.yml"]'
         })).toBe(false)
     })
 })
@@ -121,12 +150,47 @@ describe('startDshQuestionBridge', () => {
             '',
         ].join('\n'))
         const answerer = readFileSync(modulePath, 'utf8')
-        expect(answerer).toContain("export const inject = ['userQuestions']")
+        expect(answerer).toContain("export const inject = ['userQuestions', 'tools']")
         expect(answerer).toContain("ctx.on('user-questions/request'")
         expect(answerer).toContain('HAPI_DSH_QUESTIONS_URL')
         // Only the DSH child may read the endpoint and token.
         expect(statSync(modulePath).mode & 0o777).toBe(0o600)
         expect(statSync(bridge.patchPath).mode & 0o777).toBe(0o600)
+    })
+
+    it('carries each real tool call ID through the generated answerer without mixing concurrent waits', async () => {
+        const ask = vi.fn(async () => ({ status: 'denied' as const }))
+        const bridge = await trackedStart({
+            authorize: (token, sessionId) => token === 'a1b2c3' && (sessionId === undefined || sessionId === 'dsh-1'),
+            ask
+        })
+        const moduleUrl = pathToFileURL(join(dirname(bridge.patchPath), 'answerer.mjs')).href
+        const source = `
+            import { apply } from ${JSON.stringify(moduleUrl)};
+            const hooks = new Map();
+            apply({ on: (name, handler) => hooks.set(name, handler) });
+            const agent = { id: 'dsh-1' };
+            const ask = (questionId, requestAgent = agent) => hooks.get('user-questions/request')({
+                agent: requestAgent, questions: [{ id: questionId }], signal: new AbortController().signal,
+            }, () => { throw new Error('Ordinary question fell through'); });
+            const run = (name, id, questionId, requestAgent = agent) => hooks.get('tools/execute')({
+                name, callId: id, agent,
+            }, async () => { await Promise.resolve(); return ask(questionId, requestAgent); });
+            await Promise.all([
+                run('ask_user_question', 'call-a', 'a'),
+                run('ask_user_question', 'call-b', 'b'),
+                run('ask_user_question', 'not-ours', 'foreign', { id: agent.id }),
+                run('other_tool', 'not-ask', 'other'),
+                ask('standalone'),
+            ]);`
+        await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', source], {
+            env: { ...process.env, HAPI_DSH_QUESTIONS_URL: bridge.url, HAPI_DSH_QUESTIONS_TOKEN: 'a1b2c3' },
+            timeout: 4_000
+        })
+        expect(ask).toHaveBeenCalledTimes(5)
+        for (const [id, callId] of [['a', 'call-a'], ['b', 'call-b'], ['foreign'], ['other'], ['standalone']]) {
+            expect(ask).toHaveBeenCalledWith({ questions: [{ id }] }, expect.any(AbortSignal), callId)
+        }
     })
 
     it('serves one authorized question with the ask handler outcome', async () => {
@@ -165,6 +229,16 @@ describe('startDshQuestionBridge', () => {
         expect(authorize).toHaveBeenCalledWith('deadbeef')
     })
 
+    it('accepts a nine-question group within the request byte limit', async () => {
+        const ask = vi.fn(async () => ({ status: 'denied' as const }))
+        const bridge = await trackedStart({ authorize: () => true, ask })
+        const questions = Array.from({ length: 9 }, (_, i) => ({ id: `q${i}`, question: `Question ${i}?` }))
+        const response = await post(bridge.url, 'a1b2c3', JSON.stringify({ sessionId: 'dsh-1', questions }))
+        expect(response.status).toBe(200)
+        expect(ask).toHaveBeenCalledOnce()
+        expect(ask).toHaveBeenCalledWith({ questions }, expect.any(AbortSignal), undefined)
+    })
+
     it('rejects malformed, mismatched, or oversized payloads', async () => {
         const bridge = await trackedStart({
             authorize: (token, sessionId) => token === 'a1b2c3' && (sessionId === undefined || sessionId === 'dsh-1'),
@@ -175,6 +249,9 @@ describe('startDshQuestionBridge', () => {
         expect((await send({ sessionId: 'dsh-1', questions: [] })).status).toBe(400)
         expect((await send({ sessionId: 'dsh-1', questions: 'nope' })).status).toBe(400)
         expect((await send({ questions: [{ id: 'q1', question: '?' }] })).status).toBe(400)
+        for (const toolCallId of [' ', 1, 'x'.repeat(257)]) {
+            expect((await send({ sessionId: 'dsh-1', questions: [{ id: 'q1', question: '?' }], toolCallId })).status).toBe(400)
+        }
         expect((await post(bridge.url, 'a1b2c3', 'not-json')).status).toBe(400)
         const oversized = await post(bridge.url, 'a1b2c3', JSON.stringify({
             sessionId: 'dsh-1',

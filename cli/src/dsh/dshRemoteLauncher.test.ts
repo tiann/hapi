@@ -73,7 +73,8 @@ const harness = vi.hoisted(() => ({
         _id: string,
         _toolName: string,
         _input: unknown,
-        _signal: AbortSignal
+        _signal: AbortSignal,
+        _toolCallId?: string
     ) => new Promise<Record<string, unknown>>(() => {})),
     // Per-call set_config_option failures (shifted off the front); a null
     // slot succeeds — lets tests stage apply-then-fail sequences.
@@ -208,9 +209,10 @@ vi.mock('@/modules/common/permission/AcpPermissionHandler', () => ({
             id: string,
             toolName: string,
             input: unknown,
-            signal: AbortSignal
+            signal: AbortSignal,
+            toolCallId?: string
         ): Promise<Record<string, unknown>> {
-            return harness.askUserUntilCancelled(id, toolName, input, signal)
+            return harness.askUserUntilCancelled(id, toolName, input, signal, toolCallId)
         }
     }
 }))
@@ -1949,12 +1951,10 @@ describe('DshRemoteLauncher', () => {
         expect(existsSync(dirname(harness.createCalls[0].opts?.questionBridge?.patchPath ?? ''))).toBe(false)
     })
 
-    it('enables the native question bridge for a pinned official dsh argv', async () => {
+    it('enables the native question bridge for a pinned official dsh argv with an overlay', async () => {
         vi.stubEnv('HAPI_DSH_NATIVE_QUESTIONS', undefined)
-        // A Runner that pins the official executable with its standard ACP
-        // arguments is still the stock composition.
         vi.stubEnv('HAPI_DSH_ACP_COMMAND', 'dsh')
-        vi.stubEnv('HAPI_DSH_ACP_ARGS_JSON', '["--profile","acp"]')
+        vi.stubEnv('HAPI_DSH_ACP_ARGS_JSON', '["--profile=acp","--patch","/tmp/runner.patch.yml"]')
         const session = createSessionWithMode()
         await new DshRemoteLauncher(session as never).launch()
 
@@ -1975,6 +1975,7 @@ describe('DshRemoteLauncher', () => {
     it('serves one native question through the loopback bridge', async () => {
         vi.stubEnv('HAPI_DSH_NATIVE_QUESTIONS', undefined)
         const questions = [{ id: 'q1', question: 'RED or BLUE?', options: [{ label: 'RED' }] }]
+        const toolCallId = 'dsh-tool-call-1'
         harness.askUserUntilCancelled.mockResolvedValueOnce({ decision: 'approved', answers: { '0': ['RED'] } })
         let releasePrompt!: () => void
         harness.promptBlocker = new Promise<void>(resolve => { releasePrompt = resolve })
@@ -1989,7 +1990,7 @@ describe('DshRemoteLauncher', () => {
             const ask = (sessionId: string) => fetch(bridge!.url, {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${bridge!.token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId, questions })
+                body: JSON.stringify({ sessionId, questions, toolCallId })
             })
             expect((await ask('foreign-session')).status).toBe(400)
             expect(harness.askUserUntilCancelled).not.toHaveBeenCalled()
@@ -2001,7 +2002,7 @@ describe('DshRemoteLauncher', () => {
                 answers: [{ id: 'q1', selected: ['RED'] }]
             })
             expect(harness.askUserUntilCancelled).toHaveBeenCalledWith(
-                expect.stringMatching(/^askuser-/), 'AskUserQuestion', { questions }, expect.any(AbortSignal)
+                expect.stringMatching(/^askuser-/), 'AskUserQuestion', { questions }, expect.any(AbortSignal), toolCallId
             )
         } finally {
             releasePrompt()

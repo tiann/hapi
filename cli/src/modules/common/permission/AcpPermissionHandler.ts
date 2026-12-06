@@ -176,7 +176,9 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     }
 
     /** Wait without a deadline, withdrawing only this card when its transport aborts. */
-    async askUserUntilCancelled(id: string, toolName: string, input: unknown, signal: AbortSignal): Promise<UserAnswer> {
+    async askUserUntilCancelled(
+        id: string, toolName: string, input: unknown, signal: AbortSignal, toolCallId?: string
+    ): Promise<UserAnswer> {
         if (signal.aborted) return { decision: 'abort' }
         const cancel = () => {
             const settle = this.userQuestions.get(id)
@@ -192,7 +194,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             })
         }
         this.nativeAskIds.add(id)
-        const answer = this.askUser(id, toolName, input)
+        const answer = this.askUser(id, toolName, input, toolCallId)
         signal.addEventListener('abort', cancel, { once: true })
         try {
             if (signal.aborted) cancel()
