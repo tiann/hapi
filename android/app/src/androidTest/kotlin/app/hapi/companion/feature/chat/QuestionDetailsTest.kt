@@ -18,6 +18,8 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -126,10 +128,20 @@ class QuestionDetailsTest {
         compose.onNodeWithTag("question-0-option-1").assertIsNotSelected().assertHasNoClickAction()
         compose.onNodeWithText("after tests").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("duplicate result").assertDoesNotExist()
+        android.util.Log.d("QDTDIAG", "test: clicking source")
         compose.onNodeWithText("Source").performScrollTo().performClick()
         // Source JSON prepares off-main; wait for the content above Answers
         // to acquire its final height before checking scroll-to visibility.
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("\"questions\"", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        android.util.Log.d("QDTDIAG", "test: clicked source")
+        try {
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("\"questions\"", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            val tree = compose.onRoot(useUnmergedTree = true).printToString(Int.MAX_VALUE)
+            val threads = Thread.getAllStackTraces().entries
+                .filter { (t, _) -> t.name == "main" || t.name.startsWith("DefaultDispatcher") || t.name.contains("Instr") }
+                .joinToString("\n\n") { (t, st) -> "${t.name} ${t.state}\n" + st.take(30).joinToString("\n") }
+            throw AssertionError("QDTDIAG tree:\n$tree\n\nthreads:\n$threads", e)
+        }
         compose.onNodeWithText("Answers").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Source").performScrollTo().performClick()
         compose.runOnIdle { tool.value = tool.value.copy(state = "error", result = JsonPrimitive("answer delivery failed")) }

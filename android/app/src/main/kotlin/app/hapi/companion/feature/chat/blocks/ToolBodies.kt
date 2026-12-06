@@ -78,7 +78,7 @@ internal fun ToolCallBody(tool: ChatToolCall, basePath: String?, modifier: Modif
         var sourceExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
         if (tool.input != null || tool.result != null || answers != null) {
             TextButton(
-                onClick = { sourceExpanded = !sourceExpanded },
+                onClick = { android.util.Log.d("QDTDIAG", "source click -> ${!sourceExpanded} on ${Thread.currentThread().name}"); sourceExpanded = !sourceExpanded },
                 contentPadding = PaddingValues(start = 0.dp, end = 12.dp),
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.hapi.textSecondary),
             ) {
@@ -257,10 +257,21 @@ private fun GenericJsonInput(input: JsonElement?) {
         input is JsonPrimitive && input.isString -> ToolTextContent(code = input.content, language = null)
         else -> {
             val text by produceState<String?>(null, input) {
-                withContext(Dispatchers.Main.immediate) { value = null }
-                val prepared = withContext(Dispatchers.Default) { prettyJson(input) }
-                withContext(Dispatchers.Main.immediate) { value = prepared }
+                val tag = input.toString().take(24)
+                android.util.Log.d("QDTDIAG", "json start $tag on ${Thread.currentThread().name}")
+                try {
+                    withContext(Dispatchers.Main.immediate) { value = null }
+                    android.util.Log.d("QDTDIAG", "json reset $tag on ${Thread.currentThread().name}")
+                    val prepared = withContext(Dispatchers.Default) { prettyJson(input) }
+                    android.util.Log.d("QDTDIAG", "json prepared $tag on ${Thread.currentThread().name}")
+                    withContext(Dispatchers.Main.immediate) { value = prepared }
+                    android.util.Log.d("QDTDIAG", "json published $tag on ${Thread.currentThread().name}")
+                } catch (t: Throwable) {
+                    android.util.Log.d("QDTDIAG", "json aborted $tag: $t")
+                    throw t
+                }
             }
+            android.util.Log.d("QDTDIAG", "json compose text=${text?.length}")
             text?.let { ToolTextContent(code = it, language = "json") }
         }
     }

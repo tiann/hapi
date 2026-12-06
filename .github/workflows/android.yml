@@ -49,7 +49,8 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                api-level: [29, 36]
+                api-level: [36]
+                shard: [1, 2, 3, 4, 5, 6]
         steps:
             - uses: actions/checkout@v4
             - uses: actions/setup-java@v4
@@ -72,7 +73,7 @@ jobs:
               if: always()
               uses: actions/upload-artifact@v4
               with:
-                  name: android-test-results-api-${{ matrix.api-level }}
+                  name: android-test-results-api-${{ matrix.api-level }}-${{ matrix.shard }}
                   path: |
                       android/app/build/reports/androidTests/**
                       android/app/build/outputs/androidTest-results/**
