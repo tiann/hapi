@@ -4,8 +4,7 @@ import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'no
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 
-// Cursor ACP keeps each chat in <config>/acp-sessions/<id>/{store.db,meta.json}.
-// Blobs are content-addressed (sha256 ids), so an old root is a stable checkpoint.
+// ACP chats live in <config>/acp-sessions/<id>/{store.db,meta.json}; roots are sha256 blob ids.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ROOT = /^[a-f0-9]{64}$/
 const COPIED_META = ['mode', 'isRunEverything', 'approvalMode', 'lastUsedModel', 'currentPlanUri'] as const
@@ -38,7 +37,6 @@ function withStore<T>(cwd: string, sessionId: string, read: (db: Database, meta:
     }
 }
 
-/** Current conversation root, or null for an unmaterialized or unsupported store. */
 export function readCursorHistoryRoot(cwd: string, sessionId: string): string | null {
     try {
         return withStore(cwd, sessionId, (db, meta) => {
@@ -51,7 +49,6 @@ export function readCursorHistoryRoot(cwd: string, sessionId: string): string | 
     }
 }
 
-/** Copy the store into a new Cursor session whose conversation ends at `root` (default: current). */
 export function forkCursorHistoryStore(cwd: string, sessionId: string, root?: string): string {
     const sessions = sessionsDir()
     const id = randomUUID()

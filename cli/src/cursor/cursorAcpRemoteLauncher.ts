@@ -109,10 +109,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private replacementBackend: AcpSdkBackend | null = null;
     private readonly backendDisconnects = new WeakMap<AcpSdkBackend, Promise<void>>();
     private acpSessionId: string | null = null;
-    /** Native root before each verified prompt of the current ACP session; lives with this runner. */
     private readonly historyRoots = new Map<string, string>();
     private historyStore: typeof import('./cursorHistoryStore') | null = null;
-    /** Metadata written atomically with the rebound native ID during a rewind relaunch. */
     private rewindMetadata: Partial<Metadata> | null = null;
     private permissionAdapter: PermissionAdapter | null = null;
     private extensionAdapter: CursorExtensionAdapter | null = null;
@@ -1391,7 +1389,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             if (!bridgeQueued) this.stampBlockedFooter(message);
                         }
                     }
-                    // A moved root proves the prompt reached Cursor's native store.
                     if (rootBefore && historyItem?.localId && !this.userAbortRequested
                         && (this.historyStore?.readCursorHistoryRoot(session.path, liveSessionId) ?? rootBefore) !== rootBefore) {
                         this.historyRoots.set(historyItem.localId, rootBefore);
@@ -2482,12 +2479,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             const { sessionId, root } = this.historyCheckpoint(payload?.messageLocalId);
             if (!root) throw new Error('Rewind needs a message');
             const copyId = this.historyStore!.forkCursorHistoryStore(session.path, sessionId, root);
-            // Persist the cut with the rebound id; clear Bridge on discarded turns.
+            const err = session.client.getMetadata()?.lastModelError;
             this.rewindMetadata = {
-                cursorRewind: { truncateFromLocalId: payload.messageLocalId, discardedThroughSeq: payload.discardedThroughSeq }
+                cursorRewind: { truncateFromLocalId: payload.messageLocalId, discardedThroughSeq: payload.discardedThroughSeq },
+                ...(err ? { lastModelError: { ...err, bridgeable: false as const, supersededByUserTurn: true as const } } : {})
             };
             try {
-                // Reload Cursor on the copy; the original store stays on disk untouched.
                 await this.relaunchAcpWithSpawnModel(
                     this.spawnedWithCliAuto ? CURSOR_AUTO_MODEL_ID : resolveCursorSpawnModel(this.currentBackendModel ?? session.model),
                     copyId
@@ -2497,14 +2494,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             }
             if (this.acpSessionId !== copyId) throw new Error('Cursor could not load the rewind checkpoint');
             this.lastRecordedModelError = null;
-            this.session.client.updateMetadata((metadata) => {
-                const err = metadata.lastModelError;
-                if (!err) return metadata;
-                return {
-                    ...metadata,
-                    lastModelError: { ...err, bridgeable: false, supersededByUserTurn: true }
-                };
-            });
             this.historyRoots.clear();
             this.publishConversationHistory();
             return { success: true, truncateFromLocalId: payload.messageLocalId };

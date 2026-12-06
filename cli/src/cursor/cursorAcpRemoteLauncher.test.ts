@@ -498,29 +498,49 @@ describe('cursorAcpRemoteLauncher', () => {
             session.queue.push('hello', { permissionMode: 'default', model: undefined }, 'msg-1');
             const metadata = () => {
                 let current = {} as Record<string, unknown>;
-                for (const [update] of vi.mocked(session.client.updateMetadata).mock.calls) current = (update as (m: unknown) => Record<string, unknown>)(current);
+                for (const [update] of vi.mocked(session.client.updateMetadata).mock.calls) {
+                    current = (update as (m: unknown) => Record<string, unknown>)(current);
+                }
                 return current;
             };
-            const points = () => metadata().conversationHistoryPoints;
-            await vi.waitFor(() => expect(points()).toEqual({ 'msg-1': true }));
+            await vi.waitFor(() => expect(metadata().conversationHistoryPoints).toEqual({ 'msg-1': true }));
 
             const create = vi.mocked(createCursorAcpBackend);
             const factory = create.getMockImplementation()!;
-            create.mockImplementationOnce((...args) => {
-                const next = factory(...args);
-                vi.mocked(next.loadSession).mockImplementation(async (config: { sessionId: string }) => config.sessionId);
-                return next;
-            });
-            const handlers = (session.client.rpcHandlerManager as unknown as { handlers: Map<string, (p: unknown) => Promise<unknown>> }).handlers;
-            await expect(handlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'msg-1', discardedThroughSeq: 7 }))
+            const withLoad = (load: (config: { sessionId: string }) => Promise<string>) => {
+                create.mockImplementationOnce((...args) => {
+                    const next = factory(...args);
+                    vi.mocked(next.loadSession).mockImplementation(load);
+                    return next;
+                });
+            };
+            const handlers = (session.client.rpcHandlerManager as unknown as {
+                handlers: Map<string, (p: unknown) => Promise<unknown>>
+            }).handlers;
+            const rewind = handlers.get(RPC_METHODS.RewindConversation)!;
+
+            withLoad(async (config) => config.sessionId);
+            vi.mocked(session.client.flushMetadata).mockResolvedValueOnce(false);
+            await expect(rewind({ messageLocalId: 'msg-1' })).rejects.toThrow('Could not persist the Cursor session binding');
+
+            withLoad(async () => 'foreign-session');
+            const onSessionFound = vi.spyOn(session, 'onSessionFound');
+            await expect(rewind({ messageLocalId: 'msg-1' })).rejects.toThrow('Cursor could not load the rewind checkpoint');
+            expect(onSessionFound).not.toHaveBeenCalled();
+            onSessionFound.mockRestore();
+
+            withLoad(async (config) => config.sessionId);
+            vi.mocked(session.client.flushMetadata).mockResolvedValue(true);
+            await expect(rewind({ messageLocalId: 'msg-1', discardedThroughSeq: 7 }))
                 .resolves.toEqual({ success: true, truncateFromLocalId: 'msg-1' });
             expect(historyStore.forkCursorHistoryStore).toHaveBeenCalledWith('/tmp/project', 'loaded-acp-session', 'root-1');
             expect(metadata()).toMatchObject({
                 cursorSessionId: 'copy-acp-session',
                 cursorRewind: { truncateFromLocalId: 'msg-1', discardedThroughSeq: 7 }
             });
-            expect(points()).toEqual({});
-            await expect(handlers.get(RPC_METHODS.ForkConversation)!({ messageLocalId: 'msg-1' })).rejects.toThrow('No verified Cursor checkpoint');
+            expect(metadata().conversationHistoryPoints).toEqual({});
+            await expect(handlers.get(RPC_METHODS.ForkConversation)!({ messageLocalId: 'msg-1' }))
+                .rejects.toThrow('No verified Cursor checkpoint');
         } finally {
             delete (process.versions as Record<string, string>).bun;
             historyStore.root = null;
@@ -528,79 +548,6 @@ describe('cursorAcpRemoteLauncher', () => {
             await running;
         }
     });
-
-    it('rejects rewind when the hub binding does not flush', async () => {
-        (process.versions as Record<string, string>).bun = 'test';
-        historyStore.root = 'root-1';
-        const session = makeSession('resume-me', { keepQueueOpen: true });
-        vi.mocked(session.client.flushMetadata).mockResolvedValue(false);
-        const running = cursorAcpRemoteLauncher(session);
-        try {
-            await vi.waitFor(() => expect(session.client.rpcHandlerManager.registerHandler)
-                .toHaveBeenCalledWith(RPC_METHODS.RewindConversation, expect.any(Function)));
-            const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
-            vi.mocked(backend.prompt).mockImplementationOnce(async () => { historyStore.root = 'root-2'; return true; });
-            session.queue.push('hello', { permissionMode: 'default', model: undefined }, 'msg-1');
-            await vi.waitFor(() => {
-                let current = {} as Record<string, unknown>;
-                for (const [update] of vi.mocked(session.client.updateMetadata).mock.calls) current = (update as (m: unknown) => Record<string, unknown>)(current);
-                expect(current.conversationHistoryPoints).toEqual({ 'msg-1': true });
-            });
-            const create = vi.mocked(createCursorAcpBackend);
-            const factory = create.getMockImplementation()!;
-            create.mockImplementation((...args) => {
-                const next = factory(...args);
-                vi.mocked(next.loadSession).mockImplementation(async (config: { sessionId: string }) => config.sessionId);
-                return next;
-            });
-            const handlers = (session.client.rpcHandlerManager as unknown as { handlers: Map<string, (p: unknown) => Promise<unknown>> }).handlers;
-            await expect(handlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'msg-1' }))
-                .rejects.toThrow('Could not persist the Cursor session binding');
-        } finally {
-            delete (process.versions as Record<string, string>).bun;
-            historyStore.root = null;
-            session.queue.close();
-            await running;
-        }
-    });
-
-    it('rejects rewind when loadSession returns a foreign id before binding', async () => {
-        (process.versions as Record<string, string>).bun = 'test';
-        historyStore.root = 'root-1';
-        const session = makeSession('resume-me', { keepQueueOpen: true });
-        const running = cursorAcpRemoteLauncher(session);
-        try {
-            await vi.waitFor(() => expect(session.client.rpcHandlerManager.registerHandler)
-                .toHaveBeenCalledWith(RPC_METHODS.RewindConversation, expect.any(Function)));
-            const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
-            vi.mocked(backend.prompt).mockImplementationOnce(async () => { historyStore.root = 'root-2'; return true; });
-            session.queue.push('hello', { permissionMode: 'default', model: undefined }, 'msg-1');
-            await vi.waitFor(() => {
-                let current = {} as Record<string, unknown>;
-                for (const [update] of vi.mocked(session.client.updateMetadata).mock.calls) current = (update as (m: unknown) => Record<string, unknown>)(current);
-                expect(current.conversationHistoryPoints).toEqual({ 'msg-1': true });
-            });
-            const create = vi.mocked(createCursorAcpBackend);
-            const factory = create.getMockImplementation()!;
-            create.mockImplementation((...args) => {
-                const next = factory(...args);
-                vi.mocked(next.loadSession).mockResolvedValue('foreign-session');
-                return next;
-            });
-            const onSessionFound = vi.spyOn(session, 'onSessionFound');
-            const handlers = (session.client.rpcHandlerManager as unknown as { handlers: Map<string, (p: unknown) => Promise<unknown>> }).handlers;
-            await expect(handlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'msg-1' }))
-                .rejects.toThrow('Cursor could not load the rewind checkpoint');
-            expect(onSessionFound).not.toHaveBeenCalled();
-        } finally {
-            delete (process.versions as Record<string, string>).bun;
-            historyStore.root = null;
-            session.queue.close();
-            await running;
-        }
-    });
-
-
 
     it.each(['initialize', 'loadSession'] as const)('disconnects during a stalled %s', async (phase) => {
         const session = makeSession('resume-me', { keepQueueOpen: true });

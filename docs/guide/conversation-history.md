@@ -34,7 +34,7 @@ Fork and rewind use each agent's own history API, so support depends on the agen
 - **Grok Build:** its fork and rewind extension methods.
 - **OpenCode:** the v2 history API. OpenCode v1 never gets these controls. Rewind also needs v2's staged revert endpoints.
 - **Pi:** its fork and history-entry RPC commands. HAPI's code assumes Pi 0.83 or later.
-- **Cursor Agent:** a readable local ACP chat store (`acp-sessions/<id>/store.db`, format version 1). HAPI copies the store into a new Cursor chat; it never edits the original. A user message gets a checkpoint when the runner sees Cursor's stored conversation move during that prompt. Slash commands, steered or aborted turns, and messages sent before the runner (re)started have no checkpoint. Sessions using Cursor's `--worktree` or extra-directory flags keep the controls hidden.
+- **Cursor Agent:** local ACP store (`acp-sessions/<id>/store.db` v1). HAPI copies it; it never edits the original. Checkpoints appear when the store root moves during a prompt. Worktree / add-dir sessions hide the controls.
 
 Export works for every session, whatever the agent.
 
