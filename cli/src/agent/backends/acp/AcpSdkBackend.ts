@@ -285,7 +285,7 @@ export class AcpSdkBackend implements AgentBackend {
             : options.toolCallLifetimeStore;
     }
 
-    async initialize(): Promise<void> {
+    async initialize(options?: { timeoutMs: number; expectedProtocolVersion: number; signal?: AbortSignal }): Promise<void> {
         if (this.transport) return;
         if (this.initializeInFlight) {
             await this.initializeInFlight;
@@ -293,7 +293,10 @@ export class AcpSdkBackend implements AgentBackend {
         }
 
         this.initializeRetryAbort = new AbortController();
-        this.initializeInFlight = this.bootstrapTransport(this.initializeRetryAbort.signal);
+        const signal = options?.signal
+            ? AbortSignal.any([options.signal, this.initializeRetryAbort.signal])
+            : this.initializeRetryAbort.signal;
+        this.initializeInFlight = this.bootstrapTransport(signal, options);
         try {
             await this.initializeInFlight;
         } finally {
@@ -303,7 +306,7 @@ export class AcpSdkBackend implements AgentBackend {
         }
     }
 
-    private async bootstrapTransport(signal: AbortSignal): Promise<void> {
+    private async bootstrapTransport(signal: AbortSignal, preflight?: { timeoutMs: number; expectedProtocolVersion: number }): Promise<void> {
         if (this.transport) return;
 
         this.transportOpening = AcpStdioTransport.create({
@@ -359,9 +362,10 @@ export class AcpSdkBackend implements AgentBackend {
                     name: 'hapi',
                     version: packageJson.version
                 }
-            }),
+            }, preflight ? { timeoutMs: preflight.timeoutMs } : undefined),
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
+                ...(preflight ? { maxAttempts: 1 } : {}),
                 signal,
                 shouldRetry: () => this.transport !== null && this.transport.isAlive?.() !== false,
                 onRetry: (error, attempt, nextDelayMs) => {
@@ -372,6 +376,9 @@ export class AcpSdkBackend implements AgentBackend {
 
         if (!isObject(response) || typeof response.protocolVersion !== 'number') {
             throw new Error('Invalid initialize response from ACP agent');
+        }
+        if (preflight && response.protocolVersion !== preflight.expectedProtocolVersion) {
+            throw new Error(`Unsupported ACP protocol version ${response.protocolVersion}`);
         }
 
         this.captureAvailableCommands(null, response);
@@ -443,6 +450,21 @@ export class AcpSdkBackend implements AgentBackend {
     supportsSessionResume(): boolean {
         const capabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities;
         return Boolean(capabilities && Object.prototype.hasOwnProperty.call(capabilities, 'resume'));
+    }
+
+    supportsSessionClose(): boolean {
+        const sessionCapabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities;
+        return isObject(sessionCapabilities) && 'close' in sessionCapabilities;
+    }
+
+    /** Close an idle session durably without treating it as a user Stop.
+     * DSH flushes the transcript and releases its write lease before replying. */
+    async closeSessionForHandoff(sessionId: string): Promise<void> {
+        if (!this.transport || !this.supportsSessionClose()) {
+            throw new Error('DSH did not advertise durable session/close');
+        }
+        await this.waitForResponseComplete();
+        await this.transport.sendRequest('session/close', { sessionId }, { timeoutMs: 15_000 });
     }
 
     /**
@@ -1368,7 +1390,7 @@ export class AcpSdkBackend implements AgentBackend {
         });
     }
 
-    async disconnect(options?: { waitForTransport?: boolean }): Promise<void> {
+    async disconnect(options?: { waitForTransport?: boolean; requireAgentExit?: boolean }): Promise<void> {
         if (options?.waitForTransport) {
             this.initializeRetryAbort?.abort();
             if (!this.transport) {
@@ -1412,6 +1434,9 @@ export class AcpSdkBackend implements AgentBackend {
             // (kill unverified, close threw, or this process dies first) the
             // record stays for a restore.
             this.settleToolCallLifetimeRecord(recordSessionId, agentEnded);
+        }
+        if (options?.requireAgentExit && !agentEnded) {
+            throw new Error('ACP agent exit was not confirmed');
         }
     }
 

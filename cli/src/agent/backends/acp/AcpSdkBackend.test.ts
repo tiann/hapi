@@ -1671,6 +1671,107 @@ describe('AcpSdkBackend', () => {
         }]);
     });
 
+    it('supportsSessionClose reflects DSH session capabilities', () => {
+        const backend = new AcpSdkBackend({ command: 'dsh' });
+        const backendInternal = backend as unknown as {
+            initializeResult: {
+                protocolVersion: number;
+                agentCapabilities?: { sessionCapabilities?: Record<string, unknown> };
+            } | null;
+        };
+
+        backendInternal.initializeResult = {
+            protocolVersion: 1,
+            agentCapabilities: { sessionCapabilities: { close: {} } }
+        };
+        expect(backend.supportsSessionClose()).toBe(true);
+
+        backendInternal.initializeResult = {
+            protocolVersion: 1,
+            agentCapabilities: { sessionCapabilities: { resume: {} } }
+        };
+        expect(backend.supportsSessionClose()).toBe(false);
+    });
+
+    it('closeSessionForHandoff sends session/close without treating it as a cancel', async () => {
+        // A planned handoff needs the session closed durably (transcript
+        // flushed, write lease released) — not cancelled like a user Stop.
+        const backend = new AcpSdkBackend({ command: 'dsh' });
+        const calls: Array<{ method: string; params: unknown }> = [];
+        const backendInternal = backend as unknown as {
+            initializeResult: {
+                protocolVersion: number;
+                agentCapabilities?: { sessionCapabilities?: Record<string, unknown> };
+            } | null;
+            transport: {
+                sendRequest: (method: string, params: unknown, options?: unknown) => Promise<unknown>;
+                close: () => Promise<void>;
+            } | null;
+        };
+        backendInternal.initializeResult = {
+            protocolVersion: 1,
+            agentCapabilities: { sessionCapabilities: { close: {}, resume: {} } }
+        };
+        backendInternal.transport = {
+            sendRequest: async (method, params) => {
+                calls.push({ method, params });
+                return {};
+            },
+            close: async () => {}
+        };
+
+        await backend.closeSessionForHandoff('dsh-session-1');
+
+        expect(calls).toEqual([{
+            method: 'session/close',
+            params: { sessionId: 'dsh-session-1' }
+        }]);
+    });
+
+    it('disconnect can require a confirmed agent exit', async () => {
+        // An unconfirmed session/close leaves the writer lease held by a
+        // live process: the caller must be able to demand proof that the
+        // agent process is really gone.
+        const backend = new AcpSdkBackend({ command: 'dsh' });
+        const backendInternal = backend as unknown as {
+            transport: {
+                sendRequest: (method: string, params?: unknown, options?: unknown) => Promise<unknown>;
+                close: () => Promise<boolean>;
+            } | null;
+        };
+        backendInternal.transport = {
+            sendRequest: async () => ({}),
+            close: async () => false
+        };
+
+        await expect(backend.disconnect({ requireAgentExit: true })).rejects.toThrow('ACP agent exit was not confirmed');
+    });
+
+    it('closeSessionForHandoff refuses when the agent did not advertise session/close', async () => {
+        const backend = new AcpSdkBackend({ command: 'dsh' });
+        const backendInternal = backend as unknown as {
+            initializeResult: {
+                protocolVersion: number;
+                agentCapabilities?: { sessionCapabilities?: Record<string, unknown> };
+            } | null;
+            transport: {
+                sendRequest: (method: string, params: unknown, options?: unknown) => Promise<unknown>;
+                close: () => Promise<void>;
+            } | null;
+        };
+        backendInternal.initializeResult = {
+            protocolVersion: 1,
+            agentCapabilities: { sessionCapabilities: { resume: {} } }
+        };
+        backendInternal.transport = {
+            sendRequest: async () => { throw new Error('must not be called') },
+            close: async () => {}
+        };
+
+        await expect(backend.closeSessionForHandoff('dsh-session-1'))
+            .rejects.toThrow('DSH did not advertise durable session/close');
+    });
+
     it('does not retry a terminal session/resume rejection (dsh: mismatched cwd / active session)', async () => {
         // dsh answers a resume whose cwd does not realpath-match the stored
         // session (or one that is still active elsewhere) with a TERMINAL
