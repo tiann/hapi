@@ -613,6 +613,92 @@ describe('MessageService message pagination', () => {
         })
     })
 
+    function claudeToolUse(id: string): unknown {
+        return {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions: [] } }] } } }
+        }
+    }
+
+    function claudeToolResult(id: string): unknown {
+        return {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'A' }] } } }
+        }
+    }
+
+    function agentText(text: string): unknown {
+        return { role: 'agent', content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'message', message: text } } }
+    }
+
+    it('extends a page back to the tool call behind a result on its oldest edge', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-paired-call')
+        store.messages.addMessage(session.id, agentText('before'))
+        const call = store.messages.addMessage(session.id, claudeToolUse('call-question'))
+        const between = store.messages.addMessage(session.id, agentText('between'))
+        const result = store.messages.addMessage(session.id, claudeToolResult('call-question'))
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([call.id, between.id, result.id, latest.id])
+        expect(page.page.nextBeforeSeq).toBe(call.seq)
+        expect(page.page.hasMore).toBe(true)
+    })
+
+    it('extends an older page back to the ACP tool call behind a result', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-paired-acp-call')
+        const call = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call', callId: 'acp-call', name: 'shell', input: { command: 'ls' } } }
+        })
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call-result', callId: 'acp-call', output: 'ok' } }
+        })
+        const newer = store.messages.addMessage(session.id, agentText('newer'))
+
+        const older = makeService(store).getMessagesPage(session.id, {
+            limit: 1,
+            before: { at: newer.invokedAt ?? newer.createdAt, seq: newer.seq }
+        })
+
+        expect(older.messages.map((message) => message.id)).toEqual([call.id, result.id])
+        expect(older.page.nextBeforeSeq).toBe(call.seq)
+        expect(older.page.hasMore).toBe(false)
+    })
+
+    it('extends a search context back to the tool call behind its oldest result', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'context-paired-call')
+        const call = store.messages.addMessage(session.id, claudeToolUse('call-context'))
+        for (let index = 0; index < 19; index += 1) store.messages.addMessage(session.id, agentText(`filler-${index}`))
+        const result = store.messages.addMessage(session.id, claudeToolResult('call-context'))
+        for (let index = 0; index < 19; index += 1) store.messages.addMessage(session.id, agentText(`between-${index}`))
+        const target = store.messages.addMessage(session.id, agentText('target'))
+
+        const context = makeService(store).getMessageContext(session.id, target.id)
+
+        expect(context?.messages[0]?.id).toBe(call.id)
+        expect(context?.messages.map((message) => message.id)).toContain(result.id)
+        expect(context?.page.nextBeforeSeq).toBe(call.seq)
+    })
+
+    it('keeps the page as is when the result has no tool call in reach', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-orphan-result')
+        store.messages.addMessage(session.id, agentText('before'))
+        const result = store.messages.addMessage(session.id, claudeToolResult('call-missing'))
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([result.id, latest.id])
+        expect(page.page.nextBeforeSeq).toBe(result.seq)
+    })
+
     it('returns a reset latest page when the structural epoch changed', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-after-reset')

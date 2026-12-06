@@ -71,6 +71,10 @@ Newest `limit` rows by position, **plus** — out of band — every uninvoked lo
 
 Rows strictly older than the cursor. `nextBefore*` = oldest row of this page; `hasMore` = at least one row older than that. The response also carries the current `epoch` — compare it to your cached one (see below).
 
+### Tool calls on the oldest edge
+
+A `latest` or `before` page whose rows carry a tool result (Claude `tool_result`, ACP `tool-call-result`) without the message holding its call is extended back to that call message, looking at most `limit` more rows, so a result card renders with its input instead of waiting for the next older page. The extension is contiguous: the page may hold more than `limit` rows, and `nextBefore*`/`hasMore` describe its actual oldest row. Message context pages do the same on their `before` side, looking at most 20 more rows.
+
 ### `after`
 
 Rows strictly newer than the cursor, bounded by an **inclusive snapshot head** = `min(until, currentHead)` (or whichever exists). This keeps a catch-up loop from chasing messages appended while it runs. Responses:
