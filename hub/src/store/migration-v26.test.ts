@@ -59,16 +59,16 @@ describe('schema migration v26 to v27', () => {
         const minPlan = minPlanStatement.all('a', 'b', 123) as Array<{ detail: string }>
         minPlanStatement.finalize()
 
-        expect(version.user_version).toBe(40)
+        expect(version.user_version).toBe(41)
         expect(countPlan.some((row) => row.detail.includes('idx_messages_future_scheduled_queued'))).toBe(true)
         expect(minPlan.some((row) => row.detail.includes('idx_messages_future_scheduled_queued'))).toBe(true)
         migrated.close()
     })
 
-    // The v26 fast path runs the later steps by hand; without them it would
-    // reach the current version with no session_tasks, and the next open would
-    // fail the required-tables check before the scheduler or a task route
-    // could run.
+    // The v26 shortcut joins the step ladder at 29 (Store.runStepMigrations); were
+    // the later steps not run on the way, it would reach the current version with
+    // no session_tasks, and the next open would fail the required-tables check
+    // before the scheduler or a task route could run.
     it('creates the session task tables and their indexes on the way', () => {
         const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v26-tasks-'))
         tempDirs.push(dir)
@@ -90,7 +90,7 @@ describe('schema migration v26 to v27', () => {
 
         const migrated = new Store(dbPath)
         const internalDb = (migrated as unknown as { db: Database }).db
-        expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(40)
+        expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(41)
         expect(internalDb.prepare(
             `SELECT name, type FROM sqlite_master
              WHERE tbl_name IN ('session_tasks', 'session_task_runs') AND name NOT LIKE 'sqlite_%'

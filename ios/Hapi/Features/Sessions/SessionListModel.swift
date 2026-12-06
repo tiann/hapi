@@ -7,6 +7,8 @@ import Observation
 let unknownMachineFilterId = "__unknown__"
 
 /// One rendered list row: the summary plus everything derived for display.
+/// Visual properties are precomputed once when building the snapshot so hot
+/// list cell dequeues do no string parsing, set allocation, or lookup work.
 struct SessionRowUI: Identifiable, Equatable {
     let summary: SessionSummary
     /// `getSessionTitle` port: name → summary text → path tail → id prefix.
@@ -16,30 +18,64 @@ struct SessionRowUI: Identifiable, Equatable {
     let project: String?
     /// Raw flavor id (`claude`, `codex`, …); labels resolve via the catalog.
     let flavor: String?
+    /// Pre-resolved bundled asset name for `AgentFlavorIconContent`.
+    let flavorAssetName: String?
     let unread: Bool
     /// Set inside a project section whose header already names this row's
     /// project (see `detailSubtitle(hasGroup:)`).
     var projectImplied = false
 
-    var id: String { summary.id }
-    var status: SessionRowStatus? { SessionRowStatus(summary: summary) }
-    var presence: SessionPresence { SessionPresence(summary: summary) }
+    let status: SessionRowStatus?
+    let presence: SessionPresence
     /// Only a running job is shown; finished ones leave no trace on the row.
-    var runningJob: AttachedJob? { summary.runningAttachedJob }
+    let runningJob: AttachedJob?
     /// Worktree checkout name (web `getWorktreeSessionLabel`): its name, else
     /// the last segment of its path. Shown after the project.
-    var worktree: String? {
-        guard let worktree = summary.metadata?.worktree else { return nil }
-        let name = worktree.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty { return name }
-        let path = worktree.worktreePath ?? summary.metadata?.path ?? ""
-        return path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
-    }
+    let worktree: String?
     /// The row's detail text: project, then worktree when there is one.
-    var subtitle: String? {
-        let parts = [project, worktree].compactMap { $0 }.filter { !$0.isEmpty }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    let subtitle: String?
+
+    var id: String { summary.id }
+
+    init(
+        summary: SessionSummary,
+        title: String,
+        project: String?,
+        flavor: String?,
+        unread: Bool,
+        projectImplied: Bool = false
+    ) {
+        self.summary = summary
+        self.title = title
+        self.project = project
+        self.flavor = flavor
+        self.flavorAssetName = AgentFlavorIconView.assetName(forFlavor: flavor)
+        self.unread = unread
+        self.projectImplied = projectImplied
+        self.status = SessionRowStatus(summary: summary)
+        self.presence = SessionPresence(summary: summary)
+        self.runningJob = summary.runningAttachedJob
+        let resolvedWorktree: String?
+        if let worktree = summary.metadata?.worktree {
+            let name = worktree.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty {
+                resolvedWorktree = name
+            } else {
+                let path = worktree.worktreePath ?? summary.metadata?.path ?? ""
+                resolvedWorktree = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+            }
+        } else {
+            resolvedWorktree = nil
+        }
+        self.worktree = resolvedWorktree
+        switch (project.flatMap { $0.isEmpty ? nil : $0 }, resolvedWorktree.flatMap { $0.isEmpty ? nil : $0 }) {
+        case (let p?, let w?): self.subtitle = "\(p) · \(w)"
+        case (let p?, nil): self.subtitle = p
+        case (nil, let w?): self.subtitle = w
+        case (nil, nil): self.subtitle = nil
+        }
     }
+
     /// The detail-line text. Under a header that already names the project,
     /// the project only fills the line when nothing more specific (a worktree
     /// or a group summary) does, so it never crowds those out.
@@ -292,6 +328,7 @@ final class SessionListModel {
     private let dissolveStore: SessionGroupDissolveStore
     private let dissolveOps: SessionGroupDissolveOperations
     private let nowMs: @MainActor @Sendable () -> Int
+    private let usesDefaultClock: Bool
     private let hubUrl: String
     /// Reopen follows a superseding id with the composer draft (web
     /// `transferComposerDraftThenNavigate`).
@@ -304,6 +341,7 @@ final class SessionListModel {
     /// Text search (`.searchable`); ranks by relevance while non-blank.
     var searchQuery = "" {
         didSet {
+            if searchQuery != oldValue { interactionVersion += 1 }
             reconcileFilterMemberOverrides()
             if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
                 contentSearchResults = []
@@ -314,6 +352,10 @@ final class SessionListModel {
     /// Full-text message matches returned by the hub for `searchQuery`.
     private(set) var contentSearchResults: [SessionContentSearchHit] = []
     private(set) var isSearchingContent = false
+    /// Bumps on explicit user-driven list interactions (filter, sort, search,
+    /// expand/collapse, row actions) so scroll-deferred live updates never
+    /// delay direct user feedback.
+    private(set) var interactionVersion = 0
     /// The split detail's session stays listed under the unread lens and opens its group.
     var selectedSessionId: String? {
         didSet {
@@ -338,6 +380,38 @@ final class SessionListModel {
     var actionError: String?
     /// Custom title for `actionError` (defaults to "Action failed" when nil).
     var actionErrorTitle: String?
+
+    // MARK: Memoization caches (production stores expose O(1) revisions)
+
+    @ObservationIgnored private var cachedMachineIds: (sessionsRevision: Int, ids: Set<String>)?
+    @ObservationIgnored private var cachedMachineFilters: (sessionsRevision: Int, machinesRevision: Int, filters: [MachineFilterUI], labelsById: [String: String])?
+    @ObservationIgnored private var cachedUnreadCount: (sessionsRevision: Int, lastSeenRevision: Int, count: Int)?
+    @ObservationIgnored private var cachedGroupedList: (key: GroupedListCacheKey, value: ComputedList)?
+
+    private struct GroupedListCacheKey: Equatable {
+        let sessionsRevision: Int
+        let machinesRevision: Int
+        let lastSeenRevision: Int
+        let filters: SessionListFilters
+        let searchQuery: String
+        let selectedSessionId: String?
+        let order: SessionListOrder
+        let openLeaderIds: Set<String>
+        let collapsedKeys: Set<String>
+        let unconfirmedByLeader: [String: Set<String>]
+        let memberListOverrides: [String: Bool]
+        let filterMemberListOverrides: [String: Bool]
+        let dissolvingLeaderIds: Set<String>
+        let nowMinute: Int
+    }
+
+    private var sessionsRevision: Int? {
+        (sessionStore as? SessionListStore)?.listRevision
+    }
+
+    private var machinesRevision: Int? {
+        (machineStore as? MachineStore)?.listRevision
+    }
 
     convenience init(session: HubSession) {
         let scope = session.groupStateScope
@@ -395,6 +469,7 @@ final class SessionListModel {
             },
             refreshSessions: { try? await sessionStore.refresh() }
         )
+        self.usesDefaultClock = (nowMs == nil)
         self.nowMs = nowMs ?? { Int(Date().timeIntervalSince1970 * 1000) }
         self.hubUrl = hubUrl
         self.drafts = drafts
@@ -433,11 +508,37 @@ final class SessionListModel {
     /// All session groups, including historical / unidentified machines.
     /// The online roster is only a source of labels, never filter membership.
     var machineFilterIds: Set<String> {
-        Set(sessionStore.sessions.map { $0.metadata?.machineId ?? unknownMachineFilterId })
+        if let rev = sessionsRevision {
+            if let cached = cachedMachineIds, cached.sessionsRevision == rev {
+                return cached.ids
+            }
+            let ids = Set(sessionStore.sessions.map { $0.metadata?.machineId ?? unknownMachineFilterId })
+            cachedMachineIds = (rev, ids)
+            return ids
+        }
+        return Set(sessionStore.sessions.map { $0.metadata?.machineId ?? unknownMachineFilterId })
     }
 
     /// Counts are pre-filter. Names, not live counts, determine menu order.
     var machineFilters: [MachineFilterUI] {
+        resolveMachineFilters().filters
+    }
+
+    private func resolveMachineFilters() -> (filters: [MachineFilterUI], labelsById: [String: String]) {
+        if let sRev = sessionsRevision, let mRev = machinesRevision {
+            if let cached = cachedMachineFilters,
+               cached.sessionsRevision == sRev,
+               cached.machinesRevision == mRev {
+                return (cached.filters, cached.labelsById)
+            }
+            let computed = buildMachineFilters()
+            cachedMachineFilters = (sRev, mRev, computed.filters, computed.labelsById)
+            return computed
+        }
+        return buildMachineFilters()
+    }
+
+    private func buildMachineFilters() -> (filters: [MachineFilterUI], labelsById: [String: String]) {
         var counts: [String: Int] = [:]
         for summary in sessionStore.sessions {
             let id = summary.metadata?.machineId ?? unknownMachineFilterId
@@ -452,7 +553,9 @@ final class SessionListModel {
             if !name.isEmpty { names[machine.id] = name }
         }
         let nameCounts = Dictionary(grouping: names.values, by: { $0.lowercased() }).mapValues(\.count)
-        return counts
+        var labelsById: [String: String] = [:]
+        labelsById.reserveCapacity(counts.count)
+        let filters = counts
             .map { entry in
                 let id = entry.key
                 let label: String
@@ -464,6 +567,7 @@ final class SessionListModel {
                 } else {
                     label = String(format: String(localized: "Machine · %@"), String(id.prefix(8)))
                 }
+                labelsById[id] = label
                 return MachineFilterUI(id: id, label: label, sessionCount: entry.value)
             }
             .sorted { lhs, rhs in
@@ -474,6 +578,7 @@ final class SessionListModel {
                 let order = lhs.label.localizedStandardCompare(rhs.label)
                 return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
             }
+        return (filters, labelsById)
     }
 
     /// The menu also holds sorting, the status/unread filters and Mark All
@@ -529,36 +634,61 @@ final class SessionListModel {
 
     func setUnreadOnly(_ enabled: Bool) {
         filters.unreadOnly = enabled
+        interactionVersion += 1
         reconcileFilterMemberOverrides()
     }
 
     func setStatus(_ status: SessionListStatus) {
         filters.status = status
+        interactionVersion += 1
     }
 
     func setSort(_ sort: SessionListSort) {
         orderPrefs.setSort(sort)
+        interactionVersion += 1
     }
 
     func setActiveFirst(_ enabled: Bool) {
         orderPrefs.setActiveFirst(enabled)
+        interactionVersion += 1
     }
 
     func toggleProjectSection(_ sectionId: String) {
         projectCollapseStore.toggle(sectionId)
+        interactionVersion += 1
     }
 
     /// Content not yet read by a client in this namespace.
     var unreadCount: Int {
+        if let sRev = sessionsRevision {
+            let lRev = lastSeenStore.revision
+            if let cached = cachedUnreadCount,
+               cached.sessionsRevision == sRev,
+               cached.lastSeenRevision == lRev {
+                return cached.count
+            }
+            let readState = lastSeenStore.state
+            let followedTails = lastSeenStore.followedTails
+            let count = sessionStore.sessions.reduce(into: 0) { total, summary in
+                if LastSeenStore.isUnread(summary, state: readState, followedTails: followedTails) {
+                    total += 1
+                }
+            }
+            cachedUnreadCount = (sRev, lRev, count)
+            return count
+        }
         let readState = lastSeenStore.state
         let followedTails = lastSeenStore.followedTails
-        return sessionStore.sessions.filter {
-            LastSeenStore.isUnread($0, state: readState, followedTails: followedTails)
-        }.count
+        return sessionStore.sessions.reduce(into: 0) { total, summary in
+            if LastSeenStore.isUnread(summary, state: readState, followedTails: followedTails) {
+                total += 1
+            }
+        }
     }
 
     /// Capture the observed heads; concurrent output must remain unread.
     func markAllRead() {
+        interactionVersion += 1
         let observed = sessionStore.sessions
         Task {
             for summary in observed {
@@ -571,6 +701,7 @@ final class SessionListModel {
 
     /// Swipe action: mark the observed head of one session as read.
     func markRead(sessionId: String) {
+        interactionVersion += 1
         guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }) else { return }
         Task {
             await lastSeenStore.markSeen(sessionId: summary.id,
@@ -581,11 +712,13 @@ final class SessionListModel {
 
     func selectMachine(_ id: String?) {
         filters.machineId = id
+        interactionVersion += 1
         reconcileFilters()
     }
 
     func clearFilters() {
         filters = SessionListFilters()
+        interactionVersion += 1
         reconcileFilterMemberOverrides()
     }
 
@@ -647,6 +780,7 @@ final class SessionListModel {
     }
 
     func openMemberList(leaderId: String) {
+        interactionVersion += 1
         if isAutoExpandingMemberLists {
             filterMemberListOverrides[leaderId] = true
             return
@@ -656,6 +790,7 @@ final class SessionListModel {
     }
 
     func toggleMemberList(leaderId: String, currentlyOpen: Bool) {
+        interactionVersion += 1
         if isAutoExpandingMemberLists {
             filterMemberListOverrides[leaderId] = !currentlyOpen
             return
@@ -681,6 +816,35 @@ final class SessionListModel {
     }
 
     private func computeGroupedList() -> ComputedList {
+        let now = nowMs()
+        if usesDefaultClock, let sRev = sessionsRevision, let mRev = machinesRevision {
+            let key = GroupedListCacheKey(
+                sessionsRevision: sRev,
+                machinesRevision: mRev,
+                lastSeenRevision: lastSeenStore.revision,
+                filters: filters,
+                searchQuery: searchQuery,
+                selectedSessionId: selectedSessionId,
+                order: order,
+                openLeaderIds: openGroupStore.openLeaderIds,
+                collapsedKeys: projectCollapseStore.collapsedKeys,
+                unconfirmedByLeader: dissolveStore.unconfirmedByLeader,
+                memberListOverrides: memberListOverrides,
+                filterMemberListOverrides: filterMemberListOverrides,
+                dissolvingLeaderIds: dissolvingLeaderIds,
+                nowMinute: now / 60_000
+            )
+            if let cached = cachedGroupedList, cached.key == key {
+                return cached.value
+            }
+            let result = buildGroupedList(now: now)
+            cachedGroupedList = (key, result)
+            return result
+        }
+        return buildGroupedList(now: now)
+    }
+
+    private func buildGroupedList(now: Int) -> ComputedList {
         let readState = lastSeenStore.state
         let followedTails = lastSeenStore.followedTails
         let activeFilter = activeMachineFilter
@@ -704,12 +868,12 @@ final class SessionListModel {
             }
         }
 
-        let machineLabels = Dictionary(uniqueKeysWithValues: machineFilters.map { ($0.id, $0.label) })
+        let machineLabelsById = resolveMachineFilters().labelsById
         let rawSearchIndex: SessionListSearch.ScoreIndex?
         let visible: [SessionSummary]
         if isSearching,
            let index = SessionListSearch.scoreIndex(sessions: filtered, query: searchQuery, machineLabel: { id in
-               machineLabels[id ?? unknownMachineFilterId] ?? ""
+               machineLabelsById[id ?? unknownMachineFilterId] ?? ""
            }) {
             rawSearchIndex = index
             visible = filtered.filter { index.matches($0.id) }
@@ -730,7 +894,6 @@ final class SessionListModel {
         }
 
         let pinnedBoundary = orderedTopLevel.prefix { $0.globalPinned == true || $0.pinned == true }.count
-        let now = nowMs()
         let isUnread: (SessionSummary) -> Bool = { summary in
             LastSeenStore.isUnread(summary, state: readState, followedTails: followedTails)
         }
@@ -822,9 +985,6 @@ final class SessionListModel {
 
         var projectSections: [SessionProjectSection] = []
         if !isSearching && !recentItems.isEmpty {
-            let machineLabelsById = Dictionary(
-                uniqueKeysWithValues: machineFilters.map { ($0.id, $0.label) }
-            )
             var orderKeys: [String] = []
             var metaByKey: [String: (machineId: String?, path: String?)] = [:]
             var itemsByKey: [String: [SessionListItem]] = [:]
@@ -992,6 +1152,7 @@ final class SessionListModel {
     }
 
     func dissolveGroup(leaderId: String) {
+        interactionVersion += 1
         guard !dissolvingLeaderIds.contains(leaderId),
               let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
         else { return }
@@ -1104,6 +1265,7 @@ final class SessionListModel {
     /// `PUT /sessions/:id/pin` with store-side optimistic re-sort; failures
     /// surface on `actionError`.
     func setPinMode(sessionId: String, mode: SessionPinMode) {
+        interactionVersion += 1
         let returningLeaderId: String?
         if mode != .global,
            let summary = sessionStore.sessions.first(where: { $0.id == sessionId }),
@@ -1135,6 +1297,7 @@ final class SessionListModel {
     /// `POST /sessions/:id/archive` with store-side optimistic removal;
     /// failures surface on `actionError`.
     func archiveSession(sessionId: String) {
+        interactionVersion += 1
         let store = sessionStore
         Task {
             do {
@@ -1151,6 +1314,7 @@ final class SessionListModel {
 
     /// `PATCH /sessions/:id` with a store-side optimistic name.
     func renameSession(sessionId: String, name: String) {
+        interactionVersion += 1
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let store = sessionStore
@@ -1170,6 +1334,7 @@ final class SessionListModel {
     /// `DELETE /sessions/:id` (inactive sessions only) with store-side
     /// optimistic removal; a 409 means it became active again.
     func deleteSession(sessionId: String) {
+        interactionVersion += 1
         let store = sessionStore
         Task {
             do {
@@ -1186,6 +1351,7 @@ final class SessionListModel {
     /// `POST /sessions/:id/reopen`, then open the (possibly superseding)
     /// session, carrying its composer draft along.
     func reopenSession(sessionId: String, onReopened: @escaping @MainActor (String) -> Void) {
+        interactionVersion += 1
         let store = sessionStore
         Task {
             do {
@@ -1230,8 +1396,14 @@ final class SessionListModel {
 /// the Android reference (`formatRelativeAge`).
 func formatRelativeAge(now: Date, thenEpochMs: Int) -> String {
     let delta = Int(now.timeIntervalSince1970 * 1000) - thenEpochMs
-    if delta < 60_000 { return String(localized: "now") }
-    let minutes = delta / 60_000
+    return formatRelativeAgeUnits(deltaMs: delta) ?? String(localized: "now")
+}
+
+/// Non-localized relative-age units (`"5m"`, `"3h"`, `"2d"`); nil under 1 minute
+/// so hot list rows can render `Text("now")` directly without a bundle lookup.
+func formatRelativeAgeUnits(deltaMs: Int) -> String? {
+    if deltaMs < 60_000 { return nil }
+    let minutes = deltaMs / 60_000
     if minutes < 60 { return "\(minutes)m" }
     let hours = minutes / 60
     if hours < 24 { return "\(hours)h" }

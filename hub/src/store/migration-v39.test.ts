@@ -3,85 +3,150 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
-import { SESSION_TASKS_TABLE_SQL } from './sessionTasks'
+import { SCHEMA_VERSION, Store } from './index'
+import { SESSION_RECEIPTS_TABLE_SQL } from './sessionReceipts'
+
+/**
+ * v38→v39: session receipts. Every path that builds the schema — a fresh
+ * database, the step ladder, the shortcut that takes a v26 database forward —
+ * has to end up with the table.
+ */
 
 const tempDirs: string[] = []
 
 afterEach(() => {
     for (const dir of tempDirs.splice(0)) {
-        rmSync(dir, { recursive: true, force: true })
+        Bun.gc(true)
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
 })
 
-describe('schema migration v38 to v39', () => {
-    it('adds the session_tasks table and its indexes to a v38 database', () => {
-        const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v38-'))
-        tempDirs.push(dir)
-        const dbPath = join(dir, 'hapi.db')
+function tempDatabasePath(tag: string): string {
+    const dir = mkdtempSync(join(tmpdir(), `hapi-migration-v39-${tag}-`))
+    tempDirs.push(dir)
+    return join(dir, 'hapi.db')
+}
 
+const RECEIPT_OBJECTS = ['idx_session_receipts_child', 'idx_session_receipts_parent', 'session_receipts']
+
+/** Names of the given tables and indexes that exist. */
+function objects(db: Database, names: readonly string[]): string[] {
+    return (db.prepare(
+        `SELECT name FROM sqlite_master WHERE name IN (${names.map(() => '?').join(', ')}) ORDER BY name`
+    ).all(...names) as Array<{ name: string }>).map((row) => row.name)
+}
+
+function userVersion(db: Database): number {
+    return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+}
+
+/** Take a current database back to the shape before this step: no receipts. */
+function dropReceiptTable(db: Database, version: number): void {
+    db.exec(`
+        DROP TABLE session_receipts;
+        PRAGMA user_version = ${version};
+    `)
+}
+
+function insertReceipt(store: Store): string {
+    return store.sessionReceipts.insert({ childSessionId: 'worker', parentSessionId: 'home', taskLocalId: 't', kind: 'turn_end', now: 1 }).id
+}
+
+function internalDbOf(store: Store): Database {
+    return (store as unknown as { db: Database }).db
+}
+
+describe('schema migration v38 to v39', () => {
+    it('adds the table and its indexes to a v38 database, and it works', () => {
+        const dbPath = tempDatabasePath('from-v38')
         new Store(dbPath).close()
-        const legacy = new Database(dbPath)
-        legacy.exec(`
-            DROP INDEX idx_session_task_runs_recorded;
-            DROP INDEX idx_session_task_runs_session;
-            DROP TABLE session_task_runs;
-            DROP INDEX idx_session_tasks_pending;
-            DROP INDEX idx_session_tasks_active_due;
-            DROP INDEX idx_session_tasks_session;
-            DROP TABLE session_tasks;
-            PRAGMA user_version = 38;
-        `)
-        legacy.close()
+        const old = new Database(dbPath)
+        dropReceiptTable(old, 38)
+        expect(objects(old, RECEIPT_OBJECTS)).toEqual([])
+        expect(userVersion(old)).toBe(38)
+        old.close()
 
         const migrated = new Store(dbPath)
-        const internalDb = (migrated as unknown as { db: Database }).db
-        const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
-        const objects = internalDb.prepare(
-            "SELECT name, type FROM sqlite_master WHERE tbl_name = 'session_tasks' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ).all() as Array<{ name: string; type: string }>
-
-        expect(version.user_version).toBe(40)
-        expect(objects).toEqual([
-            { name: 'idx_session_tasks_active_due', type: 'index' },
-            { name: 'idx_session_tasks_pending', type: 'index' },
-            { name: 'idx_session_tasks_session', type: 'index' },
-            { name: 'session_tasks', type: 'table' }
-        ])
-
-        // Prompts inserted by tasks cascade with their session.
-        const sessionId = migrated.sessions.getOrCreateSession('v39', { path: '/tmp', flavor: 'cursor' }, null, 'default').id
-        migrated.sessionTasks.create({
-            sessionId,
-            kind: 'queue',
-            items: ['a'],
-            intervalMs: 60_000,
-            maxRuns: null,
-            startAt: 1,
-            nextRunAt: 1
-        })
-        migrated.sessions.deleteSession(sessionId, 'default')
-        expect(migrated.sessionTasks.list(sessionId)).toEqual([])
+        const internalDb = internalDbOf(migrated)
+        expect(userVersion(internalDb)).toBe(SCHEMA_VERSION)
+        expect(objects(internalDb, RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        const receiptId = insertReceipt(migrated)
+        expect(migrated.sessionReceipts.get(receiptId)).toMatchObject({ childSessionId: 'worker', state: 'pending' })
+        expect(migrated.sessionReceipts.listUnsettled()).toHaveLength(1)
         migrated.close()
     })
 
-    it('is idempotent when the table already exists', () => {
+    it('adds them to a v26 database as well: the shortcut runs every step up to here', () => {
+        const dbPath = tempDatabasePath('from-v26')
+        new Store(dbPath).close()
+        const old = new Database(dbPath)
+        dropReceiptTable(old, 26)
+        old.close()
+
+        const migrated = new Store(dbPath)
+        const internalDb = internalDbOf(migrated)
+        expect(userVersion(internalDb)).toBe(SCHEMA_VERSION)
+        expect(objects(internalDb, RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        insertReceipt(migrated)
+        migrated.close()
+    })
+
+    it('is idempotent: a database that stopped mid-upgrade runs the step again and keeps its rows', () => {
         const store = new Store(':memory:')
-        const sessionId = store.sessions.getOrCreateSession('idempotent', { path: '/tmp', flavor: 'cursor' }, null, 'default').id
-        const task = store.sessionTasks.create({
-            sessionId,
-            kind: 'repeat',
-            items: ['a'],
-            intervalMs: 60_000,
-            maxRuns: null,
-            startAt: 1,
-            nextRunAt: 1
-        })
-        const internalDb = (store as unknown as { db: Database }).db
-        // Re-running the step's DDL (a database that stopped mid-upgrade) keeps the row.
-        internalDb.exec(SESSION_TASKS_TABLE_SQL)
-        internalDb.exec(SESSION_TASKS_TABLE_SQL)
-        expect(store.sessionTasks.getById(task.id)?.id).toBe(task.id)
+        const receiptId = insertReceipt(store)
+        const step = (store as unknown as { migrateFromV38ToV39: () => void }).migrateFromV38ToV39.bind(store)
+        step()
+        step()
+        const internalDb = internalDbOf(store)
+        internalDb.exec(SESSION_RECEIPTS_TABLE_SQL)
+        expect(objects(internalDb, RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        expect(store.sessionReceipts.listUnsettled().map((receipt) => receipt.id)).toEqual([receiptId])
         store.close()
+    })
+
+    it('gives a fresh database the final shape', () => {
+        const store = new Store(':memory:')
+        const internalDb = internalDbOf(store)
+        expect(userVersion(internalDb)).toBe(SCHEMA_VERSION)
+        expect(objects(internalDb, RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        insertReceipt(store)
+        store.close()
+    })
+
+    it('is not stamped on a fresh database either, when the schema it just built lacks the table', () => {
+        const dbPath = tempDatabasePath('fresh-without-receipts')
+        // A schema that stops one table short: the same position an upgrade that was interrupted is in.
+        const prototype = Store.prototype as unknown as { createSchema: () => void }
+        const createSchema = prototype.createSchema
+        prototype.createSchema = function (this: Store) {
+            createSchema.call(this)
+            internalDbOf(this).exec('DROP TABLE session_receipts')
+        }
+        try {
+            expect(() => new Store(dbPath)).toThrow(/missing required tables \(session_receipts\)/)
+        } finally {
+            prototype.createSchema = createSchema
+        }
+        const raw = new Database(dbPath)
+        expect(userVersion(raw)).toBe(0)
+        raw.close()
+        // Opened again with the whole schema, it is built and stamped as any other fresh database.
+        const repaired = new Store(dbPath)
+        expect(userVersion(internalDbOf(repaired))).toBe(SCHEMA_VERSION)
+        expect(objects(internalDbOf(repaired), RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        repaired.close()
+    })
+
+    it('is not stamped on a database that lacks the table', () => {
+        const dbPath = tempDatabasePath('not-stamped')
+        new Store(dbPath).close()
+        const old = new Database(dbPath)
+        old.exec(`
+            DROP TABLE session_receipts;
+            PRAGMA user_version = ${SCHEMA_VERSION};
+        `)
+        old.close()
+
+        expect(() => new Store(dbPath)).toThrow(/missing required tables \(session_receipts\)/)
     })
 })

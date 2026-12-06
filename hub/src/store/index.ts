@@ -19,6 +19,7 @@ import { SessionStore } from './sessionStore'
 import { UserStore } from './userStore'
 import { PASSKEY_CREDENTIALS_TABLE_SQL, PasskeyStore } from './passkeyStore'
 import { TurnStore } from './turnStore'
+import { SESSION_RECEIPTS_TABLE_SQL, SessionReceiptStore } from './sessionReceipts'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import {
@@ -54,6 +55,8 @@ export { SessionStore } from './sessionStore'
 export { UserStore } from './userStore'
 export { PasskeyStore } from './passkeyStore'
 export type { StoredPasskeyCredential } from './passkeyStore'
+export { SessionReceiptStore } from './sessionReceipts'
+export type { StoredSessionReceipt } from './sessionReceipts'
 export { TurnStore } from './turnStore'
 export type { SessionTurn, SessionTurnEndReason, SessionTurnTrigger } from './turns'
 export { UsageStore } from './usageStore'
@@ -64,7 +67,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 40
+export const SCHEMA_VERSION: number = 41
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -86,7 +89,8 @@ const REQUIRED_TABLES = [
     'event_links',
     'session_turns',
     'session_redirects',
-    'passkey_credentials'
+    'passkey_credentials',
+    'session_receipts'
 ] as const
 
 export class Store {
@@ -101,6 +105,7 @@ export class Store {
     readonly passkeys: PasskeyStore
     readonly push: PushStore
     readonly fcm: FcmStore
+    readonly sessionReceipts: SessionReceiptStore
     readonly scratchlist: ScratchlistStore
     readonly sessionJobs: SessionJobsStore
     readonly sessionTasks: SessionTaskStore
@@ -160,6 +165,7 @@ export class Store {
         this.passkeys = new PasskeyStore(this.db)
         this.push = new PushStore(this.db)
         this.fcm = new FcmStore(this.db)
+        this.sessionReceipts = new SessionReceiptStore(this.db)
         this.scratchlist = new ScratchlistStore(this.db)
         this.sessionJobs = new SessionJobsStore(this.db)
         this.sessionTasks = new SessionTaskStore(this.db)
@@ -386,8 +392,7 @@ export class Store {
 
         if (currentVersion === 0 && !this.hasAnyUserTables()) {
             this.createSchema()
-            this.ensureUsageScanParserVersion()
-            this.setUserVersion(SCHEMA_VERSION)
+            this.finishSchemaUpgrade()
             return
         }
 
@@ -423,10 +428,10 @@ export class Store {
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
             // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
-            // per-device push preferences_json at v37→v38
+            // per-device push preferences_json at v37→v38; session receipts at v38→v39
             // (jobs remapped again after upstream took 28/29/30).
-            // session_tasks (repeat/queue schedules) at v38→v39; start_at and the
-            // session_task_runs history at v39→v40.
+            // session_tasks (repeat/queue schedules) at v39→v40; start_at and the
+            // session_task_runs history at v40→v41.
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
             23: () => this.migrateFromV23ToV24(),
@@ -446,6 +451,7 @@ export class Store {
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
             39: () => this.migrateFromV39ToV40(),
+            40: () => this.migrateFromV40ToV41(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -462,35 +468,48 @@ export class Store {
                 stepMigrations[v]?.()
             }
             this.createSchema()
-        } else if (currentVersion === 26) {
+            this.finishSchemaUpgrade()
+        } else {
             // A v26 database predates all three derived-index refinements. Create
             // the final schema and rebuild once instead of running the v26→v27
             // rebuild, v28→v29 short-index backfill, and v29→v30 rebuild in turn.
-            // Keep the individual steps below for databases that resume from an
+            // Keep the individual steps for databases that resume from an
             // intermediate schema version after an interrupted upgrade.
-            this.migrateFromV26ToV30()
-            this.migrateFromV29ToV30()
-            this.migrateFromV30ToV31()
-            this.migrateFromV31ToV32()
-            this.migrateFromV32ToV33()
-            this.migrateFromV33ToV34()
-            this.migrateFromV34ToV35()
-            this.migrateFromV35ToV36()
-            this.migrateFromV36ToV37()
-            this.migrateFromV37ToV38()
-            this.migrateFromV38ToV39()
-            this.migrateFromV39ToV40()
-        } else {
-            for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
-                const step = stepMigrations[v]
-                if (!step) throw this.buildSchemaMismatchError(currentVersion)
-                step()
+            if (currentVersion === 26) {
+                this.migrateFromV26ToV30()
             }
+            this.runStepMigrations(stepMigrations, currentVersion === 26 ? 29 : currentVersion, currentVersion)
         }
+        console.log(`[Store] Database schema migration complete (${versions}).`)
+    }
 
+    /**
+     * Runs every step from `from` up to SCHEMA_VERSION, then stamps the
+     * version. The fast path from v26 joins the same ladder at 29: a list of
+     * steps written out beside it would stop short of whatever is added
+     * after it, and a database coming from v26 would be stamped with the new
+     * version without the tables the last step adds.
+     */
+    private runStepMigrations(steps: Record<number, () => void>, from: number, found: number): void {
+        for (let v = from; v < SCHEMA_VERSION; v++) {
+            const step = steps[v]
+            if (!step) throw this.buildSchemaMismatchError(found)
+            step()
+        }
+        this.finishSchemaUpgrade()
+    }
+
+    /**
+     * Stamps SCHEMA_VERSION, once every table this build opens exists: a
+     * version is never stamped for a schema that was not reached. An upgrade
+     * that stopped short, or a fresh schema missing a table, would otherwise
+     * start without it and fail later, at the first query that names it.
+     * Every path that stamps the version goes through here.
+     */
+    private finishSchemaUpgrade(): void {
+        this.assertRequiredTablesPresent()
         this.ensureUsageScanParserVersion()
         this.setUserVersion(SCHEMA_VERSION)
-        console.log(`[Store] Database schema migration complete (${versions}).`)
     }
 
     private createSchema(): void {
@@ -668,6 +687,9 @@ export class Store {
                 ON session_redirects(namespace, new_id);
 
             ${PASSKEY_CREDENTIALS_TABLE_SQL}
+
+
+            ${SESSION_RECEIPTS_TABLE_SQL}
 
             CREATE TABLE IF NOT EXISTS usage_events (
                 session_id TEXT NOT NULL,
@@ -1453,25 +1475,34 @@ export class Store {
     }
 
     /**
-     * v38→v39: session_tasks — hub-scheduled repeat/queue prompts that send
-     * into a session unattended. Idempotent (`IF NOT EXISTS`).
-     * Rollback: `DROP TABLE session_tasks; PRAGMA user_version = 38;`
+     * v38→v39: session receipts (the hub's promise to post a worker's reply
+     * back into the session that messaged it). Idempotent.
+     * Rollback: `DROP TABLE session_receipts; PRAGMA user_version = 38;`
      */
     private migrateFromV38ToV39(): void {
+        this.db.exec(SESSION_RECEIPTS_TABLE_SQL)
+    }
+
+    /**
+     * v39→v40: session_tasks — hub-scheduled repeat/queue prompts that send
+     * into a session unattended. Idempotent (`IF NOT EXISTS`).
+     * Rollback: `DROP TABLE session_tasks; PRAGMA user_version = 39;`
+     */
+    private migrateFromV39ToV40(): void {
         this.db.exec(SESSION_TASKS_TABLE_SQL)
     }
 
     /**
-     * v39→v40: `start_at` on session_tasks (a task that has not run yet keeps
+     * v40→v41: `start_at` on session_tasks (a task that has not run yet keeps
      * its first-run time across a pause) and `session_task_runs`, the history
-     * of what the tasks did. A database that got the table from the v38→v39
+     * of what the tasks did. A database that got the table from the v39→v40
      * step of this build already carries the column. Rows written before the
      * column exist are dated from their planned first run when they have not
      * run yet (phase 1 kept it in `next_run_at`), and from their creation
      * once they have. Idempotent.
-     * Rollback: `DROP TABLE session_task_runs; ALTER TABLE session_tasks DROP COLUMN start_at; PRAGMA user_version = 39;`
+     * Rollback: `DROP TABLE session_task_runs; ALTER TABLE session_tasks DROP COLUMN start_at; PRAGMA user_version = 40;`
      */
-    private migrateFromV39ToV40(): void {
+    private migrateFromV40ToV41(): void {
         const columns = this.db.prepare('PRAGMA table_info(session_tasks)').all() as Array<{ name: string }>
         if (!columns.some((col) => col.name === 'start_at')) {
             this.db.exec(`

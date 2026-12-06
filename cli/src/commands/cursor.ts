@@ -5,6 +5,15 @@ import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
 import { Flavors } from '@hapi/protocol/modes'
 import type { PermissionModeOf } from '@hapi/protocol/types'
+import { parseFlavorPermissionMode, permissionModeForFlag } from './agentCommandOptions'
+
+const CURSOR_PERMISSION_MODE_FLAGS = [
+    { flag: '--force', mode: 'yolo' },
+    { flag: '--auto-review', mode: 'autoReview' }
+] as const
+
+// --plan behaves like an explicit mode selection, not a soft permission-mode flag.
+const CURSOR_PLAN_ALIAS = { flag: '--plan', mode: 'plan' } as const
 
 export type ParsedCursorCommandOptions = {
     startedBy?: 'runner' | 'terminal'
@@ -27,6 +36,7 @@ export function parseCursorCommandArgs(commandArgs: string[]): ParsedCursorComma
 
     for (let i = 0; i < commandArgs.length; i++) {
         const arg = commandArgs[i]
+        const flagMode = hasExplicitPermissionMode ? undefined : permissionModeForFlag(arg, Flavors.cursor, CURSOR_PERMISSION_MODE_FLAGS)
         if (i === 0 && arg === 'resume') {
             const candidate = commandArgs[i + 1]
             if (!candidate || candidate.startsWith('-')) {
@@ -39,25 +49,19 @@ export function parseCursorCommandArgs(commandArgs: string[]): ParsedCursorComma
         if (arg === '--started-by') {
             options.startedBy = commandArgs[++i] as 'runner' | 'terminal'
         } else if (arg === '--permission-mode') {
-            const mode = commandArgs[++i]
-            if (!mode || !Flavors.cursor.allowsPermissionMode(mode)) {
-                throw new Error(`Invalid --permission-mode value: ${mode ?? '(missing)'}`)
-            }
-            options.permissionMode = mode
+            const parsed = parseFlavorPermissionMode(commandArgs, i, Flavors.cursor)
+            options.permissionMode = parsed.mode
+            i = parsed.nextIndex
             hasExplicitPermissionMode = true
-        } else if ((arg === '--yolo' || arg === '--force') && !hasExplicitPermissionMode) {
-            options.permissionMode = 'yolo'
-        } else if (arg === '--auto-review' && !hasExplicitPermissionMode) {
-            options.permissionMode = 'autoReview'
+        } else if (flagMode !== undefined) {
+            options.permissionMode = flagMode
         } else if (arg === '--mode') {
-            const mode = commandArgs[++i]
-            if (!mode || !Flavors.cursor.allowsPermissionMode(mode)) {
-                throw new Error(`Invalid --mode value: ${mode ?? '(missing)'}`)
-            }
-            options.permissionMode = mode
+            const parsed = parseFlavorPermissionMode(commandArgs, i, Flavors.cursor, '--mode')
+            options.permissionMode = parsed.mode
+            i = parsed.nextIndex
             hasExplicitPermissionMode = true
-        } else if (arg === '--plan') {
-            options.permissionMode = 'plan'
+        } else if (arg === CURSOR_PLAN_ALIAS.flag) {
+            options.permissionMode = CURSOR_PLAN_ALIAS.mode
             hasExplicitPermissionMode = true
         } else if (arg === '--model') {
             const model = commandArgs[++i]

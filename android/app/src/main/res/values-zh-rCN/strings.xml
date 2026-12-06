@@ -93,13 +93,25 @@
     <string name="new_session_agent_availability_loading">正在检查已安装的代理…</string>
     <string name="new_session_retry">重试</string>
     <string name="new_session_model">模型</string>
+    <string name="new_session_agy_fetching_models">正在获取可用模型…</string>
+    <string name="new_session_agy_auth_required">需要身份验证</string>
+    <string name="new_session_agy_auth_hint">请在终端运行 `agy` 以登录 Google。</string>
+    <string name="new_session_agy_no_models">没有可用的 Antigravity 模型</string>
+    <string name="new_session_agy_not_listed">已不再列出</string>
+    <string name="new_session_opencode_loading">正在发现 OpenCode 模型…</string>
+    <string name="new_session_opencode_empty">未在此目录发现 OpenCode 模型</string>
+    <string name="new_session_opencode_default">默认</string>
+    <string name="new_session_error_opencode_models_detail">加载 OpenCode 模型失败：%1$s</string>
+    <string name="new_session_variant">变体</string>
+    <string name="new_session_select_variant">选择变体</string>
+    <string name="new_session_cursor_unavailable">暂无 Cursor 模型列表。请先运行一次 Cursor 会话，或使用 Auto。</string>
+    <string name="new_session_grok_auto_unavailable">不可用</string>
+    <string name="new_session_grok_auto_unavailable_desc">Grok 尚未为此账号或 CLI 版本启用自动权限模式。</string>
     <string name="new_session_effort">思考强度</string>
     <string name="new_session_reasoning_effort">推理强度</string>
     <string name="new_session_permission_mode">权限模式</string>
     <string name="new_session_permission_managed">由代理管理</string>
     <string name="new_session_permission_managed_desc">此代理自行管理权限，YOLO 模式不适用。</string>
-    <string name="new_session_grok_auto_unavailable">不可用</string>
-    <string name="new_session_grok_auto_unavailable_desc">Grok 尚未为此账号或 CLI 版本启用自动权限模式。</string>
     <string name="new_session_yolo">YOLO 模式</string>
     <string name="new_session_yolo_title">跳过审批和沙箱</string>
     <string name="new_session_yolo_desc">启动时使用危险的代理标志。</string>
@@ -121,6 +133,11 @@
     <string name="settings_back">返回</string>
     <string name="settings_cancel">取消</string>
     <string name="settings_cursor_retry">暂时性模型错误自动重试一次</string>
+    <string name="settings_section_chat">聊天</string>
+    <string name="settings_follow_up_default">后续消息默认方式</string>
+    <string name="settings_follow_up_default_description">智能体工作时，「插入」会把新消息送进当前回合，「排队」则等回合结束再送出。</string>
+    <string name="settings_follow_up_steer">插入</string>
+    <string name="settings_follow_up_queue">排队</string>
     <string name="settings_retry">重试</string>
     <string name="settings_load_error">无法加载此看板。</string>
     <string name="settings_owner_only">此看板仅对 hub 所有者（default 命名空间）可用。</string>
@@ -157,7 +174,9 @@
     <string name="settings_section_language">语言</string>
     <string name="settings_language">应用语言</string>
     <string name="settings_language_system">跟随系统</string>
-
+    <string name="settings_section_summaries">会话状态摘要</string>
+    <string name="settings_summary_contract">输出状态摘要</string>
+    <string name="settings_summary_contract_desc">默认关闭。开启后会要求受支持的智能体在每轮结束时追加 AGENT_NOTIFY_SUMMARY 行，供通知和后台工作记录使用，对新开/恢复的会话生效。(已支持：Claude、Codex、OpenCode、远程 Grok、Cursor ACP；暂不支持：本地 Grok)</string>
     <string name="settings_section_insights">洞察</string>
     <string name="settings_usage_summary">各代理与模型的 Token 用量</string>
     <string name="settings_storage_summary">Hub 数据库磁盘占用</string>
@@ -353,6 +372,23 @@
     <string name="chat_notice_request_failed">请求失败</string>
     <string name="chat_notice_models_failed">加载模型失败</string>
     <string name="chat_notice_config_failed">更新会话失败</string>
+    <string name="chat_notice_fork_failed">分叉对话失败</string>
+    <string name="chat_notice_rewind_failed">回退对话失败</string>
+    <string name="chat_notice_rewind_diverged">回退结果未知 — 此会话的历史需要核对</string>
+
+    <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
+    <string name="chat_history_fork">分叉</string>
+    <string name="chat_history_fork_confirm_title">分叉对话</string>
+    <string name="chat_history_fork_confirm_description">从此处创建新会话？\n当前会话不会被修改。</string>
+    <string name="chat_history_fork_pending">分叉中…</string>
+    <string name="chat_history_rewind">回退</string>
+    <string name="chat_history_rewind_confirm_title">回退对话</string>
+    <string name="chat_history_rewind_confirm_description">将此会话回退到此处？\n之后的对话历史将永久移除。文件不会被修改。</string>
+    <string name="chat_history_rewind_pending">回退中…</string>
+    <string name="chat_history_rewind_fallback_title">暂时无法回退</string>
+    <string name="chat_history_rewind_fallback_description">由于 Codex 原生对话边界存在歧义，HAPI 没有修改当前会话。\n是否改为在此处创建新会话？当前会话不会被修改。</string>
+    <string name="chat_history_rewind_fallback_fork">在此处分叉</string>
+    <string name="chat_history_rewind_fallback_pending">分叉中…</string>
 
     <!-- Composer (B-M3a/ce/f) -->
     <string name="chat_composer_placeholder">输入消息…</string>
@@ -367,7 +403,9 @@
     <string name="chat_composer_send">发送</string>
     <string name="chat_composer_abort">中止当前回合</string>
     <string name="chat_mention_suggestions">提及建议</string>
+    <string name="chat_skill_suggestions">技能建议</string>
     <string name="chat_send_steer">发送并插入当前回合</string>
+    <string name="chat_send_queue">发送并排队到当前回合之后</string>
     <string name="chat_schedule_send">定时发送</string>
     <string name="chat_schedule_capsule">定时发送 · %1$s</string>
     <string name="chat_schedule_clear">取消定时</string>
@@ -383,6 +421,7 @@
     <string name="chat_queued_scheduled">定时发送: %1$s</string>
     <string name="chat_queued_steer">插入</string>
     <string name="chat_queued_edit">编辑</string>
+    <string name="chat_markdown_image_failed">图片加载失败 · 点按重试</string>
     <string name="chat_picker_title">添加附件</string>
     <string name="chat_picker_photos">相册</string>
     <string name="chat_picker_camera">相机</string>
@@ -600,6 +639,25 @@
     <string name="files_viewer_empty">文件为空</string>
     <string name="files_viewer_binary">二进制文件 — 无法预览</string>
     <string name="files_viewer_image_unsupported">此图片格式无法预览</string>
+    <string name="files_download">下载文件</string>
+    <string name="files_download_named">下载 %1$s</string>
+    <string name="files_download_failed">下载失败</string>
+    <string name="files_download_failed_default">文件下载失败。</string>
+    <string name="files_sort">文件排序</string>
+    <string name="files_sort_by">排序依据</string>
+    <string name="files_sort_name">名称</string>
+    <string name="files_sort_modified">修改时间</string>
+    <string name="files_sort_size">文件大小</string>
+    <string name="files_sort_name_asc">A 到 Z</string>
+    <string name="files_sort_name_desc">Z 到 A</string>
+    <string name="files_sort_oldest">最早优先</string>
+    <string name="files_sort_newest">最新优先</string>
+    <string name="files_sort_smallest">最小优先</string>
+    <string name="files_sort_largest">最大优先</string>
+    <string name="files_menu_title">文件操作</string>
+    <string name="files_menu_copy_path">复制路径</string>
+    <string name="files_menu_copy_absolute_path">复制绝对路径</string>
+    <string name="files_menu_add_to_composer">添加到对话框</string>
 
     <!-- Scratchlist workbench (B-M4d) -->
     <string name="scratchlist_back">返回</string>
@@ -686,6 +744,16 @@
     <string name="chat_message_details">消息详情</string>
     <string name="chat_message_details_close">关闭</string>
     <string name="chat_message_share">分享</string>
+    <string name="chat_share_turn">将本轮对话分享为图片</string>
+    <string name="chat_share_turn_share">分享</string>
+    <string name="chat_share_turn_preparing">正在生成图片…</string>
+    <string name="chat_share_turn_error">分享失败</string>
+    <string name="chat_share_turn_empty">本轮对话没有可分享的内容。</string>
+    <string name="chat_share_turn_just_now">刚刚</string>
+    <string name="chat_share_turn_minutes_ago">%1$dm 前</string>
+    <string name="chat_share_turn_hours_ago">%1$d小时前</string>
+    <string name="chat_share_turn_days_ago">%1$d天前</string>
+    <string name="chat_share_turn_footer">Generated by HAPI</string>
     <string name="chat_copy_full_content">复制完整内容</string>
     <string name="chat_showing_parts">已显示 %1$d / %2$d 部分</string>
     <string name="chat_load_more_content">加载更多内容</string>
@@ -841,4 +909,11 @@
     <string name="sessions_other_project">其他</string>
     <string name="sessions_folder_expanded">已展开</string>
     <string name="sessions_folder_collapsed">已收起</string>
+    <string name="chat_model_error">模型错误 · %1$s</string>
+    <string name="chat_model_error_recovered">已重新发送上一条消息 · %1$s</string>
+    <string name="chat_model_error_retry_failed">重试失败 · %1$s</string>
+    <string name="chat_model_error_claimed_done">代理在出现此错误前已报告完成，请检查工作结果。</string>
+    <string name="chat_model_error_bridge">桥接并重试</string>
+    <string name="chat_model_error_bridging">正在桥接…</string>
+    <string name="chat_model_error_failed">无法更新模型错误</string>
 </resources>
