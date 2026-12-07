@@ -112,6 +112,16 @@ private fun formatAgentContentBlock(block: NormalizedAgentContent): String? = wh
     is NormalizedAgentContent.CodexReviewContent ->
         "- Codex review: ${block.review.overallCorrectness ?: "review"} (${block.review.findings.size} findings)"
     is NormalizedAgentContent.Summary -> "> Summary: ${block.summary}"
+    is NormalizedAgentContent.DisplayLinks -> {
+        val labels = block.urls.map { item ->
+            item.title?.takeIf { it.isNotBlank() } ?: item.href
+        }
+        if (labels.isEmpty()) {
+            "- Links"
+        } else {
+            "- Links: ${truncateExportText(collapseWhitespace(labels.joinToString(", ")), 240)}"
+        }
+    }
     is NormalizedAgentContent.Sidechain -> null
 }
 
