@@ -1,6 +1,7 @@
 package app.hapi.protocol.wire
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 /**
  * Typed subset of the session `metadata` blob (`MetadataSchema`,
@@ -26,6 +27,7 @@ data class SessionMetadata(
     /** `'local' | 'remote' | 'pty'`. */
     val startingMode: String? = null,
     val lifecycleState: String? = null,
+    val lastModelError: ModelError? = null,
     val worktree: WorktreeMetadata? = null,
     val capabilities: SessionCapabilities? = null,
     /** Loopback MCP URL when the session's CLI happy server is running. */
@@ -51,6 +53,30 @@ data class SessionMetadata(
      * `PATCH /api/sessions/:id {translateInput}`. Absent ⇒ off.
      */
     val translateInput: Boolean? = null,
+    /**
+     * `metadata.conversationHistoryPoints` — per-`localId` fork/rewind
+     * boundaries (`z.record(z.string(), z.literal(true))`). Only entries the
+     * client may act on are present, always `true`.
+     */
+    val conversationHistoryPoints: Map<String, Boolean>? = null,
+    /**
+     * `metadata.conversationHistoryDiverged` — set when the hub's native
+     * history and the agent's own session file disagree (rewind outcome
+     * unknown); history actions are refused while set.
+     */
+    val conversationHistoryDiverged: Boolean? = null,
+    /**
+     * `metadata.claudeRewind` — the CLI's durable re-arm record for a Claude
+     * native rewind (`ClaudeRewindIntentSchema`), cleared once the dropped
+     * turns have left the native active chain. While present the hub refuses
+     * fork/rewind ("A Claude rewind is pending; send a message to settle it
+     * first"), exactly like [conversationHistoryDiverged]. Clients branch on
+     * presence only (web `isConversationHistoryBlocked`:
+     * `Boolean(metadata.claudeRewind)`), so the value stays an opaque element:
+     * a malformed value parses as absent on the hub and must not make the
+     * whole session undecodable here.
+     */
+    val claudeRewind: JsonElement? = null,
     /**
      * `cursorMigrationState` (`MetadataSchema`, tiann/hapi#873) — drives the
      * migration banner while a legacy stream-json Cursor store is transplanted
@@ -89,7 +115,7 @@ data class SessionCapabilities(
     val conversationHistory: ConversationHistoryCapabilities? = null,
 )
 
-/** `ConversationHistoryCapabilitiesSchema`. */
+/** `ConversationHistoryCapabilitiesSchema` — all flags gate with `== true`. */
 @Serializable
 data class ConversationHistoryCapabilities(
     val forkCurrent: Boolean? = null,
