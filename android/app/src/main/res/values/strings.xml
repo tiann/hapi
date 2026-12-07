@@ -7,6 +7,8 @@
     <string name="code_copied">Copied</string>
     <string name="code_plain_fallback">text</string>
     <string name="mermaid_render_error">Could not render diagram.</string>
+    <string name="code_wrap_enable">Enable word wrap</string>
+    <string name="code_wrap_disable">Disable word wrap</string>
     <string name="diff_binary_file">Binary file not shown</string>
     <string name="diff_show_more">Show %1$d more lines</string>
     <string name="diff_collapse">Collapse</string>
@@ -310,6 +312,7 @@
     <string name="sessions_action_delete">Delete</string>
     <string name="sessions_error_pin">Pin failed</string>
     <string name="sessions_error_archive">Archive failed</string>
+    <string name="sessions_error_summary">Couldn\'t save the generated title</string>
     <string name="sessions_error_rename">Rename failed</string>
     <string name="sessions_error_delete">Delete failed</string>
     <string name="sessions_error_reopen">Reopen failed</string>
@@ -317,6 +320,12 @@
     <string name="sessions_error_delete_active">Session is still active — archive it first</string>
     <string name="sessions_reopen_failed_fallback">Failed to reopen session</string>
     <string name="sessions_rename_title">Rename session</string>
+    <string name="sessions_action_rename_save">Save</string>
+    <string name="sessions_action_copy_reference">Copy reference</string>
+    <string name="sessions_reference_copied">Reference copied</string>
+    <string name="sessions_rename_suggest">Generate</string>
+    <string name="sessions_rename_suggesting">Generating…</string>
+    <string name="sessions_rename_suggest_error">Failed to generate a title. Please try again.</string>
     <string name="sessions_rename_placeholder">Session name</string>
     <string name="sessions_delete_title">Delete session?</string>
     <string name="sessions_delete_message">“%1$s” and its message history will be removed from the hub permanently. Active sessions must be archived first.</string>
@@ -916,6 +925,24 @@
     <string name="chat_model_error_bridge">Bridge &amp; retry</string>
     <string name="chat_model_error_bridging">Bridging…</string>
     <string name="chat_model_error_failed">Could not update the model error</string>
+    <!-- Machines settings (web /settings/machines twin) -->
+    <string name="settings_machines">Machines</string>
+    <string name="settings_machines_summary">Give your machines names of your own. Only machines that are currently online are listed.</string>
+    <string name="machines_your">Your machines</string>
+    <string name="machines_empty">No machines online.</string>
+    <string name="machines_rename">Rename %1$s</string>
+    <string name="machines_name_hint">Use hostname</string>
+    <string name="machines_save">Save</string>
+    <string name="machines_rename_error">Could not rename this machine.</string>
+    <string name="machines_status_online">Online</string>
+    <string name="machines_status_offline">Offline</string>
+
+    <!-- Dictation settings (provider + language override) -->
+    <string name="settings_section_dictation">Dictation</string>
+    <string name="settings_dictation_provider">Transcription provider</string>
+    <string name="settings_dictation_language">Language</string>
+    <string name="settings_dictation_language_auto">Auto-detect</string>
+
     <!-- Cursor reopen gate + migration banner (tiann/hapi#1084, #873; slice C) -->
     <string name="sessions_reopen_cursor_missing">Cursor chat data is no longer available on the recorded machine.</string>
     <string name="sessions_reopen_cursor_checking">Checking whether Cursor chat data is still available on the recorded machine.</string>

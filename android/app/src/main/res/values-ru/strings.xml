@@ -7,6 +7,8 @@
     <string name="code_copied">Скопировано</string>
     <string name="code_plain_fallback">текст</string>
     <string name="mermaid_render_error">Не удалось отобразить диаграмму.</string>
+    <string name="code_wrap_enable">Включить перенос строк</string>
+    <string name="code_wrap_disable">Отключить перенос строк</string>
     <string name="diff_binary_file">Двоичный файл не показан</string>
     <string name="diff_show_more">Показать ещё строк: %1$d</string>
     <string name="diff_collapse">Свернуть</string>
@@ -310,6 +312,7 @@
     <string name="sessions_action_delete">Удалить</string>
     <string name="sessions_error_pin">Не удалось закрепить</string>
     <string name="sessions_error_archive">Не удалось архивировать</string>
+    <string name="sessions_error_summary">Не удалось сохранить сгенерированное имя</string>
     <string name="sessions_error_rename">Не удалось переименовать</string>
     <string name="sessions_error_delete">Не удалось удалить</string>
     <string name="sessions_error_reopen">Не удалось открыть заново</string>
@@ -317,6 +320,12 @@
     <string name="sessions_error_delete_active">Сессия ещё активна — сначала архивируйте её</string>
     <string name="sessions_reopen_failed_fallback">Не удалось открыть сессию заново</string>
     <string name="sessions_rename_title">Переименовать сессию</string>
+    <string name="sessions_action_rename_save">Сохранить</string>
+    <string name="sessions_action_copy_reference">Копировать ссылку</string>
+    <string name="sessions_reference_copied">Ссылка скопирована</string>
+    <string name="sessions_rename_suggest">Сгенерировать</string>
+    <string name="sessions_rename_suggesting">Генерация…</string>
+    <string name="sessions_rename_suggest_error">Не удалось сгенерировать имя. Попробуйте ещё раз.</string>
     <string name="sessions_rename_placeholder">Имя сессии</string>
     <string name="sessions_delete_title">Удалить сессию?</string>
     <string name="sessions_delete_message">«%1$s» и история её сообщений будут навсегда удалены с хаба. Активные сессии сначала нужно архивировать.</string>
@@ -930,6 +939,24 @@
     <string name="chat_model_error_bridge">Мост и повтор</string>
     <string name="chat_model_error_bridging">Мост…</string>
     <string name="chat_model_error_failed">Не удалось обновить ошибку модели</string>
+    <!-- Machines settings (web /settings/machines twin) -->
+    <string name="settings_machines">Машины</string>
+    <string name="settings_machines_summary">Дайте своим машинам собственные имена. Отображаются только машины, которые сейчас онлайн.</string>
+    <string name="machines_your">Ваши машины</string>
+    <string name="machines_empty">Нет машин онлайн.</string>
+    <string name="machines_rename">Переименовать %1$s</string>
+    <string name="machines_name_hint">Использовать имя хоста</string>
+    <string name="machines_save">Сохранить</string>
+    <string name="machines_rename_error">Не удалось переименовать эту машину.</string>
+    <string name="machines_status_online">Онлайн</string>
+    <string name="machines_status_offline">Офлайн</string>
+
+    <!-- Dictation settings (provider + language override) -->
+    <string name="settings_section_dictation">Диктовка</string>
+    <string name="settings_dictation_provider">Провайдер транскрипции</string>
+    <string name="settings_dictation_language">Язык</string>
+    <string name="settings_dictation_language_auto">Автоопределение</string>
+
     <!-- Cursor reopen gate + migration banner (tiann/hapi#1084, #873; slice C) -->
     <string name="sessions_reopen_cursor_missing">Данные чата Cursor больше недоступны на записанной машине.</string>
     <string name="sessions_reopen_cursor_checking">Проверка доступности данных чата Cursor на записанной машине.</string>

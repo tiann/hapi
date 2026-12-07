@@ -14,6 +14,8 @@
     <string name="code_copied">コピーしました</string>
     <string name="code_plain_fallback">テキスト</string>
     <string name="mermaid_render_error">図を表示できませんでした。</string>
+    <string name="code_wrap_enable">折り返しを有効にする</string>
+    <string name="code_wrap_disable">折り返しを無効にする</string>
     <string name="diff_binary_file">バイナリファイルは表示されません</string>
     <string name="diff_show_more">さらに %1$d 行を表示</string>
     <string name="diff_collapse">折りたたむ</string>
@@ -317,6 +319,7 @@
     <string name="sessions_action_delete">削除</string>
     <string name="sessions_error_pin">ピン留めに失敗しました</string>
     <string name="sessions_error_archive">アーカイブに失敗しました</string>
+    <string name="sessions_error_summary">生成したタイトルを保存できませんでした</string>
     <string name="sessions_error_rename">名前の変更に失敗しました</string>
     <string name="sessions_error_delete">削除に失敗しました</string>
     <string name="sessions_error_reopen">再開に失敗しました</string>
@@ -324,6 +327,12 @@
     <string name="sessions_error_delete_active">セッションはまだアクティブです。先にアーカイブしてください</string>
     <string name="sessions_reopen_failed_fallback">セッションの再開に失敗しました</string>
     <string name="sessions_rename_title">セッション名を変更</string>
+    <string name="sessions_action_rename_save">保存</string>
+    <string name="sessions_action_copy_reference">参照をコピー</string>
+    <string name="sessions_reference_copied">参照をコピーしました</string>
+    <string name="sessions_rename_suggest">生成</string>
+    <string name="sessions_rename_suggesting">生成中…</string>
+    <string name="sessions_rename_suggest_error">タイトルを生成できませんでした。もう一度お試しください。</string>
     <string name="sessions_rename_placeholder">セッション名</string>
     <string name="sessions_delete_title">セッションを削除しますか？</string>
     <string name="sessions_delete_message">「%1$s」とそのメッセージ履歴は Hub から完全に削除されます。アクティブなセッションは先にアーカイブする必要があります。</string>
@@ -916,6 +925,24 @@
     <string name="chat_model_error_bridge">ブリッジして再試行</string>
     <string name="chat_model_error_bridging">ブリッジ中…</string>
     <string name="chat_model_error_failed">モデルエラーを更新できませんでした</string>
+    <!-- Machines settings (web /settings/machines twin) -->
+    <string name="settings_machines">マシン</string>
+    <string name="settings_machines_summary">マシンに好きな名前を付けられます。現在オンラインのマシンのみ表示されます。</string>
+    <string name="machines_your">あなたのマシン</string>
+    <string name="machines_empty">オンラインのマシンはありません。</string>
+    <string name="machines_rename">%1$s の名前を変更</string>
+    <string name="machines_name_hint">ホスト名を使用</string>
+    <string name="machines_save">保存</string>
+    <string name="machines_rename_error">このマシンの名前を変更できませんでした。</string>
+    <string name="machines_status_online">オンライン</string>
+    <string name="machines_status_offline">オフライン</string>
+
+    <!-- Dictation settings (provider + language override) -->
+    <string name="settings_section_dictation">ディクテーション</string>
+    <string name="settings_dictation_provider">文字起こしプロバイダー</string>
+    <string name="settings_dictation_language">言語</string>
+    <string name="settings_dictation_language_auto">自動検出</string>
+
     <!-- Cursor reopen gate + migration banner (tiann/hapi#1084, #873; slice C) -->
     <string name="sessions_reopen_cursor_missing">記録されたマシン上の Cursor チャットデータは利用できなくなりました。</string>
     <string name="sessions_reopen_cursor_checking">記録されたマシン上で Cursor のチャットデータがまだ利用可能か確認しています。</string>
