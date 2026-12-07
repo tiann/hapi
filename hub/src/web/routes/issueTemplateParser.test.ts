@@ -1577,6 +1577,24 @@ body:
         expect(template.reason).toContain('None')
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): the "None"
+    // reservation above is case-insensitive on GitHub's real chooser —
+    // reports against two real repos (akurganow/sound-to-patch#164,
+    // skylands-ai/skylands#72) show it rejecting lowercase "none" the
+    // same as "None". An exact-case check previously let this through,
+    // which would have wrongly counted a repo's only local form as valid
+    // .github-inheritance coverage.
+    it('is genuinely invalid when a dropdown declares the reserved option "none" in lowercase', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: dropdown\n    id: pie\n    attributes:\n      label: Pie?\n      options:\n        - Steak\n        - none'
+        )
+        expect(template.kind).toBe('unsupported')
+        if (template.kind !== 'unsupported') return
+        expect(template.githubValid).toBe(false)
+        expect(template.reason).toContain('None')
+    })
+
     // Regression (bot review, tiann/hapi#2147, follow-up): GitHub's own
     // form-schema syntax table states this as part of `default`'s own
     // description — "When a default option is specified, you cannot

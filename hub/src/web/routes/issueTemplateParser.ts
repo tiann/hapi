@@ -1104,8 +1104,15 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
             // tiann/hapi#2147, follow-up, confirmed directly against
             // GitHub's validation-errors page) — a template declaring it
             // explicitly is one GitHub's own chooser rejects outright.
-            if (options.includes('None')) {
-                return { id, name, kind: 'unsupported', reason: `Dropdown field "${label}" uses "None", a reserved option GitHub auto-populates`, githubValid: false }
+            // The reservation is case-insensitive (bot review,
+            // tiann/hapi#2147, follow-up): the exact-case check let
+            // "none" through, which GitHub's real chooser has rejected
+            // the same as "None" in reports against two real repos
+            // (akurganow/sound-to-patch#164, skylands-ai/skylands#72) —
+            // a repo whose only local form used lowercase "none" was
+            // wrongly treated as valid local .github-inheritance coverage.
+            if (options.some(option => option.toLowerCase() === 'none')) {
+                return { id, name, kind: 'unsupported', reason: `Dropdown field "${label}" uses a case-insensitive variant of "None", a reserved option GitHub auto-populates`, githubValid: false }
             }
             // GitHub's own per-type attribute table types `default` as
             // Integer specifically, not just String or Number — the one
