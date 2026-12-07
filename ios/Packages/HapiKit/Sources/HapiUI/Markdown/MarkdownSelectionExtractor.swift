@@ -10,12 +10,19 @@ public struct ProseListMarkerInfo: Hashable, Sendable {
     public let markdownPrefix: String
     public let indentLevel: Int
     public let headIndent: CGFloat
+    /// Width of the marker column that ends at `headIndent`.
+    public let gutterWidth: CGFloat
+    /// Ordered numbers end just before the text instead of starting the gutter.
+    public let alignsTrailing: Bool
 
-    public init(marker: String, markdownPrefix: String, indentLevel: Int, headIndent: CGFloat) {
+    public init(marker: String, markdownPrefix: String, indentLevel: Int, headIndent: CGFloat,
+                gutterWidth: CGFloat = 22, alignsTrailing: Bool = false) {
         self.marker = marker
         self.markdownPrefix = markdownPrefix
         self.indentLevel = indentLevel
         self.headIndent = headIndent
+        self.gutterWidth = gutterWidth
+        self.alignsTrailing = alignsTrailing
     }
 }
 

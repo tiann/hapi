@@ -24,6 +24,7 @@ struct QuestionToolCard: View {
                     openDetails: { openTool?(block) },
                     submit: { interactions?.resolvePermission(requestId: permission.id, action: $0) }
                 )
+                .id(permission.id)
             } else {
                 summary(details: details, state: state)
             }
