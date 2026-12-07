@@ -60,6 +60,7 @@ internal fun ChatHost(
     onOpenFile: (String, Int?) -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenScratchlist: (() -> Unit)?,
+    onOpenTerminal: (() -> Unit)? = null,
     /** null ⇒ no export entry in the chat overflow menu (tests / previews). */
     sessionExport: SessionExportSupport? = null,
 ) {
@@ -179,6 +180,7 @@ internal fun ChatHost(
                             dictation = dictation, onOpenFiles = { pauseReading(); onOpenFiles() }, onOpenFile = openFile,
                             onOpenSession = openCitation,
                             onOpenScratchlist = onOpenScratchlist?.let { open -> { pauseReading(); open() } },
+                            onOpenTerminal = onOpenTerminal?.let { open -> { pauseReading(); open() } },
                             sessionExport = sessionExport,
                             transcriptList = transcriptList, readingState = reading,
                         )

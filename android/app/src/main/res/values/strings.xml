@@ -1035,4 +1035,34 @@
     <string name="chat_cursor_migration_body">Switching this legacy chat to the safer ACP protocol. This takes 15-20 seconds for sessions with long history; your conversation will resume automatically and any draft text will survive.</string>
     <string name="chat_cursor_migration_ambiguous_title">Cursor session upgrade needs manual review</string>
     <string name="chat_cursor_migration_ambiguous_body">This chat exists on disk in multiple workspace folders or the on-disk size does not match the synced history, so HAPI refused to transplant it automatically. Check hub logs for the candidate list (search for "[migrator] ambiguous legacy store" or "[migrator] size sanity check refused"), delete the stale drawers under ~/.cursor/chats/, and reopen the session.</string>
+
+    <!-- Interactive remote terminal (#2187) -->
+    <string name="chat_open_terminal">Terminal</string>
+    <string name="terminal_title">Terminal</string>
+    <string name="terminal_status_connected">Connected</string>
+    <string name="terminal_status_connecting">Connecting…</string>
+    <string name="terminal_status_offline">Offline</string>
+    <string name="terminal_font_decrease">A−</string>
+    <string name="terminal_font_increase">A+</string>
+    <string name="terminal_inactive">Session is inactive. Terminal is unavailable.</string>
+    <string name="terminal_unsupported">Remote terminal is unavailable on this host.</string>
+    <string name="terminal_retry">Retry</string>
+    <string name="terminal_exited">Terminal exited.</string>
+    <string name="terminal_exited_with_code">Terminal exited with code %1$d.</string>
+    <string name="terminal_exited_with_code_and_signal">Terminal exited with code %1$d (%2$s).</string>
+    <string name="terminal_input_mode">Terminal input mode</string>
+    <string name="terminal_input_mode_command">Command</string>
+    <string name="terminal_input_mode_direct">Direct</string>
+    <string name="terminal_command_placeholder">Enter a command…</string>
+    <string name="terminal_command_input_label">Command quick keys</string>
+    <string name="terminal_command_run">Run command</string>
+    <string name="terminal_command_shortcuts">Basic commands</string>
+    <string name="terminal_direct_pages">Direct input key pages</string>
+    <string name="terminal_direct_page_control">Control</string>
+    <string name="terminal_direct_page_navigation">Navigation</string>
+    <string name="terminal_direct_page_shell">Shell</string>
+    <string name="terminal_direct_page_symbols">Symbols</string>
+    <string name="terminal_paste">Paste</string>
+    <string name="terminal_direct_type_input">Terminal keyboard input</string>
+    <string name="terminal_direct_type_placeholder">Type here — keys go straight to the terminal</string>
 </resources>
