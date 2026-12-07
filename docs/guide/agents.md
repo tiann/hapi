@@ -232,12 +232,16 @@ These commands are isolated in the queue and forwarded to the agent (ACP prompt 
 
 `/compress` `/summarize` `/compact` `/model` `/multitask` `/best-of-n` `/worktree` `/apply-worktree` `/delete-worktree` `/add-dir` `/context` `/fork` `/auto-review`
 
+On ACP, the `/` menu also lists the commands the live Cursor session advertises. Any message shaped like a slash command (`/name` or `/name args`) is sent in its own turn, never batched with, steered into, or Bridge-replayed alongside other prompts.
+
 Interactive TUI-only commands (`/config`, `/mcp`, `/sandbox`, `/btw`, `/rewind`, …) are not supported remotely.
 
 ### Modes
 
 - **Local mode** - Run `hapi cursor` from terminal. Full interactive experience.
 - **Remote mode** - Spawn from web/phone when no terminal. New Cursor sessions use `agent acp` with HAPI permission approval, plan/question UI, and richer tool updates. Legacy sessions created before the ACP migration may still resume via the old `agent -p` stream-json path temporarily.
+
+Cursor plan proposals show as a plan card with one-shot Allow / Deny, and a pending plan or question marks the session as waiting for input. Incremental todo updates merge into the current list, cancelled tasks keep their status, and an empty update clears the list.
 
 ### Model errors
 

@@ -302,26 +302,36 @@ struct SessionPatchingTests {
         #expect(applySessionDetailPatch(session: session, patch: SessionPatch()) == nil)
     }
 
-    // MARK: - Replicated TS surprises
-
-    @Test func activeTurnStartedAtIsNeverApplied() throws {
-        // web/src/lib/sessionPatch.ts carries the field on the patch type but
-        // never assigns it; the port replicates that exactly.
+    @Test func activeTurnStartedAtSetsKeepsAndClears() throws {
+        // #2783: a timestamp sets the turn start, an omitted field keeps the
+        // cached value, and an explicit null clears it. A stale turn start
+        // makes the Fork/Branch boundary treat a queued turn as completed.
         let session = makeSession()
         #expect(session.activeTurnStartedAt == nil)
 
-        let alone = applySessionDetailPatch(session: session, patch: SessionPatch(
-            activeTurnStartedAt: .value(5_000)
-        ))
-        #expect(alone == nil)
-
-        let combined = try #require(applySessionDetailPatch(session: session, patch: SessionPatch(
-            thinking: true,
+        let started = try #require(applySessionDetailPatch(session: session, patch: SessionPatch(
             activeTurnStartedAt: .value(5_000)
         )))
-        #expect(combined.thinking)
-        #expect(combined.activeTurnStartedAt == nil)
+        #expect(started.activeTurnStartedAt == 5_000)
+
+        let kept = try #require(applySessionDetailPatch(session: started, patch: SessionPatch(
+            thinking: true
+        )))
+        #expect(kept.thinking)
+        #expect(kept.activeTurnStartedAt == 5_000)
+
+        let cleared = try #require(applySessionDetailPatch(session: kept, patch: SessionPatch(
+            activeTurnStartedAt: .null
+        )))
+        #expect(cleared.activeTurnStartedAt == nil)
+
+        // Repeating the cached value changes nothing that renders.
+        #expect(applySessionDetailPatch(session: started, patch: SessionPatch(
+            activeTurnStartedAt: .value(5_000)
+        )) == nil)
     }
+
+    // MARK: - Replicated TS surprises
 
     @Test func scratchlistUpdatedAtIsARefetchTriggerOnly() {
         // Always render-relevant (Session has no such field), never applied.
