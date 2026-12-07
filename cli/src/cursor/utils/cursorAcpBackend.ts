@@ -43,7 +43,8 @@ export function buildCursorAcpArgs(opts: Omit<CursorAcpBackendOptions, 'cwd'>): 
         args.push('--worktree');
         if (typeof opts.worktree === 'string') {
             const name = opts.worktree.trim();
-            if (name) {
+            // An unsafe name is never handed to Cursor; it picks its own, as for a bare `--worktree`.
+            if (SAFE_WORKTREE_NAME.test(name)) {
                 args.push(name);
             }
         }
@@ -83,7 +84,7 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
 /** Worktree metadata for a named Cursor-native worktree (null when none). */
 export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean | string | undefined): WorktreeMetadata | null {
     const name = typeof worktree === 'string' ? worktree.trim() : '';
-    // Only a name Cursor is actually given creates this path.
+    // Only a name buildCursorAcpArgs passes to Cursor creates this path.
     if (!SAFE_WORKTREE_NAME.test(name)) return null;
     return { basePath: repoPath, branch: name, name, worktreePath: resolveCursorNativeWorktreePath(repoPath, name), createdAt: Date.now() };
 }

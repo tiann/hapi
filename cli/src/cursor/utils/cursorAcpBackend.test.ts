@@ -66,6 +66,9 @@ describe('createCursorAcpBackend', () => {
     it('emits bare --worktree when name is omitted', () => {
         expect(buildCursorAcpArgs({ worktree: true })).toEqual(['--worktree', 'acp']);
         expect(buildCursorAcpArgs({ worktree: '' })).toEqual(['--worktree', 'acp']);
+        // An unsafe name never reaches Cursor (or a Windows shell).
+        expect(buildCursorAcpArgs({ worktree: '../x' })).toEqual(['--worktree', 'acp']);
+        expect(buildCursorAcpArgs({ worktree: 'a&calc' })).toEqual(['--worktree', 'acp']);
     });
 });
 
