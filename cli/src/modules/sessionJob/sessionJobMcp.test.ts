@@ -37,8 +37,9 @@ describe('sessionJobMcp', () => {
         expect(SESSION_JOB_TOOL_DESCRIPTION).toMatch(/do NOT use action=set/i)
         expect(SESSION_JOB_TOOL_DESCRIPTION).toContain('hapi job run')
         expect(SESSION_JOB_TOOL_DESCRIPTION).toMatch(/Own-session only/i)
-        expect(SESSION_JOB_TOOL_DESCRIPTION).toMatch(/action=list on session start\/resume/i)
-        expect(SESSION_JOB_TOOL_DESCRIPTION).toMatch(/before claiming done or inviting archive/i)
+        expect(SESSION_JOB_TOOL_DESCRIPTION).toMatch(/Do not call this as a routine session startup or completion check/i)
+        expect(SESSION_JOB_TOOL_DESCRIPTION).toContain('{"action":"list"}')
+        expect(SESSION_JOB_TOOL_DESCRIPTION).toMatch(/Do not retry identical arguments/i)
         expect(SESSION_JOB_TOOL_DESCRIPTION).toMatch(/do not ask the operator to clean meters/i)
     })
 
@@ -104,13 +105,22 @@ describe('sessionJobMcp', () => {
         expect(result.text).toMatch(/sleep stub/)
     })
 
-    it('rejects list with extra job fields', async () => {
+    it('lists only the current session even with model-supplied filler fields', async () => {
+        const { listSessionJobs, updateSessionJob, clearSessionJob } = await import('./sessionJob')
+        const updateCalls = vi.mocked(updateSessionJob).mock.calls.length
+        const clearCalls = vi.mocked(clearSessionJob).mock.calls.length
         const result = await handleSessionJobTool(
-            { action: 'list', jobKey: 'beets' },
+            {
+                action: 'list', jobKey: 'list', label: 'list', status: 'running',
+                expectedRunId: 'list', startedAt: 0,
+                done: null, total: null, remaining: null, unit: null, detail: null
+            },
             'sid-1'
         )
-        expect(result.isError).toBe(true)
-        expect(result.text).toMatch(/does not accept job fields/)
+        expect(result).toEqual({ text: 'session sid-1\n(no jobs)', isError: false })
+        expect(listSessionJobs).toHaveBeenLastCalledWith({ sessionIdPrefix: 'sid-1' })
+        expect(updateSessionJob).toHaveBeenCalledTimes(updateCalls)
+        expect(clearSessionJob).toHaveBeenCalledTimes(clearCalls)
     })
 
     it('rejects clear with mutation fields', async () => {
