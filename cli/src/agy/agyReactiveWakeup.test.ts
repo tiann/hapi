@@ -139,8 +139,15 @@ class WakeupTestBackend {
         _sessionId: string,
         content: PromptContent[],
         onUpdate: (message: AgentMessage) => void,
-        timing?: { onSent?: () => void; onAnswered?: () => void }
-    ): Promise<void> {
+        timing?: {
+            onSent?: () => void
+            onAnswered?: () => void
+            beforeHandlerSwap?: () => Promise<void>
+            shouldSend?: () => boolean
+        }
+    ): Promise<boolean> {
+        await timing?.beforeHandlerSwap?.();
+        if (timing?.shouldSend && !timing.shouldSend()) return false;
         this.prompts.push(content);
         this.promptInFlight = true;
         timing?.onSent?.();
@@ -156,6 +163,7 @@ class WakeupTestBackend {
             this.promptInFlight = false;
             timing?.onAnswered?.();
         }
+        return true;
     }
     async cancelPrompt(sessionId: string): Promise<void> {
         this.cancelCalls.push(sessionId);
@@ -4413,7 +4421,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         }
     });
 
-    it('flushes live wakeups arriving during applyTurnConfig and waitForSessionUpdateQuiet before Turn 2 without duplicate rendering', async () => {
+    it('flushes live wakeups arriving during the config switches and waitForSessionUpdateQuiet before Turn 2 without duplicate rendering', async () => {
         const acpSessionId = 'conv-live-agy-preprompt-windows';
         const backend = new AcpSdkBackend({
             command: 'agy',
@@ -4555,7 +4563,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                 .map(([msg]) => msg as { type?: string; message?: string })
                 .filter((m) => m.type === 'message')
                 .map((m) => m.message?.trim());
-            expect(texts).toEqual(['FINISHED:DURING_CONFIG\n\nFINISHED:QUIET_WINDOW', 'OK']);
+            // The mode switch now follows the pre-prompt drain, so what arrives during it renders after the drain's.
+            expect(texts).toEqual(['FINISHED:QUIET_WINDOW', 'FINISHED:DURING_CONFIG', 'OK']);
 
             queue.close();
             await runPromise;

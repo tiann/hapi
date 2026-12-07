@@ -73,6 +73,8 @@ const STEER_CANCEL_GRACE_MS = 3_000;
 const CANCEL_HARD_STOP_MS = 10_000;
 // Bound on how long a kill waits for the running turn to settle.
 const KILL_SETTLE_MS = 5_000;
+// Bound on how long agy gets to leave `auto` when a turn ends.
+const AUTO_RESET_TIMEOUT_MS = 5_000;
 const PROMPT_SEND_POLL_MS = 50;
 const ECHO_BUFFER_LIMIT = 64 * 1024;
 const REACTIVE_POLL_MS = 350;
@@ -344,6 +346,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly steerCancelGraceMs: number;
     private readonly cancelHardStopMs: number;
     private readonly killSettleMs: number;
+    private readonly autoResetTimeoutMs: number;
+    private cancelAutoReset: (() => void) | null = null;
     private readonly brainDir: string;
     private readonly reactivePollMs: number;
     private readonly reactiveTimings: AgyReactiveTimingConfig;
@@ -426,6 +430,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         steerCancelGraceMs?: number;
         cancelHardStopMs?: number;
         killSettleMs?: number;
+        autoResetTimeoutMs?: number;
         brainDir?: string;
         reactivePollMs?: number;
         reactiveSettleMs?: number;
@@ -440,6 +445,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.steerCancelGraceMs = opts.steerCancelGraceMs ?? STEER_CANCEL_GRACE_MS;
         this.cancelHardStopMs = opts.cancelHardStopMs ?? CANCEL_HARD_STOP_MS;
         this.killSettleMs = opts.killSettleMs ?? KILL_SETTLE_MS;
+        this.autoResetTimeoutMs = opts.autoResetTimeoutMs ?? AUTO_RESET_TIMEOUT_MS;
         this.brainDir = opts.brainDir ?? defaultAgyBrainDir();
         this.reactivePollMs = opts.reactivePollMs ?? REACTIVE_POLL_MS;
         this.reactiveTimings = {
@@ -1305,7 +1311,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         try {
             // A lost transport may leave agy running in `auto`.
             if (this.backendLost || !acpSessionId) throw new Error('connection lost');
-            await backend.setMode(acpSessionId, 'default');
+            // Bounded, and Stop can cut it short: a stalled agy would otherwise
+            // hold the queue for the transport's 120s timeout.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const interrupted = new Promise<never>((_, reject) => {
+                this.cancelAutoReset = () => reject(new Error('stopped'));
+                timer = setTimeout(() => reject(new Error('no answer')), this.autoResetTimeoutMs);
+            });
+            const reset = backend.setMode(acpSessionId, 'default');
+            void reset.catch(() => {});
+            try {
+                await Promise.race([reset, interrupted]);
+            } finally {
+                clearTimeout(timer);
+                this.cancelAutoReset = null;
+            }
         } catch (error) {
             if (!this.backendLost) {
                 this.reportTurnError(`Failed to take Antigravity out of auto mode; stopping it: ${errorMessage(error)}`);
@@ -1313,13 +1333,19 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.backendLost = true;
             this.reactiveWakeupAbort?.abort();
             await this.retireBackend(backend);
-            // Its background commands stopped with it.
+            // Its background commands stopped with it: a resumed conversation
+            // must not list them again.
+            this.backgroundCommands.length = 0;
             this.clearBackgroundTasksSnapshot();
         }
     }
 
-    /** Apply the batch's mode and model; false when the turn must not run. */
-    private async applyTurnConfig(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
+    /**
+     * Set the batch's mode; false when the turn must not run. Called right
+     * before the prompt is sent, after the pre-prompt drain: an earlier
+     * wakeup may still be running until then and must not inherit `auto`.
+     */
+    private async applyTurnMode(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
         const hasAutoMode = backend.getConfigOptionByCategory(acpSessionId, 'mode')
@@ -1333,7 +1359,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
             return false;
         }
+        return true;
+    }
 
+    /** Apply the batch's model; false when the turn must not run. */
+    private async applyTurnModel(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
         const modelId = resolveAgyAcpModelId(mode.model, mode.effort, this.defaultModelId);
         if (modelId && modelId !== this.currentModelId) {
             try {
@@ -1467,7 +1497,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 restoreIfUserTurn();
                 return;
             }
-            if (!await this.applyTurnConfig(backend, acpSessionId, mode) || turn.aborted) {
+            if (!await this.applyTurnModel(backend, acpSessionId, mode) || turn.aborted) {
                 restoreIfUserTurn();
                 return;
             }
@@ -1478,7 +1508,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // The boundary is taken once the pre-prompt drain is done, right before the
             // handler swap, so a command the wakeup starts during that wait is settled too.
             const live = this.usesLiveWakeupRendering();
+            let modeReady = false;
             const beginWindow = async (): Promise<void> => {
+                // After the pre-prompt drain: an earlier wakeup may still be running until then.
+                if (live) modeReady = await this.applyTurnMode(backend, acpSessionId, mode);
                 const preSyncStepIndex = this.lastTranscriptStepIndex;
                 this.syncTranscriptCursor();
                 turnStartStepIndex = this.lastTranscriptStepIndex;
@@ -1530,8 +1563,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
             try {
-                await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
-                    ...(live ? { beforeHandlerSwap: beginWindow } : {}),
+                const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
+                    // After the pre-prompt drain: an earlier wakeup may still be running until then.
+                    beforeHandlerSwap: live ? beginWindow : async () => {
+                        modeReady = await this.applyTurnMode(backend, acpSessionId, mode);
+                    },
+                    shouldSend: () => modeReady,
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
@@ -1549,7 +1586,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 });
                 // agy answers a cancel with a normal `cancelled` result; with no
                 // output yet, the prompt goes back to the composer.
-                if (turn.stopReason === 'cancelled' && !turn.sawActivity && turn.steersTaken === 0) {
+                if (sent === false) {
+                    restoreIfUserTurn();
+                } else if (turn.stopReason === 'cancelled' && !turn.sawActivity && turn.steersTaken === 0) {
                     restoreIfUserTurn();
                 } else {
                     turn.acknowledge();
@@ -2432,6 +2471,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async cancelActiveTurn(): Promise<void> {
+        // A pending reset out of `auto` has no turn: Stop retires the stalled agy.
+        this.cancelAutoReset?.();
         const turn = this.turn;
         const wakeupAbort = this.reactiveWakeupAbort;
         if (wakeupAbort) {
