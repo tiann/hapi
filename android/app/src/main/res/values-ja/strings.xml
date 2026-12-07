@@ -483,6 +483,7 @@
     <string name="chat_picker_photos">フォトライブラリ</string>
     <string name="chat_picker_camera">カメラ</string>
     <string name="chat_picker_files">ファイル</string>
+    <string name="chat_picker_clipboard">クリップボードから貼り付け</string>
 
     <!-- Dictation errors (B-M3ce) -->
     <string name="chat_dictation_start_failed">録音を開始できませんでした</string>
@@ -719,6 +720,16 @@
     <string name="files_menu_copy_path">パスをコピー</string>
     <string name="files_menu_copy_absolute_path">絶対パスをコピー</string>
     <string name="files_menu_add_to_composer">入力欄に追加</string>
+
+    <!-- Shared zoomable image viewer (web ImagePreview) -->
+    <string name="files_image_zoom_hint">タップして拡大</string>
+    <string name="files_image_viewer_previous">前の画像</string>
+    <string name="files_image_viewer_next">次の画像</string>
+    <string name="files_image_viewer_counter">%1$d / %2$d</string>
+    <string name="files_image_viewer_zoom_out">縮小</string>
+    <string name="files_image_viewer_reset">拡大率をリセット</string>
+    <string name="files_image_viewer_zoom_in">拡大</string>
+    <string name="files_image_viewer_close">閉じる</string>
 
     <!-- Scratchlist workbench (B-M4d) -->
     <string name="scratchlist_back">戻る</string>
