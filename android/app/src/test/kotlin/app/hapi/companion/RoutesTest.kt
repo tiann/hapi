@@ -32,6 +32,7 @@ class RoutesTest {
         assertEquals("chat/$id", Routes.chat(id))
         assertEquals("chat/$id/files", Routes.files(id))
         assertEquals("chat/$id/scratchlist", Routes.scratchlist(id))
+        assertEquals("chat/$id/terminal", Routes.terminal(id))
         assertTrue(Routes.fileViewer(id, "src/Main.kt").startsWith("chat/$id/file?path="))
     }
 
@@ -39,7 +40,7 @@ class RoutesTest {
     fun `special-character ids stay in one encoded route segment and round-trip`() {
         val ids = listOf("a/b", "a%2Fb", "b%c", "a b", "a/b%c d", "a?b#c", "title/标题")
         for (id in ids) {
-            for (route in listOf(Routes.chat(id), Routes.files(id), Routes.scratchlist(id))) {
+            for (route in listOf(Routes.chat(id), Routes.files(id), Routes.scratchlist(id), Routes.terminal(id))) {
                 val segment = route.removePrefix("chat/").substringBefore('/')
                 assertFalse(segment.contains('/'), "segment escapes the {sessionId} group: $route")
                 assertFalse(segment.contains(' '), "raw space breaks URI parsing: $route")

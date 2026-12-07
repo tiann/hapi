@@ -83,13 +83,28 @@ internal fun ChatHost(
     val snackbar = remember { SnackbarHostState() }
 
     // Keep session events alive while any inspector is covering the conversation.
+    // Supersession is claimed through the retained id (single consumption):
+    // the event is the prompt, the claim decides who navigates.
     LaunchedEffect(viewModel, context) {
         viewModel.events.collect { event ->
             when (event) {
-                is ChatEvent.SessionSuperseded -> latestNavigate(event.sessionId)
+                is ChatEvent.SessionSuperseded -> {
+                    if (viewModel.consumeSupersededBySessionId(event.sessionId)) {
+                        latestNavigate(event.sessionId)
+                    }
+                }
                 ChatEvent.SessionDeleted -> latestBack()
                 is ChatEvent.Notice -> launch { snackbar.showSnackbar(chatNoticeText(context, event.notice)) }
             }
+        }
+    }
+    // A replacement retained while another destination covered this host
+    // (the scratchlist route, whose own collector Back cancels mid-wait)
+    // is consumed here on return, so Back never lands on the obsolete id.
+    val supersededBy by viewModel.supersededBySessionId.collectAsState()
+    LaunchedEffect(supersededBy, viewModel) {
+        supersededBy?.let { id ->
+            if (viewModel.consumeSupersededBySessionId(id)) latestNavigate(id)
         }
     }
 

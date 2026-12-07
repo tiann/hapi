@@ -407,7 +407,10 @@
     <string name="chat_notice_draft_parked">下書きをスクラッチリストに退避しました</string>
     <string name="chat_notice_scratchlist_full">スクラッチリストがいっぱいです（200 件）</string>
     <string name="chat_notice_park_failed">下書きを退避できませんでした。Hub との接続を確認してください</string>
+    <string name="chat_notice_scratchlist_stage_failed">ノートの添付ファイルを準備できませんでした。Hub との接続を確認してください</string>
+    <string name="chat_notice_scratchlist_rehydrate_failed">一部の添付ファイルを入力欄に戻せませんでした</string>
     <string name="chat_notice_attachments_uploading">添付ファイルをアップロード中です。完了までお待ちいただくか、失敗したものを再試行または削除してください</string>
+    <string name="chat_notice_promoted_attachments_loading">ノートの添付ファイルを読み込み中です — 送信は完了まで待機します</string>
     <string name="chat_notice_resume_failed">セッションが非アクティブで、再開できませんでした</string>
     <string name="chat_notice_abort_failed">中止に失敗しました</string>
     <string name="chat_notice_rename_failed">セッション名の変更に失敗しました</string>
@@ -451,6 +454,10 @@
     <string name="chat_composer_mic">音声入力を開始</string>
     <string name="chat_composer_stop_recording">録音を停止</string>
     <string name="chat_composer_send">送信</string>
+    <string name="chat_composer_send_to_scratchlist">スクラッチリストに送る</string>
+    <string name="chat_composer_scratchlist_toggle">スクラッチリスト — メモと下書きを置いておく</string>
+    <string name="chat_scratchlist_held_label">保留中 — 未送信</string>
+    <string name="chat_scratchlist_mode_hint">送信するとチャットではなくスクラッチリストに追加されます。ノートのアイコンをもう一度タップすると終了します。</string>
     <string name="chat_composer_abort">現在のターンを停止</string>
     <string name="chat_mention_suggestions">メンション候補</string>
     <string name="chat_skill_suggestions">スキル候補</string>
@@ -476,6 +483,7 @@
     <string name="chat_picker_photos">フォトライブラリ</string>
     <string name="chat_picker_camera">カメラ</string>
     <string name="chat_picker_files">ファイル</string>
+    <string name="chat_picker_clipboard">クリップボードから貼り付け</string>
 
     <!-- Dictation errors (B-M3ce) -->
     <string name="chat_dictation_start_failed">録音を開始できませんでした</string>
@@ -713,6 +721,16 @@
     <string name="files_menu_copy_absolute_path">絶対パスをコピー</string>
     <string name="files_menu_add_to_composer">入力欄に追加</string>
 
+    <!-- Shared zoomable image viewer (web ImagePreview) -->
+    <string name="files_image_zoom_hint">タップして拡大</string>
+    <string name="files_image_viewer_previous">前の画像</string>
+    <string name="files_image_viewer_next">次の画像</string>
+    <string name="files_image_viewer_counter">%1$d / %2$d</string>
+    <string name="files_image_viewer_zoom_out">縮小</string>
+    <string name="files_image_viewer_reset">拡大率をリセット</string>
+    <string name="files_image_viewer_zoom_in">拡大</string>
+    <string name="files_image_viewer_close">閉じる</string>
+
     <!-- Scratchlist workbench (B-M4d) -->
     <string name="scratchlist_back">戻る</string>
     <string name="scratchlist_title">スクラッチリスト</string>
@@ -722,6 +740,7 @@
     <string name="scratchlist_new_note">新規ノート</string>
     <string name="scratchlist_edit_note">ノートを編集</string>
     <string name="scratchlist_to_composer">入力欄へ</string>
+    <string name="scratchlist_action_promote_to_queue">送信キューに追加</string>
     <string name="scratchlist_attachment_only">添付ファイルのみ</string>
     <string name="scratchlist_placeholder">ノート、下書き、思いついたアイデア…</string>
     <string name="scratchlist_add_photo">写真を追加</string>
@@ -743,6 +762,7 @@
     <string name="scratchlist_notice_needs_content">ノートにはテキストか添付ファイルが必要です。削除する場合は「削除」を使用してください</string>
     <string name="scratchlist_notice_save_failed">ノートを保存できませんでした。Hub との接続を確認してください</string>
     <string name="scratchlist_notice_delete_failed">ノートを削除できませんでした。Hub との接続を確認してください</string>
+    <string name="scratchlist_notice_promote_failed">ノートを送信キューに追加できませんでした。Hub との接続を確認してください</string>
     <string name="scratchlist_notice_attach_failed">ファイルを添付できませんでした。Hub との接続を確認してください</string>
     <string name="scratchlist_notice_remove_attachment_failed">添付ファイルを削除できませんでした。Hub との接続を確認してください</string>
     <string name="scratchlist_notice_too_large">このファイルは Hub のファイルあたりのサイズ上限を超えています</string>

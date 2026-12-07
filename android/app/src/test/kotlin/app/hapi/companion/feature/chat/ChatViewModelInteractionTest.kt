@@ -3,6 +3,7 @@ package app.hapi.companion.feature.chat
 import app.hapi.companion.feature.chat.attachments.ComposerAttachmentStatus
 import app.hapi.companion.feature.chat.attachments.PreparedAttachment
 import app.hapi.companion.feature.chat.attachments.PrepareResult
+import app.hapi.companion.feature.chat.attachments.ScratchlistPromoter
 import app.hapi.companion.feature.chat.composer.RecentSkills
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.PendingSchedule
@@ -13,6 +14,7 @@ import app.hapi.companion.feature.sessions.CursorReopenGateReason
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.api.MessagesQuery
+import app.hapi.data.api.ScratchlistAttachmentFile
 import app.hapi.data.sse.SseEngine
 import app.hapi.data.sse.SseRawEvent
 import app.hapi.data.sse.SseTransport
@@ -65,6 +67,8 @@ import app.hapi.protocol.wire.SendMessageRequest
 import app.hapi.protocol.wire.ModelError
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionMetadata
+import app.hapi.protocol.wire.ScratchlistAttachment
+import app.hapi.protocol.wire.ScratchlistEntry
 import app.hapi.protocol.wire.SessionCapabilities
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
@@ -85,9 +89,11 @@ import kotlin.coroutines.Continuation
 import kotlin.coroutines.suspendCoroutine
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -511,12 +517,35 @@ private fun bashRequest(command: String = "rm -rf build") = AgentStateRequest(
 /** Recording [SessionScratchlist] fake for the park/badge seam (B-M4d). */
 private class FakeScratchlist : SessionScratchlist {
     val created = mutableListOf<Pair<String, String>>()
+    val createdAttachments = mutableListOf<List<ScratchlistAttachment>>()
     var createResult: (String) -> ScratchlistCreateResult = { text ->
         ScratchlistCreateResult.Created(
             app.hapi.protocol.wire.ScratchlistEntry(entryId = "hub-1", text = text, createdAt = 1, updatedAt = 2)
         )
     }
+
+    /** Park-migration uploads: filename to mimeType, in order. */
+    val uploaded = mutableListOf<Pair<String, String>>()
+    private var uploadSequence = 0
+    var uploadResult: (String) -> ScratchlistUploadResult = { filename ->
+        ScratchlistUploadResult.Uploaded(
+            ScratchlistAttachment(
+                id = "hub-att-${uploadSequence++}",
+                filename = filename,
+                mimeType = "image/jpeg",
+                size = 4,
+                path = "hapi-hub:scratchlist/$filename",
+            )
+        )
+    }
+    val deletedAttachments = mutableListOf<String>()
     val sessionState = MutableStateFlow(ScratchlistSessionState())
+
+    /** When set below Int.MAX_VALUE, uploads after the first N throw a cancellation (holder-clear simulation). */
+    var cancelAfterUploads: Int = Int.MAX_VALUE
+
+    /** When true, the entry POST is cancelled before it persists (holder cleared mid-create). */
+    var cancelOnCreate: Boolean = false
 
     override fun state(sessionId: String): Flow<ScratchlistSessionState> = sessionState
     override fun currentState(sessionId: String): ScratchlistSessionState = sessionState.value
@@ -528,7 +557,9 @@ private class FakeScratchlist : SessionScratchlist {
         text: String,
         attachments: List<app.hapi.protocol.wire.ScratchlistAttachment>,
     ): ScratchlistCreateResult {
+        if (cancelOnCreate) throw CancellationException("entry POST cancelled before persisting")
         created += sessionId to text.trim()
+        createdAttachments += attachments
         return createResult(text)
     }
     override suspend fun updateEntry(
@@ -548,11 +579,18 @@ private class FakeScratchlist : SessionScratchlist {
         filename: String,
         bytes: ByteArray,
         mimeType: String,
-    ): ScratchlistUploadResult = ScratchlistUploadResult.Failed("unused")
+    ): ScratchlistUploadResult {
+        uploaded += filename to mimeType
+        if (uploaded.size > cancelAfterUploads) throw CancellationException("holder cleared")
+        return uploadResult(filename)
+    }
     override suspend fun deleteAttachment(
         sessionId: String,
         attachmentId: String,
-    ): ScratchlistAttachmentDeleteResult = ScratchlistAttachmentDeleteResult.Removed
+    ): ScratchlistAttachmentDeleteResult {
+        deletedAttachments += attachmentId
+        return ScratchlistAttachmentDeleteResult.Removed
+    }
     override suspend fun limits(sessionId: String) = app.hapi.protocol.wire.ScratchlistAttachmentLimits.DEFAULT
 }
 
@@ -561,6 +599,8 @@ private class InteractionHarness(
     detail: Session = detail(),
     val scratchlist: FakeScratchlist? = null,
     recentSkills: RecentSkills? = null,
+    blobFetcher: ScratchlistPromoter.AttachmentFetcher? = null,
+    pickPreparer: ScratchlistPromoter.PickPreparer? = null,
 ) {
     val api = RecordingChatApi()
     val scope = testScope.backgroundScope
@@ -591,6 +631,8 @@ private class InteractionHarness(
         drafts = drafts,
         scratchlist = scratchlist,
         recentSkills = recentSkills,
+        scratchlistBlobFetcher = blobFetcher,
+        scratchlistPickPreparer = pickPreparer,
         pipelineDispatcher = StandardTestDispatcher(testScope.testScheduler),
         uiDispatcher = StandardTestDispatcher(testScope.testScheduler),
         draftSaveDebounceMs = 10,
@@ -912,6 +954,35 @@ class ChatViewModelInteractionTest {
         vm.persistComposerDraft()
         harness.drafts.move(IX_SESSION, "replacement")
         assertEquals("latest keystrokes", harness.drafts.map["replacement"])
+    }
+
+    @Test fun `unsent draft survives a cited chat pushed above and returns with Back`() = runTest {
+        // Review item: citation navigation PUSHES the cited chat (Navigation
+        // keeps the citing entry — and its ViewModel — on the back stack), so
+        // Back must return to the original draft intact. At the ViewModel
+        // level the covered cycle is exactly setTranscriptVisible(false) on
+        // dispose and (true) on return; the nested-route half (A → B → C →
+        // Back → B → Back → A on a real NavController) is covered by
+        // SessionCitationNavigationTest on the base branch (#2119).
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        vm.setComposerText("unsent draft")
+
+        // Cited chat pushed above: the transcript leaves composition.
+        vm.setTranscriptVisible(false)
+        testScheduler.runCurrent()
+        assertEquals("unsent draft", vm.composer.value.text)
+
+        // Back returns to the citing chat: same text, and the debounced
+        // save landed too (process death would restore the same draft).
+        vm.setTranscriptVisible(true)
+        testScheduler.advanceTimeBy(20)
+        testScheduler.runCurrent()
+        assertEquals("unsent draft", vm.composer.value.text)
+        assertEquals("unsent draft", harness.drafts.map[IX_SESSION])
+        vm.stop()
     }
 
     @Test fun `share waits for draft restore and handoff before allowing an explicit send`() = runTest {
@@ -3908,5 +3979,703 @@ class ChatViewModelInteractionTest {
         testScheduler.runCurrent()
         assertEquals(1, harness.api.cursorChatStoreCalls.value)
         assertTrue(harness.viewModel.cursorReopenGate.value.probeUnverified)
+    }
+
+    // ------------------------------------- composer scratchlist mode (B18b) --
+
+    @Test
+    fun `scratchlist send routing keeps a pending schedule ahead of the mode`() {
+        assertFalse(scratchlistSendRouting(scratchlistMode = false, schedulePending = false))
+        assertFalse(scratchlistSendRouting(scratchlistMode = false, schedulePending = true))
+        assertTrue(scratchlistSendRouting(scratchlistMode = true, schedulePending = false))
+        assertFalse(
+            scratchlistSendRouting(scratchlistMode = true, schedulePending = true),
+            "a pending scheduled send still delivers — the schedule wins (web contract)",
+        )
+    }
+
+    @Test
+    fun `composer presentation drops the park promise while a schedule is pending in scratchlist mode`() = runTest {
+        // The send button and banner derive routesToScratchlist from the same
+        // condition sendMessage uses: with a schedule picked, Send is a
+        // scheduled chat message, so the UI must not promise a park.
+        val harness = InteractionHarness(this, scratchlist = FakeScratchlist())
+        harness.viewModel.start()
+        val vm = harness.viewModel
+
+        vm.setScratchlistMode(true)
+        vm.composer.first { it.routesToScratchlist }
+
+        vm.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        assertFalse(vm.composer.first { !it.routesToScratchlist }.routesToScratchlist)
+
+        // The mode itself stayed on — only the routing followed the schedule.
+        vm.setPendingSchedule(null)
+        assertTrue(vm.composer.first { it.routesToScratchlist }.routesToScratchlist)
+    }
+
+    @Test
+    fun `the composer keeps the raw scratchlist mode for the toggle while a schedule is pending`() = runTest {
+        // Web ScratchlistToggleButton reads and flips the raw `scratchlistMode`
+        // (aria-pressed / `!m`), never the send routing: with a schedule
+        // pending the routing is off but the mode is still on, so the toggle
+        // must show it and still be able to switch it off. Flipping the
+        // routing instead was a no-op here — the mode could not be left until
+        // the schedule was consumed.
+        val harness = InteractionHarness(this, scratchlist = FakeScratchlist())
+        harness.viewModel.start()
+        val vm = harness.viewModel
+
+        vm.setScratchlistMode(true)
+        vm.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        val pending = vm.composer.first { !it.routesToScratchlist && it.scratchlistMode }
+        assertFalse(pending.routesToScratchlist, "Send still delivers the scheduled message")
+        assertTrue(pending.scratchlistMode, "the mode itself is still on — this is what the toggle shows")
+
+        vm.toggleScratchlistMode()
+        assertFalse(vm.composerScratchlistMode.value, "the toggle leaves the mode while the schedule stays pending")
+        assertFalse(vm.composer.first { !it.scratchlistMode }.scratchlistMode, "and the composer state follows")
+        assertEquals(PendingSchedule.Preset("+30m"), vm.pendingSchedule.value)
+    }
+
+    @Test
+    fun `send parks instead of sending while the mode is on and sends after exit`() = runTest {
+        val scratch = FakeScratchlist()
+        val harness = InteractionHarness(this, scratchlist = scratch)
+        harness.viewModel.start()
+        val vm = harness.viewModel
+
+        vm.setComposerText("hold this thought")
+        vm.composer.first { it.text.isNotEmpty() }
+        vm.setScratchlistMode(true)
+        vm.composer.first { it.routesToScratchlist }
+
+        vm.sendMessage()
+        vm.composer.first { it.text.isEmpty() }
+
+        assertEquals(listOf(IX_SESSION to "hold this thought"), scratch.created)
+        assertTrue(harness.api.sendCalls.value.isEmpty(), "the draft was parked, not sent")
+
+        vm.setScratchlistMode(false)
+        vm.composer.first { !it.routesToScratchlist }
+        vm.setComposerText("real message")
+        vm.sendMessage()
+        assertEquals("real message", harness.api.sendCalls.first { it.isNotEmpty() }.single().second.text)
+    }
+
+    @Test
+    fun `promote to queue delivers the entry text as a durable-queue send and exits the mode`() = runTest {
+        val harness = InteractionHarness(this, scratchlist = FakeScratchlist())
+        harness.viewModel.start()
+        val vm = harness.viewModel
+        vm.setScratchlistMode(true)
+        vm.composer.first { it.routesToScratchlist }
+
+        val accepted = vm.sendScratchlistEntryToQueue(ScratchlistEntry("e1", "ship this note", 1, 1))
+
+        assertTrue(accepted)
+        vm.composer.first { !it.routesToScratchlist }
+        val (session, request) = harness.api.sendCalls.first { it.isNotEmpty() }.single()
+        assertEquals(IX_SESSION, session)
+        assertEquals("ship this note", request.text)
+        assertEquals("queue", request.deliveryMode)
+    }
+
+    @Test
+    fun `promote to queue stages hub blobs through the chat upload pipeline`() = runTest {
+        val fetched = mutableListOf<String>()
+        val harness = InteractionHarness(
+            this,
+            scratchlist = FakeScratchlist(),
+            blobFetcher = ScratchlistPromoter.AttachmentFetcher { _, attachmentId ->
+                fetched += attachmentId
+                ScratchlistAttachmentFile(byteArrayOf(1, 2, 3, 4), "image/png")
+            },
+        )
+        harness.viewModel.start()
+        val entry = ScratchlistEntry(
+            "e1", "with a blob", 1, 1,
+            attachments = listOf(
+                ScratchlistAttachment("a1", "blob.png", "image/png", 4, "hapi-hub:scratchlist/a1")
+            ),
+        )
+
+        val accepted = harness.viewModel.sendScratchlistEntryToQueue(entry)
+
+        assertTrue(accepted)
+        assertEquals(listOf("a1"), fetched)
+        assertEquals(listOf("blob.png"), harness.api.uploadCalls.value)
+        val request = harness.api.sendCalls.value.single().second
+        val metadata = request.attachments!!.single()
+        assertEquals("a1", metadata.id)
+        assertEquals("blob.png", metadata.filename)
+        assertEquals("/uploads/ok", metadata.path)
+        assertTrue(metadata.previewUrl!!.startsWith("data:image/png;base64,"))
+    }
+
+    @Test
+    fun `promote to queue staging failure keeps the entry, rolls back and never sends`() = runTest {
+        val harness = InteractionHarness(
+            this,
+            scratchlist = FakeScratchlist(),
+            blobFetcher = ScratchlistPromoter.AttachmentFetcher { _, attachmentId ->
+                if (attachmentId == "bad") null
+                else ScratchlistAttachmentFile(byteArrayOf(1), "image/png")
+            },
+        )
+        harness.viewModel.start()
+        val vm = harness.viewModel
+        val notice = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            vm.events.filterIsInstance<ChatEvent.Notice>()
+                .first { it.notice == ChatNotice.ScratchlistPromoteStagingFailed }
+        }
+        val entry = ScratchlistEntry(
+            "e1", "half staged", 1, 1,
+            attachments = listOf(
+                ScratchlistAttachment("good", "good.png", "image/png", 4, "hapi-hub:scratchlist/good"),
+                ScratchlistAttachment("bad", "bad.png", "image/png", 4, "hapi-hub:scratchlist/bad"),
+            ),
+        )
+
+        val accepted = vm.sendScratchlistEntryToQueue(entry)
+
+        assertFalse(accepted)
+        assertTrue(harness.api.sendCalls.value.isEmpty(), "a failed stage never reaches sendMessage")
+        assertEquals(listOf("good.png"), harness.api.uploadCalls.value)
+        assertEquals(listOf("/uploads/ok"), harness.api.deleteUploadCalls.value, "the staged upload is rolled back")
+        assertEquals(ChatNotice.ScratchlistPromoteStagingFailed, notice.await().notice)
+    }
+
+    @Test
+    fun `promote to queue reports rejection when the hub send itself fails`() = runTest {
+        val harness = InteractionHarness(this, scratchlist = FakeScratchlist())
+        harness.viewModel.start()
+        harness.api.sendFailures += RuntimeException("hub down")
+
+        val accepted = harness.viewModel.sendScratchlistEntryToQueue(ScratchlistEntry("e1", "retry me", 1, 1))
+
+        assertFalse(accepted)
+        assertTrue(harness.api.sendCalls.value.isNotEmpty(), "the send was attempted")
+    }
+
+    @Test
+    fun `promote to composer exits the mode, inserts the text and rehydrates attachments`() = runTest {
+        val harness = InteractionHarness(
+            this,
+            scratchlist = FakeScratchlist(),
+            blobFetcher = ScratchlistPromoter.AttachmentFetcher { _, attachmentId ->
+                ScratchlistAttachmentFile(byteArrayOf(1), "image/png")
+            },
+            pickPreparer = ScratchlistPromoter.PickPreparer { attachment, bytes, mimeType ->
+                PreparedAttachment(
+                    id = "pick-${attachment.id}",
+                    filename = attachment.filename,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                    previewBytes = null,
+                )
+            },
+        )
+        val vm = harness.viewModel
+        vm.setScratchlistMode(true)
+        vm.composer.first { it.routesToScratchlist }
+
+        vm.promoteScratchlistEntryToComposer(
+            ScratchlistEntry(
+                "e1", "finish this thought", 1, 1,
+                attachments = listOf(
+                    ScratchlistAttachment("a1", "note.png", "image/png", 4, "hapi-hub:scratchlist/a1")
+                ),
+            )
+        )
+
+        vm.composer.first { !it.routesToScratchlist }
+        vm.composer.first { it.text == "finish this thought" }
+        vm.attachments.items.first { chips -> chips.any { it.id == "pick-a1" } }
+        assertEquals(
+            listOf("note.png"),
+            harness.api.uploadCalls.first { it.isNotEmpty() },
+            "the rehydrated pick re-uploads through the chat pipeline",
+        )
+    }
+
+    @Test
+    fun `promote to composer warns when an attachment fails to rehydrate`() = runTest {
+        val harness = InteractionHarness(
+            this,
+            scratchlist = FakeScratchlist(),
+            blobFetcher = ScratchlistPromoter.AttachmentFetcher { _, attachmentId ->
+                if (attachmentId == "a2") null
+                else ScratchlistAttachmentFile(byteArrayOf(1), "image/png")
+            },
+            pickPreparer = ScratchlistPromoter.PickPreparer { attachment, bytes, mimeType ->
+                PreparedAttachment(
+                    id = "pick-${attachment.id}",
+                    filename = attachment.filename,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                    previewBytes = null,
+                )
+            },
+        )
+        val vm = harness.viewModel
+        val notice = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            vm.events.filterIsInstance<ChatEvent.Notice>()
+                .first { it.notice == ChatNotice.ScratchlistRehydratePartial }
+        }
+
+        vm.promoteScratchlistEntryToComposer(
+            ScratchlistEntry(
+                "e1", "half comes back", 1, 1,
+                attachments = listOf(
+                    ScratchlistAttachment("a1", "one.png", "image/png", 4, "hapi-hub:scratchlist/a1"),
+                    ScratchlistAttachment("a2", "two.png", "image/png", 4, "hapi-hub:scratchlist/a2"),
+                ),
+            )
+        )
+
+        assertEquals(ChatNotice.ScratchlistRehydratePartial, notice.await().notice)
+        vm.attachments.items.first { chips -> chips.any { it.id == "pick-a1" } }
+    }
+
+    // ------------------------------------------- park attachment migration --
+
+    @Test
+    fun `park migrates ready chips to hub blobs and cleans the chat upload`() = runTest {
+        val scratch = FakeScratchlist()
+        val harness = InteractionHarness(this, scratchlist = scratch)
+        val vm = harness.viewModel
+
+        vm.attachments.add(preparedShot())
+        vm.attachments.items.first { chips -> chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready }
+        vm.setComposerText("park with a picture")
+        vm.composer.first { it.text.isNotEmpty() }
+
+        vm.parkComposerDraft()
+
+        vm.composer.first { it.text.isEmpty() }
+        assertEquals(listOf("shot.jpg" to "image/jpeg"), scratch.uploaded)
+        assertEquals(listOf(IX_SESSION to "park with a picture"), scratch.created)
+        val migrated = scratch.createdAttachments.single().single()
+        assertEquals("hub-att-0", migrated.id)
+        assertEquals("hapi-hub:scratchlist/shot.jpg", migrated.path)
+        vm.attachments.items.first { it.isEmpty() }
+        assertTrue(
+            harness.api.deleteUploadCalls.value.contains("/uploads/ok"),
+            "the chat upload is deleted once the entry write is accepted",
+        )
+    }
+
+    @Test
+    fun `park migration failure keeps the draft and chips and frees the hub blob`() = runTest {
+        // Two chips: the first blob lands on the hub, the second upload is
+        // rejected. The rejected park must free the blob that did land (it
+        // would squat the session's byte quota) and keep both chips retryable.
+        val scratch = FakeScratchlist().apply {
+            uploadResult = { filename ->
+                if (filename == "two.jpg") {
+                    ScratchlistUploadResult.Failed("hub down")
+                } else {
+                    ScratchlistUploadResult.Uploaded(
+                        ScratchlistAttachment("hub-one", filename, "image/jpeg", 4, "hapi-hub:scratchlist/$filename"),
+                    )
+                }
+            }
+        }
+        val harness = InteractionHarness(this, scratchlist = scratch)
+        val vm = harness.viewModel
+        val notice = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            vm.events.filterIsInstance<ChatEvent.Notice>().first { it.notice == ChatNotice.ScratchlistParkFailed }
+        }
+
+        vm.attachments.add(preparedShot(id = "att-1", filename = "one.jpg"))
+        vm.attachments.add(preparedShot(id = "att-2", filename = "two.jpg"))
+        vm.attachments.items.first { chips ->
+            chips.size == 2 && chips.all { it.status == ComposerAttachmentStatus.Ready }
+        }
+        vm.setComposerText("do not lose me")
+        vm.composer.first { it.text.isNotEmpty() }
+
+        vm.parkComposerDraft()
+
+        assertEquals(ChatNotice.ScratchlistParkFailed, notice.await().notice)
+        assertEquals(listOf("one.jpg" to "image/jpeg", "two.jpg" to "image/jpeg"), scratch.uploaded)
+        assertTrue(scratch.created.isEmpty(), "the entry is never written on a failed migration")
+        assertEquals(listOf("hub-one"), scratch.deletedAttachments, "the blob that did land is freed")
+        assertEquals("do not lose me", vm.composer.value.text)
+        vm.attachments.items.first { chips ->
+            chips.size == 2 && chips.all { it.status == ComposerAttachmentStatus.Ready }
+        }
+    }
+
+    @Test
+    fun `park cancelled mid-migration frees the already-migrated hub blobs`() = runTest {
+        // Holder cancellation (leaving chat) reaches the second migration
+        // upload: the first blob is already on the hub and the entry write
+        // never runs — it must be freed or it squats the session's byte
+        // quota (storage.ts counts pending files).
+        val scratch = FakeScratchlist().apply { cancelAfterUploads = 1 }
+        val harness = InteractionHarness(this, scratchlist = scratch)
+        val vm = harness.viewModel
+
+        vm.attachments.add(preparedShot(id = "att-1", filename = "one.jpg"))
+        vm.attachments.add(preparedShot(id = "att-2", filename = "two.jpg"))
+        vm.attachments.items.first { chips ->
+            chips.size == 2 && chips.all { it.status == ComposerAttachmentStatus.Ready }
+        }
+        vm.setComposerText("keep me through the cancel")
+        vm.composer.first { it.text.isNotEmpty() }
+
+        vm.parkComposerDraft()
+        // Drive the migration launch (the test coroutine is not suspended
+        // here, so the queued dispatch needs an explicit pump); the fake
+        // uploads never actually suspend, so one dispatch runs the whole
+        // loop through the cancellation and the NonCancellable cleanup.
+        testScheduler.runCurrent()
+
+        assertEquals(listOf("one.jpg" to "image/jpeg", "two.jpg" to "image/jpeg"), scratch.uploaded)
+        assertTrue(scratch.created.isEmpty(), "cancellation must not write the entry")
+        assertEquals(listOf("hub-att-0"), scratch.deletedAttachments, "the completed blob is freed out-of-band")
+        assertEquals("keep me through the cancel", vm.composer.value.text, "the draft survives for a retry")
+        vm.attachments.items.first { chips ->
+            chips.size == 2 && chips.all { it.status == ComposerAttachmentStatus.Ready }
+        }
+    }
+
+    @Test
+    fun `park cancelled while the entry write is suspended frees the migrated hub blobs`() = runTest {
+        // Cancellation cleanup used to stop at the migration loop: when every
+        // upload had landed and the holder was cleared during the entry POST,
+        // the blobs stayed unreferenced on the hub and kept counting against
+        // the session's scratchlist byte quota.
+        val scratch = FakeScratchlist().apply { cancelOnCreate = true }
+        val harness = InteractionHarness(this, scratchlist = scratch)
+        val vm = harness.viewModel
+
+        vm.attachments.add(preparedShot(id = "att-1", filename = "one.jpg"))
+        vm.attachments.items.first { chips -> chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready }
+        vm.setComposerText("park me, then leave mid-create")
+        vm.composer.first { it.text.isNotEmpty() }
+
+        vm.parkComposerDraft()
+        testScheduler.runCurrent()
+
+        assertEquals(listOf("one.jpg" to "image/jpeg"), scratch.uploaded, "the migration completed first")
+        assertTrue(scratch.created.isEmpty(), "the cancelled write never persisted")
+        assertEquals(listOf("hub-att-0"), scratch.deletedAttachments, "the migrated blob is freed")
+        assertEquals("park me, then leave mid-create", vm.composer.value.text, "the draft stays retryable")
+        vm.attachments.items.first { chips -> chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready }
+    }
+
+    @Test
+    fun `a park whose text was edited during the migration aborts without splitting the draft`() = runTest {
+        // Review follow-up: the text-equality guard preserved an edit, but
+        // removeParked still dropped the captured chips — the draft split
+        // into an old-text entry plus a chip-less composer. The launch
+        // snapshot (text + chip ids) is now validated before the entry
+        // write, mirroring the web park flow's composerParkSnapshotUnchanged.
+        val scratch = FakeScratchlist()
+        val harness = InteractionHarness(this, scratchlist = scratch)
+        val vm = harness.viewModel
+        val notice = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            vm.events.filterIsInstance<ChatEvent.Notice>().first { it.notice == ChatNotice.ScratchlistParkFailed }
+        }
+
+        vm.attachments.add(preparedShot(id = "att-1", filename = "one.jpg"))
+        vm.attachments.items.first { chips -> chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready }
+        vm.setComposerText("park me")
+        vm.composer.first { it.text.isNotEmpty() }
+
+        vm.parkComposerDraft()
+        // The migration coroutine is still queued: edit the draft after the
+        // snapshot was taken but before the migration POSTs run.
+        vm.setComposerText("park me (edited mid-flight)")
+
+        testScheduler.runCurrent()
+
+        assertEquals(listOf("one.jpg" to "image/jpeg"), scratch.uploaded, "the migration itself completes")
+        assertTrue(scratch.created.isEmpty(), "the entry write never runs for an edited draft")
+        assertEquals(listOf("hub-att-0"), scratch.deletedAttachments, "the migrated blob is freed")
+        assertEquals("park me (edited mid-flight)", vm.composer.value.text, "the edited draft survives whole")
+        vm.attachments.items.first { chips ->
+            chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready
+        }
+        assertEquals(ChatNotice.ScratchlistParkFailed, notice.await().notice)
+    }
+
+    @Test
+    fun `a park whose chips changed during the migration aborts without splitting the draft`() = runTest {
+        // Same invariant on the attachment axis: a chip removed mid-flight
+        // must abort the park (entry unwritten, blobs freed) instead of
+        // parking a snapshot the composer no longer matches.
+        val scratch = FakeScratchlist()
+        val harness = InteractionHarness(this, scratchlist = scratch)
+        val vm = harness.viewModel
+
+        vm.attachments.add(preparedShot(id = "att-1", filename = "one.jpg"))
+        vm.attachments.add(preparedShot(id = "att-2", filename = "two.jpg"))
+        vm.attachments.items.first { chips -> chips.size == 2 && chips.all { it.status == ComposerAttachmentStatus.Ready } }
+        vm.setComposerText("chips change while parking")
+        vm.composer.first { it.text.isNotEmpty() }
+
+        vm.parkComposerDraft()
+        vm.attachments.remove("att-2")
+
+        testScheduler.runCurrent()
+
+        assertEquals(
+            listOf("one.jpg" to "image/jpeg", "two.jpg" to "image/jpeg"),
+            scratch.uploaded,
+            "the captured snapshot migrates fully before validation",
+        )
+        assertTrue(scratch.created.isEmpty(), "the entry write never runs for a changed chip set")
+        assertEquals(listOf("hub-att-0", "hub-att-1"), scratch.deletedAttachments, "both migrated blobs are freed")
+        assertEquals("chips change while parking", vm.composer.value.text)
+        vm.attachments.items.first { chips ->
+            chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready
+        }
+    }
+
+    @Test
+    fun `promote to queue supersession is retained for the scratchlist route`() = runTest {
+        // The scratchlist route covers ChatHost, whose SharedFlow collector
+        // is out of composition — the replacement id must survive as
+        // consumable state for the navigation owner that is still active.
+        val harness = InteractionHarness(this, detail(active = false))
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = "sess-2")
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        val vm = harness.viewModel
+        var event: ChatEvent.SessionSuperseded? = null
+        val collector = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            event = vm.events.filterIsInstance<ChatEvent.SessionSuperseded>().first()
+        }
+
+        val accepted = vm.sendScratchlistEntryToQueue(ScratchlistEntry("e1", "route me", 1, 1))
+
+        assertTrue(accepted)
+        collector.join()
+        assertEquals("sess-2", event?.sessionId, "the event keeps its ChatHost contract")
+        assertEquals("sess-2", vm.supersededBySessionId.value, "the id is retained for the scratchlist route")
+        assertEquals("sess-2", harness.api.sendCalls.value.last().first, "the retry targeted the replacement")
+
+        // The claim is a compare-and-set: exactly one owner navigates.
+        assertTrue(vm.consumeSupersededBySessionId("sess-2"))
+        assertNull(vm.supersededBySessionId.value)
+        assertFalse(vm.consumeSupersededBySessionId("sess-2"), "a second owner must not act on the same id")
+    }
+
+    @Test
+    fun `a replacement retained across a cancelled scratchlist wait is still claimable on return`() = runTest {
+        // Back while the scratchlist route waits for the promote to settle
+        // cancels that effect before it claims the id. ChatHost, back in
+        // composition, must still find the retained replacement and claim
+        // it — never lose it to the no-replay event flow.
+        val harness = InteractionHarness(this, detail(active = false))
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = "sess-2")
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        val vm = harness.viewModel
+
+        assertTrue(vm.sendScratchlistEntryToQueue(ScratchlistEntry("e1", "route me", 1, 1)))
+        assertEquals("sess-2", vm.supersededBySessionId.value)
+
+        // The scratchlist route's effect, shaped like Navigation.kt: wait for
+        // the promote to settle, then claim and navigate. Back cancels it
+        // while it is still waiting, so neither the claim nor the navigate
+        // ever runs.
+        val promoteSettles = CompletableDeferred<Unit>()
+        var navigatedTo: String? = null
+        val scratchlistEffect = backgroundScope.async {
+            promoteSettles.await()
+            if (vm.consumeSupersededBySessionId("sess-2")) navigatedTo = "sess-2"
+        }
+        testScheduler.runCurrent()
+        scratchlistEffect.cancelAndJoin()
+        assertNull(navigatedTo)
+        assertEquals("sess-2", vm.supersededBySessionId.value, "still retained after the cancelled wait")
+
+        // ChatHost's retained collector on return claims it.
+        assertTrue(vm.consumeSupersededBySessionId("sess-2"))
+        assertNull(vm.supersededBySessionId.value)
+    }
+
+    @Test
+    fun `send and park wait while promoted attachments rehydrate and then deliver together`() = runTest {
+        val fetchGate = CompletableDeferred<Unit>()
+        val harness = InteractionHarness(
+            this,
+            scratchlist = FakeScratchlist(),
+            blobFetcher = ScratchlistPromoter.AttachmentFetcher { _, _ ->
+                fetchGate.await()
+                ScratchlistAttachmentFile(byteArrayOf(1), "image/png")
+            },
+            pickPreparer = ScratchlistPromoter.PickPreparer { attachment, bytes, mimeType ->
+                PreparedAttachment(
+                    id = "pick-${attachment.id}",
+                    filename = attachment.filename,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                    previewBytes = null,
+                )
+            },
+        )
+        val vm = harness.viewModel
+        vm.start()
+
+        vm.promoteScratchlistEntryToComposer(
+            ScratchlistEntry(
+                "e1", "slow fetch", 1, 1,
+                attachments = listOf(ScratchlistAttachment("a1", "note.png", "image/png", 4, "hapi-hub:scratchlist/a1")),
+            )
+        )
+
+        // Text lands immediately; the composer reports the rehydration so the
+        // send button disables (no chip exists yet to gate it otherwise).
+        vm.composer.first { it.text == "slow fetch" }
+        assertTrue(vm.composer.first { it.isRestoringAttachments }.isRestoringAttachments)
+
+        // An eager send is refused with a notice and delivers nothing.
+        val sendNotice = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            vm.events.filterIsInstance<ChatEvent.Notice>()
+                .first { it.notice == ChatNotice.PromotedAttachmentsLoading }
+        }
+        vm.sendMessage()
+        assertTrue(harness.api.sendCalls.value.isEmpty(), "no text-only send may go out")
+        assertEquals(ChatNotice.PromotedAttachmentsLoading, sendNotice.await().notice)
+
+        // A park is equally refused — it would split the promoted draft
+        // (text into the entry, late chips into the next draft).
+        vm.parkComposerDraft()
+        assertTrue(harness.scratchlist!!.created.isEmpty(), "no text-only park may commit")
+        assertEquals("slow fetch", vm.composer.value.text)
+
+        // The fetch settles: the pick rehydrates and the same draft now
+        // delivers text and attachment together.
+        fetchGate.complete(Unit)
+        vm.attachments.items.first { chips ->
+            chips.any { it.id == "pick-a1" && it.status == ComposerAttachmentStatus.Ready }
+        }
+        vm.composer.first { !it.isRestoringAttachments }
+        vm.sendMessage()
+        harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        }
+        val request = harness.api.sendCalls.value.single().second
+        assertEquals("slow fetch", request.text)
+        assertEquals(1, request.attachments!!.size, "the rehydrated attachment rides the send")
+    }
+
+    @Test
+    fun `overlapping promotes that finish together clear the restoring flag`() = runTest {
+        // Two composer promotions register two attachments each. Their
+        // completion handlers run on the holder's Dispatchers.Default scope;
+        // the pending counter must be an atomic read-modify-write or both
+        // can read the same value and leave the flag stuck on — Send and
+        // park would then stay blocked forever.
+        val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
+        val harness = InteractionHarness(
+            this,
+            scratchlist = FakeScratchlist(),
+            blobFetcher = ScratchlistPromoter.AttachmentFetcher { _, id ->
+                gates.getValue(id).await()
+                ScratchlistAttachmentFile(byteArrayOf(1), "image/png")
+            },
+            pickPreparer = ScratchlistPromoter.PickPreparer { attachment, bytes, mimeType ->
+                PreparedAttachment(
+                    id = "pick-${attachment.id}",
+                    filename = attachment.filename,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                    previewBytes = null,
+                )
+            },
+        )
+        val vm = harness.viewModel
+        vm.start()
+        fun entry(id: String, vararg attachments: String) = ScratchlistEntry(
+            id, "draft $id", 1, 1,
+            attachments = attachments.map { ScratchlistAttachment(it, "$it.png", "image/png", 4, "hapi-hub:scratchlist/$it") },
+        )
+        listOf("a1", "a2", "b1", "b2").forEach { gates[it] = CompletableDeferred() }
+
+        vm.promoteScratchlistEntryToComposer(entry("e1", "a1", "a2"))
+        vm.promoteScratchlistEntryToComposer(entry("e2", "b1", "b2"))
+        assertTrue(vm.composer.first { it.isRestoringAttachments }.isRestoringAttachments)
+
+        // Release every fetch before yielding so both completions land on
+        // the worker scope back to back.
+        gates.values.forEach { it.complete(Unit) }
+        vm.composer.first { !it.isRestoringAttachments }
+        vm.attachments.items.first { chips -> chips.size == 4 && chips.all { it.status == ComposerAttachmentStatus.Ready } }
+    }
+
+    @Test
+    fun `skill autocomplete in scratchlist mode inserts into the draft and send parks it`() = runTest {
+        val scratchlist = FakeScratchlist()
+        val harness = InteractionHarness(this, scratchlist = scratchlist)
+        harness.api.skillsResult = SkillsResponse(
+            success = true,
+            skills = listOf(SkillSummary("review", "Review current changes")),
+        )
+        val vm = harness.viewModel
+        vm.start()
+        vm.setScratchlistMode(true)
+        vm.composer.first { it.routesToScratchlist }
+
+        vm.onComposerChange("Run \$rev", 8, 8)
+        val suggestion = vm.skillSuggestions.first { it.isNotEmpty() }.single()
+        vm.selectSkillSuggestion(suggestion)
+
+        assertEquals("Run \$review ", vm.composer.first { it.text == "Run \$review " }.text)
+        assertTrue(scratchlist.created.isEmpty(), "picking a skill must not park the draft")
+        assertTrue(harness.api.sendCalls.value.isEmpty(), "picking a skill must not send")
+
+        vm.sendMessage()
+        vm.composer.first { it.text.isEmpty() }
+        assertEquals(listOf(IX_SESSION to "Run \$review"), scratchlist.created)
+        assertTrue(harness.api.sendCalls.value.isEmpty(), "scratchlist mode parks instead of sending")
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+    }
+
+    @Test
+    fun `arming a schedule is refused while promoted attachments are rehydrating`() = runTest {
+        val fetchGate = CompletableDeferred<Unit>()
+        val harness = InteractionHarness(
+            this,
+            scratchlist = FakeScratchlist(),
+            blobFetcher = ScratchlistPromoter.AttachmentFetcher { _, _ ->
+                fetchGate.await()
+                ScratchlistAttachmentFile(byteArrayOf(1), "image/png")
+            },
+            pickPreparer = ScratchlistPromoter.PickPreparer { attachment, bytes, mimeType ->
+                PreparedAttachment(
+                    id = "pick-${attachment.id}",
+                    filename = attachment.filename,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                    previewBytes = null,
+                )
+            },
+        )
+        val vm = harness.viewModel
+        vm.start()
+
+        vm.promoteScratchlistEntryToComposer(
+            ScratchlistEntry(
+                "e1", "with image", 1, 1,
+                attachments = listOf(ScratchlistAttachment("a1", "note.png", "image/png", 4, "hapi-hub:scratchlist/a1")),
+            ),
+        )
+        vm.composer.first { it.isRestoringAttachments }
+
+        vm.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        assertNull(vm.pendingSchedule.value, "cannot arm a schedule while promoted attachments are loading")
+
+        fetchGate.complete(Unit)
+        vm.composer.first { !it.isRestoringAttachments }
+        vm.attachments.items.first { it.size == 1 }
     }
 }
