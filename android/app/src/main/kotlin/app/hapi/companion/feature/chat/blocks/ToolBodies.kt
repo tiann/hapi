@@ -429,6 +429,7 @@ private fun checklistItems(input: JsonElement?): List<Pair<String, String>> {
         val status = (item["status"] as? JsonPrimitive)?.contentOrNullIfNotString()
         val glyph = when (status) {
             "completed", "complete", "done" -> "☑"
+            "cancelled" -> "⊘"
             "in_progress" -> "◐"
             else -> "☐"
         }

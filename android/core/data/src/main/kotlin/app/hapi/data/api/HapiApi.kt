@@ -7,11 +7,15 @@ import app.hapi.protocol.wire.AgentAvailabilityResponse
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.AuthRequest
 import app.hapi.protocol.wire.AuthResponse
+import app.hapi.protocol.wire.AgyModelsResponse
 import app.hapi.protocol.wire.CancelMessageResponse
+import app.hapi.protocol.wire.CursorChatStoreStatus
 import app.hapi.protocol.wire.MessageContextResponse
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
 import app.hapi.protocol.wire.RestartRunnerResponse
 import app.hapi.protocol.wire.CodexModelsResponse
+import app.hapi.protocol.wire.CopilotModelsResponse
+import app.hapi.protocol.wire.CursorModelsResponse
 import app.hapi.protocol.wire.DeleteUploadRequest
 import app.hapi.protocol.wire.DeleteUploadResponse
 import app.hapi.protocol.wire.DenyPermissionRequest
@@ -19,8 +23,10 @@ import app.hapi.protocol.wire.FileReadResponse
 import app.hapi.protocol.wire.FileSearchResponse
 import app.hapi.protocol.wire.GitCommandResponse
 import app.hapi.protocol.wire.GrokModelsResponse
+import app.hapi.protocol.wire.GrokReasoningEffortResponse
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.HubHealthResponse
+import app.hapi.protocol.wire.KimiModelsResponse
 import app.hapi.protocol.wire.ListDirectoryResponse
 import app.hapi.protocol.wire.MachineListDirectoryRequest
 import app.hapi.protocol.wire.MachineListDirectoryResponse
@@ -28,11 +34,15 @@ import app.hapi.protocol.wire.MachinePathsExistsRequest
 import app.hapi.protocol.wire.MachinePathsExistsResponse
 import app.hapi.protocol.wire.MachinesResponse
 import app.hapi.protocol.wire.MessagesResponse
+import app.hapi.protocol.wire.OpencodeModelsResponse
+import app.hapi.protocol.wire.OpencodeModelVariantsResponse
+import app.hapi.protocol.wire.OpencodeReasoningEffortResponse
 import app.hapi.protocol.wire.PasskeyListResponse
 import app.hapi.protocol.wire.PasskeyLoginResponse
 import app.hapi.protocol.wire.PasskeyLoginVerifyRequest
 import app.hapi.protocol.wire.PasskeyOptionsRequest
 import app.hapi.protocol.wire.PasskeyRegisterVerifyRequest
+import app.hapi.protocol.wire.PiModelsResponse
 import app.hapi.protocol.wire.QueuedStateRequest
 import app.hapi.protocol.wire.QueuedStateResponse
 import app.hapi.protocol.wire.RegisterDeviceRequest
@@ -41,19 +51,27 @@ import app.hapi.protocol.wire.RenameSessionRequest
 import app.hapi.protocol.wire.SetSessionTranslateInputRequest
 import app.hapi.protocol.wire.FeaturesResponse
 import app.hapi.protocol.wire.HubSettingsResponse
+import app.hapi.protocol.wire.ForkConversationRequest
+import app.hapi.protocol.wire.ForkConversationResponse
 import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.ResumeSessionRequest
 import app.hapi.protocol.wire.ResumeSessionResponse
+import app.hapi.protocol.wire.RewindConversationRequest
+import app.hapi.protocol.wire.RewindConversationResponse
 import app.hapi.protocol.wire.ScratchlistEntriesResponse
 import app.hapi.protocol.wire.ScratchlistEntryCreateRequest
 import app.hapi.protocol.wire.ScratchlistEntryResponse
 import app.hapi.protocol.wire.ScratchlistEntryUpdateRequest
 import app.hapi.protocol.wire.ScratchlistLimitsResponse
 import app.hapi.protocol.wire.ScratchlistUploadResponse
+import app.hapi.protocol.wire.SESSION_EXPORT_MOBILE_MAX_BYTES
+import app.hapi.protocol.wire.SESSION_EXPORT_SCHEMA_VERSION
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.SessionExportResponse
 import app.hapi.protocol.wire.SessionResponse
 import app.hapi.protocol.wire.SessionsResponse
 import app.hapi.protocol.wire.SetSessionPinRequest
+import app.hapi.protocol.wire.SessionTitleSuggestionResponse
 import app.hapi.protocol.wire.SkillsResponse
 import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SpawnResponse
@@ -70,13 +88,17 @@ import app.hapi.protocol.wire.UsageQuotasResponse
 import app.hapi.protocol.wire.UsageSummaryResponse
 import app.hapi.protocol.wire.VisibilityRequest
 import java.io.IOException
+import java.io.InputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -105,6 +127,18 @@ class ScratchlistAttachmentFile(
     /** `Content-Type` response header (stored attachment metadata). */
     val mimeType: String?,
 )
+
+/**
+ * Thrown by [HapiApi.getSessionExport] when the HTTP 200 response body exceeds
+ * Android's safe export size cap ([maxBytes]) before full JSON decoding
+ * completes, preventing uncaught [OutOfMemoryError] on constrained devices.
+ */
+class SessionExportResponseTooLargeException(
+    val observedBytes: Long,
+    val maxBytes: Long,
+    /** True when [observedBytes] came from `Content-Length` rather than an early stream abort. */
+    val exactBytes: Boolean,
+) : IOException("Session export response exceeded $maxBytes byte limit (observed $observedBytes bytes)")
 
 /**
  * Typed REST surface of one hub — plain OkHttp + kotlinx.serialization
@@ -285,6 +319,61 @@ class HapiApi internal constructor(
         request("GET", url("api", "sessions", sessionId).build())
 
     /**
+     * `GET /api/sessions/:id/export[?force=true]` — 200 answers either the
+     * full payload ([SessionExportResponse.Full], raw element kept for the
+     * JSON outlet) or the over-limit warning (unforced requests past the
+     * message threshold). The 413 hard cap still throws [ApiError] with code
+     * `session_export_too_large`; parse details via
+     * [app.hapi.protocol.wire.SessionExportTooLarge.fromBody].
+     *
+     * Decodes directly from a byte-capped stream ([maxBytes], defaulting to
+     * [SESSION_EXPORT_MOBILE_MAX_BYTES]) instead of buffering the full body as
+     * a [String], failing cleanly with [SessionExportResponseTooLargeException]
+     * if the response exceeds the device safety limit.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    suspend fun getSessionExport(
+        sessionId: String,
+        force: Boolean = false,
+        maxBytes: Long = SESSION_EXPORT_MOBILE_MAX_BYTES,
+    ): SessionExportResponse {
+        val target = url("api", "sessions", sessionId, "export").apply {
+            if (force) addQueryParameter("force", "true")
+        }
+        val req = Request.Builder().url(target.build()).get().build()
+        val element = client.newCall(req).await().use { response ->
+            val body = response.body
+            if (!response.isSuccessful) {
+                throw ApiError.from(response.code, body?.string().orEmpty())
+            }
+            if (body == null) {
+                throw SerializationException("Empty session export response")
+            }
+            val declaredLength = body.contentLength()
+            if (declaredLength > maxBytes) {
+                throw SessionExportResponseTooLargeException(
+                    observedBytes = declaredLength,
+                    maxBytes = maxBytes,
+                    exactBytes = true,
+                )
+            }
+            BoundedSessionExportInputStream(body.byteStream(), maxBytes).use { bounded ->
+                HapiJson.decodeFromStream<JsonElement>(bounded)
+            }
+        }
+        val parsed = SessionExportResponse.from(element)
+        if (parsed is SessionExportResponse.Full &&
+            parsed.export.schemaVersion != SESSION_EXPORT_SCHEMA_VERSION
+        ) {
+            // zod's literal(2) rejects mismatches loudly; mirror that.
+            throw SerializationException(
+                "Unsupported session export schema version ${parsed.export.schemaVersion}",
+            )
+        }
+        return parsed
+    }
+
+    /**
      * `GET /api/sessions/:id/messages`. Cursors are `(seq, at)` pairs that
      * always travel together; `epoch` accompanies the `after` cursor and a
      * mismatch makes the hub answer the latest page with `reset: true`
@@ -406,13 +495,46 @@ class HapiApi internal constructor(
             ResumeSessionRequest(permissionMode).toJsonBody(),
         )
 
+    /** `GET /api/sessions/:id/cursor-chat-store` — Cursor reopen-gate probe (see [ChatSessionApi]). */
+    override suspend fun getCursorChatStoreStatus(sessionId: String): CursorChatStoreStatus =
+        request("GET", url("api", "sessions", sessionId, "cursor-chat-store").build())
+
     /** `POST /api/sessions/:id/reopen` — same superseding-id caveat as resume; 422 when metadata is incomplete. */
     suspend fun reopenSession(sessionId: String): ReopenSessionResponse =
         request("POST", url("api", "sessions", sessionId, "reopen").build(), EMPTY_JSON)
 
+    /**
+     * `POST /api/sessions/:id/fork`. `messageLocalId == null` omits the field
+     * (fork the current head — web parity: `messageLocalId ? {messageLocalId} : {}`;
+     * [HapiJson] `explicitNulls = false` already elides nulls).
+     */
+    override suspend fun forkConversation(sessionId: String, messageLocalId: String?): ForkConversationResponse =
+        request(
+            "POST",
+            url("api", "sessions", sessionId, "fork").build(),
+            ForkConversationRequest(messageLocalId).toJsonBody(),
+        )
+
+    /** `POST /api/sessions/:id/rewind` — truncates at the invoked boundary. */
+    override suspend fun rewindConversation(sessionId: String, messageLocalId: String): RewindConversationResponse =
+        request(
+            "POST",
+            url("api", "sessions", sessionId, "rewind").build(),
+            RewindConversationRequest(messageLocalId).toJsonBody(),
+        )
+
     /** `POST /api/sessions/:id/archive` — 409 for a plain inactive session. */
     suspend fun archiveSession(sessionId: String) {
         request<Unit>("POST", url("api", "sessions", sessionId, "archive").build(), EMPTY_JSON)
+    }
+
+    override suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean) {
+        val action = if (bridge) "bridge" else "acknowledge"
+        request<Unit>(
+            "POST",
+            url("api", "sessions", sessionId, "model-error", action).build(),
+            jsonBody(buildJsonObject { put("eventId", eventId) }),
+        )
     }
 
     /** `DELETE /api/sessions/:id` — 409 while active (archive first). */
@@ -437,6 +559,14 @@ class HapiApi internal constructor(
     suspend fun setCursorAutoRetry(enabled: Boolean): HubSettingsResponse =
         request("PUT", url("api", "hub-settings").build(), mapOf("autoBridgeTransientModelErrors" to enabled).toJsonBody())
 
+    /** `PUT /api/hub-settings {followUpDefault}` — `'steer' | 'queue'`, owner only. */
+    suspend fun setFollowUpDefault(value: String): HubSettingsResponse =
+        request("PUT", url("api", "hub-settings").build(), mapOf("followUpDefault" to value).toJsonBody())
+
+    /** `PUT /api/hub-settings {sessionSummaryContract}` — owner-only; one field per request (hub contract). */
+    suspend fun setSessionSummaryContract(enabled: Boolean): HubSettingsResponse =
+        request("PUT", url("api", "hub-settings").build(), mapOf("sessionSummaryContract" to enabled).toJsonBody())
+
     /** `GET /api/features`. */
     override suspend fun getFeatures(): FeaturesResponse =
         request("GET", url("api", "features").build())
@@ -453,6 +583,10 @@ class HapiApi internal constructor(
             UpdateSessionSummaryRequest(text).toJsonBody(),
         )
     }
+
+    /** `POST /api/sessions/:id/title-suggestion` — hub capability `titleSuggestion`. */
+    suspend fun suggestSessionTitle(sessionId: String): SessionTitleSuggestionResponse =
+        request("POST", url("api", "sessions", sessionId, "title-suggestion").build(), EMPTY_JSON)
 
     /** `PUT /api/sessions/:id/pin` — mode `'none' | 'project' | 'global'`. */
     suspend fun setSessionPinMode(sessionId: String, mode: String) {
@@ -548,7 +682,7 @@ class HapiApi internal constructor(
     }
 
     /** `POST /api/sessions/:id/service-tier` (codex) — `'fast' | 'standard'` (standard = explicit off). */
-    suspend fun setServiceTier(sessionId: String, serviceTier: String) {
+    override suspend fun setServiceTier(sessionId: String, serviceTier: String) {
         request<Unit>(
             "POST",
             url("api", "sessions", sessionId, "service-tier").build(),
@@ -581,6 +715,28 @@ class HapiApi internal constructor(
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse =
         request("GET", url("api", "sessions", sessionId, "codex-models").build())
 
+    /**
+     * `GET /api/sessions/:id/opencode-reasoning-effort-options` — dynamic
+     * efforts of the active opencode model (empty list ⇒ hide the section).
+     */
+    override suspend fun getSessionOpencodeReasoningEffortOptions(sessionId: String): OpencodeReasoningEffortResponse =
+        request("GET", url("api", "sessions", sessionId, "opencode-reasoning-effort-options").build())
+
+    /**
+     * `GET /api/sessions/:id/grok-reasoning-effort-options` — dynamic efforts
+     * of the active grok model (empty list ⇒ hide the section).
+     */
+    override suspend fun getSessionGrokReasoningEffortOptions(sessionId: String): GrokReasoningEffortResponse =
+        request("GET", url("api", "sessions", sessionId, "grok-reasoning-effort-options").build())
+
+    /** `GET /api/sessions/:id/pi-models` — the active Pi session's model catalog. */
+    override suspend fun getSessionPiModels(sessionId: String): PiModelsResponse =
+        request("GET", url("api", "sessions", sessionId, "pi-models").build())
+
+    /** `GET /api/sessions/:id/cursor-models` — ACP wires + CLI skus of the active cursor session. */
+    override suspend fun getSessionCursorModels(sessionId: String): CursorModelsResponse =
+        request("GET", url("api", "sessions", sessionId, "cursor-models").build())
+
     // ------------------------------------------------- commands & skills --
 
     /** `GET /api/sessions/:id/slash-commands` (RPC-wrapped: check `success`). */
@@ -588,7 +744,7 @@ class HapiApi internal constructor(
         request("GET", url("api", "sessions", sessionId, "slash-commands").build())
 
     /** `GET /api/sessions/:id/skills` (RPC-wrapped: check `success`). */
-    suspend fun getSkills(sessionId: String): SkillsResponse =
+    override suspend fun getSkills(sessionId: String): SkillsResponse =
         request("GET", url("api", "sessions", sessionId, "skills").build())
 
     // ------------------------------------------------------------ machines --
@@ -655,18 +811,61 @@ class HapiApi internal constructor(
     suspend fun getMachineCodexModels(machineId: String): CodexModelsResponse =
         request("GET", url("api", "machines", machineId, "codex-models").build())
 
-    /**
-     * `GET /api/machines/:id/grok-models?cwd=` — directory-scoped Grok probe
-     * (RPC-wrapped). Consumed for `autoPermissionModeSupported` (create-form
-     * Auto gate, web ref: `useGrokModelsForCwd`); the cwd must exist.
-     */
-    suspend fun getMachineGrokModelsForCwd(machineId: String, cwd: String): GrokModelsResponse =
-        request(
-            "GET",
-            url("api", "machines", machineId, "grok-models")
-                .apply { addQueryParameter("cwd", cwd) }
-                .build(),
-        )
+    // -------------------------------------------- flavor model catalogs --
+    // Pre-spawn per-flavor model catalogs (web ref: `web/src/api/client.ts`,
+    // `web/src/components/NewSession/index.tsx`). All RPC-wrapped — check
+    // `success`; a runner without the machine RPC answers 503 `rpc_target_missing`
+    // → [ApiError] and callers hide/fall back the picker.
+
+    /** `GET /api/machines/:id/agy-models?refresh=true` — refresh skips the machine's catalog cache (Retry only). */
+    suspend fun getMachineAgyModels(machineId: String, refresh: Boolean = false): AgyModelsResponse {
+        val target = url("api", "machines", machineId, "agy-models")
+        if (refresh) target.addQueryParameter("refresh", "true")
+        return request("GET", target.build())
+    }
+
+    /** `GET /api/machines/:id/pi-models`. */
+    suspend fun getMachinePiModels(machineId: String): PiModelsResponse =
+        request("GET", url("api", "machines", machineId, "pi-models").build())
+
+    /** `GET /api/machines/:id/cursor-models` — also merged into the session cursor catalog. */
+    override suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse =
+        request("GET", url("api", "machines", machineId, "cursor-models").build())
+
+    /** `GET /api/machines/:id/opencode-models?cwd=` — catalog is cwd-scoped. */
+    suspend fun getMachineOpencodeModels(machineId: String, cwd: String): OpencodeModelsResponse {
+        val target = url("api", "machines", machineId, "opencode-models")
+            .addQueryParameter("cwd", cwd)
+        return request("GET", target.build())
+    }
+
+    /** `GET /api/machines/:id/opencode-model-variants?cwd=` — null [cwd] omits the query. */
+    suspend fun getMachineOpencodeModelVariants(machineId: String, cwd: String? = null): OpencodeModelVariantsResponse {
+        val target = url("api", "machines", machineId, "opencode-model-variants")
+        cwd?.let { target.addQueryParameter("cwd", it) }
+        return request("GET", target.build())
+    }
+
+    /** `GET /api/machines/:id/grok-models?cwd=` — catalog is cwd-scoped. */
+    suspend fun getMachineGrokModels(machineId: String, cwd: String): GrokModelsResponse {
+        val target = url("api", "machines", machineId, "grok-models")
+            .addQueryParameter("cwd", cwd)
+        return request("GET", target.build())
+    }
+
+    /** `GET /api/machines/:id/copilot-models?cwd=` — catalog is cwd-scoped. */
+    suspend fun getMachineCopilotModels(machineId: String, cwd: String): CopilotModelsResponse {
+        val target = url("api", "machines", machineId, "copilot-models")
+            .addQueryParameter("cwd", cwd)
+        return request("GET", target.build())
+    }
+
+    /** `GET /api/machines/:id/kimi-models?cwd=` — catalog is cwd-scoped. */
+    suspend fun getMachineKimiModels(machineId: String, cwd: String): KimiModelsResponse {
+        val target = url("api", "machines", machineId, "kimi-models")
+            .addQueryParameter("cwd", cwd)
+        return request("GET", target.build())
+    }
 
     // --------------------------------------------------------- git & files --
     // RAW-stdout contract (`docs/api/client-contract/rest.md` "Git & files"):
@@ -693,10 +892,16 @@ class HapiApi internal constructor(
         return request("GET", target.build())
     }
 
-    /** `GET /api/sessions/:id/file?path=` — `content` is base64; decode before display. */
-    suspend fun readSessionFile(sessionId: String, path: String): FileReadResponse {
+    /**
+     * `GET /api/sessions/:id/file?path=[&maxBytes=]` — `content` is base64;
+     * decode before display. [maxBytes] (hub caps at 10 MiB) asks the CLI to
+     * refuse oversized files instead of streaming them; the response still
+     * carries the on-disk [FileReadResponse.size].
+     */
+    suspend fun readSessionFile(sessionId: String, path: String, maxBytes: Long? = null): FileReadResponse {
         val target = url("api", "sessions", sessionId, "file")
             .addQueryParameter("path", path)
+            .apply { maxBytes?.let { addQueryParameter("maxBytes", it.toString()) } }
         return request("GET", target.build())
     }
 
@@ -971,4 +1176,53 @@ internal suspend fun Call.await(): Response = suspendCancellableCoroutine { cont
         }
     })
     continuation.invokeOnCancellation { cancel() }
+}
+
+/**
+ * Input stream wrapper that enforces a hard decompressed byte ceiling on
+ * session export responses so chunked/gzipped bodies cannot grow unchecked in
+ * heap during JSON parsing.
+ */
+private class BoundedSessionExportInputStream(
+    private val delegate: InputStream,
+    private val maxBytes: Long,
+) : InputStream() {
+    private var readBytes: Long = 0L
+
+    override fun read(): Int {
+        val b = delegate.read()
+        if (b != -1) {
+            readBytes += 1
+            if (readBytes > maxBytes) {
+                throw SessionExportResponseTooLargeException(
+                    observedBytes = readBytes,
+                    maxBytes = maxBytes,
+                    exactBytes = false,
+                )
+            }
+        }
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (len <= 0) return 0
+        val remaining = maxBytes - readBytes
+        val toRead = if (remaining >= len.toLong()) len else (remaining + 1L).toInt()
+        val count = delegate.read(b, off, toRead)
+        if (count > 0) {
+            readBytes += count
+            if (readBytes > maxBytes) {
+                throw SessionExportResponseTooLargeException(
+                    observedBytes = readBytes,
+                    maxBytes = maxBytes,
+                    exactBytes = false,
+                )
+            }
+        }
+        return count
+    }
+
+    override fun close() {
+        delegate.close()
+    }
 }

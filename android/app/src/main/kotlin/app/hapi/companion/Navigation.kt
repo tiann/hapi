@@ -76,16 +76,22 @@ import app.hapi.companion.feature.scratchlist.ContentResolverAttachmentImporter
 import app.hapi.companion.feature.scratchlist.ScratchlistMedia
 import app.hapi.companion.feature.scratchlist.ScratchlistScreen
 import app.hapi.companion.feature.scratchlist.ScratchlistViewModel
+import app.hapi.companion.feature.sessions.ApiSessionExportFetcher
 import app.hapi.companion.feature.sessions.InMemorySessionListOrderStore
+import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.feature.sessions.SessionListOrderStore
 import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.share.ShareScreen
 import app.hapi.companion.feature.share.ShareSessionGateway
 import app.hapi.companion.feature.share.ShareTarget
 import app.hapi.companion.feature.share.ShareTargetController
+import app.hapi.companion.feature.settings.DictationSettingsViewModel
+import app.hapi.companion.feature.settings.MachinesScreen
+import app.hapi.companion.feature.settings.MachinesViewModel
 import app.hapi.companion.feature.settings.PasskeysGateway
 import app.hapi.companion.feature.settings.PasskeysScreen
 import app.hapi.companion.feature.settings.PasskeysViewModel
+import app.hapi.companion.feature.settings.RenameMachineGateway
 import app.hapi.companion.feature.settings.SettingsGeneralScreen
 import app.hapi.companion.feature.settings.SettingsHubScreen
 import app.hapi.companion.feature.settings.SettingsViewModel
@@ -103,6 +109,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,15 +121,64 @@ object Routes {
     const val SHARE = "share/{requestId}"
     fun share(requestId: String) = "share/$requestId"
 
-    /** Read-only chat (B-M2d2). */
+    /** Hex digits for [encodeRouteArg] (uppercase, like JS encodeURIComponent). */
+    private val HEX = "0123456789ABCDEF".toCharArray()
+
+    /**
+     * Percent-encode a single path-segment route argument: every byte outside
+     * the RFC 3986 unreserved set (`A-Za-z0-9-._~`) becomes `%XX`.
+     *
+     * Navigation matches deep-link routes against the *encoded* URI string and
+     * a `{arg}` group cannot span a literal `/`, so a decoded session id like
+     * `a/b` interpolated raw (`chat/a/b`) fails to match `chat/{sessionId}`.
+     * The library percent-decodes the matched group once when handing it to
+     * `entry.arguments` (its `NavUriUtils.decode` == `Uri.decode`, same
+     * `%XX`-UTF-8 semantics as the web router), so encoding at interpolation
+     * is the whole round trip — consumers keep reading plain decoded ids.
+     * Unreserved ids (hub UUIDs) encode to themselves, so existing route
+     * strings are unchanged. ChatHost's inspector routes use `Uri.encode`
+     * for the same reason.
+     */
+    fun encodeRouteArg(value: String): String = buildString(value.length) {
+        for (byte in value.toByteArray(Charsets.UTF_8)) {
+            val c = byte.toInt() and 0xFF
+            when {
+                c in 'A'.code..'Z'.code || c in 'a'.code..'z'.code || c in '0'.code..'9'.code ||
+                    c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code -> append(c.toChar())
+                else -> {
+                    append('%')
+                    append(HEX[c ushr 4])
+                    append(HEX[c and 0xF])
+                }
+            }
+        }
+    }
+
+    /** Read-only chat (B-M2d2); `sessionId` is [encodeRouteArg]-encoded in the route. */
     const val CHAT = "chat/{sessionId}"
 
-    fun chat(sessionId: String) = "chat/$sessionId"
+    fun chat(sessionId: String) = "chat/${encodeRouteArg(sessionId)}"
+
+    /**
+     * Whether tapping a session citation should navigate at all, and how.
+     *
+     * Chat A and chat B share one destination id (`chat/{sessionId}`), and
+     * Navigation Compose's `launchSingleTop` matches destination *id* even
+     * when the arguments differ — so single-top would REPLACE A's entry with
+     * B and Back would skip A (home → A → citation B → Back landed on home).
+     * A citation to a DIFFERENT session therefore takes the default push
+     * (web SPA `history.pushState` parity: the cited chat sits above the
+     * citing one, so Back returns to the citing conversation and its draft).
+     *
+     * Citing the chat already on top is a no-op instead: pushing an identical
+     * entry would add a dead duplicate to the stack.
+     */
+    fun isSelfCitation(currentSessionId: String?, targetId: String): Boolean = currentSessionId == targetId
 
     /** Session files browser (B-M4c): Changes / Browse / Search tabs. */
     const val FILES = "chat/{sessionId}/files"
 
-    fun files(sessionId: String) = "chat/$sessionId/files"
+    fun files(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/files"
 
     /**
      * File viewer (B-M4c). `path` is base64url (no padding) so slashes and
@@ -138,7 +195,7 @@ object Routes {
         mode: String? = null,
         line: Int? = null,
     ): String = buildString {
-        append("chat/").append(sessionId).append("/file?path=").append(encodeFilePath(path))
+        append("chat/").append(encodeRouteArg(sessionId)).append("/file?path=").append(encodeFilePath(path))
         staged?.let { append("&staged=").append(it) }
         mode?.let { append("&mode=").append(it) }
         line?.let { append("&line=").append(it) }
@@ -156,7 +213,7 @@ object Routes {
     /** Per-session scratchlist workbench (B-M4d), pushed above its chat. */
     const val SCRATCHLIST = "chat/{sessionId}/scratchlist"
 
-    fun scratchlist(sessionId: String) = "chat/$sessionId/scratchlist"
+    fun scratchlist(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/scratchlist"
 
     /** New-session form (B-M3d); optional machine preselect. */
     const val NEW_SESSION = "newSession?machineId={machineId}"
@@ -181,6 +238,9 @@ object Routes {
     const val SETTINGS_USAGE = "settings/usage"
     const val SETTINGS_STORAGE = "settings/storage"
     const val SETTINGS_PASSKEYS = "settings/passkeys"
+
+    /** Machines management (rename) under settings (web `/settings/machines`). */
+    const val SETTINGS_MACHINES = "settings/machines"
 }
 
 /**
@@ -377,6 +437,12 @@ fun HapiNavigation() {
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 connectionChrome = hubGraph.connectionChrome,
                 runnerSkewChrome = hubGraph.runnerSkewChrome,
+                sessionExport = remember(hubGraph, graph) {
+                    SessionExportSupport(
+                        fetcher = ApiSessionExportFetcher(hubGraph.session.api),
+                        formatStore = graph.sessionExportFormatStore,
+                    )
+                },
             )
         }
 
@@ -400,6 +466,19 @@ fun HapiNavigation() {
                 factory = viewModelFactory { SettingsViewModelHolder(graph, hubGraph) },
             )
             SettingsGeneralScreen(
+                viewModel = holder.viewModel,
+                dictation = holder.dictation,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.SETTINGS_MACHINES) {
+            val hubGraph = activeHubGraph ?: return@composable
+            val holder = viewModel<MachinesViewModelHolder>(
+                key = "settingsMachines:${hubGraph.hubUrl}",
+                factory = viewModelFactory { MachinesViewModelHolder(hubGraph) },
+            )
+            MachinesScreen(
                 viewModel = holder.viewModel,
                 onBack = { navController.popBackStack() },
             )
@@ -463,7 +542,12 @@ fun HapiNavigation() {
             }
             val holder = viewModel<ChatViewModelHolder>(
                 key = "chat:${hubGraph.hubUrl}:$sessionId",
-                factory = viewModelFactory { ChatViewModelHolder(hubGraph, sessionId, appContext) },
+                factory = viewModelFactory {
+                    ChatViewModelHolder(
+                        hubGraph, sessionId, appContext,
+                        graph.dictationProviderId, graph.dictationLanguage,
+                    )
+                },
             )
             DisposableEffect(holder) {
                 composedChat.value = ComposedChat(hubGraph.hubUrl, holder.viewModel)
@@ -515,6 +599,14 @@ fun HapiNavigation() {
                                 fileName,
                             )
                         },
+                        // Markdown images pointing at workspace files
+                        // (`![](chart.png)`) load through the session-file
+                        // loader for this session. The workspace root used to
+                        // containment-check absolute paths (web `workspacePath`)
+                        // rides on the media object from ChatScreen, where the
+                        // session detail is in scope.
+                        sessionFileImageLoader = hubGraph.sessionFileImageLoader,
+                        sessionId = sessionId,
                     )
                 },
                 onBack = closeChat,
@@ -532,7 +624,14 @@ fun HapiNavigation() {
                     // a hint chip (no per-line highlight — B-M4c trade-off).
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
                 },
+                onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
+                sessionExport = remember(hubGraph, graph) {
+                    SessionExportSupport(
+                        fetcher = ApiSessionExportFetcher(hubGraph.session.api),
+                        formatStore = graph.sessionExportFormatStore,
+                    )
+                },
             )
         }
 
@@ -569,7 +668,12 @@ fun HapiNavigation() {
                 viewModel<ChatViewModelHolder>(
                     viewModelStoreOwner = owner,
                     key = "chat:${hubGraph.hubUrl}:$sessionId",
-                    factory = viewModelFactory { ChatViewModelHolder(hubGraph, sessionId, appContext) },
+                    factory = viewModelFactory {
+                        ChatViewModelHolder(
+                            hubGraph, sessionId, appContext,
+                            graph.dictationProviderId, graph.dictationLanguage,
+                        )
+                    },
                 )
             }
             FilesScreen(
@@ -664,7 +768,12 @@ fun HapiNavigation() {
                 viewModel<ChatViewModelHolder>(
                     viewModelStoreOwner = owner,
                     key = "chat:${hubGraph.hubUrl}:$sessionId",
-                    factory = viewModelFactory { ChatViewModelHolder(hubGraph, sessionId, appContext) },
+                    factory = viewModelFactory {
+                        ChatViewModelHolder(
+                            hubGraph, sessionId, appContext,
+                            graph.dictationProviderId, graph.dictationLanguage,
+                        )
+                    },
                 )
             }
             ScratchlistScreen(
@@ -904,6 +1013,7 @@ private class SessionListViewModelHolder : ViewModel() {
             hubKey = hubGraph.hubUrl,
             connectionState = hubGraph.sseEngine.connectionState(SseSubscriptionKey.Global),
             orderStore = orderStore,
+            cursorChatStoreProbe = hubGraph.session.api::getCursorChatStoreStatus,
         ).also { model = it }
     }
 
@@ -918,6 +1028,11 @@ private class ChatViewModelHolder(
     hubGraph: HubGraph,
     sessionId: String,
     appContext: Context,
+    // Defaults keep the holder compilable for callers that predate dictation
+    // overrides (e.g. forks with extra chat entry points): null flows mean
+    // auto provider + auto language, i.e. the pre-override behavior.
+    dictationProviderId: StateFlow<String?> = MutableStateFlow(null),
+    dictationLanguage: StateFlow<String?> = MutableStateFlow(null),
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -933,16 +1048,21 @@ private class ChatViewModelHolder(
         scope = scope,
         drafts = hubGraph.chatDrafts,
         scratchlist = hubGraph.scratchlistStore,
+        recentSkills = hubGraph.recentSkills(sessionId),
     )
 
     /**
      * Holder-scoped so a recording survives rotation; [onCleared] discards
-     * any take still open when the screen goes away for good.
+     * any take still open when the screen goes away for good. The provider /
+     * language overrides read the app-graph caches live, so settings changes
+     * apply from the next take without recreating the chat.
      */
     val dictation = DictationController(
         api = HapiDictationApi(hubGraph.session.api),
         recorder = MediaRecorderDictation(appContext),
         scope = scope,
+        preferredProviderId = { dictationProviderId.value },
+        languageCode = { dictationLanguage.value },
     )
 
     override fun onCleared() {
@@ -1053,6 +1173,17 @@ private class SettingsViewModelHolder(
         probeHealth = probeHealth,
         fetchCursorRetry = { hubGraph.session.api.getHubSettings().autoBridgeTransientModelErrors },
         updateCursorRetry = { hubGraph.session.api.setCursorAutoRetry(it).autoBridgeTransientModelErrors },
+        fetchFollowUpDefault = { hubGraph.session.api.getHubSettings().followUpDefault },
+        updateFollowUpDefault = { hubGraph.session.api.setFollowUpDefault(it).followUpDefault },
+        fetchSessionSummaries = { hubGraph.session.api.getHubSettings() },
+        setSummaryContract = { hubGraph.session.api.setSessionSummaryContract(it) },
+    )
+
+    /** Dictation provider/language rows: app-wide prefs + this hub's providers. */
+    val dictation = DictationSettingsViewModel(
+        prefs = graph.dictationPrefs,
+        api = HapiDictationApi(hubGraph.session.api),
+        scope = scope,
     )
 
     override fun onCleared() {
@@ -1072,6 +1203,23 @@ private class PasskeysViewModelHolder(hubGraph: HubGraph) : ViewModel() {
             override suspend fun registerVerify(response: JsonObject, name: String?) =
                 api.passkeyRegisterVerify(response, name)
             override suspend fun delete(id: String) = api.deletePasskey(id)
+        },
+        scope = scope,
+    )
+
+    override fun onCleared() {
+        scope.cancel()
+    }
+}
+
+/** Shell for the machines screen; live store keeps names current after rename. */
+private class MachinesViewModelHolder(hubGraph: HubGraph) : ViewModel() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val viewModel = MachinesViewModel(
+        machineStore = hubGraph.machineStore,
+        renameGateway = RenameMachineGateway { machineId, displayName ->
+            hubGraph.session.api.renameMachine(machineId, displayName)
         },
         scope = scope,
     )
@@ -1233,6 +1381,39 @@ private fun NavHostController.navigateClearingBackStack(route: String) {
     }
 }
 
+/**
+ * Open a cited session from inside a chat. The cited chat is PUSHED above the
+ * citing one so Back returns to the citing conversation and its unsent draft
+ * (web SPA `history.pushState` parity) — unlike the supersede callback, which
+ * replaces this entry.
+ *
+ * Plain `navigate(route)` on purpose. Every chat shares the destination id
+ * `chat/{sessionId}`, and Navigation Compose's `launchSingleTop` matches the
+ * destination *id* even when the arguments differ, so a single-top push would
+ * REPLACE the citing chat with the cited one and Back would skip it
+ * (home → A → citation B → Back landed on home).
+ *
+ * A citation to a session that is ALREADY on the back stack (A → B → citation
+ * back to A) returns to that entry instead of pushing a second one, the way
+ * the share flow does. Each entry owns its own `ChatViewModelHolder`: with two
+ * `A` entries, the upper one sent the draft (store cleared) while the lower one
+ * still held the same text in memory and offered it again on Back — a double
+ * send. The web keeps one live chat per session id and re-reads the draft on
+ * mount; one entry per session is the native equivalent, at the price of Back
+ * from the returned-to chat going to what was under it rather than to the chat
+ * the citation was tapped in. Self-citations (the current chat) are dropped by
+ * the caller ([Routes.isSelfCitation]) and here: an identical entry on top
+ * would only add a dead duplicate.
+ */
+internal fun NavHostController.navigateToCitedSession(targetId: String) {
+    val current = currentBackStackEntry
+    if (current?.destination?.route == Routes.CHAT && current.arguments?.getString("sessionId") == targetId) return
+    val route = Routes.chat(targetId)
+    // Argument-aware in Navigation 2.9 (`hasRoute` + matching args), so this
+    // finds the top-most entry for exactly this decoded id, encoded or not.
+    if (!popBackStack(route, inclusive = false)) navigate(route)
+}
+
 /** Why the app fell back to pairing (resolved with a Context at the emit site). */
 private fun terminalNoticeRes(reason: AuthTerminalReason): Int = when (reason) {
     AuthTerminalReason.ACCESS_TOKEN_REJECTED -> R.string.pairing_notice_token_revoked
@@ -1275,5 +1456,10 @@ private fun newSessionStrings(context: Context) = NewSessionStrings(
     runnerUpgradeRequired = context.getString(R.string.new_session_error_runner_upgrade_required),
     noAvailableAgents = context.getString(R.string.new_session_error_no_available_agents),
     selectedAgentUnavailable = context.getString(R.string.new_session_error_selected_agent_unavailable),
+    agyNotListed = context.getString(R.string.new_session_agy_not_listed),
+    opencodeLoadFailedDetail = context.getString(R.string.new_session_error_opencode_models_detail),
+    opencodeDefaultLabel = context.getString(R.string.new_session_opencode_default),
+    selectVariant = context.getString(R.string.new_session_select_variant),
     grokAutoUnavailable = context.getString(R.string.new_session_grok_auto_unavailable),
+    grokAutoUnavailableDesc = context.getString(R.string.new_session_grok_auto_unavailable_desc),
 )

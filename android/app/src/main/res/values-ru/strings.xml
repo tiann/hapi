@@ -88,13 +88,25 @@
     <string name="new_session_agent_availability_loading">Проверка установленных агентов…</string>
     <string name="new_session_retry">Повторить</string>
     <string name="new_session_model">Модель</string>
+    <string name="new_session_agy_fetching_models">Получение доступных моделей…</string>
+    <string name="new_session_agy_auth_required">Требуется аутентификация</string>
+    <string name="new_session_agy_auth_hint">Выполните `agy` в терминале, чтобы войти через Google.</string>
+    <string name="new_session_agy_no_models">Нет доступных моделей Antigravity</string>
+    <string name="new_session_agy_not_listed">больше не в списке</string>
+    <string name="new_session_opencode_loading">Поиск моделей OpenCode…</string>
+    <string name="new_session_opencode_empty">Для этого каталога не найдено моделей OpenCode</string>
+    <string name="new_session_opencode_default">По умолчанию</string>
+    <string name="new_session_error_opencode_models_detail">Не удалось загрузить модели OpenCode: %1$s</string>
+    <string name="new_session_variant">Вариант</string>
+    <string name="new_session_select_variant">Выбрать вариант</string>
+    <string name="new_session_cursor_unavailable">Моделей Cursor пока нет. Запустите сессию Cursor один раз или используйте Auto.</string>
+    <string name="new_session_grok_auto_unavailable">недоступно</string>
+    <string name="new_session_grok_auto_unavailable_desc">Grok не включил автоматические разрешения для этой учётной записи или сборки CLI.</string>
     <string name="new_session_effort">Усилие</string>
     <string name="new_session_reasoning_effort">Усилие рассуждений</string>
     <string name="new_session_permission_mode">Режим разрешений</string>
     <string name="new_session_permission_managed">Управляется агентом</string>
     <string name="new_session_permission_managed_desc">Этот агент сам управляет разрешениями. Режим YOLO недоступен.</string>
-    <string name="new_session_grok_auto_unavailable">недоступно</string>
-    <string name="new_session_grok_auto_unavailable_desc">Grok не включил автоматические разрешения для этой учётной записи или сборки CLI.</string>
     <string name="new_session_yolo">Режим YOLO</string>
     <string name="new_session_yolo_title">Обойти подтверждения и песочницу</string>
     <string name="new_session_yolo_desc">Использует опасные флаги агента при запуске.</string>
@@ -116,6 +128,11 @@
     <string name="settings_back">Назад</string>
     <string name="settings_cancel">Отмена</string>
     <string name="settings_cursor_retry">Повторить запрос один раз при временной ошибке модели</string>
+    <string name="settings_section_chat">Чат</string>
+    <string name="settings_follow_up_default">Сообщения во время хода</string>
+    <string name="settings_follow_up_default_description">Пока агент работает, «В текущий ход» доставляет новое сообщение сразу, а «В очередь» ждёт конца хода.</string>
+    <string name="settings_follow_up_steer">В текущий ход</string>
+    <string name="settings_follow_up_queue">В очередь</string>
     <string name="settings_retry">Повторить</string>
     <string name="settings_load_error">Не удалось загрузить эту панель.</string>
     <string name="settings_owner_only">Эта панель доступна только владельцу хаба (пространство имён по умолчанию).</string>
@@ -152,7 +169,9 @@
     <string name="settings_section_language">Язык</string>
     <string name="settings_language">Язык приложения</string>
     <string name="settings_language_system">Как в системе</string>
-
+    <string name="settings_section_summaries">Сводки статуса сессий</string>
+    <string name="settings_summary_contract">Формировать сводки статуса</string>
+    <string name="settings_summary_contract_desc">По умолчанию выключено. При включении поддерживаемых агентов просят добавлять после каждого хода завершающую строку AGENT_NOTIFY_SUMMARY для уведомлений и записей о фоновой работе. Применяется к новым/возобновлённым сессиям. (Поддерживаются: Claude, Codex, OpenCode, удалённый Grok, Cursor ACP; пока не поддерживается: локальный Grok)</string>
     <string name="settings_section_insights">Аналитика</string>
     <string name="settings_usage_summary">Использование токенов по агентам и моделям</string>
     <string name="settings_storage_summary">Размер базы данных хаба на диске</string>
@@ -293,6 +312,7 @@
     <string name="sessions_action_delete">Удалить</string>
     <string name="sessions_error_pin">Не удалось закрепить</string>
     <string name="sessions_error_archive">Не удалось архивировать</string>
+    <string name="sessions_error_summary">Не удалось сохранить сгенерированное имя</string>
     <string name="sessions_error_rename">Не удалось переименовать</string>
     <string name="sessions_error_delete">Не удалось удалить</string>
     <string name="sessions_error_reopen">Не удалось открыть заново</string>
@@ -300,6 +320,12 @@
     <string name="sessions_error_delete_active">Сессия ещё активна — сначала архивируйте её</string>
     <string name="sessions_reopen_failed_fallback">Не удалось открыть сессию заново</string>
     <string name="sessions_rename_title">Переименовать сессию</string>
+    <string name="sessions_action_rename_save">Сохранить</string>
+    <string name="sessions_action_copy_reference">Копировать ссылку</string>
+    <string name="sessions_reference_copied">Ссылка скопирована</string>
+    <string name="sessions_rename_suggest">Сгенерировать</string>
+    <string name="sessions_rename_suggesting">Генерация…</string>
+    <string name="sessions_rename_suggest_error">Не удалось сгенерировать имя. Попробуйте ещё раз.</string>
     <string name="sessions_rename_placeholder">Имя сессии</string>
     <string name="sessions_delete_title">Удалить сессию?</string>
     <string name="sessions_delete_message">«%1$s» и история её сообщений будут навсегда удалены с хаба. Активные сессии сначала нужно архивировать.</string>
@@ -323,6 +349,47 @@
     <string name="chat_empty_hint">Сообщения появятся здесь по мере работы агента.</string>
     <string name="chat_new_messages_one">1 новое сообщение ↓</string>
     <string name="chat_new_messages_many">Новых сообщений: %1$d ↓</string>
+
+    <!-- Session status panel (live goal / todos / subagents / terminals) -->
+    <string name="session_status_title">Статус сессии</string>
+    <string name="session_status_goal">Цель</string>
+    <string name="session_status_tasks">Задачи</string>
+    <string name="session_status_subagents">Подагенты</string>
+    <string name="session_status_terminals">Фоновые терминалы</string>
+    <string name="session_status_terminals_unavailable">Выполняется: %1$d · точная команда недоступна</string>
+    <string name="session_status_terminals_possible">Возможные команды</string>
+    <string name="session_status_goal_active">Активна</string>
+    <string name="session_status_goal_paused">Приостановлена</string>
+    <string name="session_status_goal_budget_limited">Ограничена</string>
+    <string name="session_status_goal_usage_limited">Ограничена по расходу</string>
+    <string name="session_status_goal_blocked">Заблокирована</string>
+    <string name="session_status_goal_complete">Завершена</string>
+    <string name="session_status_subagent_running">Выполняется</string>
+    <string name="session_status_subagent_waiting">Ожидание</string>
+    <string name="session_status_subagent_error">Ошибка</string>
+    <string name="session_status_task_empty">(пусто)</string>
+
+    <!-- Team roster panel (subagent team members / tasks / messages) -->
+    <string name="team_roster_title">Команда: %1$s</string>
+    <string name="team_roster_members_one">Участников: 1</string>
+    <string name="team_roster_members_many">Участников: %1$d</string>
+    <string name="team_roster_active_members">(активных: %1$d)</string>
+    <string name="team_roster_task_progress">Задачи: %1$d/%2$d</string>
+    <string name="team_roster_members_section">Участники</string>
+    <string name="team_roster_tasks_section">Задачи</string>
+    <string name="team_roster_messages_section">Последние сообщения</string>
+
+    <!-- Conversation outline panel (jump-to-message list) -->
+    <string name="outline_open">План диалога</string>
+    <string name="outline_close">Закрыть план</string>
+    <string name="outline_title">План</string>
+    <string name="outline_load_older">Загрузить более ранние</string>
+    <string name="outline_empty">В загруженных сообщениях нет элементов плана</string>
+    <string name="outline_search_hint">Поиск по плану</string>
+    <string name="outline_search_label">Поиск элементов плана</string>
+    <string name="outline_search_results">%1$d из %2$d элементов</string>
+    <string name="outline_no_search_results">Нет подходящих элементов плана</string>
+    <string name="outline_empty_message">Пустое сообщение</string>
 
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">На хабе не настроен провайдер транскрипции</string>
@@ -348,6 +415,23 @@
     <string name="chat_notice_request_failed">Запрос не выполнен</string>
     <string name="chat_notice_models_failed">Не удалось загрузить модели</string>
     <string name="chat_notice_config_failed">Не удалось обновить сессию</string>
+    <string name="chat_notice_fork_failed">Не удалось создать форк диалога</string>
+    <string name="chat_notice_rewind_failed">Не удалось откатить диалог</string>
+    <string name="chat_notice_rewind_diverged">Результат отката неизвестен — история этой сессии требует выверки</string>
+
+    <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
+    <string name="chat_history_fork">Форк</string>
+    <string name="chat_history_fork_confirm_title">Форк диалога</string>
+    <string name="chat_history_fork_confirm_description">Создать новую сессию с этого места?\nТекущая сессия не будет изменена.</string>
+    <string name="chat_history_fork_pending">Создание форка…</string>
+    <string name="chat_history_rewind">Откат</string>
+    <string name="chat_history_rewind_confirm_title">Откат диалога</string>
+    <string name="chat_history_rewind_confirm_description">Откатить эту сессию к этому месту?\nИстория диалога после этого момента будет удалена безвозвратно. Файлы изменены не будут.</string>
+    <string name="chat_history_rewind_pending">Откат…</string>
+    <string name="chat_history_rewind_fallback_title">Откат недоступен</string>
+    <string name="chat_history_rewind_fallback_description">HAPI не изменил эту сессию, поскольку её нативная граница Codex неоднозначна.\nСоздать новую сессию до этого места? Текущая сессия не будет изменена.</string>
+    <string name="chat_history_rewind_fallback_fork">Форк здесь</string>
+    <string name="chat_history_rewind_fallback_pending">Создание форка…</string>
 
     <!-- Composer (B-M3a/ce/f) -->
     <string name="chat_composer_placeholder">Сообщение агенту…</string>
@@ -362,7 +446,9 @@
     <string name="chat_composer_send">Отправить</string>
     <string name="chat_composer_abort">Остановить текущий ход</string>
     <string name="chat_mention_suggestions">Предложения упоминаний</string>
+    <string name="chat_skill_suggestions">Подсказки навыков</string>
     <string name="chat_send_steer">Отправить и вклиниться в текущий ход</string>
+    <string name="chat_send_queue">Отправить в очередь после текущего хода</string>
     <string name="chat_schedule_send">Отложенная отправка</string>
     <string name="chat_schedule_capsule">Запланировано · %1$s</string>
     <string name="chat_schedule_clear">Отменить расписание</string>
@@ -378,6 +464,7 @@
     <string name="chat_queued_scheduled">Запланировано на %1$s</string>
     <string name="chat_queued_steer">Направить</string>
     <string name="chat_queued_edit">Изменить</string>
+    <string name="chat_markdown_image_failed">Не удалось загрузить изображение · Нажмите, чтобы повторить</string>
     <string name="chat_picker_title">Прикрепить</string>
     <string name="chat_picker_photos">Галерея</string>
     <string name="chat_picker_camera">Камера</string>
@@ -399,6 +486,10 @@
     <string name="chat_config_loading_models">Загрузка моделей…</string>
     <string name="chat_config_models_unavailable">Список моделей недоступен для этой сессии.</string>
     <string name="chat_config_effort">Усилие</string>
+    <string name="chat_config_reasoning_effort">Уровень рассуждений</string>
+    <string name="chat_config_fast_mode">Быстрый режим</string>
+    <string name="chat_config_fast_mode_standard">Стандартный</string>
+    <string name="chat_config_fast_mode_fast">Быстрый</string>
 
     <!-- Chat blocks (B-M2c/d) -->
     <string name="chat_tool_awaiting_approval">Ожидает одобрения</string>
@@ -731,6 +822,16 @@
     <string name="chat_message_details">Сведения о сообщении</string>
     <string name="chat_message_details_close">Закрыть</string>
     <string name="chat_message_share">Поделиться</string>
+    <string name="chat_share_turn">Поделиться этим диалогом как изображением</string>
+    <string name="chat_share_turn_share">Поделиться</string>
+    <string name="chat_share_turn_preparing">Подготовка изображения…</string>
+    <string name="chat_share_turn_error">Не удалось поделиться</string>
+    <string name="chat_share_turn_empty">В этом диалоге нет содержимого для отправки.</string>
+    <string name="chat_share_turn_just_now">только что</string>
+    <string name="chat_share_turn_minutes_ago">%1$dm назад</string>
+    <string name="chat_share_turn_hours_ago">%1$d ч назад</string>
+    <string name="chat_share_turn_days_ago">%1$d д назад</string>
+    <string name="chat_share_turn_footer">Generated by HAPI</string>
     <string name="chat_copy_full_content">Копировать всё содержимое</string>
     <string name="chat_showing_parts">Показано %1$d из %2$d частей</string>
     <string name="chat_load_more_content">Загрузить больше</string>
@@ -797,6 +898,25 @@
     <string name="sessions_time_filter_empty_title">В этом диапазоне дат нет сессий</string>
     <string name="sessions_time_filter_empty_hint">Измените или сбросьте фильтр по дате, чтобы увидеть больше сессий.</string>
     <string name="sessions_time_filter_recent_activity">Недавняя активность</string>
+    <string name="sessions_action_export">Экспорт диалога</string>
+    <string name="session_export_title">Экспорт диалога</string>
+    <string name="session_export_description">Выберите формат, затем экспортируйте весь видимый диалог и записи блокнота.</string>
+    <string name="session_export_format_json">JSON</string>
+    <string name="session_export_format_json_description">Полные данные без потерь: метаданные сессии, сообщения и записи блокнота (только метаданные вложений).</string>
+    <string name="session_export_format_markdown">Markdown</string>
+    <string name="session_export_format_markdown_description">Читаемое представление, сгенерированное из тех же данных экспорта.</string>
+    <string name="session_export_save">Сохранить</string>
+    <string name="session_export_save_anyway">Сохранить в любом случае</string>
+    <string name="session_export_share">Поделиться</string>
+    <string name="session_export_share_anyway">Поделиться в любом случае</string>
+    <string name="session_export_progress">Экспорт…</string>
+    <string name="session_export_warning_title">Большой экспорт</string>
+    <string name="session_export_warning_description">Этот экспорт содержит %1$s сообщений и оценивается в %2$s. Это превышает рекомендуемый порог в %3$s сообщений.</string>
+    <string name="session_export_error_too_large">Этот экспорт слишком велик для безопасной подготовки (%1$s сообщений, %2$s; максимум %3$s).</string>
+    <string name="session_export_error_too_large_device">Этот экспорт превышает безопасный лимит устройства (%1$s) и не может быть подготовлен здесь.</string>
+    <string name="session_export_error_default">Не удалось экспортировать диалог</string>
+    <string name="session_export_error_write">Не удалось записать файл экспорта.</string>
+    <string name="session_export_saved">Сохранён %1$s</string>
     <string name="privacy_policy">Политика конфиденциальности</string>
     <string name="privacy_open_failed">Нет приложения, способного открыть эту ссылку.</string>
     <!-- Incoming Android shares. -->
@@ -886,4 +1006,37 @@
     <string name="sessions_other_project">Прочее</string>
     <string name="sessions_folder_expanded">Развёрнуто</string>
     <string name="sessions_folder_collapsed">Свёрнуто</string>
+    <string name="chat_model_error">Ошибка модели · %1$s</string>
+    <string name="chat_model_error_recovered">Последнее сообщение отправлено повторно · %1$s</string>
+    <string name="chat_model_error_retry_failed">Повтор не удался · %1$s</string>
+    <string name="chat_model_error_claimed_done">Агент сообщил о завершении до этой ошибки. Проверьте работу.</string>
+    <string name="chat_model_error_bridge">Мост и повтор</string>
+    <string name="chat_model_error_bridging">Мост…</string>
+    <string name="chat_model_error_failed">Не удалось обновить ошибку модели</string>
+    <!-- Machines settings (web /settings/machines twin) -->
+    <string name="settings_machines">Машины</string>
+    <string name="settings_machines_summary">Дайте своим машинам собственные имена. Отображаются только машины, которые сейчас онлайн.</string>
+    <string name="machines_your">Ваши машины</string>
+    <string name="machines_empty">Нет машин онлайн.</string>
+    <string name="machines_rename">Переименовать %1$s</string>
+    <string name="machines_name_hint">Использовать имя хоста</string>
+    <string name="machines_save">Сохранить</string>
+    <string name="machines_rename_error">Не удалось переименовать эту машину.</string>
+    <string name="machines_status_online">Онлайн</string>
+    <string name="machines_status_offline">Офлайн</string>
+
+    <!-- Dictation settings (provider + language override) -->
+    <string name="settings_section_dictation">Диктовка</string>
+    <string name="settings_dictation_provider">Провайдер транскрипции</string>
+    <string name="settings_dictation_language">Язык</string>
+    <string name="settings_dictation_language_auto">Автоопределение</string>
+
+    <!-- Cursor reopen gate + migration banner (tiann/hapi#1084, #873; slice C) -->
+    <string name="sessions_reopen_cursor_missing">Данные чата Cursor больше недоступны на записанной машине.</string>
+    <string name="sessions_reopen_cursor_checking">Проверка доступности данных чата Cursor на записанной машине.</string>
+    <string name="sessions_reopen_cursor_unverified">Не удалось проверить данные чата Cursor (раннер может быть устаревшим). Повторное открытие всё ещё доступно — обновите CLI на той машине, если оно не сработает.</string>
+    <string name="chat_cursor_migration_title">Обновление сессии Cursor</string>
+    <string name="chat_cursor_migration_body">Переключение этого устаревшего чата на более безопасный протокол ACP. Для сессий с длинной историей это занимает 15–20 секунд; ваш диалог возобновится автоматически, а любой черновой текст сохранится.</string>
+    <string name="chat_cursor_migration_ambiguous_title">Обновление сессии Cursor требует проверки вручную</string>
+    <string name="chat_cursor_migration_ambiguous_body">Этот чат существует на диске в нескольких папках рабочего пространства, либо размер на диске не совпадает с синхронизированной историей, поэтому HAPI отказался переносить его автоматически. Проверьте логи хаба на предмет списка кандидатов (поиск по «[migrator] ambiguous legacy store» или «[migrator] size sanity check refused»), удалите устаревшие папки в ~/.cursor/chats/ и откройте сессию заново.</string>
 </resources>

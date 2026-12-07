@@ -28,11 +28,11 @@ it('adds preferences_json to fcm_devices when upgrading a v37 database', () => {
         const migrated = new Store(path)
         try {
             expect(log.mock.calls).toEqual([
-                ['[Store] Migrating database schema from v37 to v38...'],
-                ['[Store] Database schema migration complete (v37 to v38).']
+                ['[Store] Migrating database schema from v37 to v39...'],
+                ['[Store] Database schema migration complete (v37 to v39).']
             ])
             const internalDb = (migrated as unknown as { db: Database }).db
-            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(38)
+            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(39)
 
             const devices = migrated.fcm.getDevicesByNamespace('default', ['ios'])
             expect(devices).toHaveLength(1)

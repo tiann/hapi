@@ -7,8 +7,10 @@ import type { AgyModelsResponse } from '@hapi/protocol/apiTypes'
 export type ListAgyModelsResponse = AgyModelsResponse
 
 const AUTH_REQUIRED_PATTERNS = [
-    'Authentication required',
-    'Please sign in',
+    'authentication required',
+    'authentication failed',
+    'please sign in',
+    'not logged in',
     'accounts.google.com/o/oauth2/auth'
 ]
 
@@ -169,6 +171,9 @@ function parseAgyModelsOutput(output: string): AgyModelsResponse['availableModel
             continue
         }
         // Accept a known name verbatim, or anything shaped like "Name (Variant)".
+        // A sign-in diagnostic has that shape ("Authentication failed (session
+        // expired)"), so only rows that carry no auth message may become models.
+        if (hasAgyAuthRequiredOutput(line)) continue
         const isKnown = NAME_TO_ID.has(line)
         const looksLikeModel = /^[A-Za-z][\w.\-/ ]*\([^)]+\)$/.test(line)
         if (!isKnown && !looksLikeModel) continue
@@ -182,13 +187,19 @@ function parseAgyModelsOutput(output: string): AgyModelsResponse['availableModel
 
 export const _parseAgyModelsOutputForTests = parseAgyModelsOutput
 
+export function hasAgyModelListing(output: string): boolean {
+    return parseAgyModelsJson(output) !== null || parseAgyModelsOutput(output) !== null
+}
+
+export function hasAgyAuthRequiredOutput(output: string): boolean {
+    const lower = output.toLowerCase()
+    return AUTH_REQUIRED_PATTERNS.some((pattern) => lower.includes(pattern))
+}
+
 function checkOutputForAuthError(output: string): string | null {
-    for (const pattern of AUTH_REQUIRED_PATTERNS) {
-        if (output.includes(pattern)) {
-            return 'Authentication required. Please run `agy` in a terminal to sign in with Google.'
-        }
-    }
-    return null
+    return hasAgyAuthRequiredOutput(output)
+        ? 'Authentication required. Please run `agy` in a terminal to sign in with Google.'
+        : null
 }
 
 // Build the env for the one-shot `agy models` probe. Auth must be as robust as
