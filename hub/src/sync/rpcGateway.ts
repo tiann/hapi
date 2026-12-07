@@ -337,7 +337,7 @@ export class RpcGateway {
         | {
             type: 'error'
             message: string
-            code?: 'agent_unavailable' | 'outside_workspace_roots'
+            code?: 'agent_unavailable' | 'outside_workspace_roots' | 'directory_creation_required'
             agent?: AgentFlavor
             /** Explicit false = no OS child; stub safe to delete (#1911 B3). */
             childStarted?: boolean
@@ -397,6 +397,7 @@ export class RpcGateway {
                     return {
                         type: 'error',
                         message: `Directory creation requires approval: ${obj.directory}`,
+                        code: 'directory_creation_required',
                         childStarted: false,
                     }
                 }

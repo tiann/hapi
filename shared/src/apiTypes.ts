@@ -823,10 +823,10 @@ export const SendMessageRequestSchema = z.object({
 
 export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>
 
-/** Portable visible-history branch; native fork remains a separate operation. */
-/** One path component that no CLI parser or Windows shell treats specially. */
-export const SAFE_WORKTREE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+/** One path component: letters, digits, `.`, `_`, `-`; starts with a letter or digit, no trailing `.`. */
+export const SAFE_WORKTREE_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$/
 
+/** Portable visible-history branch; native fork remains a separate operation. */
 export const BranchConversationRequestSchema = z.object({
     requestId: z.uuid(),
     messageLocalId: z.string().min(1).optional(),

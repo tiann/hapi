@@ -57,6 +57,13 @@ describe('portable branch lifecycle', () => {
             expect(spawned[19]).toBe(false)
         } finally { engine.stop() }
     })
+    it('reports a deleted source workspace instead of a directory approval prompt', async () => {
+        const { engine, source, rpc } = fixture()
+        rpc.spawnSession = async () => ({ type: 'error', message: 'Directory creation requires approval: /tmp/work', code: 'directory_creation_required', childStarted: false })
+        try {
+            expect(await engine.branchConversation(source.id, 'default', request)).toEqual({ type: 'error', message: 'Source workspace no longer exists' })
+        } finally { engine.stop() }
+    })
     it('keeps the working subdirectory of a session in a linked worktree', async () => {
         const { engine, rpc } = fixture()
         const source = engine.getOrCreateSession('subdir-source', {

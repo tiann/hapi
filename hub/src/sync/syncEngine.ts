@@ -2900,7 +2900,7 @@ export class SyncEngine {
                 if (spawn.type !== 'success') {
                     if (spawn.childStarted === false) {
                         await this.deleteSession(childId)
-                        return { type: 'error', message: spawn.message }
+                        return { type: 'error', message: spawn.code === 'directory_creation_required' ? 'Source workspace no longer exists' : spawn.message }
                     }
                     throw new Error(spawn.message)
                 }

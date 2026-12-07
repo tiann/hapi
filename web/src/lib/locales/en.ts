@@ -15,7 +15,7 @@ export default {
   "branch.retryNotice": "If the response was lost, retry unchanged options to recover the same child.",
   "branch.title": "Branch with options",
   "branch.options": "Options",
-  "branch.description": "Start a fresh Claude Code or Codex session with the selected visible text as reference. Native internal state and attachments are not transferred.",
+  "branch.description": "Start a fresh Claude Code, Codex or Cursor session with the selected visible text as reference. Native internal state and attachments are not transferred.",
   "branch.boundary": "Keep history",
   "branch.before": "Before this user message",
   "branch.after": "Through this message, until the next user input",

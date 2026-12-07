@@ -15,7 +15,7 @@ export default {
   "branch.retryNotice": "如果是响应丢失，请保留选项直接重试，以找回同一个子会话。",
   "branch.title": "选择分叉选项",
   "branch.options": "选项",
-  "branch.description": "以所选可见文本为参考，启动新的 Claude Code 或 Codex 会话。不迁移原生内部状态和附件。",
+  "branch.description": "以所选可见文本为参考，启动新的 Claude Code、Codex 或 Cursor 会话。不迁移原生内部状态和附件。",
   "branch.boundary": "保留历史范围",
   "branch.before": "此条用户消息之前",
   "branch.after": "包含此条消息及下一条用户消息之前的输出",

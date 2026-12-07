@@ -2,6 +2,8 @@ import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import { cursorSpawnModelId } from '@hapi/protocol';
+import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes';
+import type { WorktreeMetadata } from '@hapi/protocol/types';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 
@@ -79,9 +81,10 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
 }
 
 /** Worktree metadata for a named Cursor-native worktree (null when none). */
-export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean | string | undefined) {
+export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean | string | undefined): WorktreeMetadata | null {
     const name = typeof worktree === 'string' ? worktree.trim() : '';
-    if (!name) return null;
+    // Only a name Cursor is actually given creates this path.
+    if (!SAFE_WORKTREE_NAME.test(name)) return null;
     return { basePath: repoPath, branch: name, name, worktreePath: resolveCursorNativeWorktreePath(repoPath, name), createdAt: Date.now() };
 }
 

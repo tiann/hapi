@@ -84,5 +84,6 @@ describe('cursorNativeWorktreeMetadata', () => {
         })
         expect(cursorNativeWorktreeMetadata('/srv/repo', true)).toBeNull()
         expect(cursorNativeWorktreeMetadata('/srv/repo', undefined)).toBeNull()
+        expect(cursorNativeWorktreeMetadata('/srv/repo', '../x')).toBeNull()
     })
 })

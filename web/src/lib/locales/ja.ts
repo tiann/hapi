@@ -15,7 +15,7 @@ export default {
   'branch.retryNotice': 'レスポンスが失われた場合は、オプションを変更せずに再試行すると同じ子セッションを復元できます。',
   'branch.title': 'オプションを指定して分岐',
   'branch.options': 'オプション',
-  'branch.description': '選択した表示テキストを参照として、新しい Claude Code または Codex セッションを開始します。ネイティブの内部状態と添付ファイルは引き継がれません。',
+  'branch.description': '選択した表示テキストを参照として、新しい Claude Code、Codex、または Cursor セッションを開始します。ネイティブの内部状態と添付ファイルは引き継がれません。',
   'branch.boundary': '履歴を保持する範囲',
   'branch.before': 'このユーザーメッセージの直前まで',
   'branch.after': 'このメッセージから次のユーザー入力の直前まで',

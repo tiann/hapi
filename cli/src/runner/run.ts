@@ -769,13 +769,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // child is still isolated from the source checkout.
         // Cursor creates its worktree under ~/.cursor/worktrees; outside the
         // workspace roots it also falls through to HAPI's checked worktree.
-        if (!isValidCursorWorktreeName(agent, directory, worktreeName)) {
-          return {
-            type: 'error',
-            errorMessage: 'Cursor worktree name may use letters, digits, ., _ and - and must start with a letter or digit',
-            childStarted: false,
-          };
-        }
         if (usesCursorNativeWorktree(agent, directory) && await cursorNativeWorktreeAllowed(directory, worktreeName, options.validateDirectory)) {
           cursorNativeWorktree = true;
           spawnDirectory = directory;
@@ -2254,23 +2247,19 @@ export function usesCursorNativeWorktree(agent: string, directory: string): bool
   return agent === 'cursor' && !isLinkedGitWorktree(directory);
 }
 
-/** An explicit name Cursor would silently replace is an error, not a random name. */
-export function isValidCursorWorktreeName(agent: string, directory: string, worktreeName: string | undefined): boolean {
-  const name = worktreeName?.trim();
-  return !name || !usesCursorNativeWorktree(agent, directory) || SAFE_WORKTREE_NAME.test(name);
-}
-
 export async function cursorNativeWorktreeAllowed(
   directory: string,
   worktreeName: string | undefined,
   allowsPath?: (path: string) => Promise<boolean>
 ): Promise<boolean> {
+  const name = worktreeName?.trim();
+  // An unsafe explicit name is not passed to Cursor; HAPI's worktree normalizes it instead.
+  if (name && !SAFE_WORKTREE_NAME.test(name)) return false;
   if (!allowsPath) return true;
   // Cursor names the folder after its real cwd, so resolve symlinked checkouts.
   const repo = await fs.realpath(directory).catch(() => directory);
   const root = join(os.homedir(), '.cursor', 'worktrees', basename(repo));
-  const name = worktreeName?.trim();
-  return await allowsPath(name && SAFE_WORKTREE_NAME.test(name) ? join(root, name) : root);
+  return await allowsPath(name ? join(root, name) : root);
 }
 
 export function buildCliArgs(

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildCliArgs, cursorNativeWorktreeAllowed, isValidCursorWorktreeName, usesCursorNativeWorktree, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
+import { buildCliArgs, cursorNativeWorktreeAllowed, usesCursorNativeWorktree, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
 
 describe('buildCliArgs', () => {
     it('adds --permission-mode for valid permission mode', () => {
@@ -216,12 +216,10 @@ describe('buildCliArgs', () => {
         expect(args).toContain('feature-x')
     })
 
-    it('rejects an explicit Cursor worktree name the CLI would replace, but not blank or other agents', () => {
-        expect(isValidCursorWorktreeName('cursor', '/srv/not-a-repo', '_release')).toBe(false)
-        expect(isValidCursorWorktreeName('cursor', '/srv/not-a-repo', 'release-1')).toBe(true)
-        expect(isValidCursorWorktreeName('cursor', '/srv/not-a-repo', '  ')).toBe(true)
-        expect(isValidCursorWorktreeName('cursor', '/srv/not-a-repo', undefined)).toBe(true)
-        expect(isValidCursorWorktreeName('codex', '/srv/not-a-repo', '_release')).toBe(true)
+    it('falls back to the HAPI worktree for an unsafe explicit Cursor worktree name', async () => {
+        expect(await cursorNativeWorktreeAllowed('/srv/repo', 'my feature')).toBe(false)
+        expect(await cursorNativeWorktreeAllowed('/srv/repo', '_release', async () => true)).toBe(false)
+        expect(await cursorNativeWorktreeAllowed('/srv/repo', 'release-1')).toBe(true)
     })
     it.each(['--yolo', 'a&calc', 'x|y', '../up'])('never passes an unsafe Cursor worktree name (%s)', (worktreeName) => {
         const args = buildCliArgs('cursor', { directory: '/tmp/repo', sessionType: 'worktree', worktreeName })
