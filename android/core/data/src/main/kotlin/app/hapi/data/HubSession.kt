@@ -85,9 +85,13 @@ class HubSession internal constructor(
      */
     private val imageDispatcher: Dispatcher = Dispatcher()
 
+    private fun isHubOrigin(url: HttpUrl): Boolean =
+        endpointRouter?.isAllowedOrigin(url) ?: HubEndpointRouter.sameOrigin(baseUrl, url)
+
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .dispatcher(apiDispatcher)
         .dns(dns)
+        .followSslRedirects(false)
         .apply {
             if (endpointRouter != null) {
                 addInterceptor(EndpointRewriteInterceptor(this@HubSession.baseUrl, endpointRouter))
@@ -103,12 +107,27 @@ class HubSession internal constructor(
         .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * Auth/health client that never follows HTTP redirects so `POST /api/auth`
+     * (carrying the durable access token or passkey session in its body) can
+     * never be redirected to a third-party host or captive portal.
+     */
+    private val authClient: OkHttpClient = baseClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     /** Exposed for the SSE engine ([ensureFreshToken]) and sign-out cache clearing. */
-    val authenticator: TokenAuthenticator =
-        TokenAuthenticator(this.hubUrl, credentialStore, baseClient, authEvents)
+    val authenticator: TokenAuthenticator = TokenAuthenticator(
+        hubUrl = this.hubUrl,
+        credentialStore = credentialStore,
+        authClient = authClient,
+        authEvents = authEvents,
+        isAllowedOrigin = ::isHubOrigin,
+    )
 
     internal val apiClient: OkHttpClient = baseClient.newBuilder()
-        .addInterceptor(AuthInterceptor(authenticator::currentJwt))
+        .addInterceptor(AuthInterceptor(authenticator::currentJwt, ::isHubOrigin))
         .authenticator(authenticator)
         .build()
 
@@ -129,7 +148,7 @@ class HubSession internal constructor(
         baseUrl = baseUrl,
         client = apiClient,
         imageClient = imageClient,
-        authClient = baseClient,
+        authClient = authClient,
     )
 
     /**

@@ -870,4 +870,27 @@ class MessageWindowStoreTest {
         val reader = WindowSnapshots(dir = dir, io = Dispatchers.Unconfined)
         assertEquals("a-final", reader.load("stream-session")?.messages?.single()?.id)
     }
+
+    @Test
+    fun `WindowSnapshots delete cancels pending debounced save and prevents resurrection`() = runTest {
+        val dir = temp.newFolder()
+        val snapshots = WindowSnapshots(
+            dir = dir,
+            io = Dispatchers.Unconfined,
+            scope = backgroundScope,
+            debounceMs = 500L,
+        )
+        snapshots.save(
+            "ephemeral-session",
+            PersistedMessageWindow(
+                messages = listOf(agentRow("a-1", 1, 1_000L).asWindowMessage()),
+                epoch = 1,
+            ),
+        )
+        snapshots.delete("ephemeral-session")
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(0, snapshots.diskWriteCount)
+        assertNull(snapshots.load("ephemeral-session"))
+    }
 }

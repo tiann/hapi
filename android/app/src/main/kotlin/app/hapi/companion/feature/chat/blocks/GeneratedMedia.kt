@@ -9,6 +9,7 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -226,6 +227,7 @@ internal suspend fun fetchGeneratedMediaFile(
     }
     try {
         response.use { resp ->
+            currentCoroutineContext().ensureActive()
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
             val body = resp.body ?: throw IOException("HTTP ${resp.code}")
             val staging = File.createTempFile("generated-media", ".part", dest.parentFile)

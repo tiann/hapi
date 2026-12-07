@@ -162,8 +162,12 @@ class LastSeenStoreTest {
 
         advanceTimeBy(500)
         runCurrent()
-        // Wait for the Dispatchers.IO write launched by the 500ms debounce timer to complete.
-        store.flushPersistence()
+        // Wait for the Dispatchers.IO write launched by the 500ms debounce timer to complete
+        // without relying on a manual flushPersistence() to salvage a self-cancelled timer.
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (store.diskWriteCount == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10)
+        }
         assertEquals(1, store.diskWriteCount, "20 rapid streaming marks must collapse into 1 atomic disk write")
         val reloaded = LastSeenStore(backgroundScope, dir, "default")
         assertEquals(20L, reloaded.lastSeenAt("s1"))

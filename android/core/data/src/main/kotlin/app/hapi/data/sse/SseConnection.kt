@@ -127,6 +127,8 @@ class OkHttpSseTransport(
 
     internal val client: OkHttpClient = baseClient.newBuilder()
         .dns(dns)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .connectTimeout(ReconnectPolicy.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)

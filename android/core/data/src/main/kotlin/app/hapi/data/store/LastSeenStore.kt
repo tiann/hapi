@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,10 +61,11 @@ class LastSeenStore(
     @Volatile private var namespace: String? = namespace
     private val mutex = Mutex()
     private val syncLock = Any()
+    private val writeLock = Any()
     @Volatile private var send: (suspend (String, SessionReadStateRequest) -> SessionReadState)? = null
     private var syncJob: Job? = null
     private var persistJob: Job? = null
-    private var dirty = false
+    @Volatile private var dirty = false
     private val throttledSessions = HashSet<String>()
     private val throttleJobs = HashMap<String, Job>()
     private var backgroundFlushRequested = false
@@ -172,10 +174,18 @@ class LastSeenStore(
 
     /** Flushes any debounced in-memory changes to disk durably and waits for completion. */
     suspend fun flushPersistence() {
-        synchronized(syncLock) {
-            persistJob?.cancel()
-            persistJob = null
+        val callerJob = currentCoroutineContext()[Job]
+        val toCancel = synchronized(syncLock) {
+            val existing = persistJob
+            if (existing === callerJob) {
+                persistJob = null
+                null
+            } else {
+                persistJob = null
+                existing
+            }
         }
+        toCancel?.cancel()
         mutex.withLock {
             if (!dirty) return
             val target = file(namespace)
@@ -194,7 +204,7 @@ class LastSeenStore(
         }
     }
 
-    private fun writeAtomic(target: File, snapshot: LastSeenState) {
+    private fun writeAtomic(target: File, snapshot: LastSeenState) = synchronized(writeLock) {
         target.parentFile?.mkdirs()
         val temporary = File(target.parentFile, target.name + ".tmp")
         FileOutputStream(temporary).use { output ->
@@ -218,7 +228,7 @@ class LastSeenStore(
     private suspend fun commit(identity: String? = namespace, transform: (LastSeenState) -> LastSeenState) {
         var shouldScheduleDebounce = false
         mutex.withLock {
-            if (namespace != identity) return
+            if (closed || namespace != identity) return
             val next = transform(_state.value)
             if (next == _state.value) return
             val target = file(namespace)

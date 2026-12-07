@@ -305,6 +305,14 @@ class SseEngine(
                 attempt = backoffThenAwaitForeground(attempt)
                 continue
             }
+            // If the app backgrounded while token refresh was in flight, defer
+            // opening a new socket until foreground returns so we never connect
+            // with stale hidden visibility or burn background connects.
+            if (!foreground.value) {
+                publishState(sub, ConnectionState.Phase.Backoff)
+                awaitForeground()
+                continue
+            }
 
             val outcome = runAttempt(key, sub, token)
             sub.lastFailure = ConnectionFailure(

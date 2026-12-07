@@ -159,4 +159,22 @@ class HubRegistryTest {
         assertEquals(registry.state.value, reloaded.state.value)
         assertEquals(stored, reloaded.state.value.fallbackUrlsFor("https://hub.example.com"))
     }
+
+    @Test
+    fun `fallbackUrls exclude other paired hub origins to prevent cross-hub aliasing`() = runTest {
+        val registry = HubRegistry(InMemoryHubRegistryStorage())
+        registry.addHub("https://hub-a.example.com")
+        registry.addHub("https://hub-b.example.com", makeActive = false)
+
+        // Hub B's primary URL cannot be registered as a fallback for Hub A.
+        val stored = registry.setFallbackUrls(
+            "https://hub-a.example.com",
+            listOf("https://hub-b.example.com", "https://backup-a.example.com"),
+        )
+        assertEquals(listOf("https://backup-a.example.com"), stored)
+
+        // Pairing a URL that was previously a fallback of Hub A strips it from Hub A's fallbacks.
+        registry.addHub("https://backup-a.example.com", makeActive = false)
+        assertEquals(emptyList(), registry.state.value.fallbackUrlsFor("https://hub-a.example.com"))
+    }
 }

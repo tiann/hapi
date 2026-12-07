@@ -1483,10 +1483,11 @@ class ChatViewModel(
         if (coldRetryJob?.isActive == true) return
         val delayMs = coldOpenRetryDelaysMs[coldRetryAttempt.coerceAtMost(coldOpenRetryDelaysMs.lastIndex)]
         coldRetryJob = uiScope.launch {
+            val self = coroutineContext[Job]
             try {
-                lifecycleForeground.first { it }
+                awaitForegroundAndOnline()
                 delay(delayMs)
-                lifecycleForeground.first { it }
+                awaitForegroundAndOnline()
                 if (!started) return@launch
                 coldRetryAttempt += 1
                 withContext(workerContext) {
@@ -1494,12 +1495,18 @@ class ChatViewModel(
                     runCatching { store.syncTail(ensureAfterCurrent = true) }
                 }
             } finally {
-                coldRetryJob = null
+                if (coldRetryJob === self) coldRetryJob = null
             }
             // If the retry settled back into cold-open failure, arm the next step.
             val current = store.state.value
             updateColdOpenAutoRetry(store, current, detailLoadFailed.value)
         }
+    }
+
+    private suspend fun awaitForegroundAndOnline() {
+        combine(lifecycleForeground, globalConnectionNotice) { visible, notice ->
+            visible && notice !is GlobalConnectionNotice.Offline
+        }.first { it }
     }
 
     /** Explicit retry/continue. Ordinary paging is driven by viewport coverage. */

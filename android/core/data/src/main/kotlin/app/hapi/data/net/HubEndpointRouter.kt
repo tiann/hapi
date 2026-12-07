@@ -1,10 +1,14 @@
 package app.hapi.data.net
 
+import app.hapi.data.api.await
 import java.io.Closeable
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,7 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -52,14 +58,17 @@ class HubEndpointRouter(
     private val onEndpointChanged: (String) -> Unit = {},
 ) : Closeable {
 
-    val primaryUrl: String = primaryUrl.trimEnd('/')
+    val primaryUrl: String = normalizeOrigin(primaryUrl)?.toString()?.removeSuffix("/")
+        ?: primaryUrl.trim().trimEnd('/')
 
     private val lock = Any()
     private var endpoints: List<String> = buildEndpoints(this.primaryUrl, fallbackUrls)
+    private var endpointOrigins: List<HttpUrl> = endpoints.mapNotNull { it.toHttpUrlOrNull() }
     private var activeIndex: Int = 0
     private var consecutiveFailures: Int = 0
     private var primaryHealthyStreak: Int = 0
     private var failbackJob: Job? = null
+    private var foreground: Boolean = true
     private var closed: Boolean = false
 
     private val _activeBaseUrl = MutableStateFlow(this.primaryUrl)
@@ -74,6 +83,15 @@ class HubEndpointRouter(
     fun currentEndpoints(): List<String> = synchronized(lock) { endpoints }
 
     /**
+     * Returns true iff [url] matches the scheme/host/port of [primaryUrl] or one
+     * of this profile's configured fallback origins. Used to keep bearer JWTs
+     * and silent 401 re-auth strictly bound to this hub profile.
+     */
+    fun isAllowedOrigin(url: HttpUrl): Boolean = synchronized(lock) {
+        endpointOrigins.any { sameOrigin(it, url) }
+    }
+
+    /**
      * Dynamically updates the fallback URL list (e.g., after editing in Settings)
      * without recreating `HubGraph`. If the currently active fallback was removed,
      * switches back to [primaryUrl].
@@ -85,6 +103,7 @@ class HubEndpointRouter(
             val current = endpoints[activeIndex]
             val nextEndpoints = buildEndpoints(primaryUrl, fallbackUrls)
             endpoints = nextEndpoints
+            endpointOrigins = nextEndpoints.mapNotNull { it.toHttpUrlOrNull() }
             val preservedIndex = nextEndpoints.indexOf(current)
             if (preservedIndex >= 0) {
                 activeIndex = preservedIndex
@@ -103,6 +122,19 @@ class HubEndpointRouter(
             }
         }
         switchedTo?.let(onEndpointChanged)
+    }
+
+    /** Pauses out-of-band primary health probes while backgrounded; resumes on foreground. */
+    fun setForeground(isForeground: Boolean) {
+        synchronized(lock) {
+            if (closed || foreground == isForeground) return
+            foreground = isForeground
+            if (!foreground) {
+                cancelFailbackLocked()
+            } else if (activeIndex > 0) {
+                startFailbackLoopLocked()
+            }
+        }
     }
 
     /** Resets the consecutive-failure counter for [endpointUrl] when it is active. */
@@ -216,6 +248,7 @@ class HubEndpointRouter(
 
     private fun startFailbackLoopLocked() {
         val targetScope = scope ?: return
+        if (!foreground) return
         if (failbackJob?.isActive == true) return
         failbackJob = targetScope.launch {
             while (isActive) {
@@ -238,13 +271,36 @@ class HubEndpointRouter(
         const val DEFAULT_HEALTH_PROBE_TIMEOUT_MS = 5_000L
         private val GATEWAY_FAILURE_CODES = setOf(502, 503, 504)
 
+        internal fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
+            a.scheme.equals(b.scheme, ignoreCase = true)
+                && a.host.equals(b.host, ignoreCase = true)
+                && a.port == b.port
+
+        private fun normalizeOrigin(raw: String): HttpUrl? {
+            val parsed = raw.trim().toHttpUrlOrNull() ?: return null
+            if (!parsed.scheme.equals("https", ignoreCase = true) && !parsed.scheme.equals("http", ignoreCase = true)) {
+                return null
+            }
+            return parsed.newBuilder()
+                .encodedPath("/")
+                .query(null)
+                .fragment(null)
+                .build()
+        }
+
         private fun buildEndpoints(primary: String, fallbacks: List<String>): List<String> {
+            val primaryHttp = normalizeOrigin(primary)
+            val normalizedPrimary = primaryHttp?.toString()?.removeSuffix("/") ?: primary.trim().trimEnd('/')
+            // An HTTPS primary must never downgrade to a cleartext HTTP fallback.
+            val requireHttps = primaryHttp?.isHttps ?: normalizedPrimary.startsWith("https://", ignoreCase = true)
             val result = ArrayList<String>(1 + fallbacks.size)
-            result.add(primary)
+            result.add(normalizedPrimary)
             for (raw in fallbacks) {
-                val trimmed = raw.trim().trimEnd('/')
-                if (trimmed.isNotEmpty() && trimmed !in result) {
-                    result.add(trimmed)
+                val parsed = normalizeOrigin(raw) ?: continue
+                if (requireHttps && !parsed.isHttps) continue
+                val origin = parsed.toString().removeSuffix("/")
+                if (origin !in result) {
+                    result.add(origin)
                 }
             }
             return result
@@ -253,19 +309,23 @@ class HubEndpointRouter(
         private val defaultProbeClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .dns(Ipv4PreferredDns.INSTANCE)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .connectTimeout(DEFAULT_HEALTH_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .readTimeout(DEFAULT_HEALTH_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .callTimeout(DEFAULT_HEALTH_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .build()
         }
 
-        internal fun defaultHealthProbe(baseUrl: String): Boolean {
+        internal suspend fun defaultHealthProbe(baseUrl: String): Boolean = withContext(Dispatchers.IO) {
             val url = "${baseUrl.trimEnd('/')}/health"
             val request = Request.Builder().url(url).get().build()
-            return try {
-                defaultProbeClient.newCall(request).execute().use { response ->
+            try {
+                defaultProbeClient.newCall(request).await().use { response ->
                     response.isSuccessful
                 }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
             } catch (_: Throwable) {
                 false
             }
@@ -300,6 +360,7 @@ class EndpointRewriteInterceptor(
             original
         }
 
+        val startedNanos = System.nanoTime()
         return try {
             val response = chain.proceed(requestToSend)
             if (activeBase != null) {
@@ -307,15 +368,25 @@ class EndpointRewriteInterceptor(
             }
             response
         } catch (io: IOException) {
-            if (activeBase != null && !chain.call().isCanceled()) {
+            if (activeBase != null && shouldRecordFailure(chain.call(), startedNanos, io)) {
                 router.recordNetworkFailure(activeBase)
             }
             throw io
         }
     }
 
+    private fun shouldRecordFailure(call: Call, startedNanos: Long, io: IOException): Boolean {
+        if (!call.isCanceled()) return true
+        // OkHttp's callTimeout cancels the call before throwing; treat timeout-triggered
+        // cancellations as transport failures so hung endpoints still fail over, while
+        // ignoring early caller-initiated cancellations.
+        if (io is InterruptedIOException && io !is SocketTimeoutException && io.message == "timeout") {
+            return true
+        }
+        val timeoutNanos = call.timeout().timeoutNanos()
+        return timeoutNanos > 0L && (System.nanoTime() - startedNanos) >= timeoutNanos
+    }
+
     private fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
-        a.scheme.equals(b.scheme, ignoreCase = true)
-            && a.host.equals(b.host, ignoreCase = true)
-            && a.port == b.port
+        HubEndpointRouter.sameOrigin(a, b)
 }

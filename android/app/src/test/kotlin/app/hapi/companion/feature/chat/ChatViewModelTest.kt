@@ -356,6 +356,7 @@ internal class Harness(
     uiDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScope.testScheduler),
     pipelineDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScope.testScheduler),
     val lifecycleForeground: MutableStateFlow<Boolean> = MutableStateFlow(true),
+    val globalConnectionNotice: MutableStateFlow<app.hapi.companion.feature.home.GlobalConnectionNotice?> = MutableStateFlow(null),
 ) {
     val sessionStore = FakeSessionStore().apply { detailToLoad = detailSession() }
     val lastSeenStore = LastSeenStore(scope)
@@ -379,6 +380,7 @@ internal class Harness(
         pipelineDispatcher = pipelineDispatcher,
         uiDispatcher = uiDispatcher,
         lifecycleForeground = lifecycleForeground,
+        globalConnectionNotice = globalConnectionNotice,
     )
 }
 
@@ -1127,5 +1129,29 @@ class ChatViewModelTest {
             app.hapi.companion.R.string.chat_warning_sync_failed,
             localizedWindowWarningRes("Failed to synchronize messages"),
         )
+    }
+
+    @Test
+    fun `cold-open auto-retry pauses while device is offline and resumes when online`() = runTest {
+        val harness = Harness(this, ScriptedTransport(listOf("ok")))
+        harness.api.tailFailure = true
+
+        harness.viewModel.start()
+        runCurrent()
+        val initialQueries = harness.api.queries.value.size
+        assertTrue(initialQueries >= 1)
+
+        // Go offline: no auto-retry must fire even after 60s.
+        harness.globalConnectionNotice.value = app.hapi.companion.feature.home.GlobalConnectionNotice.Offline
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(initialQueries, harness.api.queries.value.size)
+
+        // Return online: deferred cold-open retry fires promptly.
+        harness.globalConnectionNotice.value = null
+        runCurrent()
+        assertEquals(initialQueries + 1, harness.api.queries.value.size)
+
+        harness.viewModel.stop()
     }
 }

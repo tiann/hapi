@@ -8,6 +8,7 @@ import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -37,8 +38,15 @@ class WindowSnapshots(
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
 ) {
     private val lock = Any()
-    private val pending = LinkedHashMap<String, PersistedMessageWindow>()
+    private val writeLock = Any()
+    private val pending = LinkedHashMap<String, PendingWrite>()
     private val debounceJobs = HashMap<String, Job>()
+    private val versions = HashMap<String, Long>()
+
+    private data class PendingWrite(
+        val version: Long,
+        val snapshot: PersistedMessageWindow,
+    )
 
     /** Number of atomic disk writes completed; exposed for unit tests. */
     @Volatile
@@ -48,37 +56,47 @@ class WindowSnapshots(
     suspend fun save(sessionId: String, snapshot: PersistedMessageWindow) {
         val targetScope = scope
         if (targetScope == null || debounceMs <= 0L) {
-            writeToDisk(sessionId, snapshot)
+            val version = synchronized(lock) { bumpVersionLocked(sessionId) }
+            writeToDisk(sessionId, version, snapshot)
             return
         }
+        var previousJob: Job? = null
+        var nextJob: Job? = null
         synchronized(lock) {
-            pending[sessionId] = snapshot
-            debounceJobs.remove(sessionId)?.cancel()
-            val job = targetScope.launch {
+            val version = bumpVersionLocked(sessionId)
+            pending[sessionId] = PendingWrite(version, snapshot)
+            previousJob = debounceJobs.remove(sessionId)
+            var jobRef: Job? = null
+            val job = targetScope.launch(start = CoroutineStart.LAZY) {
                 try {
                     delay(debounceMs)
                     val toWrite = synchronized(lock) {
-                        if (pending[sessionId] === snapshot) {
+                        val current = pending[sessionId]
+                        if (current != null && current.version == version) {
                             pending.remove(sessionId)
                         } else {
                             null
                         }
                     } ?: return@launch
-                    writeToDisk(sessionId, toWrite)
+                    writeToDisk(sessionId, toWrite.version, toWrite.snapshot)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (_: Exception) {
                     // Best-effort snapshot persistence; next change retries.
                 } finally {
                     synchronized(lock) {
-                        if (debounceJobs[sessionId]?.isActive != true) {
+                        if (debounceJobs[sessionId] === jobRef) {
                             debounceJobs.remove(sessionId)
                         }
                     }
                 }
             }
+            jobRef = job
             debounceJobs[sessionId] = job
+            nextJob = job
         }
+        previousJob?.cancel()
+        nextJob?.start()
     }
 
     /**
@@ -87,29 +105,31 @@ class WindowSnapshots(
      * [NonCancellable]).
      */
     suspend fun flush(sessionId: String? = null) {
-        val batch: List<Pair<String, PersistedMessageWindow>> = synchronized(lock) {
+        val cancelledJobs = ArrayList<Job>()
+        val batch: List<Pair<String, PendingWrite>> = synchronized(lock) {
             if (sessionId != null) {
-                debounceJobs.remove(sessionId)?.cancel()
-                val snapshot = pending.remove(sessionId)
-                if (snapshot != null) listOf(sessionId to snapshot) else emptyList()
+                debounceJobs.remove(sessionId)?.let(cancelledJobs::add)
+                val entry = pending.remove(sessionId)
+                if (entry != null) listOf(sessionId to entry) else emptyList()
             } else {
-                debounceJobs.values.forEach { it.cancel() }
+                cancelledJobs.addAll(debounceJobs.values)
                 debounceJobs.clear()
                 val all = pending.entries.map { it.key to it.value }
                 pending.clear()
                 all
             }
         }
+        cancelledJobs.forEach { it.cancel() }
         if (batch.isEmpty()) return
         withContext(NonCancellable + io) {
-            for ((id, snapshot) in batch) {
-                runCatching { writeToDiskBlocking(id, snapshot) }
+            for ((id, entry) in batch) {
+                runCatching { writeToDiskBlocking(id, entry.version, entry.snapshot) }
             }
         }
     }
 
     suspend fun load(sessionId: String): PersistedMessageWindow? {
-        synchronized(lock) { pending[sessionId] }?.let { return it }
+        synchronized(lock) { pending[sessionId]?.snapshot }?.let { return it }
         return withContext(io) {
             val file = fileFor(sessionId)
             if (!file.isFile) return@withContext null
@@ -126,21 +146,33 @@ class WindowSnapshots(
     }
 
     suspend fun delete(sessionId: String) {
-        synchronized(lock) {
-            debounceJobs.remove(sessionId)?.cancel()
+        val cancelled = synchronized(lock) {
+            bumpVersionLocked(sessionId)
             pending.remove(sessionId)
+            debounceJobs.remove(sessionId)
         }
+        cancelled?.cancel()
         withContext(io) {
-            fileFor(sessionId).delete()
+            synchronized(writeLock) {
+                fileFor(sessionId).delete()
+            }
             Unit
         }
     }
 
-    private suspend fun writeToDisk(sessionId: String, snapshot: PersistedMessageWindow) = withContext(io) {
-        writeToDiskBlocking(sessionId, snapshot)
+    private fun bumpVersionLocked(sessionId: String): Long {
+        val next = (versions[sessionId] ?: 0L) + 1L
+        versions[sessionId] = next
+        return next
     }
 
-    private fun writeToDiskBlocking(sessionId: String, snapshot: PersistedMessageWindow) {
+    private suspend fun writeToDisk(sessionId: String, version: Long, snapshot: PersistedMessageWindow) = withContext(io) {
+        writeToDiskBlocking(sessionId, version, snapshot)
+    }
+
+    private fun writeToDiskBlocking(sessionId: String, version: Long, snapshot: PersistedMessageWindow) = synchronized(writeLock) {
+        val isLatest = synchronized(lock) { versions[sessionId] == version }
+        if (!isLatest) return@synchronized
         dir.mkdirs()
         val target = fileFor(sessionId)
         val temp = File(dir, target.name + ".tmp")

@@ -6,6 +6,7 @@ import java.util.Base64
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
@@ -320,8 +321,8 @@ class ComposerAttachments(
     }
 
     private fun upload(id: String, filename: String, mimeType: String, bytes: ByteArray) {
-        lateinit var job: Job
-        job = scope.launch {
+        var jobRef: Job? = null
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val base64 = withContext(encodeDispatcher) { Base64.getEncoder().encodeToString(bytes) }
                 val path = try {
@@ -372,15 +373,17 @@ class ComposerAttachments(
                 }
             } finally {
                 synchronized(jobsLock) {
-                    if (uploadJobs[id] === job) {
+                    if (uploadJobs[id] === jobRef) {
                         uploadJobs.remove(id)
                     }
                 }
             }
         }
+        jobRef = job
         val previous = synchronized(jobsLock) {
             uploadJobs.put(id, job)
         }
         previous?.cancel()
+        job.start()
     }
 }

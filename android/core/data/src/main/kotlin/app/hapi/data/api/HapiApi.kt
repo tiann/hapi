@@ -271,6 +271,7 @@ class HapiApi internal constructor(
         val (callClient, timeoutMs) = resolveClientAndTimeout(method, baseClient, tier)
         val request = Request.Builder().url(url).method(method, body).build()
         val call = callClient.newCall(request)
+        val startedNanos = System.nanoTime()
         try {
             return call.await().use { response ->
                 val text = response.body?.string().orEmpty()
@@ -283,7 +284,7 @@ class HapiApi internal constructor(
             currentCoroutineContext().ensureActive()
             val timedOut = timeoutMs != null && timeoutMs > 0L && (
                 (error is InterruptedIOException && error !is SocketTimeoutException && error.message == "timeout") ||
-                    call.isCanceled()
+                    (call.isCanceled() && (System.nanoTime() - startedNanos) >= TimeUnit.MILLISECONDS.toNanos(timeoutMs))
                 )
             if (timedOut) {
                 throw RequestTimedOutException(((timeoutMs!! + 999L) / 1_000L).coerceAtLeast(1L))

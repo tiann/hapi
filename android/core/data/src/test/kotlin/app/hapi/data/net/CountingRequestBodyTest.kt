@@ -34,4 +34,17 @@ class CountingRequestBodyTest {
             assertEquals(payload.size.toLong(), next.second)
         }
     }
+
+    @Test
+    fun `forwards isOneShot and isDuplex from delegate`() {
+        val oneShotDelegate = object : okhttp3.RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun isOneShot() = true
+            override fun isDuplex() = true
+            override fun writeTo(sink: okio.BufferedSink) = Unit
+        }
+        val counting = CountingRequestBody(oneShotDelegate) { _, _ -> }
+        assertTrue(counting.isOneShot())
+        assertTrue(counting.isDuplex())
+    }
 }

@@ -733,4 +733,38 @@ class SseEngineTest {
 
         collector.cancel()
     }
+
+    @Test
+    fun `backgrounding during slow token fetch defers opening a new SSE socket until foreground`() = runTest {
+        val transport = FakeSseTransport()
+        val tokenGate = kotlinx.coroutines.CompletableDeferred<String?>()
+        val engine = SseEngine(
+            baseUrl = "https://hub.example.com",
+            transport = transport,
+            tokenProvider = { tokenGate.await() },
+            scope = backgroundScope,
+            nowMs = { testScheduler.currentTime },
+            random = ZeroRandom,
+        )
+        val key = SseSubscriptionKey.Global
+        val collector = backgroundScope.launch { engine.events(key).collect { } }
+        runCurrent()
+
+        engine.subscribe(key)
+        runCurrent()
+        // App backgrounds while freshToken() is still in flight.
+        engine.setLifecycleForeground(false)
+        tokenGate.complete("jwt-delayed")
+        runCurrent()
+
+        // Must NOT open a brand-new socket while backgrounded.
+        assertTrue(transport.opened.tryReceive().isFailure)
+
+        // Returning to foreground opens the socket with visibility=visible.
+        engine.setLifecycleForeground(true)
+        val conn = transport.opened.receive()
+        assertContains(conn.url, "visibility=visible")
+
+        collector.cancel()
+    }
 }

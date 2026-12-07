@@ -866,4 +866,26 @@ class HapiApiTest {
         assertEquals(progress.last().second, progress.last().first)
         assertTrue(progress.last().second > payload.length.toLong())
     }
+
+    @Test
+    fun `early external call cancellation does not masquerade as RequestTimedOutException`() {
+        server.enqueue(
+            MockResponse()
+                .setHeadersDelay(5, java.util.concurrent.TimeUnit.SECONDS)
+                .setBody("""{"ok":true}"""),
+        )
+        val canceller = Thread {
+            Thread.sleep(60)
+            session.apiClient.dispatcher.cancelAll()
+        }
+        canceller.start()
+        val error = assertFailsWith<java.io.IOException> {
+            runBlocking { session.api.abortSession("s1") }
+        }
+        canceller.join()
+        kotlin.test.assertFalse(
+            error is RequestTimedOutException,
+            "early external cancel must surface as IOException, not RequestTimedOutException",
+        )
+    }
 }

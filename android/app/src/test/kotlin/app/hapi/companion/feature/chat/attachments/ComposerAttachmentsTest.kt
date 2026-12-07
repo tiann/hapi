@@ -431,4 +431,23 @@ class ComposerAttachmentsTest {
         tray.items.first { list -> list.size == 1 && list[0].status == ComposerAttachmentStatus.Ready }
         assertEquals(listOf("bad"), tray.consume()!!.map { it.id })
     }
+
+    @Test
+    fun `immediate unconfined upload completes without lateinit race and preserves bytes for scratchlist park`() = runTest {
+        val api = FakeUploadApi()
+        val immediateScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val tray = ComposerAttachments(
+            sessionId = "s1",
+            api = api,
+            scope = immediateScope,
+            encodeDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            detachedCleanupScope = immediateScope,
+        )
+        val raw = byteArrayOf(7, 8, 9)
+        tray.add(prepared(id = "fast", filename = "fast.png", bytes = raw))
+
+        assertEquals(ComposerAttachmentStatus.Ready, tray.items.value.single().status)
+        val parkable = tray.parkableChips().single()
+        assertTrue(parkable.bytes.contentEquals(raw))
+    }
 }

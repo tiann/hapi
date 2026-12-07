@@ -248,6 +248,8 @@ class AppGraph(context: Context) {
      */
     private val pairingHttpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(app.hapi.data.net.Ipv4PreferredDns.INSTANCE)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()

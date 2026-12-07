@@ -12,7 +12,9 @@ import app.hapi.data.auth.AuthEvents
 import app.hapi.data.auth.CredentialStore
 import app.hapi.data.auth.HubUrls
 import app.hapi.data.auth.JwtPeek
+import app.hapi.data.net.EndpointRewriteInterceptor
 import app.hapi.data.net.HubEndpointRouter
+import app.hapi.data.net.Ipv4PreferredDns
 import app.hapi.data.sse.AndroidNetworkMonitor
 import app.hapi.data.sse.GlobalSsePipe
 import app.hapi.data.sse.NetworkRoute
@@ -53,6 +55,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 
 /**
@@ -115,6 +118,25 @@ class HubGraph(
 
     private val sseTransport: OkHttpSseTransport = OkHttpSseTransport()
 
+    /**
+     * Shared WebSocket-tuned HTTP client for `/terminal` connections on this
+     * hub: dedicated [Dispatcher] so long-lived PTY sockets never starve REST
+     * requests, no read/write timeouts (streaming), shares multi-URL failover
+     * + IPv4-preferred DNS, and torn down cleanly on hub switch via [close]
+     * instead of leaking one OkHttpClient per screen. Initialized before
+     * [networkMonitor] so early route-change pool evictions always see it.
+     */
+    val terminalHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(Ipv4PreferredDns.INSTANCE)
+        .followSslRedirects(false)
+        .addInterceptor(EndpointRewriteInterceptor(session.hubUrl.toHttpUrl(), endpointRouter))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(0, TimeUnit.MILLISECONDS)
+        .dispatcher(Dispatcher())
+        .build()
+
     val sseEngine: SseEngine = SseEngine(
         baseUrlProvider = { endpointRouter.currentBaseUrl },
         transport = sseTransport,
@@ -166,6 +188,7 @@ class HubGraph(
     private fun evictAllConnectionPools() {
         session.evictConnections()
         sseTransport.evictConnections()
+        terminalHttpClient.connectionPool.evictAll()
     }
 
     private val networkMonitor = AndroidNetworkMonitor(context, ::onNetworkRouteChanged)
@@ -279,6 +302,7 @@ class HubGraph(
             // dropped idle TCP mappings; evict before waking SSE/REST.
             evictAllConnectionPools()
         }
+        endpointRouter.setForeground(foreground)
         sseEngine.setLifecycleForeground(foreground)
         visibilityReporter.setForeground(foreground)
         lastSeenStore.setForeground(foreground)
@@ -340,20 +364,6 @@ class HubGraph(
         hubUrl,
         sessionStore.sessionDetail(sessionId).map { detail -> detail?.takeIf { it.id == sessionId }?.namespace },
     )
-
-    /**
-     * Shared WebSocket-tuned HTTP client for `/terminal` connections on this
-     * hub: dedicated [Dispatcher] so long-lived PTY sockets never starve REST
-     * requests, no read/write timeouts (streaming), and torn down cleanly on
-     * hub switch via [close] instead of leaking one OkHttpClient per screen.
-     */
-    val terminalHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .writeTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(0, TimeUnit.MILLISECONDS)
-        .dispatcher(Dispatcher())
-        .build()
 
     /** Hub-scoped parked terminal ids (reattached when returning to a session on this hub). */
     val terminalIds: TerminalIdRegistry = TerminalIdRegistry()
