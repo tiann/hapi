@@ -3,6 +3,7 @@ package app.hapi.companion.ui.markdown
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
+import app.hapi.companion.feature.chat.ChatMedia
 import app.hapi.companion.ui.theme.HapiLightExtendedColors
 import app.hapi.protocol.markdown.HrefDecision
 import app.hapi.protocol.markdown.MarkdownTransforms
@@ -36,7 +37,11 @@ class MarkdownLinkRoutingTest {
             events += "url:$url"
         }
     }
-    private val ctx = InlineContext(HapiLightExtendedColors, handler)
+    private val ctx = InlineContext(
+        colors = HapiLightExtendedColors,
+        handler = handler,
+        media = ChatMedia(imageLoader = null, generatedImageUrl = { null }),
+    )
 
     /** First Link node in the parsed markdown (breadth-first walk). */
     private fun firstLink(markdown: String): Link {

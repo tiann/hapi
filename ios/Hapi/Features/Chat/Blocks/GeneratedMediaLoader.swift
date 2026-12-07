@@ -70,6 +70,12 @@ final class GeneratedMediaLoader {
         files.totalCostLimit = 100 * 1024 * 1024
     }
 
+    /// Synchronous memory-cache lookup so recycled image rows render at their
+    /// full size immediately without flashing a placeholder spinner.
+    func cachedImage(for imageId: String) -> UIImage? {
+        images.object(forKey: imageId as NSString)
+    }
+
     func image(for imageId: String) async throws -> UIImage {
         if let cached = images.object(forKey: imageId as NSString) { return cached }
         if let task = imageTasks[imageId] { return try await task.value }
