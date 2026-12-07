@@ -1,10 +1,21 @@
 package app.hapi.companion.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.view.KeyEvent
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasClickAction
@@ -12,17 +23,24 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.HapiTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -43,9 +61,10 @@ import org.junit.Test
 class ZoomableImageViewerTest {
 
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
 
     /** Saturated green that exists nowhere in the chrome — image pixels only. */
     private val imageGreen = 0xFF00E000.toInt()
@@ -57,7 +76,7 @@ class ZoomableImageViewerTest {
     }
 
     private class Harness(val images: List<ZoomableImage>) {
-        @Volatile var open = true
+        var open by mutableStateOf(true)
         @Volatile var dismissed = false
     }
 
@@ -100,6 +119,70 @@ class ZoomableImageViewerTest {
             y += 4
         }
         return if (sampled == 0) 1f else green.toFloat() / sampled
+    }
+
+    @Test
+    fun viewerCoversSystemBarsButKeepsControlsAndCanvasInsideTheSafeArea() {
+        val light = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.BLACK)
+        compose.runOnUiThread {
+            compose.activity.enableEdgeToEdge(statusBarStyle = light, navigationBarStyle = light)
+        }
+        val harness = Harness(listOf(ZoomableImage(ZoomableImageContent.Decoded(solidBitmap(200, 200)), "preview.png")))
+        mount(harness)
+
+        val bar = compose.onNodeWithTag("zoomable-title-bar").fetchSemanticsNode()
+        val canvas = compose.onNodeWithTag("zoomable-canvas").fetchSemanticsNode()
+        val activityWindow = compose.activity.window
+        val dialog = compose.runOnIdle {
+            val provider = generateSequence((bar.root as View).parent) { it.parent }
+                .filterIsInstance<DialogWindowProvider>()
+                .first()
+            provider.window
+        }
+        assertNotSame(activityWindow, dialog)
+        compose.runOnIdle {
+            val decor = dialog.decorView
+            val frame = decor.boundsOnScreen()
+            assertEquals("The viewer window must span the host window", activityWindow.decorView.boundsOnScreen(), frame)
+            // Some headless test images expose zero insets. If the host reports
+            // an inset that the dialog has consumed itself, it still counts here.
+            val insets = Insets.max(activityWindow.decorView.safeInsets(), decor.safeInsets())
+            val controls = bar.boundsOnScreen()
+            val image = canvas.boundsOnScreen()
+            assertEquals("The title must clear the status bar/cutout once", frame.top + insets.top, controls.top, 1f)
+            assertEquals("The canvas must stop before the navigation bar", frame.bottom - insets.bottom, image.bottom, 1f)
+            assertEquals("The canvas must clear the left inset", frame.left + insets.left, image.left, 1f)
+            assertEquals("The canvas must clear the right inset", frame.right - insets.right, image.right, 1f)
+            // The toolbar has its own horizontal padding inside the safe area.
+            assertTrue("The toolbar must not enter side insets", controls.left >= image.left && controls.right <= image.right)
+
+            val appearance = WindowCompat.getInsetsController(dialog, decor)
+            assertFalse("Dark viewer needs light status icons", appearance.isAppearanceLightStatusBars)
+            assertFalse("Dark viewer needs light navigation icons", appearance.isAppearanceLightNavigationBars)
+        }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { harness.dismissed }
+        compose.runOnIdle {
+            assertFalse("Back removes the viewer window", dialog.decorView.isAttachedToWindow)
+            val appearance = WindowCompat.getInsetsController(activityWindow, activityWindow.decorView)
+            assertTrue("Viewer must not retint the host status bar", appearance.isAppearanceLightStatusBars)
+            assertTrue("Viewer must not retint the host navigation bar", appearance.isAppearanceLightNavigationBars)
+        }
+    }
+
+    private fun View.safeInsets(): Insets = ViewCompat.getRootWindowInsets(this)?.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+    ) ?: Insets.NONE
+
+    private fun View.boundsOnScreen(): Rect {
+        val position = IntArray(2).also(::getLocationOnScreen)
+        return Rect(position[0].toFloat(), position[1].toFloat(), (position[0] + width).toFloat(), (position[1] + height).toFloat())
+    }
+
+    private fun SemanticsNode.boundsOnScreen(): Rect {
+        val coordinates = layoutInfo.coordinates
+        val origin = coordinates.localToScreen(Offset.Zero)
+        return Rect(origin.x, origin.y, origin.x + coordinates.size.width, origin.y + coordinates.size.height)
     }
 
     @Test
