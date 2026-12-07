@@ -95,13 +95,25 @@
     <string name="new_session_agent_availability_loading">インストール済みのエージェントを確認中…</string>
     <string name="new_session_retry">再試行</string>
     <string name="new_session_model">モデル</string>
+    <string name="new_session_agy_fetching_models">利用可能なモデルを取得中…</string>
+    <string name="new_session_agy_auth_required">認証が必要です</string>
+    <string name="new_session_agy_auth_hint">ターミナルで `agy` を実行し、Google でサインインしてください。</string>
+    <string name="new_session_agy_no_models">利用可能な Antigravity モデルはありません</string>
+    <string name="new_session_agy_not_listed">一覧にありません</string>
+    <string name="new_session_opencode_loading">OpenCode モデルを検出中…</string>
+    <string name="new_session_opencode_empty">このディレクトリで検出された OpenCode モデルはありません</string>
+    <string name="new_session_opencode_default">デフォルト</string>
+    <string name="new_session_error_opencode_models_detail">OpenCode モデルを読み込めませんでした: %1$s</string>
+    <string name="new_session_variant">バリアント</string>
+    <string name="new_session_select_variant">バリアントを選択</string>
+    <string name="new_session_cursor_unavailable">Cursor のモデルはまだありません。Cursor セッションを一度開始するか、Auto を使用してください。</string>
+    <string name="new_session_grok_auto_unavailable">利用不可</string>
+    <string name="new_session_grok_auto_unavailable_desc">このアカウントまたは CLI ビルドでは、Grok の Auto 権限が有効になっていません。</string>
     <string name="new_session_effort">エフォート</string>
     <string name="new_session_reasoning_effort">推論エフォート</string>
     <string name="new_session_permission_mode">権限モード</string>
     <string name="new_session_permission_managed">エージェントが管理</string>
     <string name="new_session_permission_managed_desc">このエージェントは自身で権限を管理します。YOLO モードは利用できません。</string>
-    <string name="new_session_grok_auto_unavailable">利用不可</string>
-    <string name="new_session_grok_auto_unavailable_desc">このアカウントまたは CLI ビルドでは、Grok の Auto 権限が有効になっていません。</string>
     <string name="new_session_yolo">YOLO モード</string>
     <string name="new_session_yolo_title">承認とサンドボックスを回避</string>
     <string name="new_session_yolo_desc">起動時に危険なエージェントフラグを使用します。</string>
@@ -123,6 +135,11 @@
     <string name="settings_back">戻る</string>
     <string name="settings_cancel">キャンセル</string>
     <string name="settings_cursor_retry">一時的なモデルエラーを自動で1回再試行</string>
+    <string name="settings_section_chat">チャット</string>
+    <string name="settings_follow_up_default">フォローアップの既定</string>
+    <string name="settings_follow_up_default_description">エージェントの作業中、「ステア」は新しいメッセージを実行中のターンに届け、「キュー」はターン終了まで待ちます。</string>
+    <string name="settings_follow_up_steer">ステア</string>
+    <string name="settings_follow_up_queue">キュー</string>
     <string name="settings_retry">再試行</string>
     <string name="settings_load_error">このダッシュボードを読み込めませんでした。</string>
     <string name="settings_owner_only">このダッシュボードは Hub のオーナー（default namespace）のみ利用できます。</string>
@@ -159,7 +176,9 @@
     <string name="settings_section_language">言語</string>
     <string name="settings_language">アプリの言語</string>
     <string name="settings_language_system">システムに合わせる</string>
-
+    <string name="settings_section_summaries">セッションのステータスサマリー</string>
+    <string name="settings_summary_contract">ステータスサマリーを出力</string>
+    <string name="settings_summary_contract_desc">デフォルトではオフです。有効にすると、対応するエージェントに、各ターンの後に通知とバックグラウンド作業の記録用として末尾に AGENT_NOTIFY_SUMMARY 行を追加するよう依頼します。新規/再開したセッションに適用されます。（対応：Claude、Codex、OpenCode、リモート Grok、Cursor ACP。未対応：ローカル Grok）</string>
     <string name="settings_section_insights">インサイト</string>
     <string name="settings_usage_summary">エージェントとモデルごとのトークン使用量</string>
     <string name="settings_storage_summary">Hub データベースのディスク上のサイズ</string>
@@ -300,6 +319,7 @@
     <string name="sessions_action_delete">削除</string>
     <string name="sessions_error_pin">ピン留めに失敗しました</string>
     <string name="sessions_error_archive">アーカイブに失敗しました</string>
+    <string name="sessions_error_summary">生成したタイトルを保存できませんでした</string>
     <string name="sessions_error_rename">名前の変更に失敗しました</string>
     <string name="sessions_error_delete">削除に失敗しました</string>
     <string name="sessions_error_reopen">再開に失敗しました</string>
@@ -307,6 +327,12 @@
     <string name="sessions_error_delete_active">セッションはまだアクティブです。先にアーカイブしてください</string>
     <string name="sessions_reopen_failed_fallback">セッションの再開に失敗しました</string>
     <string name="sessions_rename_title">セッション名を変更</string>
+    <string name="sessions_action_rename_save">保存</string>
+    <string name="sessions_action_copy_reference">参照をコピー</string>
+    <string name="sessions_reference_copied">参照をコピーしました</string>
+    <string name="sessions_rename_suggest">生成</string>
+    <string name="sessions_rename_suggesting">生成中…</string>
+    <string name="sessions_rename_suggest_error">タイトルを生成できませんでした。もう一度お試しください。</string>
     <string name="sessions_rename_placeholder">セッション名</string>
     <string name="sessions_delete_title">セッションを削除しますか？</string>
     <string name="sessions_delete_message">「%1$s」とそのメッセージ履歴は Hub から完全に削除されます。アクティブなセッションは先にアーカイブする必要があります。</string>
@@ -355,6 +381,23 @@
     <string name="chat_notice_request_failed">リクエストに失敗しました</string>
     <string name="chat_notice_models_failed">モデルの読み込みに失敗しました</string>
     <string name="chat_notice_config_failed">セッションの更新に失敗しました</string>
+    <string name="chat_notice_fork_failed">会話をフォークできませんでした</string>
+    <string name="chat_notice_rewind_failed">会話を巻き戻せませんでした</string>
+    <string name="chat_notice_rewind_diverged">巻き戻しの結果が不明です — このセッションの履歴を確認してください</string>
+
+    <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
+    <string name="chat_history_fork">フォーク</string>
+    <string name="chat_history_fork_confirm_title">会話をフォーク</string>
+    <string name="chat_history_fork_confirm_description">この時点から新しいセッションを作成しますか？\n現在のセッションは変更されません。</string>
+    <string name="chat_history_fork_pending">フォーク中…</string>
+    <string name="chat_history_rewind">巻き戻し</string>
+    <string name="chat_history_rewind_confirm_title">会話を巻き戻し</string>
+    <string name="chat_history_rewind_confirm_description">このセッションをこの時点まで巻き戻しますか？\n以降の会話履歴は完全に削除されます。ファイルは変更されません。</string>
+    <string name="chat_history_rewind_pending">巻き戻し中…</string>
+    <string name="chat_history_rewind_fallback_title">巻き戻しできません</string>
+    <string name="chat_history_rewind_fallback_description">ネイティブの Codex の境界が不明確なため、HAPI はこのセッションを変更しませんでした。\n代わりに、この時点より前から新しいセッションを作成しますか？現在のセッションは変更されません。</string>
+    <string name="chat_history_rewind_fallback_fork">ここからフォーク</string>
+    <string name="chat_history_rewind_fallback_pending">フォーク中…</string>
 
     <!-- Composer (B-M3a/ce/f) -->
     <string name="chat_composer_placeholder">エージェントにメッセージを送信…</string>
@@ -369,7 +412,9 @@
     <string name="chat_composer_send">送信</string>
     <string name="chat_composer_abort">現在のターンを停止</string>
     <string name="chat_mention_suggestions">メンション候補</string>
+    <string name="chat_skill_suggestions">スキル候補</string>
     <string name="chat_send_steer">現在のターンに割り込んで送信</string>
+    <string name="chat_send_queue">現在のターンの後に送信（キュー）</string>
     <string name="chat_schedule_send">送信を予約</string>
     <string name="chat_schedule_capsule">予約 · %1$s</string>
     <string name="chat_schedule_clear">予約を解除</string>
@@ -385,6 +430,7 @@
     <string name="chat_queued_scheduled">%1$s に予約</string>
     <string name="chat_queued_steer">割り込み</string>
     <string name="chat_queued_edit">編集</string>
+    <string name="chat_markdown_image_failed">画像を読み込めませんでした · タップして再試行</string>
     <string name="chat_picker_title">添付</string>
     <string name="chat_picker_photos">フォトライブラリ</string>
     <string name="chat_picker_camera">カメラ</string>
@@ -707,6 +753,16 @@
     <string name="chat_message_details">メッセージの詳細</string>
     <string name="chat_message_details_close">閉じる</string>
     <string name="chat_message_share">共有</string>
+    <string name="chat_share_turn">このやり取りを画像として共有</string>
+    <string name="chat_share_turn_share">共有</string>
+    <string name="chat_share_turn_preparing">画像を準備中…</string>
+    <string name="chat_share_turn_error">共有できませんでした</string>
+    <string name="chat_share_turn_empty">このやり取りには共有できる内容がありません。</string>
+    <string name="chat_share_turn_just_now">たった今</string>
+    <string name="chat_share_turn_minutes_ago">%1$d分前</string>
+    <string name="chat_share_turn_hours_ago">%1$d時間前</string>
+    <string name="chat_share_turn_days_ago">%1$d日前</string>
+    <string name="chat_share_turn_footer">Generated by HAPI</string>
     <string name="chat_copy_full_content">全文をコピー</string>
     <string name="chat_showing_parts">%2$d 件中 %1$d 件のパートを表示中</string>
     <string name="chat_load_more_content">さらに読み込む</string>
@@ -862,4 +918,11 @@
     <string name="sessions_other_project">その他</string>
     <string name="sessions_folder_expanded">展開中</string>
     <string name="sessions_folder_collapsed">折りたたみ中</string>
+    <string name="chat_model_error">モデルエラー · %1$s</string>
+    <string name="chat_model_error_recovered">最後のメッセージを再送しました · %1$s</string>
+    <string name="chat_model_error_retry_failed">再試行に失敗しました · %1$s</string>
+    <string name="chat_model_error_claimed_done">このエラーの前にエージェントは完了を報告しました。作業内容を確認してください。</string>
+    <string name="chat_model_error_bridge">ブリッジして再試行</string>
+    <string name="chat_model_error_bridging">ブリッジ中…</string>
+    <string name="chat_model_error_failed">モデルエラーを更新できませんでした</string>
 </resources>

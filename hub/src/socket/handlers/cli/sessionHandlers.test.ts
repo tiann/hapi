@@ -878,3 +878,54 @@ it.each([
         store.close()
     })
 })
+
+describe('updates sent without an acknowledgement', () => {
+    function registered() {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('ackless-update', { path: '/tmp', host: 'h' }, null, 'default')
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            }
+        })
+        return { store, session, socket }
+    }
+
+    // A client that leaves out the acknowledgement is wrong; each of these used to throw inside the
+    // socket handler, which ends the hub process.
+    it('are applied all the same: update-state and update-metadata', () => {
+        const { store, session, socket } = registered()
+
+        expect(() => socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion,
+            agentState: { controlledByUser: true }
+        })).not.toThrow()
+        expect(() => socket.trigger('update-metadata', {
+            sid: session.id,
+            expectedVersion: session.metadataVersion,
+            metadata: { path: '/elsewhere', host: 'h' }
+        })).not.toThrow()
+
+        const after = store.sessions.getSession(session.id)
+        expect(after?.agentState).toMatchObject({ controlledByUser: true })
+        expect(after?.metadata).toMatchObject({ path: '/elsewhere' })
+    })
+
+    it('are refused without throwing when the payload is malformed or the version is stale', () => {
+        const { store, session, socket } = registered()
+
+        expect(() => socket.trigger('update-state', {})).not.toThrow()
+        expect(() => socket.trigger('update-metadata', {})).not.toThrow()
+        expect(() => socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: 99,
+            agentState: { controlledByUser: true }
+        })).not.toThrow()
+
+        expect(store.sessions.getSession(session.id)?.agentState).toBeNull()
+    })
+})

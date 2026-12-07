@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -924,6 +925,97 @@ class FilesViewModelTest {
         assertNull(downloads.ready, "a cancelled job must not leave a ready payload behind")
         assertNull(downloads.inFlightPath)
         assertNull(downloads.error)
+        assertNull(persisted.value)
+    }
+
+    @Test
+    fun `picker result arriving before startup recovery reads DataStore still recovers and clears afterward`() = runTest {
+        // Cold process recreation: ActivityResultRegistry can redeliver the SAF
+        // picker result before start()'s async DataStore read finishes. Clearing
+        // DataStore immediately would wipe the record recovery needs.
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(
+            PendingDownloadRequest("notes.md", "notes.md", pickerLaunched = true),
+        )
+        val readGate = CompletableDeferred<Unit>()
+        val fetchGate = CompletableDeferred<Unit>()
+        val bytes = byteArrayOf(7, 8, 9)
+        val baseGateway = FakeFilesGateway().apply {
+            readFiles["notes.md"] = FileReadResponse(
+                success = true,
+                content = Base64.getEncoder().encodeToString(bytes),
+            )
+        }
+        val gatedGateway = object : FilesGateway by baseGateway {
+            override suspend fun readFile(sessionId: String, path: String): FileReadResponse {
+                fetchGate.await()
+                return baseGateway.readFile(sessionId, path)
+            }
+        }
+        val viewModel = buildViewModel(
+            gatedGateway,
+            pendingDownloadSource = flow {
+                readGate.await()
+                emit(persisted.value)
+            },
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+
+        viewModel.start()
+        advanceUntilIdle()
+
+        // Picker result arrives while the cold DataStore read is still pending.
+        viewModel.markPickerResultReceived()
+        advanceUntilIdle()
+        assertEquals(
+            PendingDownloadRequest("notes.md", "notes.md", pickerLaunched = true),
+            persisted.value,
+            "persisted request must not be cleared before startup recovery reads it",
+        )
+
+        // Startup read settles: recovery captures the request, starts the fetch,
+        // and flushes the deferred clear before the fetch finishes.
+        readGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("notes.md", viewModel.downloads.value.inFlightPath)
+        assertTrue(viewModel.downloads.value.recoveryChecked)
+        assertNull(persisted.value, "deferred clear must run once startup recovery has read the request")
+
+        // Recovery fetch finishes with the bytes waiting for the retained URI.
+        fetchGate.complete(Unit)
+        advanceUntilIdle()
+        val ready = assertNotNull(viewModel.downloads.value.ready)
+        assertEquals("notes.md", ready.fileName)
+        assertTrue(ready.bytes.contentEquals(bytes))
+        assertNull(viewModel.downloads.value.error)
+    }
+
+    @Test
+    fun `picker result arriving before start still recovers and clears afterward`() = runTest {
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(
+            PendingDownloadRequest("notes.md", "notes.md", pickerLaunched = true),
+        )
+        val bytes = byteArrayOf(3, 1, 4)
+        val gateway = FakeFilesGateway().apply {
+            readFiles["notes.md"] = FileReadResponse(
+                success = true,
+                content = Base64.getEncoder().encodeToString(bytes),
+            )
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+
+        viewModel.markPickerResultReceived()
+        advanceUntilIdle()
+        assertNotNull(persisted.value, "clear before start() must wait for startup recovery read")
+
+        viewModel.start()
+        advanceUntilIdle()
+        val ready = assertNotNull(viewModel.downloads.value.ready)
+        assertEquals("notes.md", ready.fileName)
+        assertTrue(ready.bytes.contentEquals(bytes))
         assertNull(persisted.value)
     }
 
