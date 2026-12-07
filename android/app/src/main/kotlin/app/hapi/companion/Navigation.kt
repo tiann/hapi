@@ -116,15 +116,64 @@ object Routes {
     const val SHARE = "share/{requestId}"
     fun share(requestId: String) = "share/$requestId"
 
-    /** Read-only chat (B-M2d2). */
+    /** Hex digits for [encodeRouteArg] (uppercase, like JS encodeURIComponent). */
+    private val HEX = "0123456789ABCDEF".toCharArray()
+
+    /**
+     * Percent-encode a single path-segment route argument: every byte outside
+     * the RFC 3986 unreserved set (`A-Za-z0-9-._~`) becomes `%XX`.
+     *
+     * Navigation matches deep-link routes against the *encoded* URI string and
+     * a `{arg}` group cannot span a literal `/`, so a decoded session id like
+     * `a/b` interpolated raw (`chat/a/b`) fails to match `chat/{sessionId}`.
+     * The library percent-decodes the matched group once when handing it to
+     * `entry.arguments` (its `NavUriUtils.decode` == `Uri.decode`, same
+     * `%XX`-UTF-8 semantics as the web router), so encoding at interpolation
+     * is the whole round trip — consumers keep reading plain decoded ids.
+     * Unreserved ids (hub UUIDs) encode to themselves, so existing route
+     * strings are unchanged. ChatHost's inspector routes use `Uri.encode`
+     * for the same reason.
+     */
+    fun encodeRouteArg(value: String): String = buildString(value.length) {
+        for (byte in value.toByteArray(Charsets.UTF_8)) {
+            val c = byte.toInt() and 0xFF
+            when {
+                c in 'A'.code..'Z'.code || c in 'a'.code..'z'.code || c in '0'.code..'9'.code ||
+                    c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code -> append(c.toChar())
+                else -> {
+                    append('%')
+                    append(HEX[c ushr 4])
+                    append(HEX[c and 0xF])
+                }
+            }
+        }
+    }
+
+    /** Read-only chat (B-M2d2); `sessionId` is [encodeRouteArg]-encoded in the route. */
     const val CHAT = "chat/{sessionId}"
 
-    fun chat(sessionId: String) = "chat/$sessionId"
+    fun chat(sessionId: String) = "chat/${encodeRouteArg(sessionId)}"
+
+    /**
+     * Whether tapping a session citation should navigate at all, and how.
+     *
+     * Chat A and chat B share one destination id (`chat/{sessionId}`), and
+     * Navigation Compose's `launchSingleTop` matches destination *id* even
+     * when the arguments differ — so single-top would REPLACE A's entry with
+     * B and Back would skip A (home → A → citation B → Back landed on home).
+     * A citation to a DIFFERENT session therefore takes the default push
+     * (web SPA `history.pushState` parity: the cited chat sits above the
+     * citing one, so Back returns to the citing conversation and its draft).
+     *
+     * Citing the chat already on top is a no-op instead: pushing an identical
+     * entry would add a dead duplicate to the stack.
+     */
+    fun isSelfCitation(currentSessionId: String?, targetId: String): Boolean = currentSessionId == targetId
 
     /** Session files browser (B-M4c): Changes / Browse / Search tabs. */
     const val FILES = "chat/{sessionId}/files"
 
-    fun files(sessionId: String) = "chat/$sessionId/files"
+    fun files(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/files"
 
     /**
      * File viewer (B-M4c). `path` is base64url (no padding) so slashes and
@@ -141,7 +190,7 @@ object Routes {
         mode: String? = null,
         line: Int? = null,
     ): String = buildString {
-        append("chat/").append(sessionId).append("/file?path=").append(encodeFilePath(path))
+        append("chat/").append(encodeRouteArg(sessionId)).append("/file?path=").append(encodeFilePath(path))
         staged?.let { append("&staged=").append(it) }
         mode?.let { append("&mode=").append(it) }
         line?.let { append("&line=").append(it) }
@@ -159,7 +208,7 @@ object Routes {
     /** Per-session scratchlist workbench (B-M4d), pushed above its chat. */
     const val SCRATCHLIST = "chat/{sessionId}/scratchlist"
 
-    fun scratchlist(sessionId: String) = "chat/$sessionId/scratchlist"
+    fun scratchlist(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/scratchlist"
 
     /** New-session form (B-M3d); optional machine preselect. */
     const val NEW_SESSION = "newSession?machineId={machineId}"
@@ -564,6 +613,7 @@ fun HapiNavigation() {
                     // a hint chip (no per-line highlight — B-M4c trade-off).
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
                 },
+                onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
             )
         }
@@ -1301,6 +1351,39 @@ private fun NavHostController.navigateClearingBackStack(route: String) {
         popUpTo(0) { inclusive = true }
         launchSingleTop = true
     }
+}
+
+/**
+ * Open a cited session from inside a chat. The cited chat is PUSHED above the
+ * citing one so Back returns to the citing conversation and its unsent draft
+ * (web SPA `history.pushState` parity) — unlike the supersede callback, which
+ * replaces this entry.
+ *
+ * Plain `navigate(route)` on purpose. Every chat shares the destination id
+ * `chat/{sessionId}`, and Navigation Compose's `launchSingleTop` matches the
+ * destination *id* even when the arguments differ, so a single-top push would
+ * REPLACE the citing chat with the cited one and Back would skip it
+ * (home → A → citation B → Back landed on home).
+ *
+ * A citation to a session that is ALREADY on the back stack (A → B → citation
+ * back to A) returns to that entry instead of pushing a second one, the way
+ * the share flow does. Each entry owns its own `ChatViewModelHolder`: with two
+ * `A` entries, the upper one sent the draft (store cleared) while the lower one
+ * still held the same text in memory and offered it again on Back — a double
+ * send. The web keeps one live chat per session id and re-reads the draft on
+ * mount; one entry per session is the native equivalent, at the price of Back
+ * from the returned-to chat going to what was under it rather than to the chat
+ * the citation was tapped in. Self-citations (the current chat) are dropped by
+ * the caller ([Routes.isSelfCitation]) and here: an identical entry on top
+ * would only add a dead duplicate.
+ */
+internal fun NavHostController.navigateToCitedSession(targetId: String) {
+    val current = currentBackStackEntry
+    if (current?.destination?.route == Routes.CHAT && current.arguments?.getString("sessionId") == targetId) return
+    val route = Routes.chat(targetId)
+    // Argument-aware in Navigation 2.9 (`hasRoute` + matching args), so this
+    // finds the top-most entry for exactly this decoded id, encoded or not.
+    if (!popBackStack(route, inclusive = false)) navigate(route)
 }
 
 /** Why the app fell back to pairing (resolved with a Context at the emit site). */
