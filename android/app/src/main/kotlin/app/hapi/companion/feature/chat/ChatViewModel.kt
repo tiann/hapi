@@ -54,12 +54,14 @@ import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModes
 import app.hapi.protocol.chat.ChatBlock
 import app.hapi.protocol.chat.NormalizedMessage
+import app.hapi.protocol.chat.SessionStatusData
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.ToolGroupingOptions
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.aggregateResponseGroups
 import app.hapi.protocol.chat.buildVisibleChatBlocks
+import app.hapi.protocol.chat.buildSessionStatusData
 import app.hapi.protocol.chat.findLatestCompletedBoundaryKey
 import app.hapi.protocol.chat.getInputStringAny
 import app.hapi.protocol.chat.normalizeDecryptedMessage
@@ -196,6 +198,13 @@ data class ChatUiState(
      * hosts and pre-detail states render no actions.
      */
     val historyGate: ChatHistoryGate = ChatHistoryGate(),
+    /**
+     * Live "what is happening now" snapshot (goal, todos, subagents,
+     * background terminals) or null when the session has none. Derived from
+     * the reduced block tree before projection strips tool results, so the
+     * panel keeps seeing the raw evidence it needs.
+     */
+    val sessionStatus: SessionStatusData? = null,
 )
 
 /** Composer bar state (M3a). */
@@ -2826,6 +2835,16 @@ class ChatViewModel(
 
         val agentState = inputs.detail?.agentState
         val reduced = reduceChatBlocks(normalized, agentState)
+        // Derived before projection: the visible blocks below drop tool
+        // results and children, but the status derivation needs both.
+        val sessionStatus = buildSessionStatusData(
+            goal = reduced.latestGoal,
+            tasks = inputs.detail?.todos,
+            blocks = reduced.blocks,
+            messages = normalized,
+            backgroundTaskCount = inputs.detail?.backgroundTaskCount,
+            backgroundTasks = inputs.detail?.backgroundTasks,
+        )
         val visibleBlocks = buildVisibleChatBlocks(
             filterEmptyReasoning(reduced.blocks),
             ToolGroupingOptions(hasMoreMessages = window.hasMore, previousGroups = previousGroups),
@@ -2885,6 +2904,7 @@ class ChatViewModel(
             contextUsage = contextUsage,
             shareTurnInfo = buildShareTurnInfo(inputs),
             historyGate = buildHistoryGate(inputs, visibleBlocks),
+            sessionStatus = sessionStatus,
         )
     }
 
