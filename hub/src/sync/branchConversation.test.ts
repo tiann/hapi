@@ -47,6 +47,16 @@ describe('portable branch lifecycle', () => {
             expect(spawned.slice(1, 4)).toEqual(['/tmp/cursor-wt', 'cursor', 'composer-2'])
         } finally { engine.stop() }
     })
+    it('never lets the runner recreate a missing source workspace for a current-directory branch', async () => {
+        const { engine, rpc, source } = fixture()
+        let spawned: unknown[] = []
+        rpc.spawnSession = async (...args) => { spawned = args; return { type: 'success', sessionId: args[17]! } }
+        try {
+            const result = await engine.branchConversation(source.id, 'default', { ...request, messageLocalId: undefined, workspace: 'current' })
+            expect(result.type).toBe('success')
+            expect(spawned[19]).toBe(false)
+        } finally { engine.stop() }
+    })
     it('keeps the working subdirectory of a session in a linked worktree', async () => {
         const { engine, rpc } = fixture()
         const source = engine.getOrCreateSession('subdir-source', {

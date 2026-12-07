@@ -2682,7 +2682,9 @@ export class SyncEngine {
                     machineId, directory, request.agent, request.model,
                     undefined, undefined, request.workspace === 'worktree' ? 'worktree' : 'simple',
                     request.worktreeName, undefined, undefined, undefined, undefined,
-                    undefined, undefined, undefined, 'remote', undefined, childId
+                    undefined, undefined, undefined, 'remote', undefined, childId, undefined,
+                    // The source workspace must still exist; never recreate a removed one empty.
+                    false
                 )
                 if (spawn.type !== 'success') {
                     if (spawn.childStarted === false) {

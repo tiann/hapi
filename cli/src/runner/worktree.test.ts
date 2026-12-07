@@ -27,4 +27,20 @@ describe('createWorktree', () => {
             rmSync(parent, { recursive: true, force: true })
         }
     })
+    it('returns a structured failure when the worktree directory cannot be created', async () => {
+        const parent = realpathSync(mkdtempSync(join(tmpdir(), 'hapi-worktree-mkdir-')))
+        const repo = join(parent, 'repo')
+        const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@e', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@e' }
+        try {
+            execFileSync('git', ['init', repo], { stdio: 'ignore', env })
+            writeFileSync(join(repo, 'README'), 'x\n')
+            execFileSync('git', ['add', 'README'], { cwd: repo, stdio: 'ignore', env })
+            execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore', env })
+            writeFileSync(join(parent, 'repo-worktrees'), 'a file squats here')
+            const result = await createWorktree({ basePath: repo })
+            expect(result.ok).toBe(false)
+        } finally {
+            rmSync(parent, { recursive: true, force: true })
+        }
+    })
 })

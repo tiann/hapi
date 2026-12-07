@@ -126,7 +126,12 @@ export async function createWorktree(options: {
       error: `Worktree directory is outside this machine's workspace roots: ${repoWorktreesRoot}`
     };
   }
-  await mkdir(repoWorktreesRoot, { recursive: true });
+  try {
+    await mkdir(repoWorktreesRoot, { recursive: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: `Failed to create worktree directory ${repoWorktreesRoot}: ${message}` };
+  }
 
   const baseName = normalizeNameHint(nameHint) ?? makeDefaultBaseName();
 

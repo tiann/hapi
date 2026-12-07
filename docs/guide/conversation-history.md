@@ -108,6 +108,8 @@ You can't rewind while the agent is working, while messages are queued, in local
 - The source must be a Claude Code, Codex or Cursor session, and its machine must be online.
 - The source can't have a turn running or queued messages. Inactive sources can be branched.
 - The reference text must fit in 256 KiB. If it doesn't, pick an earlier boundary.
+- **Use the current directory** needs the source's directory to still exist. If it was removed, the branch fails instead of recreating it empty.
+- **Use the current directory** follows a Cursor worktree only when HAPI recorded it. A Cursor session started with `--cursor-worktree` by an older HAPI has no record, so its branch starts in the base checkout. For those sessions, choose **Create a Git worktree from current HEAD**.
 
 If the request fails or its response is lost, submit the dialog again without changing any options. HAPI then recovers the same branch session instead of creating a second one.
 
