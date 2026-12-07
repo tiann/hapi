@@ -1114,12 +1114,21 @@ private class ChatViewModelHolder(
                 tokenProvider = { hubGraph.session.freshTerminalToken() },
                 listener = listener,
                 scope = scope,
+                httpClient = hubGraph.terminalHttpClient,
             )
         },
         scope = scope,
     )
 
+    // Tear down the agent PTY immediately if the active hub switches or signs
+    // out before navigation pops this chat entry; disposed in onCleared() so
+    // HubGraph.scope never retains a closed holder.
+    private val hubCloseHandle = hubGraph.scope.coroutineContext[Job]?.invokeOnCompletion {
+        agentTerminal.close()
+    }
+
     override fun onCleared() {
+        hubCloseHandle?.dispose()
         dictation.cancel()
         // Leaving the chat for good (not rotation): un-sent uploaded
         // attachments are discarded after a best-effort hub delete (B-M3f;

@@ -164,6 +164,11 @@ class SocketIoAgentTerminalGateway(
     override fun onEvent(namespace: String, event: String, args: JsonObject?) {
         if (event != "agent-terminal:output") return
         val payload = args ?: return
+        // Defense-in-depth session isolation: when sessionId is present on the
+        // wire payload (standard on hub live emits and replays), drop any
+        // foreign session's output.
+        val payloadSessionId = payload.stringField("sessionId")
+        if (payloadSessionId != null && payloadSessionId != sessionId) return
         // Web hook filter: terminalId must be the literal 'agent' (the hub's
         // buffer replay reuses the same id, anything else is dropped).
         if (payload.stringField("terminalId") != AGENT_TERMINAL_ID) return

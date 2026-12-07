@@ -175,13 +175,18 @@ internal fun ChatScreen(
     var shareTurnBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
     var outlineSheetOpen by remember { mutableStateOf(false) }
 
+    val showAgentTerminal = agentTerminalVisible &&
+        agentTerminal != null &&
+        !state.isInitialLoading &&
+        !state.loadFailed
+
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
         onDispose { viewModel.setTranscriptVisible(false) }
     }
 
-    LaunchedEffect(foreground, state.readThroughRevision, state.isSyncingTail, state.warning) {
-        if (foreground && state.blocks.isEmpty() && !state.hasMore) {
+    LaunchedEffect(foreground, showAgentTerminal, state.readThroughRevision, state.isSyncingTail, state.warning) {
+        if (foreground && !showAgentTerminal && state.blocks.isEmpty() && !state.hasMore) {
             viewModel.markDisplayed(state.readThroughRevision, state.renderedReadState)
         }
     }
@@ -342,6 +347,10 @@ internal fun ChatScreen(
      */
     val onOutlineSelect: (ConversationOutlineItem) -> Unit = { item ->
         outlineSheetOpen = false
+        // Jumping to a message from the outline returns to the transcript so
+        // the scrolled target is actually visible instead of hidden behind the
+        // agent PTY panel.
+        agentTerminalVisible = false
         viewModel.dismissOutlinePaging()
         readingState.followsTail = false
         val rowIndex = state.blocks.indexOfFirst { it.stableId == item.targetBlockId }
@@ -495,7 +504,12 @@ internal fun ChatScreen(
                 cursorMigrationBanner?.let { CursorMigrationBanner(state = it) }
                 // Collapsed-by-default panels, each mounted only while the
                 // session has something to show in it, sharing one height budget.
-                ChatPanels(status = state.sessionStatus, roster = state.teamRoster)
+                // Yield vertical space while the agent PTY panel replaces the
+                // transcript so expanded panels cannot crush the terminal grid
+                // and its quick-key controls on compact phone screens.
+                if (!showAgentTerminal) {
+                    ChatPanels(status = state.sessionStatus, roster = state.teamRoster)
+                }
                 Box(modifier = Modifier.weight(1f)) {
                     when {
                         state.isInitialLoading -> InitialLoading()
@@ -503,8 +517,8 @@ internal fun ChatScreen(
                         // Web parity: the visible agent terminal REPLACES the
                         // transcript (web hides the thread with display:none);
                         // the composer below stays for chat.
-                        agentTerminalVisible && agentTerminal != null -> AgentTerminalPanel(
-                            viewModel = agentTerminal,
+                        showAgentTerminal -> AgentTerminalPanel(
+                            viewModel = agentTerminal!!,
                             onHide = { agentTerminalVisible = false },
                             modifier = Modifier.fillMaxSize(),
                         )

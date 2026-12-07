@@ -6,6 +6,8 @@ import app.hapi.companion.feature.terminal.TerminalStatus
 import app.hapi.companion.feature.terminal.TerminalTypeFieldState
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.protocol.wire.Session
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -114,14 +116,17 @@ class AgentTerminalViewModel(
     private val state = MutableStateFlow(AgentTerminalUiState(snapshot = emulator.snapshot()))
     val uiState: StateFlow<AgentTerminalUiState> = state.asStateFlow()
 
+    /** Set once [close] runs — guards against late buffered events reconnecting. */
+    private val closed = AtomicBoolean(false)
+
     /** Web `subscribedRef`: the viewer wants the stream right now. */
-    private var subscribedWanted = false
+    @Volatile private var subscribedWanted = false
 
     /** True once any output landed — gates the pre-replay emulator reset. */
     private var receivedOutput = false
 
     /** Socket has been opened at least once (lazy connect, reset by gate stop). */
-    private var connectStarted = false
+    @Volatile private var connectStarted = false
 
     private var lastCols: Int? = null
     private var lastRows: Int? = null
@@ -129,7 +134,14 @@ class AgentTerminalViewModel(
     init {
         scope.launch {
             for (event in events) {
-                runCatching { handle(event) }
+                if (closed.get()) break
+                try {
+                    handle(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Never kill the VM event loop on malformed terminal payloads.
+                }
             }
         }
         scope.launch {
@@ -174,6 +186,7 @@ class AgentTerminalViewModel(
      * after, which would strand a buffered channel event.
      */
     fun close() {
+        if (!closed.compareAndSet(false, true)) return
         if (subscribedWanted) gateway.unsubscribe()
         subscribedWanted = false
         connectStarted = false
@@ -206,6 +219,7 @@ class AgentTerminalViewModel(
     // ---------------------------------------------------------------- events --
 
     private fun handle(event: VmEvent) {
+        if (closed.get()) return
         when (event) {
             is VmEvent.FromGateway -> handleGateway(event.event)
             is VmEvent.VisibleChanged -> handleVisible(event.visible)
@@ -332,6 +346,7 @@ class AgentTerminalViewModel(
     // -------------------------------------------------------------- helpers --
 
     private fun beginConnect() {
+        if (closed.get()) return
         connectStarted = true
         state.update { it.copy(status = TerminalStatus.Connecting) }
         gateway.connect()

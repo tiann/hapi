@@ -406,6 +406,29 @@ class AgentTerminalViewModelTest {
         assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
     }
 
+    @Test
+    fun closeIsIdempotentAndBlocksLateEventsFromReconnecting() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(ptySession()) }
+        val vm = subscribedViewModel(store)
+        assertEquals(1, gateway.connectCalls)
+        assertEquals(1, gateway.subscribes)
+
+        vm.close()
+        vm.close() // second close must not re-disconnect or re-unsubscribe
+        assertEquals(1, gateway.disconnectCalls)
+        assertEquals(1, gateway.unsubscribes)
+
+        // Late buffered UI/store events after close() must never reconnect.
+        vm.setVisible(true)
+        vm.retry()
+        store.setDetail(ptySession(active = false))
+        store.setDetail(ptySession(active = true))
+        advance()
+        assertEquals(1, gateway.connectCalls)
+        assertEquals(1, gateway.subscribes)
+        assertEquals(TerminalStatus.Idle, vm.uiState.value.status)
+    }
+
     // -------------------------------------------------------------- fixtures --
 
     private fun advance() {

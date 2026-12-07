@@ -58,6 +58,16 @@ class AgentTerminalGatewayTest {
     }
 
     @Test
+    fun foreignSessionIdIsDropped() {
+        gateway.onEvent("/terminal", "agent-terminal:output", buildJsonObject {
+            put("sessionId", "sess-other")
+            put("terminalId", "agent")
+            put("data", "wrong session")
+        })
+        assertEquals(emptyList<AgentTerminalGatewayEvent>(), listener.events)
+    }
+
+    @Test
     fun missingDataOrNullPayloadIsDropped() {
         gateway.onEvent("/terminal", "agent-terminal:output", buildJsonObject {
             put("sessionId", "sess-1")
