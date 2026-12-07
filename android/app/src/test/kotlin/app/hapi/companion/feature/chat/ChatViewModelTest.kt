@@ -355,6 +355,8 @@ internal class Harness(
     val scope: CoroutineScope = testScope.backgroundScope,
     uiDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScope.testScheduler),
     pipelineDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScope.testScheduler),
+    val lifecycleForeground: MutableStateFlow<Boolean> = MutableStateFlow(true),
+    val globalConnectionNotice: MutableStateFlow<app.hapi.companion.feature.home.GlobalConnectionNotice?> = MutableStateFlow(null),
 ) {
     val sessionStore = FakeSessionStore().apply { detailToLoad = detailSession() }
     val lastSeenStore = LastSeenStore(scope)
@@ -377,6 +379,8 @@ internal class Harness(
         scope = scope,
         pipelineDispatcher = pipelineDispatcher,
         uiDispatcher = uiDispatcher,
+        lifecycleForeground = lifecycleForeground,
+        globalConnectionNotice = globalConnectionNotice,
     )
 }
 
@@ -874,8 +878,10 @@ class ChatViewModelTest {
             """{"type":"connection-changed","data":{"status":"connected","subscriptionId":"s","resume":"gap"}}"""
         )
 
-        // Full resync (list + detail) plus the window catch-up sync.
-        harness.sessionStore.calls.first { calls -> calls.contains("fullResync") }
+        // Gap resync refreshes the open session's detail + session list + window catch-up.
+        harness.sessionStore.calls.first { calls ->
+            calls.contains("loadDetail:$SESSION_ID") && calls.contains("refresh")
+        }
         harness.api.queries.first { it.size > callsBefore }
         harness.viewModel.stop()
     }
@@ -1033,5 +1039,119 @@ class ChatViewModelTest {
             }
             harness.viewModel.stop()
         }
+    }
+
+    @Test
+    fun `cold-open failure auto-retries with 2s 4s 8s backoff, pauses in background, and resets on manual retry`() = runTest {
+        val harness = Harness(this, ScriptedTransport(listOf("ok")))
+        harness.api.tailFailure = true
+
+        harness.viewModel.start()
+        runCurrent()
+        // Initial cold open attempt failed.
+        val initialQueries = harness.api.queries.value.size
+        assertTrue(initialQueries >= 1)
+
+        // Before 2s: no auto-retry yet.
+        advanceTimeBy(1_999L)
+        runCurrent()
+        assertEquals(initialQueries, harness.api.queries.value.size)
+
+        // At 2s: auto-retry #1 fires.
+        advanceTimeBy(1L)
+        runCurrent()
+        val afterRetry1 = harness.api.queries.value.size
+        assertEquals(initialQueries + 1, afterRetry1)
+
+        // At +3.999s: still waiting for 4s backoff.
+        advanceTimeBy(3_999L)
+        runCurrent()
+        assertEquals(afterRetry1, harness.api.queries.value.size)
+
+        // At +4s: auto-retry #2 fires.
+        advanceTimeBy(1L)
+        runCurrent()
+        val afterRetry2 = harness.api.queries.value.size
+        assertEquals(afterRetry1 + 1, afterRetry2)
+
+        // Backgrounding pauses the 8s auto-retry even after 60s elapsed.
+        harness.lifecycleForeground.value = false
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(afterRetry2, harness.api.queries.value.size)
+
+        // Returning to foreground fires the deferred retry, then manual retry resets backoff to 2s.
+        harness.lifecycleForeground.value = true
+        runCurrent()
+        val afterForeground = harness.api.queries.value.size
+        assertTrue(afterForeground > afterRetry2)
+
+        // Manual retry executes immediately and resets backoff ladder back to 2s.
+        harness.viewModel.retry()
+        runCurrent()
+        val afterManual = harness.api.queries.value.size
+        assertEquals(afterForeground + 1, afterManual)
+
+        // Because backoff reset to 2s, next auto-retry fires at +2s (not 16s).
+        harness.api.tailFailure = false
+        harness.api.tailResponses += MessagesResponse(
+            messages = listOf(agentMessage("a-recovered", seq = 1, at = 1000, text = "Back online")),
+            page = page("latest", hasMore = false, nextBeforeAt = 1000, nextBeforeSeq = 1),
+        )
+        advanceTimeBy(2_000L)
+        runCurrent()
+        val recovered = harness.viewModel.uiState.first { it.blocks.isNotEmpty() }
+        assertTrue(recovered.blocks.isNotEmpty())
+        assertEquals(false, recovered.loadFailed)
+
+        harness.viewModel.stop()
+    }
+
+    @Test
+    fun `localizedWindowWarningRes maps raw English errors to localized string resources`() {
+        assertEquals(
+            app.hapi.companion.R.string.chat_warning_sync_timeout,
+            localizedWindowWarningRes("Request timed out"),
+        )
+        assertEquals(
+            app.hapi.companion.R.string.chat_warning_network_error,
+            localizedWindowWarningRes("Software caused connection abort"),
+        )
+        assertEquals(
+            app.hapi.companion.R.string.chat_warning_refresh_tool_failed,
+            localizedWindowWarningRes("Failed to refresh a merged tool call"),
+        )
+        assertEquals(
+            app.hapi.companion.R.string.chat_warning_older_load_failed,
+            localizedWindowWarningRes("Failed to load older messages"),
+        )
+        assertEquals(
+            app.hapi.companion.R.string.chat_warning_sync_failed,
+            localizedWindowWarningRes("Failed to synchronize messages"),
+        )
+    }
+
+    @Test
+    fun `cold-open auto-retry pauses while device is offline and resumes when online`() = runTest {
+        val harness = Harness(this, ScriptedTransport(listOf("ok")))
+        harness.api.tailFailure = true
+
+        harness.viewModel.start()
+        runCurrent()
+        val initialQueries = harness.api.queries.value.size
+        assertTrue(initialQueries >= 1)
+
+        // Go offline: no auto-retry must fire even after 60s.
+        harness.globalConnectionNotice.value = app.hapi.companion.feature.home.GlobalConnectionNotice.Offline
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(initialQueries, harness.api.queries.value.size)
+
+        // Return online: deferred cold-open retry fires promptly.
+        harness.globalConnectionNotice.value = null
+        runCurrent()
+        assertEquals(initialQueries + 1, harness.api.queries.value.size)
+
+        harness.viewModel.stop()
     }
 }

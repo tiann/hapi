@@ -763,4 +763,129 @@ class HapiApiTest {
 
         assertEquals("/api/sessions/s1/file?path=README.md", server.takeRequest().path)
     }
+
+    // --------------------------------------------------- OkHttp governance --
+
+    @Test
+    fun `HubSession configures 20s pingInterval, 16 maxRequestsPerHost, and isolates imageClient dispatcher`() {
+        assertEquals(20_000, session.apiClient.pingIntervalMillis)
+        assertEquals(16, session.apiClient.dispatcher.maxRequestsPerHost)
+        assertTrue(
+            session.apiClient.dispatcher !== session.imageClient.dispatcher,
+            "imageClient must have its own Dispatcher isolated from apiClient",
+        )
+        assertEquals(20_000, session.imageClient.pingIntervalMillis)
+        // Evicting connections must succeed without closing the session.
+        session.evictConnections()
+        server.enqueue(ok("""{"sessions":[]}"""))
+        val res = runBlocking { session.api.getSessions() }
+        assertTrue(res.sessions.isEmpty())
+    }
+
+    @Test
+    fun `HapiApi assigns graded callTimeouts per endpoint tier`() {
+        assertEquals(20_000, session.api.messagesClient.callTimeoutMillis)
+        assertEquals(30_000, session.api.writeClient.callTimeoutMillis)
+        assertEquals(120_000, session.api.archiveClient.callTimeoutMillis)
+        assertTrue(session.api.archiveClient.readTimeoutMillis >= 120_000)
+        assertEquals(5_000, session.api.visibilityClient.callTimeoutMillis)
+        assertEquals(0, session.api.exemptClient.callTimeoutMillis)
+    }
+
+    @Test
+    fun `HapiApi throws RequestTimedOutException on slow-trickle message fetch and write`() {
+        val fastTimeouts = HapiCallTimeouts(
+            messagesMs = 250L,
+            writeMs = 250L,
+            archiveMs = 2_000L,
+            visibilityMs = 200L,
+        )
+        val fastApi = HapiApi(
+            baseUrl = server.url("/"),
+            client = session.apiClient,
+            imageClient = session.imageClient,
+            authClient = session.apiClient,
+            callTimeouts = fastTimeouts,
+        )
+
+        // Slow trickle body: 1 byte every 120ms over a ~90-byte response -> readTimeout never fires,
+        // but 250ms callTimeout must fire and throw RequestTimedOutException.
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"messages":[],"page":{"direction":"latest","limit":20,"epoch":1,"reset":false,"hasMore":false}}""")
+                .throttleBody(1, 120, java.util.concurrent.TimeUnit.MILLISECONDS),
+        )
+        val msgTimeout = assertFailsWith<RequestTimedOutException> {
+            runBlocking { fastApi.getMessages("s1", limit = 20) }
+        }
+        assertEquals(1L, msgTimeout.seconds)
+
+        // Stalled write (headers delayed past writeMs=250ms) -> throws RequestTimedOutException.
+        server.enqueue(
+            MockResponse()
+                .setHeadersDelay(1_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .setBody("""{"ok":true}"""),
+        )
+        val writeTimeout = assertFailsWith<RequestTimedOutException> {
+            runBlocking { fastApi.abortSession("s1") }
+        }
+        assertEquals(1L, writeTimeout.seconds)
+
+        // Large file upload is EXEMPT from writeMs (succeeds even when slower than 250ms).
+        server.enqueue(
+            MockResponse()
+                .setHeadersDelay(450, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"success":true,"path":"/tmp/a.png"}"""),
+        )
+        val uploaded = runBlocking {
+            fastApi.uploadFile("s1", "a.png", "AAAA", "image/png")
+        }
+        assertTrue(uploaded.success)
+        assertEquals("/tmp/a.png", uploaded.path)
+    }
+
+    @Test
+    fun `uploadFile reports real-time upload progress through CountingRequestBody`() {
+        server.enqueue(ok("""{"success":true,"path":"/tmp/big.bin"}"""))
+        val progress = mutableListOf<Pair<Long, Long>>()
+        val payload = "A".repeat(16_384)
+        val response = runBlocking {
+            session.api.uploadFile(
+                sessionId = "s1",
+                filename = "big.bin",
+                contentBase64 = payload,
+                mimeType = "application/octet-stream",
+                onProgress = { written, total -> progress += written to total },
+            )
+        }
+        assertTrue(response.success)
+        assertTrue(progress.isNotEmpty())
+        assertEquals(0L, progress.first().first)
+        assertEquals(progress.last().second, progress.last().first)
+        assertTrue(progress.last().second > payload.length.toLong())
+    }
+
+    @Test
+    fun `early external call cancellation does not masquerade as RequestTimedOutException`() {
+        server.enqueue(
+            MockResponse()
+                .setHeadersDelay(5, java.util.concurrent.TimeUnit.SECONDS)
+                .setBody("""{"ok":true}"""),
+        )
+        val canceller = Thread {
+            Thread.sleep(60)
+            session.apiClient.dispatcher.cancelAll()
+        }
+        canceller.start()
+        val error = assertFailsWith<java.io.IOException> {
+            runBlocking { session.api.abortSession("s1") }
+        }
+        canceller.join()
+        kotlin.test.assertFalse(
+            error is RequestTimedOutException,
+            "early external cancel must surface as IOException, not RequestTimedOutException",
+        )
+    }
 }
