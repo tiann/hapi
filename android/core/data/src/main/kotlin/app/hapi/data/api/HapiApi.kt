@@ -9,6 +9,7 @@ import app.hapi.protocol.wire.AuthRequest
 import app.hapi.protocol.wire.AuthResponse
 import app.hapi.protocol.wire.AgyModelsResponse
 import app.hapi.protocol.wire.CancelMessageResponse
+import app.hapi.protocol.wire.CursorChatStoreStatus
 import app.hapi.protocol.wire.MessageContextResponse
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
 import app.hapi.protocol.wire.RestartRunnerResponse
@@ -67,6 +68,7 @@ import app.hapi.protocol.wire.SendMessageRequest
 import app.hapi.protocol.wire.SessionResponse
 import app.hapi.protocol.wire.SessionsResponse
 import app.hapi.protocol.wire.SetSessionPinRequest
+import app.hapi.protocol.wire.SessionTitleSuggestionResponse
 import app.hapi.protocol.wire.SkillsResponse
 import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SpawnResponse
@@ -419,6 +421,10 @@ class HapiApi internal constructor(
             ResumeSessionRequest(permissionMode).toJsonBody(),
         )
 
+    /** `GET /api/sessions/:id/cursor-chat-store` — Cursor reopen-gate probe (see [ChatSessionApi]). */
+    override suspend fun getCursorChatStoreStatus(sessionId: String): CursorChatStoreStatus =
+        request("GET", url("api", "sessions", sessionId, "cursor-chat-store").build())
+
     /** `POST /api/sessions/:id/reopen` — same superseding-id caveat as resume; 422 when metadata is incomplete. */
     suspend fun reopenSession(sessionId: String): ReopenSessionResponse =
         request("POST", url("api", "sessions", sessionId, "reopen").build(), EMPTY_JSON)
@@ -503,6 +509,10 @@ class HapiApi internal constructor(
             UpdateSessionSummaryRequest(text).toJsonBody(),
         )
     }
+
+    /** `POST /api/sessions/:id/title-suggestion` — hub capability `titleSuggestion`. */
+    suspend fun suggestSessionTitle(sessionId: String): SessionTitleSuggestionResponse =
+        request("POST", url("api", "sessions", sessionId, "title-suggestion").build(), EMPTY_JSON)
 
     /** `PUT /api/sessions/:id/pin` — mode `'none' | 'project' | 'global'`. */
     suspend fun setSessionPinMode(sessionId: String, mode: String) {

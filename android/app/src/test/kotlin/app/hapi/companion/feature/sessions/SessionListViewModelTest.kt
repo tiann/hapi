@@ -77,6 +77,30 @@ private class FakeSessionStore : SessionListStore {
         renameFailure?.let { throw it }
     }
 
+    var summaryFailure: Exception? = null
+    override suspend fun updateSessionSummary(sessionId: String, text: String) {
+        record("summary:$sessionId:$text")
+        summaryFailure?.let { throw it }
+    }
+
+    var suggestedTitle: String = "Suggested title"
+    var suggestFailure: Exception? = null
+    override suspend fun suggestSessionTitle(sessionId: String): String {
+        record("suggest:$sessionId")
+        suggestFailure?.let { throw it }
+        return suggestedTitle
+    }
+
+    var titleSuggestion = true
+    /** When set, the probe throws (hub unreachable) instead of answering. */
+    var titleSuggestionFailure: Exception? = null
+    var titleSuggestionProbes = 0
+    override suspend fun titleSuggestionAvailable(): Boolean {
+        titleSuggestionProbes++
+        titleSuggestionFailure?.let { throw it }
+        return titleSuggestion
+    }
+
     var deleteFailure: Exception? = null
     override suspend fun deleteSession(sessionId: String) {
         record("delete:$sessionId")
@@ -175,6 +199,7 @@ private fun TestScope.buildViewModel(
     machines: FakeMachineStore = FakeMachineStore(),
     zoneProvider: () -> ZoneId = { ZoneId.of("UTC") },
     connection: MutableStateFlow<ConnectionState> = MutableStateFlow(ConnectionState(ConnectionState.Phase.Connected)),
+    cursorProbe: (suspend (String) -> app.hapi.protocol.wire.CursorChatStoreStatus)? = null,
     orderStore: SessionListOrderStore = InMemorySessionListOrderStore(),
 ): Triple<SessionListViewModel, FakeSessionStore, FakeMachineStore> {
     val viewModel = SessionListViewModel(
@@ -186,6 +211,7 @@ private fun TestScope.buildViewModel(
         zoneProvider = zoneProvider,
         connectionState = connection,
         nowMs = { currentTime },
+        cursorChatStoreProbe = cursorProbe ?: { error("cursor chat-store probe not wired") },
         orderStore = orderStore,
     )
     return Triple(viewModel, sessions, machines)
@@ -570,6 +596,83 @@ class SessionListViewModelTest {
     }
 
     @Test
+    fun `title suggestion availability reaches ui state from the hub capability`() = runTest {
+        val (on, _, _) = buildViewModel()
+        assertEquals(true, on.uiState.first { it.titleSuggestionAvailable }.titleSuggestionAvailable)
+
+        val sessions = FakeSessionStore()
+        sessions.titleSuggestion = false
+        val (off, _, _) = buildViewModel(sessions)
+        // The probe answered (false, not "not yet"), so the ui state is settled.
+        runCurrent()
+        assertEquals(1, sessions.titleSuggestionProbes)
+        assertEquals(false, off.uiState.value.titleSuggestionAvailable)
+    }
+
+    @Test
+    fun `title suggestion capability is probed again on screen entry after a failed first probe`() = runTest {
+        val sessions = FakeSessionStore().apply { titleSuggestionFailure = RuntimeException("hub unreachable") }
+        val (viewModel) = buildViewModel(sessions)
+        // The construction-time probe failed: Generate stays hidden and nothing was cached.
+        runCurrent()
+        assertEquals(1, sessions.titleSuggestionProbes)
+        assertFalse(viewModel.uiState.value.titleSuggestionAvailable)
+
+        // The hub is back; re-entering the screen (retained ViewModel) probes again.
+        sessions.titleSuggestionFailure = null
+        viewModel.start()
+        assertTrue(viewModel.uiState.first { it.titleSuggestionAvailable }.titleSuggestionAvailable)
+        assertTrue(
+            sessions.titleSuggestionProbes >= 2,
+            "Screen entry must re-probe: ${sessions.titleSuggestionProbes}",
+        )
+    }
+
+    @Test
+    fun `a successful list refresh recovers the title suggestion capability`() = runTest {
+        val sessions = FakeSessionStore().apply { titleSuggestionFailure = RuntimeException("hub unreachable") }
+        val (viewModel) = buildViewModel(sessions)
+        viewModel.start()
+        runCurrent()
+        assertFalse(viewModel.uiState.value.titleSuggestionAvailable)
+        val probesBeforeRefresh = sessions.titleSuggestionProbes
+
+        // Pull-to-refresh once the hub answers: the list loads, then the probe repeats.
+        sessions.titleSuggestionFailure = null
+        viewModel.refresh()
+        runCurrent()
+        assertTrue(viewModel.uiState.value.titleSuggestionAvailable)
+        assertEquals(probesBeforeRefresh + 1, sessions.titleSuggestionProbes)
+
+        // A known capability is not re-probed by later refreshes.
+        viewModel.refresh()
+        runCurrent()
+        assertEquals(probesBeforeRefresh + 1, sessions.titleSuggestionProbes)
+    }
+
+    @Test
+    fun `suggest title passes through and generated summaries route to the summary endpoint`() = runTest {
+        val (viewModel, sessions, _) = buildViewModel()
+        sessions.set(summary("s1"))
+        sessions.suggestedTitle = "  AI title  "
+
+        // Raw passthrough — the dialog trims (web trims in RenameSessionDialog too).
+        assertEquals("  AI title  ", viewModel.suggestSessionTitle("s1"))
+        assertTrue("suggest:s1" in sessions.calls.value)
+
+        // The rename dialog's generated path: unedited suggestion → summary.
+        viewModel.updateSessionSummary("s1", " AI title ")
+        sessions.calls.first { "summary:s1:AI title" in it }
+
+        var seen: SessionListError? = null
+        val collector = launch { seen = viewModel.errors.first() }
+        sessions.summaryFailure = RuntimeException("boom")
+        viewModel.updateSessionSummary("s1", "Again")
+        collector.join()
+        assertTrue(seen is SessionListError.SummaryFailed)
+    }
+
+    @Test
     fun `delete failure with 409 gets the active-session wording`() = runTest {
         val (viewModel, sessions, _) = buildViewModel()
         sessions.set(summary("s1", active = true))
@@ -922,5 +1025,272 @@ class SessionListViewModelTest {
         )
         val state = viewModel.uiState.first { it.rows.size == 3 }
         assertEquals(setOf("named-stub", "content", "agent-stub"), state.rows.map { it.id }.toSet())
+
+    }
+
+    // ---------------------------------- slice C: cursor reopen gate ------
+
+    private fun cursorSummary(
+        id: String = "cu-sess",
+        active: Boolean = false,
+        machineId: String? = null,
+    ): SessionSummary =
+        summary(id = id, active = active).copy(
+            metadata = SessionSummaryMetadata(
+                name = null,
+                path = "/repo/app",
+                machineId = machineId,
+                summary = null,
+                flavor = "cursor",
+                worktree = null,
+                agentSessionId = "cu-1",
+            ),
+        )
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `long-press on an applicable cursor row probes and a missing store gates reopen`() = runTest {
+        val probeCalls = MutableStateFlow(0)
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = {
+                probeCalls.value += 1
+                app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null)
+            },
+        )
+        sessions.set(cursorSummary())
+        viewModel.uiState.first { it.rows.size == 1 }
+
+        viewModel.beginCursorReopenProbe(sessions.backing.value.first())
+        viewModel.cursorReopenGate.first { it.sessionId == "cu-sess" }
+        viewModel.cursorReopenGate.first { it.gate.disabledReason == CursorReopenGateReason.Missing }
+        assertEquals(1, probeCalls.value)
+        assertFalse(viewModel.cursorReopenGate.value.gate.probeUnverified)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `probe errors soft-allow reopen with the unverified hint`() = runTest {
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = { throw RuntimeException("rpc handler missing") },
+        )
+        sessions.set(cursorSummary())
+        viewModel.uiState.first { it.rows.size == 1 }
+
+        viewModel.beginCursorReopenProbe(sessions.backing.value.first())
+        viewModel.cursorReopenGate.first { it.gate.probeUnverified }
+        assertNull(viewModel.cursorReopenGate.value.gate.disabledReason)
+        assertEquals("cu-sess", viewModel.cursorReopenGate.value.sessionId)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `non-applicable rows clear the gate and never probe`() = runTest {
+        var probeCalls = 0
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = {
+                probeCalls++
+                app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = true, store = "acp")
+            },
+        )
+        sessions.set(summary("plain-claude"))
+        viewModel.uiState.first { it.rows.size == 1 }
+
+        viewModel.beginCursorReopenProbe(sessions.backing.value.first())
+        runCurrent()
+        assertNull(viewModel.cursorReopenGate.value.sessionId)
+        assertEquals(0, probeCalls)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a row that activates clears the gate while its sheet is open`() = runTest {
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = { app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null) },
+        )
+        sessions.set(cursorSummary())
+        viewModel.uiState.first { it.rows.size == 1 }
+        viewModel.beginCursorReopenProbe(sessions.backing.value.first())
+        viewModel.cursorReopenGate.first { it.gate.disabledReason == CursorReopenGateReason.Missing }
+
+        // The session activates (e.g. another client resumed it): applicability
+        // is re-derived from the live list, and the gate must open even with
+        // the sheet still on screen.
+        sessions.set(cursorSummary(active = true))
+        viewModel.cursorReopenGate.first { it.gate.disabledReason == null }
+        assertEquals("cu-sess", viewModel.cursorReopenGate.value.sessionId)
+        assertFalse(viewModel.cursorReopenGate.value.gate.probeUnverified)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `repeated long-presses reuse a fresh probe and re-probe after the staleness window`() = runTest {
+        val probeCalls = MutableStateFlow(0)
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = {
+                probeCalls.value += 1
+                app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = true, store = "legacy")
+            },
+        )
+        sessions.set(cursorSummary())
+        viewModel.uiState.first { it.rows.size == 1 }
+        val row = sessions.backing.value.first()
+
+        viewModel.beginCursorReopenProbe(row)
+        // The gate's open state is also its initial value (sessionId null);
+        // sequence on the probe side effect instead of the gate predicate.
+        probeCalls.first { it == 1 }
+        assertEquals("cu-sess", viewModel.cursorReopenGate.value.sessionId)
+
+        // Inside the 5s window (web `staleTime: 5_000`): no duplicate probe.
+        testScheduler.advanceTimeBy(2_000)
+        viewModel.beginCursorReopenProbe(row)
+        runCurrent()
+        assertEquals(1, probeCalls.value)
+
+        // Past it: the next long-press probes again.
+        testScheduler.advanceTimeBy(3_100)
+        viewModel.beginCursorReopenProbe(row)
+        probeCalls.first { it == 2 }
+        // …and the gate stays settled-open through the reload.
+        viewModel.cursorReopenGate.first {
+            it.sessionId == "cu-sess" && it.gate.disabledReason == null && !it.gate.probeUnverified
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a failed sheet probe re-probes when the row machine comes back online`() = runTest {
+        val probeCalls = MutableStateFlow(0)
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = {
+                probeCalls.value += 1
+                // While the machine is stopped the hub 503s; once it is back
+                // the same probe answers definitively (#1084).
+                if (probeCalls.value == 1) throw RuntimeException("no machine online")
+                app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = true, store = "legacy")
+            },
+        )
+        sessions.set(cursorSummary(machineId = "m-1"))
+        viewModel.uiState.first { it.rows.size == 1 }
+
+        viewModel.beginCursorReopenProbe(sessions.backing.value.first())
+        viewModel.cursorReopenGate.first { it.gate.probeUnverified }
+        assertEquals(1, probeCalls.value)
+
+        // The recorded machine reconnects while the sheet is still open: the
+        // failed verdict is replaced by a fresh probe — even inside the 5s
+        // staleness window, which would otherwise keep serving the failure.
+        machines.backing.value = listOf(machine("m-1", "devbox"))
+        probeCalls.first { it == 2 }
+        viewModel.cursorReopenGate.first {
+            it.sessionId == "cu-sess" && it.gate.disabledReason == null && !it.gate.probeUnverified
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the machine-online retry is one shot per failure and ignores other machines`() = runTest {
+        val probeCalls = MutableStateFlow(0)
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = {
+                probeCalls.value += 1
+                throw RuntimeException("probe keeps failing")
+            },
+        )
+        sessions.set(cursorSummary(machineId = "m-1"))
+        viewModel.uiState.first { it.rows.size == 1 }
+
+        viewModel.beginCursorReopenProbe(sessions.backing.value.first())
+        viewModel.cursorReopenGate.first { it.gate.probeUnverified }
+
+        // A different machine reconnects: not this row's machine — the
+        // failure stands and no probe is spent.
+        machines.backing.value = listOf(machine("m-other", "laptop"))
+        runCurrent()
+        assertEquals(1, probeCalls.value)
+
+        // This row's machine reconnects: exactly one retry, and the retry's
+        // failure does not loop even as the machine list/SSE keep moving.
+        machines.backing.value = listOf(machine("m-1", "devbox"), machine("m-other", "laptop"))
+        probeCalls.first { it == 2 }
+        machines.backing.value = listOf(machine("m-1", "devbox"))
+        machines.backing.value = listOf(machine("m-1", "devbox"), machine("m-2", "box"))
+        runCurrent()
+        assertEquals(2, probeCalls.value)
+        assertTrue(viewModel.cursorReopenGate.value.gate.probeUnverified)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a long-press past the staleness window keeps the settled missing verdict while re-probing`() = runTest {
+        // Independent review (2026-12-04): web React Query serves the cached
+        // verdict while it refetches in the background, so Reopen never
+        // flips back to "Checking" on menu reopen. The runner can hang for
+        // the hub's 30s RPC timeout — re-probing used to reset the gate to
+        // Checking (Reopen disabled) for that whole window.
+        val secondProbe = CompletableDeferred<Unit>()
+        val probeCalls = MutableStateFlow(0)
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = {
+                val call = probeCalls.value + 1
+                probeCalls.value = call
+                // First verdict: store gone. The re-probe hangs, then finds it.
+                if (call >= 2) {
+                    secondProbe.await()
+                    app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = true, store = "legacy")
+                } else {
+                    app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null)
+                }
+            },
+        )
+        sessions.set(cursorSummary())
+        viewModel.uiState.first { it.rows.size == 1 }
+        val row = sessions.backing.value.first()
+
+        viewModel.beginCursorReopenProbe(row)
+        viewModel.cursorReopenGate.first { it.gate.disabledReason == CursorReopenGateReason.Missing }
+
+        // Past the 5s window: the long-press re-probes, but the re-probe
+        // hangs (runner stuck). The last settled verdict must stay on screen.
+        testScheduler.advanceTimeBy(5_100)
+        viewModel.beginCursorReopenProbe(row)
+        probeCalls.first { it == 2 }
+        runCurrent()
+        assertEquals(CursorReopenGateReason.Missing, viewModel.cursorReopenGate.value.gate.disabledReason)
+        assertFalse(viewModel.cursorReopenGate.value.gate.probeUnverified)
+        assertEquals("cu-sess", viewModel.cursorReopenGate.value.sessionId)
+
+        // The re-probe settles: the gate follows the new verdict.
+        secondProbe.complete(Unit)
+        viewModel.cursorReopenGate.first { it.gate.disabledReason == null }
+        assertFalse(viewModel.cursorReopenGate.value.gate.probeUnverified)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a long-press past the staleness window keeps the unverified hint while re-probing`() = runTest {
+        val secondProbe = CompletableDeferred<Unit>()
+        val probeCalls = MutableStateFlow(0)
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = {
+                probeCalls.value += 1
+                if (probeCalls.value >= 2) secondProbe.await()
+                throw RuntimeException("no machine online")
+            },
+        )
+        sessions.set(cursorSummary())
+        viewModel.uiState.first { it.rows.size == 1 }
+        val row = sessions.backing.value.first()
+
+        viewModel.beginCursorReopenProbe(row)
+        viewModel.cursorReopenGate.first { it.gate.probeUnverified }
+
+        testScheduler.advanceTimeBy(5_100)
+        viewModel.beginCursorReopenProbe(row)
+        probeCalls.first { it == 2 }
+        runCurrent()
+        // Reopen stays enabled with the unverified hint — not Checking.
+        assertTrue(viewModel.cursorReopenGate.value.gate.probeUnverified)
+        assertNull(viewModel.cursorReopenGate.value.gate.disabledReason)
     }
 }

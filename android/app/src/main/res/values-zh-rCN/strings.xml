@@ -14,6 +14,8 @@
     <string name="code_copied">已复制</string>
     <string name="code_plain_fallback">文本</string>
     <string name="mermaid_render_error">无法渲染图表。</string>
+    <string name="code_wrap_enable">开启自动换行</string>
+    <string name="code_wrap_disable">关闭自动换行</string>
     <string name="diff_binary_file">二进制文件不显示</string>
     <string name="diff_show_more">显示另外 %1$d 行</string>
     <string name="diff_collapse">收起</string>
@@ -317,6 +319,7 @@
     <string name="sessions_action_delete">删除</string>
     <string name="sessions_error_pin">置顶操作失败</string>
     <string name="sessions_error_archive">归档失败</string>
+    <string name="sessions_error_summary">保存生成的标题失败</string>
     <string name="sessions_error_rename">重命名失败</string>
     <string name="sessions_error_delete">删除失败</string>
     <string name="sessions_error_reopen">重新打开失败</string>
@@ -324,6 +327,12 @@
     <string name="sessions_error_delete_active">会话仍在运行 — 请先归档</string>
     <string name="sessions_reopen_failed_fallback">无法重新打开会话</string>
     <string name="sessions_rename_title">重命名会话</string>
+    <string name="sessions_action_rename_save">保存</string>
+    <string name="sessions_action_copy_reference">复制引用</string>
+    <string name="sessions_reference_copied">引用已复制</string>
+    <string name="sessions_rename_suggest">生成</string>
+    <string name="sessions_rename_suggesting">生成中…</string>
+    <string name="sessions_rename_suggest_error">标题生成失败，请重试。</string>
     <string name="sessions_rename_placeholder">会话名称</string>
     <string name="sessions_delete_title">删除会话？</string>
     <string name="sessions_delete_message">“%1$s”及其消息历史将从 hub 永久移除。运行中的会话必须先归档。</string>
@@ -347,6 +356,47 @@
     <string name="chat_empty_hint">智能体工作时，消息会显示在这里。</string>
     <string name="chat_new_messages_one">1 条新消息 ↓</string>
     <string name="chat_new_messages_many">%1$d 条新消息 ↓</string>
+
+    <!-- Session status panel (live goal / todos / subagents / terminals) -->
+    <string name="session_status_title">会话状态</string>
+    <string name="session_status_goal">目标</string>
+    <string name="session_status_tasks">任务</string>
+    <string name="session_status_subagents">子代理</string>
+    <string name="session_status_terminals">后台终端</string>
+    <string name="session_status_terminals_unavailable">%1$d 个终端运行中 · 无法确定具体命令</string>
+    <string name="session_status_terminals_possible">可能的命令</string>
+    <string name="session_status_goal_active">进行中</string>
+    <string name="session_status_goal_paused">已暂停</string>
+    <string name="session_status_goal_budget_limited">已受限</string>
+    <string name="session_status_goal_usage_limited">用量受限</string>
+    <string name="session_status_goal_blocked">已阻塞</string>
+    <string name="session_status_goal_complete">已完成</string>
+    <string name="session_status_subagent_running">运行中</string>
+    <string name="session_status_subagent_waiting">等待中</string>
+    <string name="session_status_subagent_error">错误</string>
+    <string name="session_status_task_empty">（空）</string>
+
+    <!-- Team roster panel (subagent team members / tasks / messages) -->
+    <string name="team_roster_title">团队：%1$s</string>
+    <string name="team_roster_members_one">1 个成员</string>
+    <string name="team_roster_members_many">%1$d 个成员</string>
+    <string name="team_roster_active_members">（%1$d 个活跃）</string>
+    <string name="team_roster_task_progress">%1$d/%2$d 个任务</string>
+    <string name="team_roster_members_section">成员</string>
+    <string name="team_roster_tasks_section">任务</string>
+    <string name="team_roster_messages_section">近期消息</string>
+
+    <!-- Conversation outline panel (jump-to-message list) -->
+    <string name="outline_open">会话大纲</string>
+    <string name="outline_close">关闭大纲</string>
+    <string name="outline_title">大纲</string>
+    <string name="outline_load_older">加载更早</string>
+    <string name="outline_empty">已加载消息中暂无大纲项</string>
+    <string name="outline_search_hint">搜索大纲</string>
+    <string name="outline_search_label">搜索大纲条目</string>
+    <string name="outline_search_results">%1$d/%2$d 个条目</string>
+    <string name="outline_no_search_results">没有匹配的大纲条目</string>
+    <string name="outline_empty_message">空消息</string>
 
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">Hub 未配置转录提供商</string>
@@ -920,4 +970,30 @@
     <string name="chat_model_error_bridge">桥接并重试</string>
     <string name="chat_model_error_bridging">正在桥接…</string>
     <string name="chat_model_error_failed">无法更新模型错误</string>
+    <!-- Machines settings (web /settings/machines twin) -->
+    <string name="settings_machines">设备</string>
+    <string name="settings_machines_summary">给设备起自己的名字。这里只列出当前在线的设备。</string>
+    <string name="machines_your">我的设备</string>
+    <string name="machines_empty">没有在线设备。</string>
+    <string name="machines_rename">重命名 %1$s</string>
+    <string name="machines_name_hint">使用主机名</string>
+    <string name="machines_save">保存</string>
+    <string name="machines_rename_error">重命名失败。</string>
+    <string name="machines_status_online">在线</string>
+    <string name="machines_status_offline">离线</string>
+
+    <!-- Dictation settings (provider + language override) -->
+    <string name="settings_section_dictation">语音输入</string>
+    <string name="settings_dictation_provider">转录提供商</string>
+    <string name="settings_dictation_language">语言</string>
+    <string name="settings_dictation_language_auto">自动检测</string>
+
+    <!-- Cursor reopen gate + migration banner (tiann/hapi#1084, #873; slice C) -->
+    <string name="sessions_reopen_cursor_missing">记录设备上的 Cursor 聊天数据已不可用。</string>
+    <string name="sessions_reopen_cursor_checking">正在检查记录设备上的 Cursor 聊天数据是否仍然可用。</string>
+    <string name="sessions_reopen_cursor_unverified">无法验证 Cursor 聊天数据（运行器可能过旧）。仍可尝试重新打开——若失败，请在该机器上升级 CLI。</string>
+    <string name="chat_cursor_migration_title">正在升级 Cursor 会话</string>
+    <string name="chat_cursor_migration_body">正在将此旧版会话切换到更安全的 ACP 协议。历史较长的会话需要 15-20 秒；对话会自动恢复，已输入但未发送的草稿不会丢失。</string>
+    <string name="chat_cursor_migration_ambiguous_title">Cursor 会话升级需要人工处理</string>
+    <string name="chat_cursor_migration_ambiguous_body">此会话在磁盘上的多个工作区下存在，或本地存储大小与已同步的历史记录不匹配，因此 HAPI 拒绝自动迁移。请在 hub 日志中搜索 "[migrator] ambiguous legacy store" 或 "[migrator] size sanity check refused" 获取候选列表，删除 ~/.cursor/chats/ 下的陈旧目录后，再重新打开此会话。</string>
 </resources>
