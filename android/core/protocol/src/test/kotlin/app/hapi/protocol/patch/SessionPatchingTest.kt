@@ -2,6 +2,7 @@ package app.hapi.protocol.patch
 
 import app.hapi.protocol.wire.AgentState
 import app.hapi.protocol.wire.AgentStateRequest
+import app.hapi.protocol.wire.BackgroundTask
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.OptionalField
 import app.hapi.protocol.wire.Session
@@ -38,6 +39,7 @@ class SessionPatchingTest {
         todos: List<TodoItem>? = null,
         model: String? = "gpt-5",
         copilotAgentMode: String? = "interactive",
+        backgroundTaskCount: Int? = null,
     ): Session = Session(
         id = "session-1",
         namespace = "default",
@@ -58,6 +60,7 @@ class SessionPatchingTest {
         model = model,
         permissionMode = "default",
         copilotAgentMode = copilotAgentMode,
+        backgroundTaskCount = backgroundTaskCount,
     )
 
     private fun metadata(name: String) = SessionMetadata(path = "/tmp", host = "host-1", name = name)
@@ -382,6 +385,34 @@ class SessionPatchingTest {
             )
         )
         assertEquals(1, patch.backgroundTaskCount)
+        assertEquals(listOf(BackgroundTask(id = "b1", type = "local_bash", description = "Run tests")), patch.backgroundTasks)
+    }
+
+    @Test
+    fun `parse rejects a background task list that is not an array of tasks`() {
+        assertNull(SessionPatches.parse(HapiJson.parseToJsonElement("""{"backgroundTasks":"b1"}""")))
+        assertNull(SessionPatches.parse(HapiJson.parseToJsonElement("""{"backgroundTasks":[{"type":"local_bash"}]}""")))
+        // Absent list stays absent: the count alone is a valid patch.
+        val countOnly = assertNotNull(SessionPatches.parse(HapiJson.parseToJsonElement("""{"backgroundTaskCount":1}""")))
+        assertNull(countOnly.backgroundTasks)
+    }
+
+    @Test
+    fun `applies the running background task list to the detail session`() {
+        val session = makeSession(backgroundTaskCount = 1)
+        val running = listOf(BackgroundTask(id = "b1", type = "local_bash", description = "Run tests"))
+        val next = assertNotNull(
+            applySessionDetailPatch(session, SessionPatch(backgroundTaskCount = 1, backgroundTasks = running))
+        )
+        assertEquals(running, next.backgroundTasks)
+        // The same list again changes nothing that renders.
+        assertNull(applySessionDetailPatch(next, SessionPatch(backgroundTaskCount = 1, backgroundTasks = running)))
+        // A changed membership does, even with an unchanged count.
+        val cleared = assertNotNull(
+            applySessionDetailPatch(next, SessionPatch(backgroundTaskCount = 0, backgroundTasks = emptyList()))
+        )
+        assertEquals(0, cleared.backgroundTaskCount)
+        assertEquals(emptyList<BackgroundTask>(), cleared.backgroundTasks)
     }
 
     @Test

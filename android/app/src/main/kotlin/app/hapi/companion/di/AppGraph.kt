@@ -3,8 +3,13 @@ package app.hapi.companion.di
 import android.content.Context
 import androidx.datastore.preferences.preferencesDataStore
 import app.hapi.companion.fcm.RegisterDeviceWorker
+import app.hapi.companion.feature.chat.composer.DataStoreDictationPrefs
+import app.hapi.companion.feature.chat.composer.DictationPrefs
+import app.hapi.companion.feature.files.DirectoryExpandPrefs
 import app.hapi.companion.feature.files.DirectorySortPrefs
+import app.hapi.companion.feature.files.MarkdownPreviewPrefs
 import app.hapi.companion.feature.files.PendingDownloadPrefs
+import app.hapi.companion.feature.files.filesDirExpandDataStore
 import app.hapi.companion.feature.newsession.DataStoreNewSessionPrefs
 import app.hapi.companion.feature.newsession.NewSessionPrefs
 import app.hapi.companion.feature.pairing.PairingClient
@@ -12,6 +17,7 @@ import app.hapi.companion.feature.pairing.PairingClientFactory
 import app.hapi.companion.feature.sessions.DataStoreSessionExportFormatStore
 import app.hapi.companion.feature.sessions.SessionExportFormatStore
 import app.hapi.companion.feature.settings.AppLanguage
+import app.hapi.companion.feature.settings.CodeWrapPrefs
 import app.hapi.companion.feature.settings.LanguagePrefs
 import app.hapi.companion.feature.sessions.SessionListOrderPrefs
 import app.hapi.companion.feature.settings.ThemePrefs
@@ -125,11 +131,34 @@ class AppGraph(context: Context) {
      */
     val newSessionPrefs: NewSessionPrefs = DataStoreNewSessionPrefs(appContext.hapiDataStore)
 
+    /**
+     * Dictation provider + language choices (web `hapi-transcription-provider`
+     * / `hapi-voice-lang` localStorage twins), app-wide: a stale provider id
+     * on another hub self-heals through the first-standard fallback.
+     */
+    val dictationPrefs: DictationPrefs = DataStoreDictationPrefs(appContext.hapiDataStore)
+
+    /**
+     * Eagerly-cached dictation prefs for non-suspend consumers
+     * ([DictationController][app.hapi.companion.feature.chat.composer.DictationController]
+     * reads them via sync getters per take). May briefly read null on a cold
+     * process before the first DataStore emission — the auto-detect/hub-order
+     * default, benign for the first take.
+     */
+    val dictationProviderId: StateFlow<String?> = dictationPrefs.providerId
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    val dictationLanguage: StateFlow<String?> = dictationPrefs.language
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
     /** Appearance choice (B-M4e); MainActivity reads it at setContent. */
     val themePrefs: ThemePrefs = ThemePrefs(appContext.hapiDataStore)
 
     /** Session-list sort + Active first, app-wide like web's localStorage view keys. */
     val sessionListOrderPrefs: SessionListOrderPrefs = SessionListOrderPrefs(appContext.hapiDataStore)
+
+    /** Code-block word-wrap toggle (web useCodeWrap / localStorage 'hapi-code-wrap' twin); default off. */
+    val codeWrapPrefs: CodeWrapPrefs = CodeWrapPrefs(appContext.hapiDataStore)
 
     /**
      * Files-screen sort choice (web localStorage `hapi-directory-sort` twin),
@@ -142,6 +171,18 @@ class AppGraph(context: Context) {
      * download surfaces (directory rows and the single-file viewer).
      */
     val pendingDownloadPrefs: PendingDownloadPrefs = PendingDownloadPrefs(appContext.hapiDataStore)
+    /**
+     * Browse-tree expanded directories, per hub+session (web sessionStorage
+     * `hapi-dir-expanded` twin); own DataStore — expand toggles are bursty
+     * writes (chat-drafts precedent).
+     */
+    val directoryExpandPrefs: DirectoryExpandPrefs = DirectoryExpandPrefs(appContext.filesDirExpandDataStore)
+
+    /**
+     * Markdown preview/source choice for the file viewer (web localStorage
+     * `hapi.filePreview.markdownMode.v1` twin), app-wide like the web.
+     */
+    val markdownPreviewPrefs: MarkdownPreviewPrefs = MarkdownPreviewPrefs(appContext.hapiDataStore)
 
     /** Language choice (B-M5a: applied via per-app locales; Settings writes it). */
     val languagePrefs: LanguagePrefs = LanguagePrefs(appContext.hapiDataStore)

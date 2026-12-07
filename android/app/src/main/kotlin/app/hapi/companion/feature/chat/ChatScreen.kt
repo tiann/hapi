@@ -77,12 +77,14 @@ import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
 import app.hapi.companion.feature.chat.share.ShareTurnDialog
 import app.hapi.companion.feature.files.FolderGlyph
 import app.hapi.companion.feature.sessions.DeleteSessionDialog
+import app.hapi.companion.feature.sessions.CursorReopenGateReason
 import app.hapi.companion.feature.sessions.RenameSessionDialog
 import app.hapi.companion.feature.sessions.SessionExportDialog
 import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.protocol.chat.ConversationOutlineItem
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.buildMessageMetadataLabels
 import app.hapi.protocol.chat.messageMetadataForBlock
@@ -114,6 +116,8 @@ internal fun ChatScreen(
     onOpenFiles: () -> Unit = {},
     /** Markdown file citations → file viewer (full mode; optional line hint). */
     onOpenFile: (path: String, line: Int?) -> Unit = { _, _ -> },
+    /** Markdown session citations → push that session's chat (web SessionPathAnchor parity). */
+    onOpenSession: (String) -> Unit = {},
     /** null ⇒ no scratchlist top-bar entry (tests / previews). */
     onOpenScratchlist: (() -> Unit)? = null,
     /** null ⇒ no export entry in the overflow menu (tests / previews). */
@@ -134,6 +138,18 @@ internal fun ChatScreen(
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val queuedRows by viewModel.queuedRows.collectAsState()
     val configState by viewModel.config.collectAsState()
+    val cursorReopenGate by viewModel.cursorReopenGate.collectAsState()
+    val cursorMigrationBanner by viewModel.cursorMigrationBanner.collectAsState()
+    // Web `resolveCursorReopenGate` text mapping: the definitive-missing and
+    // checking reasons disable the affordances; a probe error keeps them
+    // enabled with the unverified hint (#1084).
+    val reopenDisabledReason = when (cursorReopenGate.disabledReason) {
+        CursorReopenGateReason.Missing -> stringResource(R.string.sessions_reopen_cursor_missing)
+        CursorReopenGateReason.Checking -> stringResource(R.string.sessions_reopen_cursor_checking)
+        null -> null
+    }
+    val reopenHint =
+        if (cursorReopenGate.probeUnverified) stringResource(R.string.sessions_reopen_cursor_unverified) else null
     val toolbarHeight = maxOf(64.dp, with(LocalDensity.current) { 24.sp.toDp() + 16.sp.toDp() } + 16.dp)
     var configSheetOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
@@ -143,6 +159,7 @@ internal fun ChatScreen(
     // and the dialog must come back to re-register for its picker result.
     var exportDialogOpen by rememberSaveable { mutableStateOf(false) }
     var shareTurnBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    var outlineSheetOpen by remember { mutableStateOf(false) }
 
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
@@ -301,6 +318,24 @@ internal fun ChatScreen(
         )
     }
 
+    /**
+     * Reveal an outline entry's message in the transcript. Detaching from
+     * the tail comes first — the follow-tail correction would otherwise
+     * snap the list straight back to the newest message. The list keeps a
+     * fixed header row at index 0, hence the +1; each outline entry targets
+     * a block id the transcript rows are keyed by, so the lookup cannot
+     * drift between the panel and the list.
+     */
+    val onOutlineSelect: (ConversationOutlineItem) -> Unit = { item ->
+        outlineSheetOpen = false
+        viewModel.dismissOutlinePaging()
+        readingState.followsTail = false
+        val rowIndex = state.blocks.indexOfFirst { it.stableId == item.targetBlockId }
+        if (rowIndex >= 0) {
+            scope.launch { transcriptList.scrollToItem(rowIndex + 1) }
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
@@ -326,6 +361,7 @@ internal fun ChatScreen(
                         onOpenFiles = onOpenFiles,
                         scratchlistCount = scratchlistCount,
                         onOpenScratchlist = if (viewModel.scratchlistEnabled) onOpenScratchlist else null,
+                        onOpenOutline = { outlineSheetOpen = true },
                         onRename = { renameDialogOpen = true },
                         translateInputEnabled = state.header.translateInput,
                         // Web parity: offered when the hub has a provider, or to
@@ -341,6 +377,8 @@ internal fun ChatScreen(
                             null
                         },
                         onReopen = viewModel::reopenSession,
+                        reopenDisabledReason = reopenDisabledReason,
+                        reopenHint = reopenHint,
                         onDelete = { deleteDialogOpen = true },
                         // Draft-level action, relocated from the composer's
                         // own overflow (one less button in the input bar).
@@ -415,7 +453,7 @@ internal fun ChatScreen(
         CompositionLocalProvider(
             LocalMarkdownRenderCache provides viewModel.markdownCache,
             LocalChatMedia provides scopedMedia,
-            LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile),
+            LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile, onOpenSession = onOpenSession),
             LocalChatInteractions provides interactions,
         ) {
             Column(
@@ -425,6 +463,13 @@ internal fun ChatScreen(
             ) {
                 val modelError by viewModel.modelError.collectAsState()
                 modelError?.let { ModelErrorBanner(it, viewModel::resolveModelError) }
+                // Web mounts the banner between header and thread
+                // (`SessionChat.tsx`) — metadata-driven via SSE, visible even
+                // while the transcript is still loading (#873).
+                cursorMigrationBanner?.let { CursorMigrationBanner(state = it) }
+                // Collapsed-by-default panels, each mounted only while the
+                // session has something to show in it, sharing one height budget.
+                ChatPanels(status = state.sessionStatus, roster = state.teamRoster)
                 Box(modifier = Modifier.weight(1f)) {
                     when {
                         state.isInitialLoading -> InitialLoading()
@@ -475,6 +520,21 @@ internal fun ChatScreen(
             onSetModel = viewModel::setModel,
             onSetEffort = viewModel::setEffort,
             onLoadModelOptions = viewModel::loadModelOptions,
+        )
+    }
+    if (outlineSheetOpen) {
+        OutlinePanel(
+            items = state.conversationOutline,
+            hasMore = state.hasMore,
+            loadingMore = state.isLoadingOlder || state.isSyncingTail,
+            // Bounded: one page per tap, in history mode; never the
+            // transcript's persistent viewport demand.
+            onLoadMore = viewModel::loadOlderForOutline,
+            onSelect = onOutlineSelect,
+            onDismiss = {
+                outlineSheetOpen = false
+                viewModel.dismissOutlinePaging()
+            },
         )
     }
     if (renameDialogOpen) {
@@ -567,6 +627,8 @@ private fun SessionOverflowMenu(
     scratchlistCount: Int = 0,
     /** null ⇒ scratchlist row hidden (feature off / tests). */
     onOpenScratchlist: (() -> Unit)? = null,
+    /** null ⇒ outline row hidden (tests / previews). */
+    onOpenOutline: (() -> Unit)? = null,
     /** null ⇒ hidden (no export support / tests). */
     onExport: (() -> Unit)? = null,
     /** null ⇒ hidden (scratchlist off or empty composer). */
@@ -574,6 +636,10 @@ private fun SessionOverflowMenu(
     /** null ⇒ hidden (hub has no translation provider and the session is off). */
     onToggleTranslateInput: (() -> Unit)? = null,
     translateInputEnabled: Boolean = false,
+    /** Cursor reopen gate reason (missing/checking) — disables the item. */
+    reopenDisabledReason: String? = null,
+    /** Cursor probe-unverified hint — item stays enabled with a caveat. */
+    reopenHint: String? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }) {
@@ -602,6 +668,15 @@ private fun SessionOverflowMenu(
                 onClick = {
                     open = false
                     onOpenScratchlist()
+                },
+            )
+        }
+        if (onOpenOutline != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.outline_open)) },
+                onClick = {
+                    open = false
+                    onOpenOutline()
                 },
             )
         }
@@ -652,7 +727,19 @@ private fun SessionOverflowMenu(
         }
         if (!active) {
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.sessions_action_reopen)) },
+                text = {
+                    Column {
+                        Text(stringResource(R.string.sessions_action_reopen))
+                        (reopenDisabledReason ?: reopenHint)?.let { hint ->
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                enabled = reopenDisabledReason == null,
                 onClick = {
                     open = false
                     onReopen()
