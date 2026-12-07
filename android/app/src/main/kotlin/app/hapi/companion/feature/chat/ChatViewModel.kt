@@ -25,7 +25,11 @@ import app.hapi.protocol.chat.AgentTextBlock
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.AggregatedAssistantMeta
 import app.hapi.companion.feature.sessions.SessionListViewModel
+import app.hapi.companion.feature.sessions.CursorReopenGate
 import app.hapi.companion.feature.sessions.formatReopenError
+import app.hapi.companion.feature.sessions.inactiveSessionCanResume
+import app.hapi.companion.feature.sessions.isCursorChatStoreProbeApplicable
+import app.hapi.companion.feature.sessions.resolveCursorReopenGate
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.sse.ConnectionState
@@ -498,6 +502,102 @@ class ChatViewModel(
     private val transcriptProjection = TranscriptProjection()
     val reconnecting: StateFlow<Boolean> = sseEngine.reconnecting(subscriptionKey)
         .stateIn(scope, SharingStarted.Eagerly, false)
+
+    // ------------------------------------------- Cursor chat-store gate (C) --
+
+    /** One `GET /api/sessions/:id/cursor-chat-store` probe's lifecycle. */
+    private sealed interface CursorChatStoreProbe {
+        data object Idle : CursorChatStoreProbe
+        data object Loading : CursorChatStoreProbe
+        data class Loaded(val onDisk: Boolean) : CursorChatStoreProbe
+        data object Failed : CursorChatStoreProbe
+    }
+
+    private val cursorChatStoreProbe = MutableStateFlow<CursorChatStoreProbe>(CursorChatStoreProbe.Idle)
+    private var cursorProbeJob: Job? = null
+    private var cursorMachineProbeJob: Job? = null
+
+    /**
+     * `cursor-chat-store` probe applicability — web `shouldProbe`
+     * (`useCursorChatStoreStatus.ts`): an inactive Cursor session with a
+     * resume id and a workspace path. The detail metadata carries
+     * `cursorSessionId`; before it loads, the list summary's hub-projected
+     * `agentSessionId` stands in.
+     */
+    private fun cursorProbeApplicability() = combine(
+        sessionStore.sessionDetail(sessionId),
+        summaryFlow(),
+    ) { detail, summary ->
+        isCursorChatStoreProbeApplicable(
+            active = detail?.active ?: summary?.active ?: false,
+            flavor = detail?.metadata?.flavor ?: summary?.metadata?.flavor,
+            cursorSessionId = detail?.metadata?.cursorSessionId ?: summary?.metadata?.agentSessionId,
+            path = detail?.metadata?.path ?: summary?.metadata?.path,
+        )
+    }
+
+    /**
+     * Whether the machine this session was recorded on is currently online:
+     * null while no machine id is known (nothing to await a transition for),
+     * otherwise presence-and-active in the machine list (`machine-updated`
+     * SSE keeps it live). The hub answers the probe 503 `no_machine_online`
+     * while the machine is stopped, so a failed probe usually just means
+     * "machine stopped" — the stopped→live transition is the moment a
+     * definitive `onDisk` verdict first becomes obtainable (#1084).
+     */
+    private fun cursorProbeMachineOnline() = combine(
+        sessionStore.sessionDetail(sessionId),
+        summaryFlow(),
+        machineStore.machines,
+    ) { detail, summary, machines ->
+        val machineId = detail?.metadata?.machineId ?: summary?.metadata?.machineId
+        when (machineId) {
+            null -> null
+            else -> machines.any { it.id == machineId && it.active }
+        }
+    }
+
+    /**
+     * Gate for this session's Cursor reopen affordances — web
+     * `resolveCursorReopenGate` (`sessionResume.ts`). Only a definitive
+     * `onDisk:false` disables; probe errors soft-allow with the unverified
+     * hint (#1084).
+     */
+    val cursorReopenGate: StateFlow<CursorReopenGate> = combine(
+        cursorProbeApplicability(),
+        cursorChatStoreProbe,
+    ) { applicable, probe ->
+        resolveCursorReopenGate(
+            applicable = applicable,
+            onDisk = (probe as? CursorChatStoreProbe.Loaded)?.onDisk,
+            probeFailed = probe is CursorChatStoreProbe.Failed,
+            isLoading = probe is CursorChatStoreProbe.Loading,
+        )
+    }.stateIn(scope, SharingStarted.Eagerly, CursorReopenGate(disabledReason = null, probeUnverified = false))
+
+    /**
+     * Cursor migration banner state (tiann/hapi#873) — rides the session
+     * metadata via SSE `session-updated`, so this reacts within one patch of
+     * the hub flipping/clearing `cursorMigrationState`. Dedicated flow (not
+     * the throttled pipeline): like the web banner it must appear promptly,
+     * including during the initial transcript load. Detail-only: the list
+     * summary projection does not carry the flag.
+     */
+    val cursorMigrationBanner: StateFlow<CursorMigrationBannerState?> =
+        sessionStore.sessionDetail(sessionId)
+            .map { detail -> cursorMigrationBannerState(detail?.metadata?.cursorMigrationState) }
+            .stateIn(scope, SharingStarted.Eagerly, null)
+
+    private suspend fun runCursorChatStoreProbe() {
+        cursorChatStoreProbe.value = CursorChatStoreProbe.Loading
+        cursorChatStoreProbe.value = try {
+            CursorChatStoreProbe.Loaded(api.getCursorChatStoreStatus(sessionId).onDisk)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            CursorChatStoreProbe.Failed
+        }
+    }
 
     @MainThread
     internal fun setTranscriptVisible(visible: Boolean) {
@@ -996,6 +1096,38 @@ class ChatViewModel(
         // Badge count + SSE-triggered refetches while this chat is on screen.
         scratchlist?.open(sessionId)
 
+        // Cursor reopen gate: (re)probe on every rising edge of applicability
+        // (web mounts the query per chat open, staleTime 5s). Re-entering an
+        // applicable session after stop() restarts this collector, so a fresh
+        // open re-probes rather than trusting a stale onDisk verdict.
+        cursorProbeJob = scope.launch {
+            cursorProbeApplicability()
+                .distinctUntilChanged()
+                .collect { applicable -> if (applicable) runCursorChatStoreProbe() }
+        }
+
+        // …and a probe that failed while the session's machine was stopped
+        // (hub 503 no_machine_online) is transient: whenever applicability or
+        // the machine's online state (re)emits with the machine online and the
+        // last probe failed, re-probe so a definitive verdict can unlock (or
+        // hard-block) reopen instead of the unverified soft-allow. The
+        // collector keys on those two flows only, not on the probe state: a
+        // machine that was online all along costs one extra probe per start
+        // (the first emission lands after the first failure), and a retry
+        // that fails again does not loop (#1084).
+        cursorMachineProbeJob = scope.launch {
+            combine(
+                cursorProbeApplicability().distinctUntilChanged(),
+                cursorProbeMachineOnline().distinctUntilChanged(),
+            ) { applicable, machineOnline -> applicable to machineOnline }
+                .collect { (applicable, machineOnline) ->
+                    if (applicable && machineOnline == true &&
+                        cursorChatStoreProbe.value is CursorChatStoreProbe.Failed
+                    ) {
+                        runCursorChatStoreProbe()
+                    }
+                }
+        }
     }
 
     /** Tears the session pipe down (engine keeps the resume cursor). */
@@ -1007,6 +1139,13 @@ class ChatViewModel(
         sseJob?.cancel()
         sseJob = null
         initJob?.cancel()
+        cursorProbeJob?.cancel()
+        cursorProbeJob = null
+        cursorMachineProbeJob?.cancel()
+        cursorMachineProbeJob = null
+        // A new open re-probes (web staleTime 5s): never carry a settled
+        // onDisk verdict across screen exits.
+        cursorChatStoreProbe.value = CursorChatStoreProbe.Idle
         cancelHistory()
         jumpJob?.cancel()
         jumpJob = null
@@ -1696,6 +1835,24 @@ class ChatViewModel(
         request: SendMessageRequest,
         localId: String,
     ) {
+        // Web `resolveSessionId` refuses the resume before the POST when the
+        // session can't come back (cursor store gone — #1084). Same surface
+        // as a failed resume: row Failed + notice, no request sent. Only a
+        // known refusal counts: with the detail unloaded (`GET /sessions/:id`
+        // failed on open) the metadata is unknown, not missing — the hub
+        // decides, as on main, so a retry is never stranded.
+        val detail = currentDetail()
+        if (detail != null && !inactiveSessionCanResume(
+                active = false,
+                metadata = detail.metadata,
+                userMessageCount = store.state.value.messages.count { !it.isQueuedForInvocation },
+                cursorChatOnDisk = (cursorChatStoreProbe.value as? CursorChatStoreProbe.Loaded)?.onDisk,
+            )
+        ) {
+            store.updateStatus(localId, MessageStatus.Failed)
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
+            return
+        }
         val targetSessionId = try {
             api.resumeSession(sessionId, currentDetail()?.permissionMode).sessionId
         } catch (cancellation: CancellationException) {
