@@ -31,6 +31,13 @@ export type CursorAcpBackendOptions = {
     addDirs?: readonly string[];
 };
 
+/** `--worktree [name]` argv, shared by the ACP and local launchers. An unsafe name is never handed to Cursor; it picks its own. */
+export function cursorWorktreeArgs(worktree: boolean | string | undefined): string[] {
+    if (worktree === undefined || worktree === false) return [];
+    const name = typeof worktree === 'string' ? worktree.trim() : '';
+    return SAFE_WORKTREE_NAME.test(name) ? ['--worktree', name] : ['--worktree'];
+}
+
 /** Build `agent … acp` argv (global flags before the `acp` subcommand). */
 export function buildCursorAcpArgs(opts: Omit<CursorAcpBackendOptions, 'cwd'>): string[] {
     const args: string[] = [];
@@ -39,16 +46,7 @@ export function buildCursorAcpArgs(opts: Omit<CursorAcpBackendOptions, 'cwd'>): 
         args.push('--auto-review');
     }
 
-    if (opts.worktree !== undefined && opts.worktree !== false) {
-        args.push('--worktree');
-        if (typeof opts.worktree === 'string') {
-            const name = opts.worktree.trim();
-            // An unsafe name is never handed to Cursor; it picks its own, as for a bare `--worktree`.
-            if (SAFE_WORKTREE_NAME.test(name)) {
-                args.push(name);
-            }
-        }
-    }
+    args.push(...cursorWorktreeArgs(opts.worktree));
 
     for (const dir of opts.addDirs ?? []) {
         const trimmed = dir.trim();

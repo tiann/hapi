@@ -69,6 +69,7 @@ describe('createCursorAcpBackend', () => {
         // An unsafe name never reaches Cursor (or a Windows shell).
         expect(buildCursorAcpArgs({ worktree: '../x' })).toEqual(['--worktree', 'acp']);
         expect(buildCursorAcpArgs({ worktree: 'a&calc' })).toEqual(['--worktree', 'acp']);
+        expect(buildCursorAcpArgs({ worktree: ' feature-x ' })).toEqual(['--worktree', 'feature-x', 'acp']);
     });
 });
 
