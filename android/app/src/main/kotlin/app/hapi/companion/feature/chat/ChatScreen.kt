@@ -53,6 +53,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +70,8 @@ import app.hapi.companion.feature.chat.composer.DictationErrorKind
 import app.hapi.companion.feature.chat.attachments.AttachmentPickerSheet
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
 import app.hapi.companion.feature.chat.attachments.CameraCapture
+import app.hapi.companion.feature.chat.attachments.ClipboardAttachments
+import app.hapi.companion.feature.chat.attachments.ClipboardClipItem
 import app.hapi.companion.feature.chat.attachments.PrepareResult
 import app.hapi.companion.feature.chat.composer.ChatComposer
 import app.hapi.companion.feature.chat.composer.DictationController
@@ -250,6 +254,47 @@ internal fun ChatScreen(
         scope.launch { uris.forEach { ingestUri(it) } }
     }
 
+    // Paste-to-attach: the framework clipboard service, because another
+    // app's content-URI grants travel via ClipData and Compose's
+    // ClipboardManager is text-only.
+    val clipboardManager = remember { context.getSystemService(ClipboardManager::class.java) }
+
+    /** Attachable content URIs on [clip] (empty ⇒ fall through to text paste). */
+    fun clipboardAttachableUris(clip: ClipData?): List<Uri> {
+        if (clip == null) return emptyList()
+        val items = (0 until clip.itemCount).map { ClipboardClipItem(clip.getItemAt(it).uri?.toString()) }
+        return ClipboardAttachments.attachableUris(items).map(Uri::parse)
+    }
+
+    /** Snapshot the clipboard's attachable URIs and optional detail label. */
+    fun readClipboardPick(): Pair<String?, List<Uri>>? {
+        val clip = clipboardManager?.primaryClip ?: return null
+        val uris = clipboardAttachableUris(clip)
+        if (uris.isEmpty()) return null
+        val firstMime = if (clip.description.mimeTypeCount > 0) clip.description.getMimeType(0) else null
+        return ClipboardAttachments.detailLabel(clip.description.label, firstMime) to uris
+    }
+
+    // Ctrl/Cmd+V in the composer: attach clipboard files when present, else
+    // report false so the default text paste runs (web handlePaste semantics).
+    val pasteFromClipboard: () -> Boolean = {
+        val uris = clipboardAttachableUris(clipboardManager?.primaryClip)
+        if (uris.isEmpty()) {
+            false
+        } else {
+            // Web `handlePaste`: attachments and scheduledAt are mutually
+            // exclusive on the wire — consume the file paste without attaching
+            // while a schedule is armed (text-only paste still falls through).
+            if (pendingSchedule == null) ingestUris(uris)
+            true
+        }
+    }
+
+    // Clipboard row state for the "+" sheet — read on user tap (satisfying the
+    // Android 10+ focused-app clipboard rule) and cleared on dismiss so
+    // reopening after copying plain text never flashes a stale clip.
+    var clipboardPick by remember { mutableStateOf<Pair<String?, List<Uri>>?>(null) }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris -> ingestUris(uris) }
@@ -422,9 +467,14 @@ internal fun ChatScreen(
                         },
                         onAbort = viewModel::abortSession,
                         attachments = attachmentItems,
-                        onAddAttachment = { attachmentSheetOpen = true },
+                        onAddAttachment = {
+                            clipboardPick = readClipboardPick()
+                            attachmentSheetOpen = true
+                        },
                         onAttachmentRetry = viewModel.attachments::retry,
                         onAttachmentRemove = viewModel.attachments::remove,
+                        onAttachmentMove = viewModel.attachments::move,
+                        onPasteFromClipboard = pasteFromClipboard,
                         slashSuggestions = slashSuggestions,
                         onSlashCommandSelected = viewModel::selectSlashCommand,
                         skillSuggestions = skillSuggestions,
@@ -501,7 +551,10 @@ internal fun ChatScreen(
 
     if (attachmentSheetOpen) {
         AttachmentPickerSheet(
-            onDismiss = { attachmentSheetOpen = false },
+            onDismiss = {
+                attachmentSheetOpen = false
+                clipboardPick = null
+            },
             onPickPhotos = {
                 photoPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
@@ -509,6 +562,8 @@ internal fun ChatScreen(
             },
             onTakePhoto = onTakePhoto,
             onPickFiles = { documentPickerLauncher.launch(arrayOf("*/*")) },
+            clipboardLabel = clipboardPick?.first,
+            onPasteFromClipboard = clipboardPick?.let { (_, uris) -> { ingestUris(uris) } },
         )
     }
     if (configSheetOpen) {

@@ -476,6 +476,7 @@
     <string name="chat_picker_photos">フォトライブラリ</string>
     <string name="chat_picker_camera">カメラ</string>
     <string name="chat_picker_files">ファイル</string>
+    <string name="chat_picker_clipboard">クリップボードから貼り付け</string>
 
     <!-- Dictation errors (B-M3ce) -->
     <string name="chat_dictation_start_failed">録音を開始できませんでした</string>
