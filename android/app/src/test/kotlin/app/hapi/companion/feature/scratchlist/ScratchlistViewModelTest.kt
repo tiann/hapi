@@ -277,10 +277,14 @@ class ScratchlistViewModelTest {
         viewModel.saveEditor()
         assertTrue(viewModel.editor.value?.entryId == "e1", "the editor stays open, unsaved")
         assertTrue(store.updatedTexts.isEmpty(), "no update may land for the busy entry")
-        // A fresh open of the busy card is refused too.
+        // A fresh open of the busy card is refused too, as are delete and reorder.
         viewModel.dismissEditor()
         viewModel.openEditor(entries.first { it.entryId == "e1" })
         assertEquals(null, viewModel.editor.value)
+        viewModel.deleteEntry("e1")
+        viewModel.moveEntry("e1", ScratchlistMoveDirection.DOWN)
+        assertTrue(store.deleted.isEmpty(), "busy entry cannot be deleted directly mid-promote")
+        assertEquals(listOf("e1", "e2"), store.currentState("s1").entries.map { it.entryId })
 
         // Once the promote settles, editing works again (e2 was never busy).
         release.complete(Unit)

@@ -46,7 +46,11 @@ data class SendMessageRequest(
     val localId: String? = null,
     val attachments: List<AttachmentMetadata>? = null,
     val scheduledAt: Long? = null,
-    /** `'queue' | 'steer'` (`MessageDeliveryModeSchema`); absent = hub default (queue). */
+    /**
+     * `'queue' | 'steer' | 'default'`; absent = queue. `default` applies the
+     * hub's `followUpDefault` — older hubs reject it with 400, so send it only
+     * when `GET /api/hub-settings` advertised that field.
+     */
     val deliveryMode: String? = null,
 )
 

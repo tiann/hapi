@@ -110,6 +110,42 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertEqual(model.rows.map(\.subtitle), ["proj", "proj · feature", "proj · checkout-2"])
     }
 
+    func testProjectHeaderImpliesProjectOnlyWhereSomethingElseFillsTheLine() throws {
+        let sessions = HomeFilterTestSessions(groupFixture() + [
+            summary("plain", name: "Plain", updatedAt: 250),
+            summary("wt", name: "Worktree", path: "/work/proj-wt/feature", updatedAt: 240,
+                    worktree: WorktreeMetadata(basePath: "/work/proj", branch: "feature", name: "feature")),
+        ])
+        let model = HomeFilterTestData.model(sessions: sessions)
+        model.toggleMemberList(leaderId: "leader", currentlyOpen: false)
+
+        var sectionRows: [String: (row: SessionRowUI, hasGroup: Bool)] = [:]
+        for section in model.listSnapshot.projectSections {
+            for item in section.items {
+                switch item {
+                case .session(let row, let group, _): sectionRows[row.id] = (row, group != nil)
+                case .groupMember(let member): sectionRows[member.id] = (member.row, false)
+                }
+            }
+        }
+        func detail(_ id: String) throws -> String? {
+            let entry = try XCTUnwrap(sectionRows[id])
+            return entry.row.detailSubtitle(hasGroup: entry.hasGroup)
+        }
+        // The leader's member summary and a worktree replace the header's project.
+        XCTAssertNil(try detail("leader"))
+        XCTAssertEqual(try detail("wt"), "feature")
+        // A plain row keeps it rather than leaving an empty line.
+        XCTAssertEqual(try detail("plain"), "proj")
+        // A member nested under another project's header keeps its own project.
+        XCTAssertEqual(try detail("member-a"), "proj")
+        XCTAssertEqual(try detail("member-b"), "other")
+        XCTAssertEqual(sectionRows["member-a"]?.row.projectImplied, true)
+        XCTAssertEqual(sectionRows["member-b"]?.row.projectImplied, false)
+        // Rows outside project sections (pinned, search) keep the full text.
+        XCTAssertEqual(model.rows.first { $0.id == "wt" }?.detailSubtitle(hasGroup: false), "proj · feature")
+    }
+
     func testFoldsMembersByDefaultPersistsOpenStateAndShowsMemberProjects() throws {
         let suite = "session-group-list-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -141,6 +177,8 @@ final class SessionGroupListTests: XCTestCase {
         let expandedMembers = members(in: model.listSnapshot, leaderId: "leader")
         XCTAssertEqual(expandedMembers.map(\.id), ["member-a", "member-b"])
         XCTAssertEqual(expandedMembers.map(\.row.project), ["proj", "other"])
+        // Only the last member draws the separator that closes the group.
+        XCTAssertEqual(expandedMembers.map(\.isLast), [false, true])
 
         // Reloading with the same scope restores the explicitly opened group.
         let reloaded = SessionListModel(

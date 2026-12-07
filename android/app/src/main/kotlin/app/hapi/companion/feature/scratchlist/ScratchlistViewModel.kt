@@ -290,6 +290,7 @@ class ScratchlistViewModel(
 
     /** Sheet delete (or a per-card affordance); optimistic with store rollback. */
     fun deleteEntry(entryId: String) {
+        if (_busyPromoteEntryId.value == entryId) return
         if (_editor.value?.entryId == entryId) _editor.value = null
         scope.launch {
             if (!store.deleteEntry(sessionId, entryId)) {
@@ -303,6 +304,7 @@ class ScratchlistViewModel(
      * cache — no protocol request; the next refetch restores hub order.
      */
     fun moveEntry(entryId: String, direction: ScratchlistMoveDirection) {
+        if (_busyPromoteEntryId.value == entryId) return
         store.moveEntry(sessionId, entryId, direction)
     }
 
@@ -312,6 +314,7 @@ class ScratchlistViewModel(
     fun addAttachment(uri: Uri) {
         val importer = importer ?: return
         val editor = _editor.value ?: return
+        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) return
         if (editor.isUploading) return
         _editor.value = editor.copy(isUploading = true)
         scope.launch {
@@ -348,6 +351,10 @@ class ScratchlistViewModel(
             store.deleteAttachment(sessionId, attachment.id)
             return
         }
+        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) {
+            store.deleteAttachment(sessionId, attachment.id)
+            return
+        }
         val next = editor.attachments + attachment
         _editor.value = editor.copy(attachments = next)
         if (editor.entryId != null) {
@@ -370,6 +377,7 @@ class ScratchlistViewModel(
     /** Strip ✕: detach (existing entries PUT immediately) and free the stored file. */
     fun removeAttachment(attachment: ScratchlistAttachment) {
         val editor = _editor.value ?: return
+        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) return
         val next = editor.attachments.filter { it.id != attachment.id }
         if (next.size == editor.attachments.size) return
         _editor.value = editor.copy(attachments = next)

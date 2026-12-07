@@ -76,6 +76,14 @@ data class BindPrefill(
  * handle, the same probe, then verify — storing the returned passkey session
  * (no access token) as the hub's credential.
  *
+ * Every Hub call of this model — the probe, the token exchange, the passkey
+ * verify — is made on [ioDispatcher]. A call reads its response body where it
+ * resumes, and the model's own work runs on the main thread: a body that
+ * arrives in a later read than its headers is a socket read there, which the
+ * platform refuses (`NetworkOnMainThreadException`; the probe's mapping shows
+ * it as "not like a HAPI hub"). The passkey ceremony is not a Hub call and
+ * stays on the calling thread, since it wraps the hosting Activity.
+ *
  * Shared by the landing / QR-scan / manual-entry destinations (scoped to the
  * pairing nav graph), so an attempt started from a scan result reports into
  * the same state the other screens render.
@@ -201,7 +209,7 @@ class PairingViewModel(
         if (expectedHub == null) probeHub(client, hubUrl)?.let { return it }
 
         val login = try {
-            client.passkeyLoginVerify(NativePasskeys.credentialResponse(assertion))
+            withContext(ioDispatcher) { client.passkeyLoginVerify(NativePasskeys.credentialResponse(assertion)) }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
@@ -237,10 +245,12 @@ class PairingViewModel(
         )
     }
 
-    /** `GET /health` reachability + protocol check; null when the hub is usable. */
+    /**
+     * `GET /health` reachability + protocol check; null when the hub is usable.
+     */
     private suspend fun probeHub(client: PairingClient, hubUrl: String): PairingUiState.Error? {
         val health = try {
-            client.health()
+            withContext(ioDispatcher) { client.health() }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: IOException) {
@@ -263,7 +273,7 @@ class PairingViewModel(
         probeHub(client, hubUrl)?.let { return it }
 
         val auth = try {
-            client.authenticate(accessToken)
+            withContext(ioDispatcher) { client.authenticate(accessToken) }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: ApiError) {
