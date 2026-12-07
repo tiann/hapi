@@ -37,8 +37,8 @@ fun isNewerVersionedPatch(patchVersion: Long, currentVersion: Long): Boolean {
  * present `scratchlistUpdatedAt` is always relevant ([Session] carries no such
  * field). Kotlin cannot distinguish an absent `activeTurnStartedAt` on the
  * cached session from an explicit `null` the way TS `undefined !== null` does;
- * the divergence is unobservable through [applySessionDetailPatch] because
- * that field is never assigned anyway.
+ * an explicit `null` patch clears the field either way, so the applied result
+ * matches.
  */
 fun isRenderIrrelevantSessionPatch(session: Session, patch: SessionPatch): Boolean {
     patch.active?.let { if (session.active != it) return false }
@@ -89,11 +89,11 @@ fun isRenderIrrelevantSessionPatch(session: Session, patch: SessionPatch): Boole
  * - `updatedAt` is max-monotonic (a rejected stale replay must not rewind it);
  * - versioned sub-patches apply only when strictly newer than the cached
  *   watermark (`todosUpdatedAt` / `teamStateUpdatedAt` treat absent as 0);
- * - **`activeTurnStartedAt` and `scratchlistUpdatedAt` are deliberately NOT
- *   applied** — the TS reference never assigns them (`scratchlistUpdatedAt`
- *   is a bare refetch trigger; `activeTurnStartedAt` only arrives with full
- *   session payloads). They still participate in the render-irrelevance
- *   check, matching `Object.entries` semantics.
+ * - `activeTurnStartedAt` is last-write-wins when present; a present-`null`
+ *   clears it and an absent field keeps the cached turn start;
+ * - **`scratchlistUpdatedAt` is deliberately NOT applied** — it is a bare
+ *   refetch trigger. It still participates in the render-irrelevance check,
+ *   matching `Object.entries` semantics.
  */
 fun applySessionDetailPatch(session: Session, patch: SessionPatch): Session? {
     if (isRenderIrrelevantSessionPatch(session, patch)) {
@@ -110,6 +110,10 @@ fun applySessionDetailPatch(session: Session, patch: SessionPatch): Session? {
     patch.active?.let { if (next.active != it) set(next.copy(active = it)) }
     patch.thinking?.let { if (next.thinking != it) set(next.copy(thinking = it)) }
     patch.activeAt?.let { if (next.activeAt != it) set(next.copy(activeAt = it)) }
+    val activeTurnStartedAt = patch.activeTurnStartedAt
+    if (activeTurnStartedAt is OptionalField.Present && next.activeTurnStartedAt != activeTurnStartedAt.value) {
+        set(next.copy(activeTurnStartedAt = activeTurnStartedAt.value))
+    }
     // Monotonic with hub applySessionPatch: a rejected stale
     // metadata/agentState replay must not rewind updatedAt.
     patch.lastUserMessageAt?.let {

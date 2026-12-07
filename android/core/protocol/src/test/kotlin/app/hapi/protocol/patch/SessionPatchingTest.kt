@@ -239,6 +239,28 @@ class SessionPatchingTest {
     }
 
     @Test
+    fun `activeTurnStartedAt sets, survives an absent field, and clears on present-null`() {
+        // #2783: a stale turn start makes the Fork/Branch boundary treat a
+        // queued turn as completed.
+        val session = makeSession()
+        assertNull(session.activeTurnStartedAt)
+        val started = assertNotNull(
+            applySessionDetailPatch(session, SessionPatch(activeTurnStartedAt = OptionalField.Present(5_000L)))
+        )
+        assertEquals(5_000L, started.activeTurnStartedAt)
+        val kept = assertNotNull(applySessionDetailPatch(started, SessionPatch(thinking = true)))
+        assertTrue(kept.thinking)
+        assertEquals(5_000L, kept.activeTurnStartedAt)
+        val cleared = assertNotNull(
+            applySessionDetailPatch(kept, SessionPatch(activeTurnStartedAt = OptionalField.Present(null)))
+        )
+        assertNull(cleared.activeTurnStartedAt)
+        assertNull(
+            applySessionDetailPatch(started, SessionPatch(activeTurnStartedAt = OptionalField.Present(5_000L)))
+        )
+    }
+
+    @Test
     fun `absent model leaves the field untouched`() {
         val session = makeSession(model = "gpt-5")
         val next = assertNotNull(applySessionDetailPatch(session, SessionPatch(thinking = true)))
