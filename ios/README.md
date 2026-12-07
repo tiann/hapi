@@ -10,8 +10,8 @@ This README covers development builds.
 ## Current capabilities
 
 The app provides sessions/chat, approvals and questions, new sessions,
-attachments, scheduled sends, `/` command suggestions, `@` session/file references,
-files/Git, Scratchlist, standard dictation, usage/storage,
+attachments, scheduled sends, `/` command suggestions, skills picker, `@` session/file references,
+files/Git, native CoreText remote terminal (interactive shell + live Agent PTY for active sessions), Scratchlist, standard dictation, usage/storage,
 settings and encrypted APNs notifications. It pairs with multiple hubs and
 keeps one active. The chat's … menu also forks the conversation, rewinds or
 forks at a loaded user message with a native history point (a separate sheet,
@@ -22,8 +22,11 @@ chat's … menu; sending to an inactive session or reopening it can resume it an
 migrate the draft/navigation when the returned session ID changes. Spawned peer
 sessions (`metadata.groupLeaderId`) nest under their leader, folded by default
 (persisted per hub and namespace). The leader's detail line carries the member
-summary (`2 members · 1 waiting · 1 working`); tapping it unfolds the members as
-ordinary session rows indented under the leader. Search/filter
+summary (`2 members · 1 waiting · 1 working ⌄`; only waiting is coloured, member
+unread rolls up onto the folded leader's title, and an open group shows just the
+count); tapping it unfolds the members as compact rows indented under the leader,
+with one separator closing the group. Under a project header the row drops the
+repeated project name when a worktree or the member summary fills the line. Search/filter
 auto-expands groups and ranks leaders by their best member; **Dissolve group** in
 the leader's context menu archives members before the leader, with
 unconfirmed-archive retry persistence. In-chat `/sessions/<id>`
@@ -297,10 +300,10 @@ background/lock-screen delivery and actions on a signed physical device.
 |---|---|
 | `Hapi.xcodeproj/` | App, notification extension and app-hosted tests. App sources use Xcode synchronized folders. |
 | `Hapi/Models/` | `AppModel` pairing/navigation, active `HubSession`, per-chat `ChatSession`, and `PushCoordinator`. |
-| `Hapi/Features/` | SwiftUI screens and app models for pairing, sessions, chat, new sessions, files, Scratchlist and settings; UIKit transcript hosting. |
+| `Hapi/Features/` | SwiftUI screens and app models for pairing, sessions, chat, new sessions, files, native terminal, Scratchlist and settings; UIKit transcript hosting. |
 | `Packages/HapiKit/Sources/HapiProtocol/` | Foundation wire models, catalogs, pairing parser, versioned patches, chat reduction, message-window logic and Git parsers. |
-| `Packages/HapiKit/Sources/HapiClient/` | Auth/REST/SSE, stores and disk snapshots, message windows, chat interaction, attachments, dictation, push and testable feature logic. |
-| `Packages/HapiKit/Sources/HapiUI/` | Reusable Markdown, syntax highlighting, diff rendering, theme and typography. |
+| `Packages/HapiKit/Sources/HapiClient/` | Auth/REST/SSE, direct-WebSocket `/terminal` Socket.IO client, stores and disk snapshots, message windows, chat interaction, attachments, dictation, push and testable feature logic. |
+| `Packages/HapiKit/Sources/HapiUI/` | Reusable Markdown, syntax highlighting, diff rendering, CoreText VT100/xterm terminal renderer, theme and typography. |
 | `HapiNotificationService/` | SDK-only extension that decrypts APNs content using the shared Keychain key. |
 | `Packages/HapiKit/Tests/`, `HapiTests/` | Package and app-hosted verification. |
 
@@ -510,7 +513,7 @@ Mac-specific behavior, compiled with `targetEnvironment(macCatalyst)`:
 
 Shared with iPad: the menu bar / hardware-keyboard commands in
 `AppCommands.swift` — New Session ⌘N, Settings ⌘, Toggle Sidebar ⌃⌘S, and a
-Session menu (Session Settings ⌘I, Session Files ⌘⇧O, Rename, Export, Stop ⌘.,
+Session menu (Session Settings ⌘I, Session Files ⌘⇧O, Terminal ⌘⇧T, Rename, Export, Stop ⌘.,
 Previous/Next Session ⌥⌘↑/↓). Dropping files on the composer or pasting an
 image-only clipboard or copied files adds attachments
 (`ItemProviderAttachmentLoader` copies the provider file before preparing it).

@@ -64,7 +64,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -89,6 +88,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hapi.companion.R
+import app.hapi.companion.feature.chat.titleRes
 import app.hapi.companion.ui.components.AgentFlavorIcon
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.protocol.wire.AttachedJob
@@ -541,6 +541,16 @@ private fun SessionRow(
         Column(modifier = Modifier.weight(1f)) {
             Column(modifier = Modifier.padding(end = 16.dp, top = 10.dp, bottom = 10.dp)) {
                 TitleLine(row)
+                // Recovered and dismissed errors need no attention from the list.
+                summary.metadata?.lastModelError?.takeIf { it.acknowledgedAt == null && !it.recovered }?.let {
+                    Text(
+                        text = stringResource(it.titleRes, it.kind),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 // Summary directly under the title (its prose continuation);
                 // the `project · machine` meta closes the row as a footer.
                 row.subtitle?.let { subtitle ->

@@ -10,9 +10,16 @@ export const isWindows = (): boolean => process.platform === 'win32';
 /** Bound hung WMI/tasklist/ps so a wedged spawn cannot darken the runner (#1911 Overseer B3). */
 const SPAWN_SYNC_TIMEOUT_MS = 10_000;
 
-export function isProcessAlive(pid: number): boolean {
+export type ProcessLiveness = 'alive' | 'exited' | 'unknown';
+
+/**
+ * 'unknown' only on Windows, when tasklist failed (e.g. timed out) and the
+ * signal-0 fallback threw: that fallback is unreliable on win32, so its
+ * failure is not proof that the process exited.
+ */
+export function probeProcessLiveness(pid: number): ProcessLiveness {
   if (!Number.isFinite(pid) || pid <= 0) {
-    return false;
+    return 'exited';
   }
 
   // Windows: prefer tasklist. Bun/Node `process.kill(pid, 0)` is unreliable as a
@@ -26,8 +33,8 @@ export function isProcessAlive(pid: number): boolean {
       );
       if (!result.error && result.status === 0) {
         const out = (result.stdout?.toString() ?? '').trim();
-        if (!out || /no tasks/i.test(out)) return false;
-        return new RegExp(`(^|\\D)${pid}(\\D|$)`).test(out);
+        if (!out || /no tasks/i.test(out)) return 'exited';
+        return new RegExp(`(^|\\D)${pid}(\\D|$)`).test(out) ? 'alive' : 'exited';
       }
     } catch {
       // fall through to signal-0 probe
@@ -36,10 +43,14 @@ export function isProcessAlive(pid: number): boolean {
 
   try {
     process.kill(pid, 0);
-    return true;
+    return 'alive';
   } catch {
-    return false;
+    return isWindows() ? 'unknown' : 'exited';
   }
+}
+
+export function isProcessAlive(pid: number): boolean {
+  return probeProcessLiveness(pid) === 'alive';
 }
 
 /**

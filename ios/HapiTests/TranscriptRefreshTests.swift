@@ -9,6 +9,7 @@ final class TranscriptRefreshTests: XCTestCase {
     struct Row: Identifiable, Equatable {
         let id: String
         var height: CGFloat = 120
+        var pool: String? = nil
     }
 
     struct Sample: Equatable {
@@ -28,6 +29,7 @@ final class TranscriptRefreshTests: XCTestCase {
         var locale = Locale(identifier: "en")
         var direction = LayoutDirection.leftToRight
         var actionToken = 0
+        var useReusePools = false
         @ObservationIgnored var lastAction = -1
         @ObservationIgnored var layouts: [Int] = []
         @ObservationIgnored var samples: [String: Sample] = [:]
@@ -56,7 +58,10 @@ final class TranscriptRefreshTests: XCTestCase {
             AnchoredTranscriptList(
                 items: driver.rows, historyVersion: driver.version, jumpToken: 0,
                 historyControlID: "history", onViewport: { _ in },
-                onLayout: { version, _ in driver.layouts.append(version) }
+                onLayout: { version, _ in driver.layouts.append(version) },
+                reuseIdentifier: driver.useReusePools ? { row in
+                    row.pool ?? "pool-\((Int(row.id) ?? 0) % 3)"
+                } : { _ in "message" }
             ) { row in
                 AnyView(ProbeRow(row: row, basePath: basePath, driver: driver))
             }
@@ -205,6 +210,58 @@ final class TranscriptRefreshTests: XCTestCase {
         XCTAssertEqual(cell.frame.height, 180, accuracy: 1, "Environment-only changes must still self-size")
         await browse(view, index: 60)
         XCTAssertEqual(driver.samples["60"], recycled)
+    }
+
+    func testReusePoolsAndTailAppendKeepOffscreenEditsAndPrefixStable() async throws {
+        let driver = Driver()
+        driver.useReusePools = true
+        let (window, controller, view) = try host(driver)
+        defer { window.isHidden = true }
+        await settle { driver.layouts.contains(0) }
+        await browse(view, index: 20)
+        let anchorCell = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 20, section: 0)))
+        let anchorOffset = anchorCell.frame.minY - view.contentOffset.y
+        #if DEBUG
+        let configsBefore = controller.cellConfigurationCount
+        #endif
+
+        // Mutate a far-offscreen row (hits the offscreen skip path) without touching visible rows.
+        driver.rows[79].height = 240
+        driver.version = 1
+        await settle { driver.layouts.contains(1) }
+        #if DEBUG
+        XCTAssertEqual(controller.cellConfigurationCount, configsBefore,
+                       "Far-offscreen edits must not reconfigure visible cells across reuse pools")
+        #endif
+        XCTAssertEqual(anchorCell.frame.minY - view.contentOffset.y, anchorOffset, accuracy: 1)
+
+        // Append two new rows at the tail (preserves leading prefix frames while reading mid-list).
+        driver.rows.append(Row(id: "80", height: 150))
+        driver.rows.append(Row(id: "81", height: 210))
+        driver.version = 2
+        await settle { driver.layouts.contains(2) }
+        XCTAssertEqual(anchorCell.frame.minY - view.contentOffset.y, anchorOffset, accuracy: 1)
+
+        // Scroll to the tail: both the offscreen-edited row and newly appended rows must size accurately.
+        await browse(view, index: 79)
+        let editedTail = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 79, section: 0)))
+        XCTAssertEqual(editedTail.frame.height, 240, accuracy: 1)
+        XCTAssertEqual(editedTail.reuseIdentifier, "pool-\(79 % 3)")
+
+        await browse(view, index: 81)
+        let appendedTail = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 81, section: 0)))
+        XCTAssertEqual(appendedTail.frame.height, 210, accuracy: 1)
+        XCTAssertEqual(appendedTail.reuseIdentifier, "pool-\(81 % 3)")
+
+        // Changing a visible item's reuse identifier (e.g. prose -> code during
+        // streaming) must reload cleanly instead of crashing UIKit reconfigureItems.
+        driver.rows[81].pool = "pool-dynamic"
+        driver.rows[81].height = 260
+        driver.version = 3
+        await settle { driver.layouts.contains(3) }
+        let reloadedTail = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 81, section: 0)))
+        XCTAssertEqual(reloadedTail.reuseIdentifier, "pool-dynamic")
+        XCTAssertEqual(reloadedTail.frame.height, 260, accuracy: 1)
     }
 }
 
