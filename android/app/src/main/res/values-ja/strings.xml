@@ -923,4 +923,22 @@
     <string name="chat_model_error_bridge">ブリッジして再試行</string>
     <string name="chat_model_error_bridging">ブリッジ中…</string>
     <string name="chat_model_error_failed">モデルエラーを更新できませんでした</string>
+
+    <!-- Machines settings (web /settings/machines twin) -->
+    <string name="settings_machines">マシン</string>
+    <string name="settings_machines_summary">マシンに好きな名前を付けられます。現在オンラインのマシンのみ表示されます。</string>
+    <string name="machines_your">あなたのマシン</string>
+    <string name="machines_empty">オンラインのマシンはありません。</string>
+    <string name="machines_rename">%1$s の名前を変更</string>
+    <string name="machines_name_hint">ホスト名を使用</string>
+    <string name="machines_save">保存</string>
+    <string name="machines_rename_error">このマシンの名前を変更できませんでした。</string>
+    <string name="machines_status_online">オンライン</string>
+    <string name="machines_status_offline">オフライン</string>
+
+    <!-- Dictation settings (provider + language override) -->
+    <string name="settings_section_dictation">ディクテーション</string>
+    <string name="settings_dictation_provider">文字起こしプロバイダー</string>
+    <string name="settings_dictation_language">言語</string>
+    <string name="settings_dictation_language_auto">自動検出</string>
 </resources>
