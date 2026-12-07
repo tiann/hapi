@@ -24,6 +24,18 @@ describe('shared history projection', () => {
         metadata = { codexLegacyTurns: { thread: ['old'], child: ['child-old'] } };
         await root.history({ id: 'thread', turns: [userTurn('old', 'old'), userTurn('new', 'new')] });
         expect(user.mock.calls.map(([body]) => body.message)).toEqual(['new']);
+
+        // Captured legacy child turns must not emit traces or agent-run lifecycle updates.
+        user.mockClear();
+        await child.history({ id: 'child', turns: [userTurn('child-old', 'child old')] });
+        expect(user).not.toHaveBeenCalled();
+
+        // A post-resume child turn still replays both its trace and its lifecycle status.
+        await child.history({ id: 'child', turns: [userTurn('child-old', 'child old'), userTurn('child-new', 'child new')] });
+        expect(user.mock.calls.map(([body]) => body)).toEqual([
+            expect.objectContaining({ type: 'agent-run-trace', message: expect.objectContaining({ type: 'message', message: 'child new' }) }),
+            expect.objectContaining({ type: 'agent-run-update', agentId: 'child', agentTurnId: 'child-new', status: 'completed' }),
+        ]);
     });
 
     it('projects accepted batch members under their original IDs and one native turn', async () => {

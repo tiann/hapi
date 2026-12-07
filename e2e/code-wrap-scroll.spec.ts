@@ -77,15 +77,15 @@ async function placeInHistory(page: Page, target: Locator) {
     return { viewport, jump }
 }
 
-for (const { mode, label, selector } of [
-    { mode: 'reasoning', label: 'Reasoning', selector: '.aui-reasoning-scroll' },
-    { mode: 'compaction', label: 'Context compacted', selector: '.max-h-96.overflow-y-auto' },
+for (const { mode, label, selector, startsCollapsed } of [
+    { mode: 'reasoning', label: 'Reasoning', selector: '.aui-reasoning-scroll', startsCollapsed: false },
+    { mode: 'compaction', label: 'Context compacted', selector: '.max-h-96.overflow-y-auto', startsCollapsed: true },
 ]) {
     test(`keeps the target visible inside a scrollable ${mode} panel when code rewraps`, async ({ page }) => {
         await page.goto(`/e2e-fixtures/history-load-fixture.html?navigationShell=1&codeWrap=${mode}`)
         const panelToggle = page.getByRole('button', { name: new RegExp(label) })
         await placeInHistory(page, panelToggle)
-        await panelToggle.click()
+        if (startsCollapsed) await panelToggle.click()
         const panel = page.locator(selector).filter({ hasText: 'Target nested code' })
         const toggle = panel.locator('[data-hapi-code-wrap-toggle="true"]').nth(1)
         const measure = () => toggle.evaluate(el => {
@@ -135,8 +135,8 @@ test('keeps following the latest message when wrapping makes a reasoning panel o
     const bottomDistance = () => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
     await expect(page.getByText('Fixture message 1200', { exact: true })).toBeInViewport()
     await expect.poll(bottomDistance).toBeLessThanOrEqual(1)
-    await page.getByRole('button', { name: 'Reasoning', exact: true }).click()
     const panel = page.locator('[data-hapi-nested-scroll="true"]')
+    await expect(panel).toHaveAttribute('tabindex', '0')
     const panelOverflow = () => panel.evaluate(el => el.scrollHeight - el.clientHeight)
     const toggle = panel.locator('[data-hapi-code-wrap-toggle="true"]').nth(1)
     await expect(toggle).toBeInViewport({ ratio: 1 })
@@ -196,8 +196,8 @@ for (const { startingWrapped, name } of [
         // Let the initial 1.8 s tail-settling phase expire, so a bottom scroll
         // event goes through the normal follow-state handler.
         await page.waitForTimeout(2000)
-        await page.getByRole('button', { name: 'Reasoning', exact: true }).click()
         const panel = page.locator('.aui-reasoning-scroll')
+        await expect(panel).toHaveAttribute('tabindex', '0')
         const toggle = panel.locator('[data-hapi-code-wrap-toggle="true"]').first()
         await expect.poll(() => panel.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(50)
         await expect.poll(bottomDistance).toBeLessThanOrEqual(1)

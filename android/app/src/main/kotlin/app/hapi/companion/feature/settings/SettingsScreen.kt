@@ -44,9 +44,11 @@ import app.hapi.protocol.wire.SUPPORTED_PROTOCOL_VERSION
 /**
  * General subpage of the settings hub (P2 IA): the catch-all category for
  * everything without a dedicated category on this branch — Appearance (theme
- * mode + color theme + Material You), Language, and About (app/protocol
- * versions + hub health). The former owner-only Usage/Storage rows moved
- * hub-level (see [SettingsHubCatalog]); their owner gate is unchanged.
+ * mode + color theme + Material You), the owner-only Cursor auto-retry,
+ * follow-up default, and session-summary switches (web Settings → General),
+ * Language, and About (app/protocol versions + hub health). The former
+ * owner-only Usage/Storage rows moved hub-level (see [SettingsHubCatalog]);
+ * their owner gate is unchanged.
  */
 @Composable
 fun SettingsGeneralScreen(
@@ -58,6 +60,7 @@ fun SettingsGeneralScreen(
     val hubInfo by viewModel.hubInfo.collectAsState()
     val cursorRetry by viewModel.cursorRetry.collectAsState()
     val followUpDefault by viewModel.followUpDefault.collectAsState()
+    val sessionSummaries by viewModel.sessionSummaries.collectAsState()
 
     SettingsGeneralContent(
         theme = theme,
@@ -74,6 +77,9 @@ fun SettingsGeneralScreen(
         onRefreshCursorRetry = viewModel::refreshCursorRetry,
         followUpDefault = followUpDefault,
         onSetFollowUpDefault = viewModel::setFollowUpDefault,
+        sessionSummaries = sessionSummaries,
+        onRefreshSessionSummaries = viewModel::refreshSessionSummaries,
+        onSetSessionSummary = viewModel::setSessionSummary,
         onBack = onBack,
     )
 }
@@ -96,6 +102,9 @@ internal fun SettingsGeneralContent(
     onRefreshCursorRetry: () -> Unit = {},
     followUpDefault: FollowUpDefaultSetting = FollowUpDefaultSetting(),
     onSetFollowUpDefault: (String) -> Unit = {},
+    sessionSummaries: SessionSummaryState = SessionSummaryState(),
+    onRefreshSessionSummaries: () -> Unit = {},
+    onSetSessionSummary: (SessionSummaryField, Boolean) -> Unit = { _, _ -> },
     onBack: () -> Unit,
 ) {
     var showFollowUpDialog by rememberSaveable { mutableStateOf(false) }
@@ -194,6 +203,32 @@ internal fun SettingsGeneralContent(
                         onClick = if (followUpDefault.pending) null else ({ showFollowUpDialog = true }),
                     )
                     followUpDefault.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+
+            // Web Settings → General "Session status summaries" (owner-only).
+            // Only the emit switch lives here: "Show status summaries in chat"
+            // has no Android counterpart yet (the transcript never reads it),
+            // so the switch is left out rather than shipped inert.
+            if (sessionSummaries.known || sessionSummaries.error != null) {
+                SettingsSection(title = stringResource(R.string.settings_section_summaries)) {
+                    val contract = sessionSummaries.contract
+                    if (contract != null) {
+                        SwitchRow(
+                            label = stringResource(R.string.settings_summary_contract),
+                            description = stringResource(R.string.settings_summary_contract_desc),
+                            checked = contract,
+                            enabled = !sessionSummaries.pending,
+                            onCheckedChange = { onSetSessionSummary(SessionSummaryField.CONTRACT, it) },
+                        )
+                    } else {
+                        SettingsRow(
+                            label = stringResource(R.string.settings_summary_contract),
+                            value = stringResource(R.string.settings_retry),
+                            onClick = onRefreshSessionSummaries,
+                        )
+                    }
+                    sessionSummaries.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
             SettingsSection(title = stringResource(R.string.settings_section_language)) {
