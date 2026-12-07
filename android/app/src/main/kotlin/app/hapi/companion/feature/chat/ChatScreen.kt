@@ -139,6 +139,7 @@ internal fun ChatScreen(
     val composerState by viewModel.composer.collectAsState()
     val followUpDefaultAdvertised by viewModel.followUpDefaultAdvertised.collectAsState()
     val pendingSchedule by viewModel.pendingSchedule.collectAsState()
+    val scratchlistCount by viewModel.scratchlistCount.collectAsState()
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val queuedRows by viewModel.queuedRows.collectAsState()
     val configState by viewModel.config.collectAsState()
@@ -399,7 +400,6 @@ internal fun ChatScreen(
                     IconButton(onClick = { configSheetOpen = true }) {
                         Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.chat_open_settings))
                     }
-                    val scratchlistCount by viewModel.scratchlistCount.collectAsState()
                     val inputTranslationAvailable by viewModel.inputTranslationAvailable.collectAsState()
                     SessionOverflowMenu(
                         active = state.header.active,
@@ -487,6 +487,12 @@ internal fun ChatScreen(
                         dictation = if (dictationAvailable) dictationState else null,
                         onDictationToggle = onDictationToggle,
                         onDictationCancel = { dictation?.cancel() },
+                        scratchlistCount = scratchlistCount,
+                        onToggleScratchlist = if (viewModel.scratchlistEnabled) {
+                            viewModel::toggleScratchlistMode
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -916,7 +922,13 @@ internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when
     ChatNotice.DraftParked -> context.getString(R.string.chat_notice_draft_parked)
     ChatNotice.ScratchlistFull -> context.getString(R.string.chat_notice_scratchlist_full)
     ChatNotice.ScratchlistParkFailed -> context.getString(R.string.chat_notice_park_failed)
+    ChatNotice.ScratchlistPromoteStagingFailed ->
+        context.getString(R.string.chat_notice_scratchlist_stage_failed)
+    ChatNotice.ScratchlistRehydratePartial ->
+        context.getString(R.string.chat_notice_scratchlist_rehydrate_failed)
     ChatNotice.AttachmentsUploading -> context.getString(R.string.chat_notice_attachments_uploading)
+    ChatNotice.PromotedAttachmentsLoading ->
+        context.getString(R.string.chat_notice_promoted_attachments_loading)
     ChatNotice.ResumeFailed -> context.getString(R.string.chat_notice_resume_failed)
     ChatNotice.QueuedEditKeptDraft -> context.getString(R.string.chat_notice_edit_kept_draft)
     ChatNotice.QueuedEditScheduleDropped -> context.getString(R.string.chat_notice_edit_schedule_dropped)

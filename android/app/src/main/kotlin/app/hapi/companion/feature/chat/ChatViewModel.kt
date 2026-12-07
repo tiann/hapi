@@ -3,6 +3,8 @@ package app.hapi.companion.feature.chat
 import androidx.annotation.MainThread
 import app.hapi.companion.feature.chat.attachments.ComposerAttachments
 import app.hapi.companion.feature.chat.attachments.PrepareResult
+import app.hapi.companion.feature.chat.attachments.ScratchlistPromoter
+import app.hapi.companion.feature.chat.attachments.chatUploadBase64
 import app.hapi.companion.feature.chat.composer.appendSharedText
 import app.hapi.companion.feature.share.PendingShare
 import app.hapi.companion.feature.share.SharedFile
@@ -44,6 +46,7 @@ import app.hapi.data.store.MessageWindowStore
 import app.hapi.data.store.MessageWindowStores
 import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.data.store.ScratchlistCreateResult
+import app.hapi.data.store.ScratchlistUploadResult
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.data.store.SessionScratchlist
 import app.hapi.protocol.catalog.CatalogOption
@@ -91,6 +94,8 @@ import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionReadState
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SlashCommand
+import app.hapi.protocol.wire.ScratchlistAttachment
+import app.hapi.protocol.wire.ScratchlistEntry
 import app.hapi.protocol.wire.arrayOrNull
 import app.hapi.protocol.wire.decodeTeamState
 import app.hapi.protocol.wire.objOrNull
@@ -131,6 +136,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -246,9 +252,37 @@ data class ComposerUiState(
     val caretPosition: Int = -1,
     /** A suggestion can move the caret even when the completed text is unchanged. */
     val adoptCaret: Boolean = false,
+    /**
+     * The raw scratchlist mode (web `scratchlistMode`) — what the composer
+     * toggle shows and flips (`aria-pressed` there). Differs from
+     * [routesToScratchlist] only while a scheduled send is pending: the mode
+     * stays on, Send delivers.
+     */
+    val scratchlistMode: Boolean = false,
+    /**
+     * Scratchlist routing: Send parks the draft instead of delivering (amber
+     * send button, web `shouldRouteToScratchlist`) — the mode minus a
+     * pending schedule.
+     */
+    val routesToScratchlist: Boolean = false,
+    /**
+     * A promote-to-composer fetch is rehydrating attachments into the tray:
+     * the text is already live but no chips exist yet — submission waits so
+     * the text can never go out without its attachments.
+     */
+    val isRestoringAttachments: Boolean = false,
 )
 
 data class ShareImportFailure(val fileId: String, val status: SharedFileStatus)
+
+/**
+ * Web `shouldRouteToScratchlist` (`HappyComposer.tsx` park interception):
+ * while the composer sits in scratchlist mode, Send parks the draft instead
+ * of delivering — unless a scheduled send is pending, which keeps the real
+ * send contract.
+ */
+fun scratchlistSendRouting(scratchlistMode: Boolean, schedulePending: Boolean): Boolean =
+    scratchlistMode && !schedulePending
 
 /** One row of the queued-messages bar (uninvoked sends). */
 data class QueuedRowUi(
@@ -325,7 +359,15 @@ sealed interface ChatNotice {
     data object DraftParked : ChatNotice
     data object ScratchlistFull : ChatNotice
     data object ScratchlistParkFailed : ChatNotice
+
+    /** Promote-to-queue could not stage the entry's attachments (fetch/upload). */
+    data object ScratchlistPromoteStagingFailed : ChatNotice
+    /** Promote-to-composer rehydrated only part of the entry's attachments. */
+    data object ScratchlistRehydratePartial : ChatNotice
     data object AttachmentsUploading : ChatNotice
+
+    /** A promote-to-composer fetch is still loading the entry's attachments — Send waits. */
+    data object PromotedAttachmentsLoading : ChatNotice
     data object ResumeFailed : ChatNotice
     data object QueuedEditKeptDraft : ChatNotice
     data object QueuedEditScheduleDropped : ChatNotice
@@ -488,6 +530,17 @@ class ChatViewModel(
     /** null ⇒ scratchlist UI hidden (badge, park) — tests/previews without a store. */
     private val scratchlist: SessionScratchlist? = null,
     private val recentSkills: RecentSkills? = null,
+    /**
+     * Hub scratchlist blob fetch for the promote flows (web
+     * `fetchScratchlistAttachmentBlob`); null ⇒ promotes degrade to
+     * text-only (tests/previews without a hub).
+     */
+    private val scratchlistBlobFetcher: ScratchlistPromoter.AttachmentFetcher? = null,
+    /**
+     * Rebuilds fetched scratchlist bytes as composer picks (Android policy
+     * pipeline); null ⇒ promote-to-composer skips attachment rehydration.
+     */
+    private val scratchlistPickPreparer: ScratchlistPromoter.PickPreparer? = null,
     private val pipelineDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val pipelineIntervalMs: Long = PIPELINE_INTERVAL_MS,
     private val draftSaveDebounceMs: Long = DRAFT_SAVE_DEBOUNCE_MS,
@@ -841,6 +894,33 @@ class ChatViewModel(
     /** One-shot effects: renavigation on supersede, snackbar notices. */
     val events: SharedFlow<ChatEvent> = _events.asSharedFlow()
 
+    /**
+     * Last session id a resume superseded this session with, retained as
+     * consumable state: [events] is a no-replay SharedFlow collected only in
+     * ChatHost, which is out of composition while the scratchlist route
+     * covers it — a queue promote from there would lose the event. The
+     * scratchlist navigation flow reads this instead (and clears it via
+     * [consumeSupersededBySessionId] once it has replaced the route).
+     */
+    private val _supersededBySessionId = MutableStateFlow<String?>(null)
+
+    /** See [_supersededBySessionId]. */
+    val supersededBySessionId: StateFlow<String?> = _supersededBySessionId.asStateFlow()
+
+    /** Record a supersession for both consumers — the event flow and the retained state. */
+    private fun emitSuperseded(sessionId: String) {
+        _supersededBySessionId.value = sessionId
+        _events.tryEmit(ChatEvent.SessionSuperseded(sessionId))
+    }
+
+    /**
+     * Claim the retained replacement [sessionId] for one navigation. Returns
+     * false when it was already consumed (another owner navigated, or the
+     * retained id moved on), so chat and scratchlist never both act on it.
+     */
+    fun consumeSupersededBySessionId(sessionId: String): Boolean =
+        _supersededBySessionId.compareAndSet(sessionId, null)
+
     // Pipeline memo state — touched only inside the single uiState map stage.
     private val normalizeCache = HashMap<String, NormalizeCacheEntry>()
     private var previousGroups: List<ToolGroupBlock> = emptyList()
@@ -889,6 +969,43 @@ class ChatViewModel(
         .flowOn(pipelineDispatcher)
         .stateIn(scope, SharingStarted.Eagerly, initialState())
 
+    /**
+     * Web `scratchlistMode` composer toggle: while on, Send parks the draft
+     * (see [scratchlistSendRouting]); promote actions and the toggle itself
+     * turn it back off.
+     */
+    private val scratchlistMode = MutableStateFlow(false)
+
+    /** See [scratchlistMode] — consumed by the composer's amber send + hint bar. */
+    val composerScratchlistMode: StateFlow<Boolean> = scratchlistMode.asStateFlow()
+
+    /** Set the park-instead-of-send mode (promote actions exit it with `false`). */
+    fun setScratchlistMode(enabled: Boolean) {
+        scratchlistMode.value = enabled
+    }
+
+    /**
+     * The composer's note-icon toggle (web `onScratchlistToggle`: `!m`).
+     * Flips the raw mode, never the send routing: with a pending schedule
+     * the routing is off while the mode is on, and flipping that would be
+     * a no-op that left the user stuck in the mode until the schedule was
+     * consumed.
+     */
+    fun toggleScratchlistMode() {
+        scratchlistMode.update { !it }
+    }
+
+    /**
+     * Promote-to-composer attachments still rehydrating (blob fetch +
+     * prepare): the entry text is already in the composer but no chips exist
+     * yet, so both the send button and [sendMessage]/[parkComposerDraft]
+     * must wait — an eager send would deliver the text without its
+     * attachments (the web covers this with per-chip pending upload state;
+     * here the fetch runs before any chip exists). Counted, not boolean, so
+     * consecutive promotes stack.
+     */
+    private val promoteRehydrationPending = MutableStateFlow(0)
+
     /** Composer bar state (text is VM-owned so drafts and edit-prefill flow through it). */
     val composer: StateFlow<ComposerUiState> = combine(
         composerDraft,
@@ -896,15 +1013,31 @@ class ChatViewModel(
         sessionStateFlow(),
         composerFocusRequest,
         importingShare,
-    ) { draft, sending, session, focusRequest, importing ->
+        scratchlistMode,
+        promoteRehydrationPending,
+        // The pending schedule is part of the routing: a scheduled send
+        // is a chat message even while scratchlist mode is on, so the button
+        // and banner must not promise a park (same condition as sendMessage).
+        mutablePendingSchedule,
+    ) { values: Array<Any?> ->
+        // Heterogeneous sources overflow the typed five-flow combine; the
+        // samples pipeline above uses the same Array<Any?> unpacking.
+        val draft = values[0] as ComposerDraft
+        val session = values[2] as SessionLiveState
         ComposerUiState(
             text = draft.text,
-            isSending = sending,
+            isSending = values[1] as Boolean,
             canSteer = session.thinking && session.active,
-            focusRequest = focusRequest,
-            isImportingShare = importing,
+            focusRequest = values[3] as Long,
+            isImportingShare = values[4] as Boolean,
             caretPosition = draft.selectionEnd,
             adoptCaret = draft.adoptCaret,
+            scratchlistMode = values[5] as Boolean,
+            routesToScratchlist = scratchlistSendRouting(
+                values[5] as Boolean,
+                schedulePending = values[7] != null,
+            ),
+            isRestoringAttachments = (values[6] as Int) > 0,
         )
     }.stateIn(scope, SharingStarted.Eagerly, ComposerUiState(text = "", isSending = false, canSteer = false))
 
@@ -1100,6 +1233,30 @@ class ChatViewModel(
 
     /** Whether a scratchlist store is wired — gates the badge and park affordances. */
     val scratchlistEnabled: Boolean = scratchlist != null
+
+    /** Single-flight guard for the park pipeline (web `parkPending`). */
+    private val parkPending = AtomicBoolean(false)
+
+    /** Chat-upload seams for scratchlist promote staging (see [ScratchlistPromoter]). */
+    private val queueStagingUploader = ScratchlistPromoter.ChatUploader { id, filename, bytes, mimeType ->
+        try {
+            val response = api.uploadFile(id, filename, chatUploadBase64(bytes), mimeType)
+            if (response.success) response.path else null
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            null
+        }
+    }
+    private val queueStagingDeleter = ScratchlistPromoter.ChatUploadDeleter { id, path ->
+        try {
+            api.deleteUpload(id, path)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            // Best-effort by contract.
+        }
+    }
 
     // ------------------------------------------------------------ lifecycle --
 
@@ -1605,27 +1762,221 @@ class ChatViewModel(
     }
 
     /**
-     * Scratchlist "Park from composer" (B-M4d): the current draft becomes a
-     * scratchlist entry and the composer clears (store-optimistic; the
-     * composer clears only after the hub accepts, so a failed park cannot
-     * lose the draft).
+     * Scratchlist "Send to queue" promote (web `handlePromoteToQueue`):
+     * stage every entry attachment through the chat upload pipeline (a hub
+     * scratchlist path is not a valid send path), then deliver the entry
+     * text as a durable-queue send. Returns true when the hub accepted —
+     * the caller removes the entry; a false keeps it, retryable.
+     */
+    suspend fun sendScratchlistEntryToQueue(entry: ScratchlistEntry): Boolean {
+        val text = entry.text.trim()
+        if (text.isEmpty() && entry.attachments.isEmpty()) return false
+        val fetcher = scratchlistBlobFetcher
+        val staged = if (entry.attachments.isEmpty() || fetcher == null) {
+            null
+        } else {
+            ScratchlistPromoter.stageForQueueSend(
+                sessionId,
+                entry.attachments,
+                fetcher,
+                queueStagingUploader,
+                queueStagingDeleter,
+            ) ?: run {
+                _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistPromoteStagingFailed))
+                return false
+            }
+        }
+        if (text.isEmpty() && staged.isNullOrEmpty()) return false
+        val accepted = performSend(
+            text = text,
+            localId = localIdGenerator(),
+            createdAt = now(),
+            deliveryMode = "queue",
+            attachments = staged,
+            isRetry = false,
+        )
+        if (accepted) scratchlistMode.value = false
+        return accepted
+    }
+
+    /**
+     * Scratchlist "Copy into composer" promote (web
+     * `handlePromoteToComposer`): the entry text lands in the composer and
+     * every attachment rehydrates as a fresh composer pick (hub blob fetch →
+     * the tray re-uploads through the normal chat pipeline). Copy, not move
+     * — the entry itself stays. Scratchlist composer mode is left first so
+     * the next Send delivers the promoted draft instead of re-parking it
+     * (web flushSync exit order). The rehydration is registered
+     * synchronously, before any suspension: between the insert and the
+     * chips appearing there is no other pending state, so Send and park are
+     * gated on it (see [promoteRehydrationPending]).
+     */
+    fun promoteScratchlistEntryToComposer(entry: ScratchlistEntry) {
+        scratchlistMode.value = false
+        insertComposerText(entry.text)
+        val fetcher = scratchlistBlobFetcher
+        val preparer = scratchlistPickPreparer
+        if (fetcher == null || preparer == null || entry.attachments.isEmpty()) return
+        // Atomic read-modify-write: overlapping promotions finish on
+        // Dispatchers.Default workers, and a plain `value -= n` could read
+        // the same count twice and leave the flag stuck on.
+        promoteRehydrationPending.update { it + entry.attachments.size }
+        scope.launch {
+            try {
+                val picks = ScratchlistPromoter.rehydrateToComposer(sessionId, entry.attachments, fetcher, preparer)
+                picks.forEach { attachments.add(it) }
+                if (picks.size < entry.attachments.size) {
+                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistRehydratePartial))
+                }
+            } finally {
+                promoteRehydrationPending.update { it - entry.attachments.size }
+            }
+        }
+    }
+
+    /**
+     * Scratchlist "Park from composer" (B-M4d + attachment migration): the
+     * current draft becomes a scratchlist entry and the composer clears only
+     * after the hub accepts, so a failed park cannot lose the draft. Ready
+     * attachment chips migrate into hub scratchlist storage first (their chat
+     * upload paths are not valid entry attachments); any rejection frees the
+     * migrated hub blobs so a retry can re-migrate from the intact chips.
+     * The launch snapshot (text + chip ids) is re-validated after the
+     * migration, mirroring the web park flow's `composerParkSnapshotUnchanged`:
+     * a draft edited while the POSTs ran aborts the park instead of splitting
+     * it into an old-text entry plus a chip-less composer.
      */
     fun parkComposerDraft() {
         val store = scratchlist ?: return
+        if (!parkPending.compareAndSet(false, true)) return
+        if (attachments.hasUnsettled()) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.AttachmentsUploading))
+            parkPending.set(false)
+            return
+        }
+        // A park mid-rehydration would split the promoted draft: the entry
+        // keeps the text while the fetched chips land in the next draft.
+        if (promoteRehydrationPending.value > 0) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.PromotedAttachmentsLoading))
+            parkPending.set(false)
+            return
+        }
         val text = composerDraft.value.text
-        if (text.isBlank()) return
+        val chips = attachments.parkableChips()
+        if (text.isBlank() && chips.isEmpty()) {
+            parkPending.set(false)
+            return
+        }
         scope.launch {
-            when (val result = store.createEntry(sessionId, text)) {
-                is ScratchlistCreateResult.Created -> {
-                    // Clear only when the draft is still what we parked (the
-                    // operator may have kept typing while the POST ran).
-                    if (composerDraft.value.text == text) setComposerText("")
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.DraftParked))
+            try {
+                // 1. Migrate Ready chips into hub scratchlist storage; the
+                //    tray stays untouched until the entry write is accepted.
+                val migrated = mutableListOf<ScratchlistAttachment>()
+                var migrationFailed = false
+                for (chip in chips) {
+                    val uploaded = try {
+                        store.uploadAttachment(sessionId, chip.filename, chip.bytes, chip.mimeType)
+                    } catch (cancellation: CancellationException) {
+                        // Holder cancellation mid-migration (leaving chat):
+                        // blobs uploaded so far are unreferenced — the entry
+                        // write never ran. Free them out-of-band before the
+                        // cancellation propagates; storage.ts counts these
+                        // pending files against the session's byte quota, so
+                        // repeated cancellations must not strand them.
+                        if (migrated.isNotEmpty()) {
+                            freeMigratedBlobs(store, migrated)
+                        }
+                        throw cancellation
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val attachment = (uploaded as? ScratchlistUploadResult.Uploaded)?.attachment
+                    if (attachment == null) {
+                        migrationFailed = true
+                        break
+                    } else {
+                        migrated += attachment
+                    }
                 }
-                ScratchlistCreateResult.AtCap ->
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistFull))
-                is ScratchlistCreateResult.Failed ->
+                if (migrationFailed) {
+                    freeMigratedBlobs(store, migrated)
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistParkFailed))
+                    return@launch
+                }
+                // 2. Validate the launch snapshot before the irreversible
+                //    entry write (web `composerParkSnapshotUnchanged`): a
+                //    draft edited while the migration POSTs ran must not
+                //    split into an old-text entry plus a chip-less composer.
+                //    Text, chip ids, or a new chip still settling — any
+                //    change aborts the park: blobs freed, nothing written,
+                //    the whole (possibly edited) draft stays retryable.
+                val snapshotChanged = composerDraft.value.text != text ||
+                    attachments.hasUnsettled() ||
+                    attachments.parkableChips().map { it.id } != chips.map { it.id }
+                if (snapshotChanged) {
+                    freeMigratedBlobs(store, migrated)
+                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistParkFailed))
+                    return@launch
+                }
+                // 3. Persist the entry (text + migrated attachments).
+                val created = try {
+                    store.createEntry(sessionId, text, migrated)
+                } catch (cancellation: CancellationException) {
+                    // Holder cancellation while the entry POST is suspended:
+                    // when the write did not persist, the migrated blobs are
+                    // unreferenced and still count against the session's byte
+                    // quota — free them before the cancellation propagates.
+                    // A write that did land keeps them referenced; the retry
+                    // re-migrates from the intact chips either way.
+                    freeMigratedBlobs(store, migrated)
+                    throw cancellation
+                } catch (error: Exception) {
+                    ScratchlistCreateResult.Failed(error)
+                }
+                when (created) {
+                    is ScratchlistCreateResult.Created -> {
+                        // Clear only when the draft is still what we parked:
+                        // the snapshot was validated just before the entry
+                        // POST, but the POST itself can race another edit —
+                        // keep the diverged draft whole (its chips' local
+                        // uploads are still referenced, so nothing orphans).
+                        if (composerDraft.value.text == text) {
+                            setComposerText("")
+                            attachments.removeParked(chips.map { it.id }.toSet())
+                        }
+                        _events.tryEmit(ChatEvent.Notice(ChatNotice.DraftParked))
+                    }
+                    ScratchlistCreateResult.AtCap -> {
+                        freeMigratedBlobs(store, migrated)
+                        _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistFull))
+                    }
+                    is ScratchlistCreateResult.Failed -> {
+                        freeMigratedBlobs(store, migrated)
+                        _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistParkFailed))
+                    }
+                }
+            } finally {
+                parkPending.set(false)
+            }
+        }
+    }
+
+    /**
+     * Rejected park: drop the migrated hub blobs so retry re-migrates from
+     * the chips. Runs under [NonCancellable] — the owning scope may already
+     * be cancelling (holder cleared mid-migration or mid-cleanup), and every
+     * delete must still reach the hub.
+     */
+    private suspend fun freeMigratedBlobs(store: SessionScratchlist, migrated: List<ScratchlistAttachment>) {
+        withContext(NonCancellable) {
+            migrated.forEach { attachment ->
+                try {
+                    store.deleteAttachment(sessionId, attachment.id)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    // Best-effort.
+                }
             }
         }
     }
@@ -1705,7 +2056,7 @@ class ChatViewModel(
      * registration happen with no interleaving point between them.
      */
     private fun applyPendingScheduleLocked(pending: PendingSchedule?) {
-        if (pending != null && attachments.items.value.isNotEmpty()) return
+        if (pending != null && (attachments.items.value.isNotEmpty() || promoteRehydrationPending.value > 0)) return
         pendingScheduleExpiryJob?.cancel()
         pendingScheduleExpiryJob = null
         mutablePendingSchedule.value = pending
@@ -1776,6 +2127,20 @@ class ChatViewModel(
             _events.tryEmit(ChatEvent.Notice(ChatNotice.AttachmentsUploading))
             return
         }
+        // Promoted attachments are still rehydrating: the text alone must
+        // not go out (and must not park text-only either).
+        if (promoteRehydrationPending.value > 0) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.PromotedAttachmentsLoading))
+            return
+        }
+        // Web `shouldRouteToScratchlist` park interception: in scratchlist
+        // mode Send parks the draft (both tap and steer long-press — the web
+        // interceptor runs before any intent handling). A pending schedule
+        // keeps the real send contract instead of parking.
+        if (scratchlistSendRouting(scratchlistMode.value, schedulePending = mutablePendingSchedule.value != null)) {
+            parkComposerDraft()
+            return
+        }
         val text = composerDraft.value.text.trim()
         val scheduledAt = ScheduleSend.resolvePendingSchedule(mutablePendingSchedule.value, now())
         // Mutual exclusion, checked BEFORE the draft clears or the tray
@@ -1816,7 +2181,7 @@ class ChatViewModel(
                     sendInFlight.value = true
                     try {
                         val result = api.clearConversation(sessionId)
-                        _events.tryEmit(ChatEvent.SessionSuperseded(result.sessionId))
+                        emitSuperseded(result.sessionId)
                     } catch (cancellation: CancellationException) {
                         throw cancellation
                     } catch (error: Exception) {
@@ -1884,6 +2249,11 @@ class ChatViewModel(
         return SendPayload(text, attachments)
     }
 
+    /**
+     * Optimistic send pipeline. Returns true when the hub accepted the send
+     * (directly or after an inactive-session resume) — the scratchlist
+     * promote-to-queue contract for deleting the entry.
+     */
     private suspend fun performSend(
         text: String,
         localId: String,
@@ -1892,7 +2262,7 @@ class ChatViewModel(
         attachments: List<AttachmentMetadata>? = null,
         scheduledAt: Long? = null,
         isRetry: Boolean,
-    ) {
+    ): Boolean {
         // Wire constraint (SendMessageRequestSchema): scheduled sends exclude
         // attachments (and steer). No Android surface can produce the combo
         // today — this trips loudly if a scheduled-send UI ever forgets it.
@@ -1921,9 +2291,10 @@ class ChatViewModel(
                 scheduledAt = scheduledAt,
                 deliveryMode = deliveryMode,
             )
-            try {
+            return try {
                 api.sendMessage(sessionId, request)
                 store.updateStatus(localId, successStatus())
+                true
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
@@ -1931,6 +2302,7 @@ class ChatViewModel(
                     resumeAndRetry(store, request, localId)
                 } else {
                     store.updateStatus(localId, MessageStatus.Failed)
+                    false
                 }
             }
         } finally {
@@ -1947,13 +2319,13 @@ class ChatViewModel(
      * `router.tsx`): one `POST /resume`, then retry the send against the id
      * the hub returns. A different id supersedes this session — seed the new
      * window from this one, migrate the draft, retarget the optimistic row,
-     * and tell the screen to renavigate.
+     * and tell the screen to renavigate. Returns the retry's outcome.
      */
     private suspend fun resumeAndRetry(
         store: MessageWindowStore,
         request: SendMessageRequest,
         localId: String,
-    ) {
+    ): Boolean {
         // Web `resolveSessionId` refuses the resume before the POST when the
         // session can't come back (cursor store gone — #1084). Same surface
         // as a failed resume: row Failed + notice, no request sent. Only a
@@ -1970,7 +2342,7 @@ class ChatViewModel(
         ) {
             store.updateStatus(localId, MessageStatus.Failed)
             _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
-            return
+            return false
         }
         val targetSessionId = try {
             api.resumeSession(sessionId, currentDetail()?.permissionMode).sessionId
@@ -1979,7 +2351,7 @@ class ChatViewModel(
         } catch (error: Exception) {
             store.updateStatus(localId, MessageStatus.Failed)
             _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
-            return
+            return false
         }
 
         val optimisticRow = store.state.value.messages.firstOrNull { it.localId == localId }
@@ -2000,17 +2372,20 @@ class ChatViewModel(
         sessionStore.updateDetailLocal(sessionId) { it.copy(active = true) }
         sessionStore.scheduleRefresh()
 
+        var accepted = false
         try {
             api.sendMessage(targetSessionId, request)
             targetStore.updateStatus(localId, successStatus())
+            accepted = true
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
             targetStore.updateStatus(localId, MessageStatus.Failed)
         }
         if (targetSessionId != sessionId) {
-            _events.tryEmit(ChatEvent.SessionSuperseded(targetSessionId))
+            emitSuperseded(targetSessionId)
         }
+        return accepted
     }
 
     /** `POST /abort` — confirm-free stop of the active turn. */
@@ -2160,7 +2535,7 @@ class ChatViewModel(
                 if (response.sessionId != sessionId) {
                     messageWindows.seed(sessionId, response.sessionId)
                     drafts?.let { runCatching { it.move(sessionId, response.sessionId) } }
-                    _events.tryEmit(ChatEvent.SessionSuperseded(response.sessionId))
+                    emitSuperseded(response.sessionId)
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -2258,7 +2633,9 @@ class ChatViewModel(
             }
             historyDialog.value = null
             rewindFallbackLocalId.value = null
-            _events.tryEmit(ChatEvent.SessionSuperseded(response.sessionId))
+            // Retained like every supersession: an in-flight fork can return
+            // after the operator left the chat for the scratchlist route.
+            emitSuperseded(response.sessionId)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
