@@ -1151,6 +1151,8 @@ describe('AgyAcpRemoteLauncher', () => {
         await vi.waitFor(() => expect(backend.disconnected).toBe(true));
         queue.close();
         await run;
+        // The user asked for the stop: it is not reported as a failed reset.
+        expect(sessionEvents(client)).not.toContainEqual(expect.objectContaining({ type: 'error' }));
     });
 
     it('forgets the background commands of an agy stopped in auto', async () => {

@@ -1308,6 +1308,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const acpSessionId = this.acpSessionId;
         // A replaced process was already stopped.
         if (!backend || backend !== this.backend) return;
+        const stopped = new Error('stopped');
         try {
             // A lost transport may leave agy running in `auto`.
             if (this.backendLost || !acpSessionId) throw new Error('connection lost');
@@ -1315,7 +1316,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // hold the queue for the transport's 120s timeout.
             let timer: ReturnType<typeof setTimeout> | undefined;
             const interrupted = new Promise<never>((_, reject) => {
-                this.cancelAutoReset = () => reject(new Error('stopped'));
+                this.cancelAutoReset = () => reject(stopped);
                 timer = setTimeout(() => reject(new Error('no answer')), this.autoResetTimeoutMs);
             });
             const reset = backend.setMode(acpSessionId, 'default');
@@ -1327,7 +1328,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.cancelAutoReset = null;
             }
         } catch (error) {
-            if (!this.backendLost) {
+            // A Stop that cuts the reset short still retires agy, but is not a failure.
+            if (!this.backendLost && error !== stopped) {
                 this.reportTurnError(`Failed to take Antigravity out of auto mode; stopping it: ${errorMessage(error)}`);
             }
             this.backendLost = true;
