@@ -2,6 +2,7 @@ package app.hapi.data.store
 
 import app.hapi.protocol.wire.ScratchlistAttachmentLimits
 import app.hapi.protocol.wire.ScratchlistErrorCodes
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -16,8 +17,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 
 class ScratchlistStoreTest {
 
@@ -53,6 +56,24 @@ class ScratchlistStoreTest {
     }
 
     private fun entriesJson(vararg entries: String) = """{"entries":[${entries.joinToString(",")}]}"""
+
+    /**
+     * Serves [response] only after the returned latch opens. A body delay is not
+     * enough: headers still arrive at once, so the call can settle before a
+     * StateFlow collector ever sees the in-flight state it is waiting for.
+     */
+    private fun MockWebServer.respondWhenReleased(response: MockResponse): CountDownLatch {
+        val release = CountDownLatch(1)
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                release.await(10, TimeUnit.SECONDS)
+                return response
+            }
+
+            override fun shutdown() = release.countDown()
+        }
+        return release
+    }
 
     private fun body(request: okhttp3.mockwebserver.RecordedRequest) =
         Json.parseToJsonElement(request.body.readUtf8()).jsonObject
@@ -94,17 +115,17 @@ class ScratchlistStoreTest {
     @Test
     fun `create shows the optimistic row then reconciles with the canonical entry`() =
         runScratchlistTest { store, server ->
-            server.enqueue(
+            val release = server.respondWhenReleased(
                 MockResponse()
                     .setResponseCode(201)
                     .setHeader("Content-Type", "application/json")
-                    .setBody("""{"entry":${entryJson("opt-1", "note", createdAt = 111, updatedAt = 999)}}""")
-                    .setBodyDelay(150, TimeUnit.MILLISECONDS),
+                    .setBody("""{"entry":${entryJson("opt-1", "note", createdAt = 111, updatedAt = 999)}}"""),
             )
 
             val result = async { store.createEntry("s1", "  note  ") }
             // Optimistic row (client stamp 111) is visible before the hub answers.
             store.state("s1").first { st -> st.entries.any { it.entryId == "opt-1" && it.updatedAt == 111L } }
+            release.countDown()
 
             assertIs<ScratchlistCreateResult.Created>(result.await())
             store.state("s1").first { st -> st.entries.singleOrNull()?.updatedAt == 999L }
@@ -309,18 +330,18 @@ class ScratchlistStoreTest {
     @Test
     fun `upload reports in-flight progress and returns the stored attachment`() =
         runScratchlistTest { store, server ->
-            server.enqueue(
+            val release = server.respondWhenReleased(
                 MockResponse()
                     .setHeader("Content-Type", "application/json")
                     .setBody(
                         """{"success":true,"attachment":{"id":"a1","filename":"pic.jpg",""" +
                             """"mimeType":"image/jpeg","size":3,"path":"hapi-hub:scratchlist/a1"}}"""
-                    )
-                    .setBodyDelay(150, TimeUnit.MILLISECONDS),
+                    ),
             )
 
             val result = async { store.uploadAttachment("s1", "pic.jpg", byteArrayOf(1, 2, 3), "image/jpeg") }
             store.state("s1").first { it.uploadsInFlight == listOf("pic.jpg") }
+            release.countDown()
 
             val uploaded = assertIs<ScratchlistUploadResult.Uploaded>(result.await())
             assertEquals("a1", uploaded.attachment.id)

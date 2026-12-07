@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.text.format.DateUtils
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -43,6 +45,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHost
@@ -63,6 +66,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -87,6 +91,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hapi.companion.R
+import app.hapi.companion.feature.chat.composer.Mentions
 import app.hapi.companion.feature.chat.titleRes
 import app.hapi.companion.ui.components.AgentFlavorIcon
 import app.hapi.companion.ui.theme.HapiTheme
@@ -99,6 +104,7 @@ import app.hapi.protocol.wire.SessionSummaryMetadata
 import app.hapi.protocol.wire.SummaryText
 import app.hapi.protocol.wire.TodoProgress
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * The session list (B-M2b) — standalone screen: navigation and app graph stay
@@ -125,10 +131,13 @@ import kotlinx.coroutines.delay
  * - swipe: start→end pin/unpin (project), end→start archive (live) or
  *   delete with confirmation (inactive); the row snaps back;
  * - long-press → actions sheet: mark read (unread rows), pin
- *   (none/project/global), rename (dialog),
- *   reopen (inactive rows; navigates into the possibly-superseding id),
- *   archive, delete (confirm; 409 while active) — optimistic store updates;
- *   failures land in a snackbar (B-M2b + B-M3ce).
+ *   (none/project/global), rename (dialog; Suggest when the hub advertises
+ *   `titleSuggestion`), copy reference (clipboard + snackbar), then — like
+ *   the web `SessionActionMenu` — archive while a CLI owns the row
+ *   (connected, or lifecycle running / idle), reopen (navigates into the
+ *   possibly-superseding id) + delete (confirm) while it is not connected;
+ *   delete is never offered on a running session — optimistic
+ *   store updates; failures land in a snackbar (B-M2b + B-M3ce).
  *
  * The host (`HomeScreen` via Navigation) constructs the ViewModel from the
  * active `HubGraph` and routes [onOpenSession] to the chat screen. This
@@ -143,14 +152,21 @@ fun SessionListScreen(
     modifier: Modifier = Modifier,
     /** Shows the "+" FAB (new-session form, B-M3d) when non-null. */
     onNewSession: (() -> Unit)? = null,
+    /** null ⇒ no export entry in the actions sheet (tests / previews). */
+    sessionExport: SessionExportSupport? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     // Compose restores saved state by position, not by rememberSaveable inputs.
     var closed by key(viewModel.hubKey) { rememberSaveable { mutableStateOf(arrayListOf<String>()) } }
+    val cursorGate by viewModel.cursorReopenGate.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     var sheetRow by remember { mutableStateOf<SessionRowUi?>(null) }
     var renameRow by remember { mutableStateOf<SessionRowUi?>(null) }
     var deleteRow by remember { mutableStateOf<SessionRowUi?>(null) }
+    // Saveable session id: the export dialog must come back after the SAF
+    // picker rotates/kills the activity, to re-register for its result.
+    var exportSessionId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -182,6 +198,7 @@ fun SessionListScreen(
                     is SessionListError.PinFailed -> R.string.sessions_error_pin
                     is SessionListError.ArchiveFailed -> R.string.sessions_error_archive
                     is SessionListError.RenameFailed -> R.string.sessions_error_rename
+                    is SessionListError.SummaryFailed -> R.string.sessions_error_summary
                     is SessionListError.DeleteFailed -> R.string.sessions_error_delete
                     is SessionListError.ReopenFailed -> R.string.sessions_error_reopen
                     is SessionListError.MachinesRefreshFailed -> R.string.sessions_error_machines
@@ -240,7 +257,12 @@ fun SessionListScreen(
                             viewModel.onSessionOpened(sessionId)
                             onOpenSession(sessionId)
                         },
-                        onLongPress = { sheetRow = it },
+                        onLongPress = {
+                            // Seed the Cursor reopen gate before the sheet
+                            // opens (web probes on menu open).
+                            viewModel.beginCursorReopenProbe(it.summary)
+                            sheetRow = it
+                        },
                         onSwipePin = { row ->
                             val pinned = row.summary.pinned == true || row.summary.globalPinned == true
                             viewModel.setPinMode(row.id, if (pinned) PinMode.None else PinMode.Project)
@@ -272,11 +294,31 @@ fun SessionListScreen(
     }
 
     sheetRow?.let { row ->
+        // Gate only the probed row's Reopen entry (web: one menu at a time).
+        val gateUi = cursorGate.takeIf { it.sessionId == row.id }?.gate
+        val reopenDisabledReason = when (gateUi?.disabledReason) {
+            CursorReopenGateReason.Missing -> stringResource(R.string.sessions_reopen_cursor_missing)
+            CursorReopenGateReason.Checking -> stringResource(R.string.sessions_reopen_cursor_checking)
+            null -> null
+        }
+        val reopenHint =
+            if (gateUi?.probeUnverified == true) stringResource(R.string.sessions_reopen_cursor_unverified) else null
         SessionActionsSheet(
             row = row,
             onDismiss = { sheetRow = null },
             onSetPinMode = { mode ->
                 viewModel.setPinMode(row.id, mode)
+                sheetRow = null
+            },
+            onCopyReference = {
+                // Web's Copy-reference: hub-path prose + steer suffix, never a
+                // share link. Same builder as the composer's `@session` mention;
+                // the list's snackbar confirms it (no toasts on this surface).
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(
+                        ClipData.newPlainText("HAPI", Mentions.buildSessionReferenceText(row.title, row.id)),
+                    )
+                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.sessions_reference_copied)) }
                 sheetRow = null
             },
             onArchive = {
@@ -287,10 +329,16 @@ fun SessionListScreen(
                 renameRow = row
                 sheetRow = null
             },
+            onExport = {
+                exportSessionId = row.id
+                sheetRow = null
+            },
             onReopen = {
                 viewModel.reopenSession(row.id)
                 sheetRow = null
             },
+            reopenDisabledReason = reopenDisabledReason,
+            reopenHint = reopenHint,
             onDelete = {
                 deleteRow = row
                 sheetRow = null
@@ -309,6 +357,15 @@ fun SessionListScreen(
                 renameRow = null
             },
             onDismiss = { renameRow = null },
+            onSuggestTitle = if (state.titleSuggestionAvailable) {
+                { viewModel.suggestSessionTitle(row.id) }
+            } else {
+                null
+            },
+            onConfirmGenerated = { text ->
+                viewModel.updateSessionSummary(row.id, text)
+                renameRow = null
+            },
         )
     }
     deleteRow?.let { row ->
@@ -319,6 +376,20 @@ fun SessionListScreen(
                 deleteRow = null
             },
             onDismiss = { deleteRow = null },
+        )
+    }
+    if (exportSessionId != null && sessionExport != null) {
+        SessionExportDialog(
+            sessionId = exportSessionId.orEmpty(),
+            support = sessionExport,
+            onDismiss = { exportSessionId = null },
+            onSaved = { filename ->
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.session_export_saved, filename),
+                    )
+                }
+            },
         )
     }
 }
@@ -922,17 +993,29 @@ private fun EmptyState(hasLoaded: Boolean, isOffline: Boolean, hasDateFilter: Bo
     }
 }
 
+/**
+ * Long-press actions. The lifecycle section mirrors the web `SessionActionMenu`:
+ * Archive while the session is connected or a CLI still owns it by lifecycle;
+ * Reopen and Delete while it is not connected — delete is never offered on a
+ * running session (the hub answers 409).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionActionsSheet(
+internal fun SessionActionsSheet(
     row: SessionRowUi,
     onDismiss: () -> Unit,
     onSetPinMode: (PinMode) -> Unit,
+    onCopyReference: () -> Unit,
     onArchive: () -> Unit,
     onRename: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
     onMarkRead: () -> Unit = {},
+    onExport: () -> Unit = {},
+    /** Cursor reopen gate reason (missing/checking) — disables the entry. */
+    reopenDisabledReason: String? = null,
+    /** Cursor probe-unverified hint — entry stays enabled with a caveat. */
+    reopenHint: String? = null,
 ) {
     val summary = row.summary
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -957,17 +1040,37 @@ private fun SessionActionsSheet(
             SheetAction(stringResource(R.string.sessions_action_pin_global)) { onSetPinMode(PinMode.Global) }
         }
         SheetAction(stringResource(R.string.sessions_action_rename), onClick = onRename)
-        if (!summary.active) {
-            SheetAction(stringResource(R.string.sessions_action_reopen), onClick = onReopen)
+        SheetAction(stringResource(R.string.sessions_action_copy_reference), onClick = onCopyReference)
+        SheetAction(stringResource(R.string.sessions_action_export), onClick = onExport)
+        // Web `SessionActionMenu`: Archive follows `canArchive` (connected, or a
+        // CLI still owns the row by lifecycle — the hub takes those split-brain
+        // rows on purpose, #916 / #1820); Reopen and Delete follow `!active` on
+        // their own, and Delete is never offered on a running session (409).
+        val liveAgent = summary.metadata?.lifecycleState.let { it == "running" || it == "idle" }
+        if (summary.active || liveAgent) {
+            SheetAction(stringResource(R.string.sessions_action_archive), destructive = true, onClick = onArchive)
         }
-        SheetAction(stringResource(R.string.sessions_action_archive), destructive = true, onClick = onArchive)
-        SheetAction(stringResource(R.string.sessions_action_delete), destructive = true, onClick = onDelete)
+        if (!summary.active) {
+            SheetAction(
+                text = stringResource(R.string.sessions_action_reopen),
+                enabled = reopenDisabledReason == null,
+                supportingText = reopenDisabledReason ?: reopenHint,
+                onClick = onReopen,
+            )
+            SheetAction(stringResource(R.string.sessions_action_delete), destructive = true, onClick = onDelete)
+        }
         Spacer(modifier = Modifier.size(16.dp))
     }
 }
 
 @Composable
-private fun SheetAction(text: String, destructive: Boolean = false, onClick: () -> Unit) {
+private fun SheetAction(
+    text: String,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+    supportingText: String? = null,
+    onClick: () -> Unit,
+) {
     ListItem(
         headlineContent = {
             Text(
@@ -975,7 +1078,24 @@ private fun SheetAction(text: String, destructive: Boolean = false, onClick: () 
                 color = if (destructive) MaterialTheme.colorScheme.error else Color.Unspecified,
             )
         },
-        modifier = Modifier.clickable(onClick = onClick),
+        supportingContent = supportingText?.let { hint ->
+            {
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        colors = if (enabled) {
+            ListItemDefaults.colors()
+        } else {
+            ListItemDefaults.colors(
+                headlineColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
     )
 }
 
