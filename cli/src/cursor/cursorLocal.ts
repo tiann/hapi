@@ -1,6 +1,7 @@
 import { logger } from '@/ui/logger';
 import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes';
 
 /**
  * Filter out 'resume' subcommand which is managed internally by hapi.
@@ -58,7 +59,8 @@ export async function cursorLocal(opts: {
 
     if (opts.worktree !== undefined && opts.worktree !== false) {
         args.push('--worktree');
-        if (typeof opts.worktree === 'string' && opts.worktree.trim()) {
+        // Same rule as buildCursorAcpArgs: an unsafe name is never handed to Cursor.
+        if (typeof opts.worktree === 'string' && SAFE_WORKTREE_NAME.test(opts.worktree.trim())) {
             args.push(opts.worktree.trim());
         }
     }

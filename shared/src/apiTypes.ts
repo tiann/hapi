@@ -216,7 +216,7 @@ export type SpawnResponse =
     | {
         type: 'error'
         message: string
-        code?: 'agent_unavailable' | 'runner_upgrade_required' | 'outside_workspace_roots' | 'directory_creation_required'
+        code?: 'agent_unavailable' | 'runner_upgrade_required' | 'outside_workspace_roots'
         agent?: z.infer<typeof AgentFlavorSchema>
     }
 

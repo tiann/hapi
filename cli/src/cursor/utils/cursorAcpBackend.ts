@@ -24,7 +24,7 @@ export type CursorAcpBackendOptions = {
     autoReview?: boolean;
     /**
      * Cursor-native worktree. `true` / `''` → `--worktree` (agent picks a name).
-     * Non-empty string → `--worktree <name>`.
+     * A safe name → `--worktree <name>`; an unsafe one is dropped, as if no name was given.
      */
     worktree?: boolean | string;
     /** Extra workspace roots (`--add-dir`, repeatable). */
