@@ -43,6 +43,42 @@ describe('formatIssueBody', () => {
         expect(body).toBe('### What happened?\n\nIt broke.')
     })
 
+    // Review finding (heavygee/hapi#238): trimming the whole textarea value
+    // removes indentation from only the FIRST line of a multi-line code
+    // sample, since .trim() strips leading whitespace contiguous with the
+    // start of the string — every other line keeps its indentation,
+    // corrupting the reproduction actually submitted to GitHub.
+    it('preserves internal indentation in a rendered (fenced) textarea, trimming only surrounding blank lines', () => {
+        const fields: IssueFormField[] = [
+            { kind: 'textarea', id: 'repro', label: 'Reproduction', render: 'python', required: true }
+        ]
+        const answers = [
+            { kind: 'textarea' as const, id: 'repro', value: '\n    if x:\n        do_thing()\n    else:\n        other_thing()\n' }
+        ]
+        const body = formatIssueBody(fields, answers)
+        expect(body).toBe('### Reproduction\n\n```python\n\n    if x:\n        do_thing()\n    else:\n        other_thing()\n\n```')
+    })
+
+    it('preserves internal indentation in an unfenced multi-line textarea too', () => {
+        const fields: IssueFormField[] = [
+            { kind: 'textarea', id: 'notes', label: 'Notes', required: false }
+        ]
+        const answers = [
+            { kind: 'textarea' as const, id: 'notes', value: '\n    indented line\nflush line\n' }
+        ]
+        const body = formatIssueBody(fields, answers)
+        expect(body).toBe('### Notes\n\n\n    indented line\nflush line\n')
+    })
+
+    it('still trims a single-line input field', () => {
+        const fields: IssueFormField[] = [
+            { kind: 'input', id: 'title', label: 'Title', required: true }
+        ]
+        const answers = [{ kind: 'input' as const, id: 'title', value: '  padded title  ' }]
+        const body = formatIssueBody(fields, answers)
+        expect(body).toBe('### Title\n\npadded title')
+    })
+
     it('joins multiple dropdown selections with a comma', () => {
         const fields: IssueFormField[] = [
             { kind: 'dropdown', id: 'browsers', label: 'Browsers', options: ['Firefox', 'Chrome', 'Safari'], multiple: true, required: false }
