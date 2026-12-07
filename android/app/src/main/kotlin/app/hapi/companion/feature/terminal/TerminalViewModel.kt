@@ -3,6 +3,7 @@ package app.hapi.companion.feature.terminal
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.protocol.wire.Session
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -135,6 +136,7 @@ class TerminalViewModel(
 
     private sealed interface VmEvent {
         data class FromGateway(val event: TerminalGatewayEvent) : VmEvent
+        data class DetailUpdated(val detail: Session?) : VmEvent
         data class GridMeasured(val cols: Int, val rows: Int) : VmEvent
         data class WriteRequested(val data: String) : VmEvent
         data object RetryRequested : VmEvent
@@ -157,8 +159,11 @@ class TerminalViewModel(
     /** Web `connectOnceRef`: the first connect attempt has been made for this size. */
     private var connectStarted = false
 
+    /** Set once [close] runs — guards against late buffered events reconnecting. */
+    private val closed = AtomicBoolean(false)
+
     /** Set while WE call disconnect(), so the Disconnected event maps to Idle. */
-    private var closingByUser = false
+    private val closingByUser = AtomicBoolean(false)
 
     private var lastCols: Int? = null
     private var lastRows: Int? = null
@@ -170,11 +175,20 @@ class TerminalViewModel(
     init {
         scope.launch {
             for (event in events) {
-                runCatching { handle(event) }
+                if (closed.get()) break
+                try {
+                    handle(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Never kill the VM event loop on malformed terminal payloads.
+                }
             }
         }
         scope.launch {
-            sessionStore.sessionDetail(sessionId).collect { detail -> onDetail(detail) }
+            sessionStore.sessionDetail(sessionId).collect { detail ->
+                events.trySend(VmEvent.DetailUpdated(detail))
+            }
         }
         // The chat screen below this route usually cached the detail already;
         // fetch only when nothing is cached (terminal opened cold).
@@ -223,6 +237,7 @@ class TerminalViewModel(
      * channel event (and the socket).
      */
     fun close() {
+        if (!closed.compareAndSet(false, true)) return
         disconnectForGood()
         terminalIds.park(sessionId, terminalId)
     }
@@ -257,8 +272,10 @@ class TerminalViewModel(
     // ---------------------------------------------------------------- events --
 
     private fun handle(event: VmEvent) {
+        if (closed.get()) return
         when (event) {
             is VmEvent.FromGateway -> handleGateway(event.event)
+            is VmEvent.DetailUpdated -> onDetail(event.detail)
             is VmEvent.GridMeasured -> handleGridMeasured(event.cols, event.rows)
             is VmEvent.WriteRequested ->
                 if (state.value.status == TerminalStatus.Connected) {
@@ -272,7 +289,7 @@ class TerminalViewModel(
     private fun handleGateway(event: TerminalGatewayEvent) {
         when (event) {
             TerminalGatewayEvent.NamespaceConnected -> {
-                if (closingByUser) return
+                if (closingByUser.get() || closed.get()) return
                 // Clear-then-replay: a fresh create makes the hub replay its
                 // buffer; resetting first avoids the duplicated scrollback the
                 // web client shows after reconnects.
@@ -332,7 +349,7 @@ class TerminalViewModel(
                 state.update { it.copy(status = TerminalStatus.Error("Connection failed: ${event.reason}")) }
             is TerminalGatewayEvent.Disconnected -> {
                 // closingByUser disconnects map to idle (web: 'io client disconnect').
-                if (closingByUser) {
+                if (closingByUser.get()) {
                     state.update { it.copy(status = TerminalStatus.Idle) }
                 } else {
                     state.update { it.copy(status = TerminalStatus.Error("Disconnected: ${event.reason}")) }
@@ -407,15 +424,16 @@ class TerminalViewModel(
     // -------------------------------------------------------------- helpers --
 
     private fun beginConnect() {
+        if (closed.get()) return
         connectStarted = true
         state.update { it.copy(status = TerminalStatus.Connecting, exitInfo = null) }
         gateway.connect()
     }
 
     private fun disconnectForGood() {
-        closingByUser = true
+        closingByUser.set(true)
         gateway.disconnect()
-        closingByUser = false
+        closingByUser.set(false)
         state.update { it.copy(status = TerminalStatus.Idle) }
     }
 

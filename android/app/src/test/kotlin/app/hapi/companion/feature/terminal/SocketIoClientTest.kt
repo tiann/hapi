@@ -9,6 +9,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -640,6 +641,180 @@ class SocketIoClientTest {
                 revived.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
                 awaitUntil("connected after revive") { listener.events.contains("connected:/terminal") }
                 assertEquals(2, server.requestCount)
+                client.disconnect()
+            }
+        }
+    }
+
+    @Test
+    fun `packets for other namespaces and root namespace are ignored`() {
+        val serverSocket = ServerSocket()
+        server.enqueue(upgrade(serverSocket))
+        val listener = RecordingListener()
+        val client = newClient(listener)
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                awaitUntil("socket open") { serverSocket.sockets.isNotEmpty() }
+                val ws = serverSocket.sockets.first()
+                ws.send(SocketIoFrames.encodeOpen())
+                awaitUntil("CONNECT sent") { serverSocket.received.any { it.startsWith("40/terminal") } }
+
+                // Root namespace, unrelated namespace, and prefix-colliding namespace must all be dropped.
+                ws.send("40")
+                ws.send("40,{\"sid\":\"root\"}")
+                ws.send("40/other")
+                ws.send("40/terminal-extra")
+                ws.send("44/other,{\"message\":\"wrong ns\"}")
+                ws.send("44/terminal-extra,{\"message\":\"prefix collision\"}")
+                ws.send(
+                    SocketIoFrames.encodeServerEvent(
+                        "/terminal-extra",
+                        "terminal:output",
+                        buildJsonObject { put("terminalId", "leak") },
+                    ),
+                )
+                delay(200)
+                assertFalse(client.isNamespaceConnected, "foreign CONNECT ack must not connect /terminal")
+                assertTrue(listener.events.none { it.startsWith("connected:") })
+                assertTrue(listener.events.none { it.startsWith("connect-error:") })
+                assertTrue(listener.events.none { it.startsWith("event:") })
+
+                // Real /terminal ack and event still succeed.
+                ws.send(SocketIoFrames.decodeConnectAck("/terminal"))
+                ws.send(
+                    SocketIoFrames.encodeServerEvent(
+                        "/terminal",
+                        "terminal:output",
+                        buildJsonObject { put("terminalId", "real") },
+                    ),
+                )
+                awaitUntil("real connected") { listener.events.contains("connected:/terminal") }
+                awaitUntil("real event") { listener.events.contains("event:terminal:output:\"real\"") }
+                client.disconnect()
+            }
+        }
+    }
+
+    @Test
+    fun `successful namespace connect resets auth failure budget across token rotations`() {
+        val s1 = ServerSocket()
+        val s2 = ServerSocket()
+        val s3 = ServerSocket()
+        val s4 = ServerSocket()
+        val s5 = ServerSocket()
+        listOf(s1, s2, s3, s4, s5).forEach { server.enqueue(upgrade(it)) }
+        val tokens = ArrayDeque(listOf("jwt-1", "expired-1", "jwt-2", "expired-2", "jwt-3"))
+        val listener = RecordingListener()
+        // Budget = 1 retry per outage. Two separate token rotations over a long-lived
+        // session must BOTH recover (proving authFailures resets on CONNECT ack).
+        val client = SocketIoClient(
+            baseUrl = server.url("/").toString().removeSuffix("/"),
+            namespace = "/terminal",
+            tokenProvider = { tokens.removeFirstOrNull() ?: "jwt-3" },
+            listener = listener,
+            scope = scope,
+            backoffFirstMs = 30,
+            backoffMaxMs = 30,
+            maxAuthRetries = 1,
+        )
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                // Initial connect succeeds.
+                awaitUntil("s1 open") { s1.sockets.isNotEmpty() }
+                s1.sockets.first().send(SocketIoFrames.encodeOpen())
+                awaitUntil("s1 CONNECT") { s1.received.any { it.contains("jwt-1") } }
+                s1.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("connected #1") { listener.events.count { it == "connected:/terminal" } == 1 }
+
+                // Outage #1: drop → 1st CONNECT_ERROR → retry succeeds.
+                s1.sockets.first().close(1001, "drop-1")
+                awaitUntil("s2 open") { s2.sockets.isNotEmpty() }
+                s2.sockets.first().send(SocketIoFrames.encodeOpen())
+                awaitUntil("s2 CONNECT") { s2.received.any { it.contains("expired-1") } }
+                s2.sockets.first().send(SocketIoFrames.encodeConnectError("/terminal", "expired"))
+
+                awaitUntil("s3 open") { s3.sockets.isNotEmpty() }
+                s3.sockets.first().send(SocketIoFrames.encodeOpen())
+                awaitUntil("s3 CONNECT") { s3.received.any { it.contains("jwt-2") } }
+                s3.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("connected #2") { listener.events.count { it == "connected:/terminal" } == 2 }
+
+                // Outage #2: drop → 1st CONNECT_ERROR must NOT immediately give up!
+                s3.sockets.first().close(1001, "drop-2")
+                awaitUntil("s4 open") { s4.sockets.isNotEmpty() }
+                s4.sockets.first().send(SocketIoFrames.encodeOpen())
+                awaitUntil("s4 CONNECT") { s4.received.any { it.contains("expired-2") } }
+                s4.sockets.first().send(SocketIoFrames.encodeConnectError("/terminal", "expired"))
+
+                awaitUntil("s5 open") { s5.sockets.isNotEmpty() }
+                s5.sockets.first().send(SocketIoFrames.encodeOpen())
+                awaitUntil("s5 CONNECT") { s5.received.any { it.contains("jwt-3") } }
+                s5.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("connected #3") { listener.events.count { it == "connected:/terminal" } == 3 }
+                client.disconnect()
+            }
+        }
+    }
+
+    @Test
+    fun `cancelling scope during token fetch never opens a websocket`() {
+        server.enqueue(upgrade(ServerSocket()))
+        val tokenGate = CompletableDeferred<String?>()
+        val isolatedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val listener = RecordingListener()
+        val client = SocketIoClient(
+            baseUrl = server.url("/").toString().removeSuffix("/"),
+            namespace = "/terminal",
+            tokenProvider = { tokenGate.await() },
+            listener = listener,
+            scope = isolatedScope,
+        )
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                delay(50)
+                // Scope cancelled without disconnect(): CancellationException must
+                // propagate out of openSocket() instead of opening a leaked socket.
+                isolatedScope.cancel()
+                delay(150)
+                assertEquals(0, server.requestCount, "cancelled scope must not open a WebSocket")
+            }
+        }
+    }
+
+    @Test
+    fun `ping watchdog aborts silent socket and triggers reconnect`() {
+        val silent = ServerSocket()
+        val recovered = ServerSocket()
+        server.enqueue(upgrade(silent))
+        server.enqueue(upgrade(recovered))
+        var clockMs = 1_000L
+        val listener = RecordingListener()
+        val client = SocketIoClient(
+            baseUrl = server.url("/").toString().removeSuffix("/"),
+            namespace = "/terminal",
+            tokenProvider = { "jwt" },
+            listener = listener,
+            scope = scope,
+            backoffFirstMs = 30,
+            backoffMaxMs = 30,
+        ).also { it.nowMs = { clockMs } }
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                awaitUntil("silent open") { silent.sockets.isNotEmpty() }
+                // Engine OPEN sets pingWindowMs = 1_000ms (min clamped).
+                silent.sockets.first().send(SocketIoFrames.encodeOpen(pingIntervalMs = 500, pingTimeoutMs = 500))
+                awaitUntil("silent CONNECT") { silent.received.any { it.startsWith("40") } }
+                silent.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("connected #1") { listener.events.contains("connected:/terminal") }
+
+                // Advance fake wall clock past pingWindowMs with no server pings.
+                clockMs += 5_000L
+                awaitUntil("watchdog triggered disconnect") { listener.events.contains("disconnected") }
+                awaitUntil("reconnect opened second socket") { recovered.sockets.isNotEmpty() }
                 client.disconnect()
             }
         }

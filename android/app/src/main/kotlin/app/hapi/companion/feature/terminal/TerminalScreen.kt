@@ -319,6 +319,7 @@ private fun TerminalGrid(
     val horizontalChromePx = with(LocalDensity.current) { 8.dp.toPx() }
 
     fun reportGrid(sizePx: IntSize) {
+        if (sizePx.width <= 0 || sizePx.height <= 0) return
         if (cellSize.width <= 0 || cellSize.height <= 0) return
         val cols = ((sizePx.width - horizontalChromePx) / cellSize.width)
             .toInt().coerceAtLeast(1)

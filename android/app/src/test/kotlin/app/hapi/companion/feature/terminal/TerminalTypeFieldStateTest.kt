@@ -241,4 +241,12 @@ class TerminalTypeFieldStateTest {
         assertEquals("", state.value.text)
         assertEquals(TextRange(0), state.value.selection)
     }
+
+    @Test
+    fun backspaceQuickKeyOnLoneLowSurrogateDoesNotCrash() {
+        val state = TerminalTypeFieldState(value("\uDC00"))
+        state.syncAfterDispatch("\u007f", typed = false)
+        assertEquals("", state.value.text)
+        assertEquals(TextRange(0), state.value.selection)
+    }
 }

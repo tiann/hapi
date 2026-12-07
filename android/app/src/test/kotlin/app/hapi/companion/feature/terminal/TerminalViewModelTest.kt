@@ -382,6 +382,33 @@ class TerminalViewModelTest {
         assertNotEquals(one.terminalId, other.terminalId)
     }
 
+    @Test
+    fun closeIsIdempotentAndBlocksLateEventsFromReconnecting() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val ids = TerminalIdRegistry()
+        val vm = newViewModel(store, terminalIds = ids)
+        vm.close()
+        vm.close() // second close must not re-disconnect or re-park
+        assertEquals(1, gateway.disconnectCalls)
+        // Late buffered events after close() must not trigger a connect.
+        vm.onGridMeasured(80, 24)
+        vm.retry()
+        advance()
+        assertEquals(0, gateway.connectCalls)
+        assertEquals(TerminalStatus.Idle, vm.uiState.value.status)
+    }
+
+    @Test
+    fun simultaneousDetailAndMeasurementConnectOnce() = runTest(dispatcher) {
+        val store = FakeSessionStore()
+        val vm = newViewModel(store)
+        vm.onGridMeasured(80, 24)
+        store.setDetail(activeSession())
+        advance()
+        assertEquals(1, gateway.connectCalls)
+        assertEquals(1, gateway.creates.size)
+    }
+
     // -------------------------------------------------------------- fixtures --
 
     private fun advance() {

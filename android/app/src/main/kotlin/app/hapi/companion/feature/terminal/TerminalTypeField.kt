@@ -219,7 +219,7 @@ internal class TerminalTypeFieldState(initial: TextFieldValue = TextFieldValue()
         var remaining = codePoints
         while (end > 0 && remaining > 0) {
             end--
-            if (Character.isLowSurrogate(text[end])) end--
+            if (end > 0 && Character.isLowSurrogate(text[end]) && Character.isHighSurrogate(text[end - 1])) end--
             remaining--
         }
         val removed = text.length - end

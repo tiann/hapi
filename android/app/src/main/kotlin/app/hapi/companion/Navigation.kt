@@ -112,6 +112,7 @@ import kotlinx.serialization.json.JsonObject
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1334,13 +1335,24 @@ private class TerminalViewModelHolder(
                 },
                 listener = listener,
                 scope = scope,
+                httpClient = hubGraph.terminalHttpClient,
             )
         },
         fontPrefs = SharedPrefsTerminalFontPrefs(appContext),
+        terminalIds = hubGraph.terminalIds,
         scope = scope,
     )
 
+    // Tear down immediately if the active hub switches or signs out before
+    // navigation pops this back-stack entry; disposed in onCleared() so
+    // HubGraph.scope never retains a closed holder.
+    private val hubCloseHandle = hubGraph.scope.coroutineContext[Job]?.invokeOnCompletion {
+        viewModel.close()
+        scope.cancel()
+    }
+
     override fun onCleared() {
+        hubCloseHandle?.dispose()
         viewModel.close()
         scope.cancel()
     }
