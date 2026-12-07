@@ -185,14 +185,13 @@ private fun stripHrefMeta(value: String): String {
     return if (cut < 0) value else value.substring(0, cut)
 }
 
-/** Web `decodeHref`: tolerant percent-decoding (malformed sequences stay as-is). */
+/** Percent-decode `%HH` UTF-8 escapes; returns null on malformed `%` sequences. */
 internal fun percentDecodeOrNull(value: String): String? {
     if ('%' !in value) return value
     val out = java.io.ByteArrayOutputStream(value.length)
     var i = 0
     while (i < value.length) {
-        val c = value[i]
-        if (c == '%') {
+        if (value[i] == '%') {
             if (i + 3 > value.length) return null
             val hi = Character.digit(value[i + 1], 16)
             val lo = Character.digit(value[i + 2], 16)
@@ -200,9 +199,14 @@ internal fun percentDecodeOrNull(value: String): String? {
             out.write((hi shl 4) or lo)
             i += 3
         } else {
-            val b = c.toString().toByteArray(Charsets.UTF_8)
+            // Encode contiguous non-'%' runs together so UTF-16 surrogate pairs
+            // (non-BMP characters like emoji) are not split into U+FFFD bytes.
+            val start = i
+            while (i < value.length && value[i] != '%') {
+                i += 1
+            }
+            val b = value.substring(start, i).toByteArray(Charsets.UTF_8)
             out.write(b, 0, b.size)
-            i += 1
         }
     }
     return out.toByteArray().toString(Charsets.UTF_8)
