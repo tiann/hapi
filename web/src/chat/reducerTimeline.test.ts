@@ -42,6 +42,18 @@ function makeAgentMessage(text: string, overrides?: Partial<TracedMessage>): Tra
 }
 
 describe('reduceTimeline', () => {
+    it('clears an existing Cursor plan card in place', () => {
+        const plan = normalizeAgentRecord('plan', null, 1_700_000_000_000, {
+            type: 'codex', data: { type: 'plan', entries: [{ content: 'Previous task' }] }
+        }) as TracedMessage
+        const clear = normalizeAgentRecord('clear', null, 1_700_000_000_001, {
+            type: 'codex', data: { type: 'plan', entries: [] }
+        }) as TracedMessage
+        const { blocks } = reduceTimeline([plan, clear], makeContext())
+
+        expect(blocks).toMatchObject([{ kind: 'tool-call', tool: { input: { plan: [] }, result: { plan: [] } } }])
+    })
+
     it('renders user text as user-text block', () => {
         const text = 'Hello, this is a normal message'
         const { blocks } = reduceTimeline([makeUserMessage(text)], makeContext())

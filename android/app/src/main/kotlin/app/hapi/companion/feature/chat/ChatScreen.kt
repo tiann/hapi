@@ -53,21 +53,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.hapi.companion.R
+import app.hapi.companion.feature.agentterminal.AgentTerminalPanel
+import app.hapi.companion.feature.agentterminal.AgentTerminalViewModel
 import app.hapi.companion.feature.chat.composer.DictationErrorKind
 import app.hapi.companion.feature.chat.attachments.AttachmentPickerSheet
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
 import app.hapi.companion.feature.chat.attachments.CameraCapture
+import app.hapi.companion.feature.chat.attachments.ClipboardAttachments
+import app.hapi.companion.feature.chat.attachments.ClipboardClipItem
 import app.hapi.companion.feature.chat.attachments.PrepareResult
 import app.hapi.companion.feature.chat.composer.ChatComposer
 import app.hapi.companion.feature.chat.composer.DictationController
@@ -77,10 +84,14 @@ import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
 import app.hapi.companion.feature.chat.share.ShareTurnDialog
 import app.hapi.companion.feature.files.FolderGlyph
 import app.hapi.companion.feature.sessions.DeleteSessionDialog
+import app.hapi.companion.feature.sessions.CursorReopenGateReason
 import app.hapi.companion.feature.sessions.RenameSessionDialog
+import app.hapi.companion.feature.sessions.SessionExportDialog
+import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.protocol.chat.ConversationOutlineItem
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.buildMessageMetadataLabels
 import app.hapi.protocol.chat.messageMetadataForBlock
@@ -112,8 +123,20 @@ internal fun ChatScreen(
     onOpenFiles: () -> Unit = {},
     /** Markdown file citations → file viewer (full mode; optional line hint). */
     onOpenFile: (path: String, line: Int?) -> Unit = { _, _ -> },
+    /** Markdown session citations → push that session's chat (web SessionPathAnchor parity). */
+    onOpenSession: (String) -> Unit = {},
     /** null ⇒ no scratchlist top-bar entry (tests / previews). */
     onOpenScratchlist: (() -> Unit)? = null,
+    /** null ⇒ no terminal overflow entry (tests / previews). */
+    onOpenTerminal: (() -> Unit)? = null,
+    /**
+     * Agent PTY panel: null ⇒ no entry and no panel (tests /
+     * previews). Entry additionally needs header.active + header.agentPty
+     * (web `canViewAgentTerminal`); the panel re-checks and shows reasons.
+     */
+    agentTerminal: AgentTerminalViewModel? = null,
+    /** null ⇒ no export entry in the overflow menu (tests / previews). */
+    sessionExport: SessionExportSupport? = null,
     transcriptList: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     readingState: TranscriptReadingState = rememberTranscriptReadingState(viewModel.sessionId),
 ) {
@@ -127,23 +150,48 @@ internal fun ChatScreen(
     val composerState by viewModel.composer.collectAsState()
     val followUpDefaultAdvertised by viewModel.followUpDefaultAdvertised.collectAsState()
     val pendingSchedule by viewModel.pendingSchedule.collectAsState()
+    val scratchlistCount by viewModel.scratchlistCount.collectAsState()
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val queuedRows by viewModel.queuedRows.collectAsState()
     val configState by viewModel.config.collectAsState()
+    val cursorReopenGate by viewModel.cursorReopenGate.collectAsState()
+    val cursorMigrationBanner by viewModel.cursorMigrationBanner.collectAsState()
+    // Web `resolveCursorReopenGate` text mapping: the definitive-missing and
+    // checking reasons disable the affordances; a probe error keeps them
+    // enabled with the unverified hint (#1084).
+    val reopenDisabledReason = when (cursorReopenGate.disabledReason) {
+        CursorReopenGateReason.Missing -> stringResource(R.string.sessions_reopen_cursor_missing)
+        CursorReopenGateReason.Checking -> stringResource(R.string.sessions_reopen_cursor_checking)
+        null -> null
+    }
+    val reopenHint =
+        if (cursorReopenGate.probeUnverified) stringResource(R.string.sessions_reopen_cursor_unverified) else null
     val toolbarHeight = maxOf(64.dp, with(LocalDensity.current) { 24.sp.toDp() + 16.sp.toDp() } + 16.dp)
     var configSheetOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
     var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    // Web terminalVisible (SessionChat state): survives rotation, resets on a
+    // fresh app entry like the web's per-mount useState.
+    var agentTerminalVisible by rememberSaveable { mutableStateOf(false) }
+    // Saveable: a SAF export picker open on top may rotate/kill this activity,
+    // and the dialog must come back to re-register for its picker result.
+    var exportDialogOpen by rememberSaveable { mutableStateOf(false) }
     var shareTurnBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    var outlineSheetOpen by remember { mutableStateOf(false) }
+
+    val showAgentTerminal = agentTerminalVisible &&
+        agentTerminal != null &&
+        !state.isInitialLoading &&
+        !state.loadFailed
 
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
         onDispose { viewModel.setTranscriptVisible(false) }
     }
 
-    LaunchedEffect(foreground, state.readThroughRevision, state.isSyncingTail, state.warning) {
-        if (foreground && state.blocks.isEmpty() && !state.hasMore) {
+    LaunchedEffect(foreground, showAgentTerminal, state.readThroughRevision, state.isSyncingTail, state.warning) {
+        if (foreground && !showAgentTerminal && state.blocks.isEmpty() && !state.hasMore) {
             viewModel.markDisplayed(state.readThroughRevision, state.renderedReadState)
         }
     }
@@ -226,6 +274,47 @@ internal fun ChatScreen(
         scope.launch { uris.forEach { ingestUri(it) } }
     }
 
+    // Paste-to-attach: the framework clipboard service, because another
+    // app's content-URI grants travel via ClipData and Compose's
+    // ClipboardManager is text-only.
+    val clipboardManager = remember { context.getSystemService(ClipboardManager::class.java) }
+
+    /** Attachable content URIs on [clip] (empty ⇒ fall through to text paste). */
+    fun clipboardAttachableUris(clip: ClipData?): List<Uri> {
+        if (clip == null) return emptyList()
+        val items = (0 until clip.itemCount).map { ClipboardClipItem(clip.getItemAt(it).uri?.toString()) }
+        return ClipboardAttachments.attachableUris(items).map(Uri::parse)
+    }
+
+    /** Snapshot the clipboard's attachable URIs and optional detail label. */
+    fun readClipboardPick(): Pair<String?, List<Uri>>? {
+        val clip = clipboardManager?.primaryClip ?: return null
+        val uris = clipboardAttachableUris(clip)
+        if (uris.isEmpty()) return null
+        val firstMime = if (clip.description.mimeTypeCount > 0) clip.description.getMimeType(0) else null
+        return ClipboardAttachments.detailLabel(clip.description.label, firstMime) to uris
+    }
+
+    // Ctrl/Cmd+V in the composer: attach clipboard files when present, else
+    // report false so the default text paste runs (web handlePaste semantics).
+    val pasteFromClipboard: () -> Boolean = {
+        val uris = clipboardAttachableUris(clipboardManager?.primaryClip)
+        if (uris.isEmpty()) {
+            false
+        } else {
+            // Web `handlePaste`: attachments and scheduledAt are mutually
+            // exclusive on the wire — consume the file paste without attaching
+            // while a schedule is armed (text-only paste still falls through).
+            if (pendingSchedule == null) ingestUris(uris)
+            true
+        }
+    }
+
+    // Clipboard row state for the "+" sheet — read on user tap (satisfying the
+    // Android 10+ focused-app clipboard rule) and cleared on dismiss so
+    // reopening after copying plain text never flashes a stale clip.
+    var clipboardPick by remember { mutableStateOf<Pair<String?, List<Uri>>?>(null) }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris -> ingestUris(uris) }
@@ -294,6 +383,28 @@ internal fun ChatScreen(
         )
     }
 
+    /**
+     * Reveal an outline entry's message in the transcript. Detaching from
+     * the tail comes first — the follow-tail correction would otherwise
+     * snap the list straight back to the newest message. The list keeps a
+     * fixed header row at index 0, hence the +1; each outline entry targets
+     * a block id the transcript rows are keyed by, so the lookup cannot
+     * drift between the panel and the list.
+     */
+    val onOutlineSelect: (ConversationOutlineItem) -> Unit = { item ->
+        outlineSheetOpen = false
+        // Jumping to a message from the outline returns to the transcript so
+        // the scrolled target is actually visible instead of hidden behind the
+        // agent PTY panel.
+        agentTerminalVisible = false
+        viewModel.dismissOutlinePaging()
+        readingState.followsTail = false
+        val rowIndex = state.blocks.indexOfFirst { it.stableId == item.targetBlockId }
+        if (rowIndex >= 0) {
+            scope.launch { transcriptList.scrollToItem(rowIndex + 1) }
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
@@ -312,13 +423,25 @@ internal fun ChatScreen(
                     IconButton(onClick = { configSheetOpen = true }) {
                         Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.chat_open_settings))
                     }
-                    val scratchlistCount by viewModel.scratchlistCount.collectAsState()
                     val inputTranslationAvailable by viewModel.inputTranslationAvailable.collectAsState()
                     SessionOverflowMenu(
                         active = state.header.active,
                         onOpenFiles = onOpenFiles,
                         scratchlistCount = scratchlistCount,
                         onOpenScratchlist = if (viewModel.scratchlistEnabled) onOpenScratchlist else null,
+                        // Web terminalSupport gating: entry needs an active
+                        // session AND a host that reports the capability.
+                        onOpenTerminal = if (state.header.active && state.header.terminalSupported) onOpenTerminal else null,
+                        // Web canViewAgentTerminal gating for the header toggle
+                        // (the PTY panel's own entry point).
+                        onToggleAgentTerminal = if (
+                            agentTerminal != null && state.header.active && state.header.agentPty
+                        ) {
+                            { agentTerminalVisible = !agentTerminalVisible }
+                        } else {
+                            null
+                        },
+                        onOpenOutline = { outlineSheetOpen = true },
                         onRename = { renameDialogOpen = true },
                         translateInputEnabled = state.header.translateInput,
                         // Web parity: offered when the hub has a provider, or to
@@ -328,7 +451,14 @@ internal fun ChatScreen(
                         } else {
                             null
                         },
+                        onExport = if (sessionExport != null) {
+                            { exportDialogOpen = true }
+                        } else {
+                            null
+                        },
                         onReopen = viewModel::reopenSession,
+                        reopenDisabledReason = reopenDisabledReason,
+                        reopenHint = reopenHint,
                         onDelete = { deleteDialogOpen = true },
                         // Draft-level action, relocated from the composer's
                         // own overflow (one less button in the input bar).
@@ -372,9 +502,14 @@ internal fun ChatScreen(
                         },
                         onAbort = viewModel::abortSession,
                         attachments = attachmentItems,
-                        onAddAttachment = { attachmentSheetOpen = true },
+                        onAddAttachment = {
+                            clipboardPick = readClipboardPick()
+                            attachmentSheetOpen = true
+                        },
                         onAttachmentRetry = viewModel.attachments::retry,
                         onAttachmentRemove = viewModel.attachments::remove,
+                        onAttachmentMove = viewModel.attachments::move,
+                        onPasteFromClipboard = pasteFromClipboard,
                         slashSuggestions = slashSuggestions,
                         onSlashCommandSelected = viewModel::selectSlashCommand,
                         skillSuggestions = skillSuggestions,
@@ -387,6 +522,12 @@ internal fun ChatScreen(
                         dictation = if (dictationAvailable) dictationState else null,
                         onDictationToggle = onDictationToggle,
                         onDictationCancel = { dictation?.cancel() },
+                        scratchlistCount = scratchlistCount,
+                        onToggleScratchlist = if (viewModel.scratchlistEnabled) {
+                            viewModel::toggleScratchlistMode
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -403,7 +544,7 @@ internal fun ChatScreen(
         CompositionLocalProvider(
             LocalMarkdownRenderCache provides viewModel.markdownCache,
             LocalChatMedia provides scopedMedia,
-            LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile),
+            LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile, onOpenSession = onOpenSession),
             LocalChatInteractions provides interactions,
         ) {
             Column(
@@ -413,10 +554,30 @@ internal fun ChatScreen(
             ) {
                 val modelError by viewModel.modelError.collectAsState()
                 modelError?.let { ModelErrorBanner(it, viewModel::resolveModelError) }
+                // Web mounts the banner between header and thread
+                // (`SessionChat.tsx`) — metadata-driven via SSE, visible even
+                // while the transcript is still loading (#873).
+                cursorMigrationBanner?.let { CursorMigrationBanner(state = it) }
+                // Collapsed-by-default panels, each mounted only while the
+                // session has something to show in it, sharing one height budget.
+                // Yield vertical space while the agent PTY panel replaces the
+                // transcript so expanded panels cannot crush the terminal grid
+                // and its quick-key controls on compact phone screens.
+                if (!showAgentTerminal) {
+                    ChatPanels(status = state.sessionStatus, roster = state.teamRoster)
+                }
                 Box(modifier = Modifier.weight(1f)) {
                     when {
                         state.isInitialLoading -> InitialLoading()
                         state.loadFailed -> LoadFailed(onRetry = viewModel::retry)
+                        // Web parity: the visible agent terminal REPLACES the
+                        // transcript (web hides the thread with display:none);
+                        // the composer below stays for chat.
+                        showAgentTerminal -> AgentTerminalPanel(
+                            viewModel = agentTerminal!!,
+                            onHide = { agentTerminalVisible = false },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                         state.blocks.isEmpty() && !state.hasMore -> EmptyChat()
                         else -> ChatTranscript(
                             state = state, paging = historyPaging, jumpToken = jumpToken,
@@ -444,7 +605,10 @@ internal fun ChatScreen(
 
     if (attachmentSheetOpen) {
         AttachmentPickerSheet(
-            onDismiss = { attachmentSheetOpen = false },
+            onDismiss = {
+                attachmentSheetOpen = false
+                clipboardPick = null
+            },
             onPickPhotos = {
                 photoPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
@@ -452,6 +616,8 @@ internal fun ChatScreen(
             },
             onTakePhoto = onTakePhoto,
             onPickFiles = { documentPickerLauncher.launch(arrayOf("*/*")) },
+            clipboardLabel = clipboardPick?.first,
+            onPasteFromClipboard = clipboardPick?.let { (_, uris) -> { ingestUris(uris) } },
         )
     }
     if (configSheetOpen) {
@@ -463,6 +629,22 @@ internal fun ChatScreen(
             onSetModel = viewModel::setModel,
             onSetEffort = viewModel::setEffort,
             onLoadModelOptions = viewModel::loadModelOptions,
+            onSetServiceTier = viewModel::setServiceTier,
+        )
+    }
+    if (outlineSheetOpen) {
+        OutlinePanel(
+            items = state.conversationOutline,
+            hasMore = state.hasMore,
+            loadingMore = state.isLoadingOlder || state.isSyncingTail,
+            // Bounded: one page per tap, in history mode; never the
+            // transcript's persistent viewport demand.
+            onLoadMore = viewModel::loadOlderForOutline,
+            onSelect = onOutlineSelect,
+            onDismiss = {
+                outlineSheetOpen = false
+                viewModel.dismissOutlinePaging()
+            },
         )
     }
     if (renameDialogOpen) {
@@ -497,6 +679,20 @@ internal fun ChatScreen(
                 onDismiss = { messageInfoBlock = null },
             )
         }
+    }
+    if (exportDialogOpen && sessionExport != null) {
+        SessionExportDialog(
+            sessionId = viewModel.sessionId,
+            support = sessionExport,
+            onDismiss = { exportDialogOpen = false },
+            onSaved = { filename ->
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.session_export_saved, filename),
+                    )
+                }
+            },
+        )
     }
     shareTurnBlock?.let { shareBlock ->
         ShareTurnDialog(
@@ -541,11 +737,23 @@ private fun SessionOverflowMenu(
     scratchlistCount: Int = 0,
     /** null ⇒ scratchlist row hidden (feature off / tests). */
     onOpenScratchlist: (() -> Unit)? = null,
+    /** null ⇒ terminal row hidden (inactive/unsupported session / tests). */
+    onOpenTerminal: (() -> Unit)? = null,
+    /** null ⇒ agent-terminal toggle row hidden (non-PTY/inactive session / tests). */
+    onToggleAgentTerminal: (() -> Unit)? = null,
+    /** null ⇒ outline row hidden (tests / previews). */
+    onOpenOutline: (() -> Unit)? = null,
+    /** null ⇒ hidden (no export support / tests). */
+    onExport: (() -> Unit)? = null,
     /** null ⇒ hidden (scratchlist off or empty composer). */
     onParkDraft: (() -> Unit)? = null,
     /** null ⇒ hidden (hub has no translation provider and the session is off). */
     onToggleTranslateInput: (() -> Unit)? = null,
     translateInputEnabled: Boolean = false,
+    /** Cursor reopen gate reason (missing/checking) — disables the item. */
+    reopenDisabledReason: String? = null,
+    /** Cursor probe-unverified hint — item stays enabled with a caveat. */
+    reopenHint: String? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }) {
@@ -560,6 +768,25 @@ private fun SessionOverflowMenu(
                 onOpenFiles()
             },
         )
+        if (onOpenTerminal != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_open_terminal)) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_sym_terminal), contentDescription = null) },
+                onClick = {
+                    open = false
+                    onOpenTerminal()
+                },
+            )
+        }
+        if (onToggleAgentTerminal != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.agent_terminal_menu)) },
+                onClick = {
+                    open = false
+                    onToggleAgentTerminal()
+                },
+            )
+        }
         if (onOpenScratchlist != null) {
             DropdownMenuItem(
                 text = {
@@ -577,6 +804,15 @@ private fun SessionOverflowMenu(
                 },
             )
         }
+        if (onOpenOutline != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.outline_open)) },
+                onClick = {
+                    open = false
+                    onOpenOutline()
+                },
+            )
+        }
         HorizontalDivider()
         DropdownMenuItem(
             text = { Text(stringResource(R.string.sessions_action_rename)) },
@@ -585,6 +821,15 @@ private fun SessionOverflowMenu(
                 onRename()
             },
         )
+        if (onExport != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.sessions_action_export)) },
+                onClick = {
+                    open = false
+                    onExport()
+                },
+            )
+        }
         if (onToggleTranslateInput != null) {
             DropdownMenuItem(
                 text = {
@@ -615,7 +860,19 @@ private fun SessionOverflowMenu(
         }
         if (!active) {
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.sessions_action_reopen)) },
+                text = {
+                    Column {
+                        Text(stringResource(R.string.sessions_action_reopen))
+                        (reopenDisabledReason ?: reopenHint)?.let { hint ->
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                enabled = reopenDisabledReason == null,
                 onClick = {
                     open = false
                     onReopen()
@@ -736,7 +993,13 @@ internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when
     ChatNotice.DraftParked -> context.getString(R.string.chat_notice_draft_parked)
     ChatNotice.ScratchlistFull -> context.getString(R.string.chat_notice_scratchlist_full)
     ChatNotice.ScratchlistParkFailed -> context.getString(R.string.chat_notice_park_failed)
+    ChatNotice.ScratchlistPromoteStagingFailed ->
+        context.getString(R.string.chat_notice_scratchlist_stage_failed)
+    ChatNotice.ScratchlistRehydratePartial ->
+        context.getString(R.string.chat_notice_scratchlist_rehydrate_failed)
     ChatNotice.AttachmentsUploading -> context.getString(R.string.chat_notice_attachments_uploading)
+    ChatNotice.PromotedAttachmentsLoading ->
+        context.getString(R.string.chat_notice_promoted_attachments_loading)
     ChatNotice.ResumeFailed -> context.getString(R.string.chat_notice_resume_failed)
     ChatNotice.QueuedEditKeptDraft -> context.getString(R.string.chat_notice_edit_kept_draft)
     ChatNotice.QueuedEditScheduleDropped -> context.getString(R.string.chat_notice_edit_schedule_dropped)
