@@ -41,8 +41,8 @@ import org.junit.Test
 /**
  * Device check for pending-download recovery (files foundation review): a
  * download that reached the SAF CreateDocument picker, followed by process
- * death, relaunches the picker from the recreated ViewModel — and the user's
- * late Save decision lands in the file. The real DataStore-backed
+ * death, recovers the file bytes without relaunching the picker — and the
+ * system's redelivered Save decision lands in the file. The real DataStore-backed
  * [PendingDownloadPrefs] survives both "processes"; a recording
  * [ActivityResultRegistry] stands in for the system picker window (batch-34
  * v4 lesson: real user gesture order — tap download, process death while the

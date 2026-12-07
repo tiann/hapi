@@ -27,10 +27,10 @@ import app.hapi.data.store.SessionStore
 import app.hapi.data.store.StoreSyncTargets
 import app.hapi.data.store.WindowSnapshots
 import app.hapi.protocol.wire.SyncEvent
+import app.hapi.companion.ui.components.BoundedSvgDecoder
 import app.hapi.companion.ui.markdown.SessionImageFetcher
 import app.hapi.companion.ui.markdown.SessionImageKeyer
 import coil.ImageLoader
-import coil.decode.SvgDecoder
 import java.io.Closeable
 import java.io.File
 import java.util.Base64
@@ -193,11 +193,12 @@ class HubGraph(
      * Loads `/api/sessions/:id/generated-images/:imageId` (and any other hub
      * URL) through the authed image client: JWT interceptor + silent 401
      * re-auth + the per-hub 256 MB disk cache (images are immutable + ETagged).
-     * `SvgDecoder` rides along so SVG documents (generated images, image-mime
-     * scratchlist attachments) render like the web's `<img>` treatment.
+     * [BoundedSvgDecoder] rides along so SVG documents (generated images,
+     * image-mime scratchlist attachments) render like the web's `<img>`
+     * treatment with bounded size and entity-expansion protection.
      */
     val imageLoader: ImageLoader = ImageLoader.Builder(context)
-        .components { add(SvgDecoder.Factory()) }
+        .components { add(BoundedSvgDecoder.Factory()) }
         .okHttpClient(session.imageClient)
         .build()
 
@@ -219,6 +220,7 @@ class HubGraph(
      */
     val sessionFileImageLoader: ImageLoader = ImageLoader.Builder(context)
         .components {
+            add(BoundedSvgDecoder.Factory())
             add(SessionImageKeyer())
             add(SessionImageFetcher.Factory { sessionId, path, maxBytes ->
                 val response = session.api.readSessionFile(sessionId, path, maxBytes)

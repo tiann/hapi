@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
+import app.hapi.companion.ui.components.BoundedSvgDecoder
 import app.hapi.companion.ui.components.DiffView
 import app.hapi.companion.ui.components.ZoomableImage
 import app.hapi.companion.ui.components.ZoomableImageContent
@@ -56,7 +57,6 @@ import app.hapi.companion.ui.theme.hapi
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
-import coil.decode.SvgDecoder
 import kotlinx.coroutines.delay
 
 /**
@@ -324,12 +324,13 @@ private fun FileContent(state: FileViewerUiState) {
 @Composable
 private fun ImageContent(content: FileContentUiState.Image, fileName: String) {
     // Coil instead of raw BitmapFactory: one path for bitmaps and SVG — the
-    // loader registers SvgDecoder (web feeds the same bytes to <img> via a
-    // data URI, so svg is just another IMAGE_MIME_BY_EXTENSION entry).
+    // loader registers BoundedSvgDecoder (web feeds the same bytes to <img>
+    // via a data URI, so svg is just another IMAGE_MIME_BY_EXTENSION entry;
+    // bounding protects against Undefined height inside verticalScroll()).
     val context = LocalContext.current
-    val imageLoader = remember(content.mimeType) {
+    val imageLoader = remember(context) {
         ImageLoader.Builder(context)
-            .components { add(SvgDecoder.Factory()) }
+            .components { add(BoundedSvgDecoder.Factory()) }
             .build()
     }
     DisposableEffect(imageLoader) {

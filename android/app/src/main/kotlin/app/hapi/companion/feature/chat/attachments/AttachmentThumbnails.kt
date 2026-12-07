@@ -52,10 +52,12 @@ fun rememberChipThumbnail(previewBytes: ByteArray?): ImageBitmap? = remember(pre
 }
 
 /**
- * Full-resolution decode of a wire `previewUrl` for the zoomable viewer:
- * bubble thumbnails are downsampled to the 512 px cap, but zooming (the web
- * viewer shows the original) wants the source pixels. Compose this only while
- * the viewer is open; the caller falls back to its thumbnail when null.
+ * High-resolution decode of a wire `previewUrl` for the zoomable viewer:
+ * bubble thumbnails are downsampled to the 512 px cap, but zooming wants crisp
+ * pixels while still bounding giant web-authored images below GPU texture and
+ * Canvas bitmap limits (keeps 1:1 up to 4095 px via `MAX_IMAGE_DIMENSION`).
+ * Compose this only while the viewer is open; the caller falls back to its
+ * thumbnail when null.
  */
 @Composable
 fun rememberFullPreviewImage(previewUrl: String?): State<ImageBitmap?> =
@@ -63,11 +65,7 @@ fun rememberFullPreviewImage(previewUrl: String?): State<ImageBitmap?> =
         if (previewUrl == null) return@produceState
         value = withContext(Dispatchers.Default) {
             val bytes = AttachmentPolicy.bytesFromDataUrl(previewUrl)
-            try {
-                bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
-            } catch (_: OutOfMemoryError) {
-                null
-            }
+            bytes?.let { decodeDownsampled(it, AttachmentPolicy.MAX_IMAGE_DIMENSION) }
         }
     }
 

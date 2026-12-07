@@ -25,12 +25,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,9 +110,8 @@ data class ZoomableImage(
  * `galleryId`; that registry has no Android equivalent, so callers pass the
  * [images] list and [initialIndex] explicitly (single-image call sites pass
  * one entry and get no paging chrome, matching the 1-image web gallery).
- * [onDismiss] must keep its identity across recompositions (a remembered
- * lambda, as every current call site passes): the gesture handler captures
- * it, so a fresh lambda per recomposition would cancel an in-flight pinch.
+ * [onDismiss] is read via [rememberUpdatedState] so recomposing with a fresh
+ * lambda never cancels an in-flight pinch or invokes a stale callback.
  */
 @Composable
 fun ZoomableImageViewerDialog(
@@ -128,16 +127,20 @@ fun ZoomableImageViewerDialog(
     val index = pageIndex.coerceIn(0, images.lastIndex)
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    var intrinsic by remember { mutableStateOf<Size?>(null) }
 
     val current = images[index]
-    LaunchedEffect(current) {
-        intrinsic = when (val content = current.content) {
-            is ZoomableImageContent.Decoded ->
-                Size(content.bitmap.width.toFloat(), content.bitmap.height.toFloat())
-            is ZoomableImageContent.Loaded -> null
-        }
+    // Scoped per `current` during composition (not LaunchedEffect): Coil hits
+    // memory-cached images synchronously in onRemembered/onState before a
+    // LaunchedEffect runs, so resetting in an effect would wipe intrinsic back
+    // to null and treat taps on the image as backdrop-dismiss clicks.
+    val loadedIntrinsicState = remember(current) { mutableStateOf<Size?>(null) }
+    val intrinsic = when (val content = current.content) {
+        is ZoomableImageContent.Decoded ->
+            Size(content.bitmap.width.toFloat(), content.bitmap.height.toFloat())
+        is ZoomableImageContent.Loaded -> loadedIntrinsicState.value
     }
+    val currentIntrinsic by rememberUpdatedState(intrinsic)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
 
     fun resetView() {
         scale = 1f
@@ -150,7 +153,7 @@ fun ZoomableImageViewerDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { currentOnDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Column(
@@ -168,7 +171,7 @@ fun ZoomableImageViewerDialog(
                 onZoomOut = { scale = ImageViewerMath.zoomBy(scale, -ImageViewerMath.SCALE_STEP) },
                 onZoomIn = { scale = ImageViewerMath.zoomBy(scale, ImageViewerMath.SCALE_STEP) },
                 onReset = { resetView() },
-                onClose = onDismiss,
+                onClose = { currentOnDismiss() },
             )
             Box(
                 modifier = Modifier
@@ -196,7 +199,7 @@ fun ZoomableImageViewerDialog(
                         var backdropPress: BackdropPress? = null
 
                         fun overImage(position: Offset): Boolean {
-                            val intrinsicSize = intrinsic ?: return false
+                            val intrinsicSize = currentIntrinsic ?: return false
                             val box = Size(size.width.toFloat(), size.height.toFloat())
                             val fitted = ImageViewerMath.fittedSize(intrinsicSize, box) ?: return false
                             return ImageViewerMath.visualRect(box, fitted, scale, offset).contains(position)
@@ -235,7 +238,10 @@ fun ZoomableImageViewerDialog(
                                     backdropMaxMovement,
                                 )
                             ) {
-                                onDismiss()
+                                pointers.remove(change.id.value)
+                                backdropPress = null
+                                drag = null
+                                currentOnDismiss()
                                 return
                             }
                             pointers.remove(change.id.value)
@@ -307,6 +313,16 @@ fun ZoomableImageViewerDialog(
                                         if (change.pressed) {
                                             pointers[change.id.value] = change.position
                                             tapTracker.onPointerPosition(change.position)
+                                            backdropPress?.let { press ->
+                                                if (change.id.value == press.pointerId &&
+                                                    !ImageViewerMath.isBackdropClick(
+                                                        ImageViewerMath.distance(change.position, press.start),
+                                                        backdropMaxMovement,
+                                                    )
+                                                ) {
+                                                    backdropPress = null
+                                                }
+                                            }
                                         }
                                     }
                                     val activePinch = pinch
@@ -353,7 +369,7 @@ fun ZoomableImageViewerDialog(
                     is ZoomableImageContent.Loaded -> LoadedImage(
                         content = content,
                         fileName = current.fileName,
-                        onIntrinsic = { intrinsic = it },
+                        onIntrinsic = { loadedIntrinsicState.value = it },
                         modifier = Modifier.fillMaxSize().then(transform),
                     )
                     is ZoomableImageContent.Decoded -> Image(

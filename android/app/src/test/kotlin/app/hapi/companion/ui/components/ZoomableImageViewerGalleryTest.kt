@@ -3,20 +3,37 @@ package app.hapi.companion.ui.components
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.HapiTheme
+import coil.ImageLoader
+import coil.decode.DataSource
+import coil.fetch.DrawableResult
+import coil.fetch.Fetcher
+import coil.key.Keyer
+import coil.request.ImageRequest
+import coil.request.Options
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -96,5 +113,86 @@ class ZoomableImageViewerGalleryTest {
         compose.onNodeWithText("b.png").assertIsDisplayed()
         compose.onNodeWithContentDescription(previousLabel()).assertIsEnabled()
         compose.onNodeWithContentDescription(nextLabel()).assertIsNotEnabled()
+    }
+
+    @Test
+    fun `cached coil image preserves intrinsic hit-testing and uses updated onDismiss`() {
+        val model = Any()
+        val cachedBitmap = Bitmap.createBitmap(400, 100, Bitmap.Config.ARGB_8888)
+        val loader = ImageLoader.Builder(context)
+            .dispatcher(Dispatchers.Main.immediate)
+            .components {
+                add(Keyer<Any> { data, _ -> if (data === model) "test-cached-wide" else null })
+                add(Fetcher.Factory<Any> { data, _: Options, _ ->
+                    if (data !== model) return@Factory null
+                    Fetcher {
+                        DrawableResult(
+                            drawable = BitmapDrawable(context.resources, cachedBitmap),
+                            isSampled = false,
+                            dataSource = DataSource.MEMORY_CACHE,
+                        )
+                    }
+                })
+            }
+            .build()
+        // Pre-warm Coil's memory cache so AsyncImagePainter resolves synchronously
+        // during composition/onRemembered, mirroring tapping an already-loaded thumbnail.
+        runBlocking {
+            loader.execute(ImageRequest.Builder(context).data(model).build())
+        }
+        var dismissTarget by mutableStateOf("initial")
+        val dismissedBy = mutableListOf<String>()
+        val images = listOf(
+            ZoomableImage(ZoomableImageContent.Loaded(model, loader), "wide.png"),
+        )
+        try {
+            compose.setContent {
+                HapiTheme {
+                    val label = dismissTarget
+                    ZoomableImageViewerDialog(
+                        images = images,
+                        onDismiss = { dismissedBy += label },
+                    )
+                }
+            }
+            compose.waitForIdle()
+
+            // Recompose with a fresh onDismiss closure capturing updated state.
+            dismissTarget = "updated"
+            compose.waitForIdle()
+
+            // Tapping the center of the fitted 4:1 image must NOT dismiss.
+            // Pre-fix: LaunchedEffect(current) wiped intrinsic back to null after
+            // Coil resolved the memory cache, turning image taps into backdrop closes.
+            compose.onNodeWithTag("zoomable-canvas").performTouchInput {
+                click(center)
+            }
+            compose.waitForIdle()
+            assertTrue("tap on image center must not dismiss", dismissedBy.isEmpty())
+
+            // Dragging away from the backdrop and back to start must NOT dismiss.
+            compose.onNodeWithTag("zoomable-canvas").performTouchInput {
+                val backdropPoint = Offset(center.x, top + 8f)
+                down(backdropPoint)
+                advanceEventTime(20)
+                moveTo(Offset(center.x, top + 120f))
+                advanceEventTime(20)
+                moveTo(backdropPoint)
+                advanceEventTime(20)
+                up()
+            }
+            compose.waitForIdle()
+            assertTrue("drag away and back from backdrop must not dismiss", dismissedBy.isEmpty())
+
+            // Clean backdrop tap invokes the latest onDismiss callback.
+            compose.onNodeWithTag("zoomable-canvas").performTouchInput {
+                click(Offset(center.x, top + 8f))
+            }
+            compose.waitForIdle()
+            assertEquals(listOf("updated"), dismissedBy)
+            assertFalse("stale callback must not fire", "initial" in dismissedBy)
+        } finally {
+            loader.shutdown()
+        }
     }
 }
