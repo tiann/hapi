@@ -493,6 +493,10 @@
     <string name="chat_config_loading_models">モデルを読み込み中…</string>
     <string name="chat_config_models_unavailable">このセッションではモデル一覧を利用できません。</string>
     <string name="chat_config_effort">エフォート</string>
+    <string name="chat_config_reasoning_effort">推論エフォート</string>
+    <string name="chat_config_fast_mode">高速モード</string>
+    <string name="chat_config_fast_mode_standard">標準</string>
+    <string name="chat_config_fast_mode_fast">高速</string>
 
     <!-- Chat blocks (B-M2c/d) -->
     <string name="chat_tool_awaiting_approval">承認待ち</string>
