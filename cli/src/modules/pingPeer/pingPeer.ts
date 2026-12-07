@@ -1148,7 +1148,7 @@ const IDLE_FALLBACK_POLLS = 60
 const SEND_ATTEMPTS = 3
 
 /** Flavors whose remote launchers post a `ready` event at turn end; Pi does not. */
-const PEER_REPLY_FLAVORS = new Set(['claude', 'codex', 'cursor', 'opencode', 'copilot', 'kimi', 'grok', 'dsh', 'agy'])
+const PEER_REPLY_FLAVORS = new Set(['claude', 'codex', 'cursor', 'opencode', 'copilot', 'kimi', 'grok', 'hermes', 'dsh', 'agy'])
 
 export function supportsPeerReply(flavor: string | null | undefined): boolean {
     return PEER_REPLY_FLAVORS.has(flavor ?? 'claude')

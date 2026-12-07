@@ -548,20 +548,34 @@ export class AcpSdkBackend implements AgentBackend {
         return sessionId;
     }
 
-    async loadSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
+    async loadSession(
+        config: AgentSessionConfig & { sessionId: string },
+        options?: { rejectEmptyResult?: boolean; signal?: AbortSignal }
+    ): Promise<string> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
 
         const response = await withRetry(
-            () => this.transport!.sendRequest('session/load', {
-                sessionId: config.sessionId,
-                cwd: config.cwd,
-                mcpServers: config.mcpServers,
-                ...(config.meta ? { _meta: config.meta } : {})
-            }),
+            async () => {
+                const res = await this.transport!.sendRequest('session/load', {
+                    sessionId: config.sessionId,
+                    cwd: config.cwd,
+                    mcpServers: config.mcpServers,
+                    ...(config.meta ? { _meta: config.meta } : {})
+                });
+                const isEmptyResult = res === null
+                    || res === undefined
+                    || (isObject(res) && Object.keys(res).length === 0);
+                if (options?.rejectEmptyResult && isEmptyResult) {
+                    throw new Error('ACP session/load returned empty result (session not found)');
+                }
+                return res;
+            },
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
+                ...(options?.signal ? { signal: options.signal } : {}),
+                ...(options?.rejectEmptyResult ? { shouldRetry: isAcpIndeterminateError } : {}),
                 onRetry: (error, attempt, nextDelayMs) => {
                     logger.debug(`[ACP] session/load attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
                 }
@@ -690,9 +704,9 @@ export class AcpSdkBackend implements AgentBackend {
 
         if (usedConfigOption) {
             this.captureSessionMetadata(sessionId, response);
-        } else if (opts?.flavor === 'opencode' || opts?.flavor === 'grok') {
-            // OpenCode's set_model response only carries an opaque `_meta` block,
-            // not `availableModels`/`currentModelId`. Optimistically update the
+        } else if (opts?.flavor === 'opencode' || opts?.flavor === 'grok' || opts?.flavor === 'hermes') {
+            // OpenCode / Grok / Hermes set_model responses do not echo back
+            // `availableModels`/`currentModelId`. Optimistically update the
             // cached currentModelId (the call succeeded, so the agent has switched)
             // while preserving the availableModels list captured from session/new.
             this.updateCurrentModelOptimistic(sessionId, modelId);

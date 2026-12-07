@@ -3379,4 +3379,59 @@ describe('AcpSdkBackend agentInfo.version and flushPendingMessageBuffers', () =>
             } finally { t.restore(); }
         });
     });
+
+    describe('Hermes ACP compatibility', () => {
+        it('rejects null and empty-object session/load responses without retrying when rejectEmptyResult is set', async () => {
+            const sendRequest = vi.fn()
+                .mockResolvedValueOnce(null)
+                .mockResolvedValueOnce({});
+            const backend = new AcpSdkBackend({ command: 'hermes', args: ['acp'], flavor: 'hermes' });
+            (backend as unknown as { transport: { sendRequest: typeof sendRequest; close: () => Promise<boolean> } }).transport = {
+                sendRequest,
+                close: async () => true
+            };
+
+            await expect(backend.loadSession(
+                { sessionId: 'missing-id-null', cwd: '/tmp/project', mcpServers: [] },
+                { rejectEmptyResult: true }
+            )).rejects.toThrow(/returned empty result/i);
+            await expect(backend.loadSession(
+                { sessionId: 'missing-id-empty', cwd: '/tmp/project', mcpServers: [] },
+                { rejectEmptyResult: true }
+            )).rejects.toThrow(/returned empty result/i);
+            expect(sendRequest).toHaveBeenCalledTimes(2);
+            await backend.disconnect();
+        });
+
+        it('optimistically updates currentModelId on setModel for hermes when server returns empty response', async () => {
+            const sendRequest = vi.fn(async (method: string) => {
+                if (method === 'session/new') {
+                    return {
+                        sessionId: 'hermes-1',
+                        models: {
+                            currentModelId: 'openrouter:anthropic/claude-sonnet-4',
+                            availableModels: [
+                                { modelId: 'openrouter:anthropic/claude-sonnet-4', name: 'anthropic/claude-sonnet-4' },
+                                { modelId: 'openrouter:openai/gpt-5', name: 'openai/gpt-5' }
+                            ]
+                        }
+                    };
+                }
+                if (method === 'session/set_model') {
+                    return {};
+                }
+                return {};
+            });
+            const backend = new AcpSdkBackend({ command: 'hermes', args: ['acp'], flavor: 'hermes' });
+            (backend as unknown as { transport: { sendRequest: typeof sendRequest; close: () => Promise<boolean> } }).transport = {
+                sendRequest,
+                close: async () => true
+            };
+
+            const sid = await backend.newSession({ cwd: '/tmp/project', mcpServers: [] });
+            await backend.setModel(sid, 'openrouter:openai/gpt-5', { flavor: 'hermes' });
+            expect(backend.getSessionModelsMetadata(sid)?.currentModelId).toBe('openrouter:openai/gpt-5');
+            await backend.disconnect();
+        });
+    });
 });

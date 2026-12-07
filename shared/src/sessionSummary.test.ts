@@ -130,6 +130,20 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBe('dsh-session-1')
     })
 
+    it('uses the Hermes native session id as the resume token', () => {
+        const summary = toSessionSummary(makeSession({
+            metadata: {
+                path: '/proj',
+                host: 'local',
+                flavor: 'hermes',
+                codexSessionId: 'stale-codex-id',
+                hermesSessionId: 'hermes-session-1'
+            }
+        }))
+
+        expect(summary.metadata?.agentSessionId).toBe('hermes-session-1')
+    })
+
     it('does not fall back to a stale cross-agent id for a known flavor', () => {
         const summary = toSessionSummary(makeSession({
             metadata: {

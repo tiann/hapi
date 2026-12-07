@@ -9,6 +9,7 @@ import {
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
+import { resolveHermesAcpCommand } from '@/hermes/utils/hermesBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 
 type LaunchEnvironment = Record<string, string | undefined>
@@ -34,6 +35,9 @@ function resolveLaunchSpec(agent: AgentFlavor, env: LaunchEnvironment, context: 
     }
     if (agent === 'dsh') {
         return resolveDshAcpCommand(env)
+    }
+    if (agent === 'hermes') {
+        return resolveHermesAcpCommand(env)
     }
     return { command: getAgentLaunchCommand(agent, env), args: [] }
 }

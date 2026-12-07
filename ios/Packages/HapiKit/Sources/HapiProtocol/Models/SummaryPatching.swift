@@ -119,6 +119,7 @@ public enum SummaryPatching {
             case .gemini: flavorSessionId = metadata.geminiSessionId
             case .opencode: flavorSessionId = metadata.opencodeSessionId
             case .grok: flavorSessionId = metadata.grokSessionId
+            case .hermes: flavorSessionId = metadata.hermesSessionId
             case .agy: flavorSessionId = metadata.agySessionId
             case .cursor: flavorSessionId = metadata.cursorSessionId
             case .kimi: flavorSessionId = metadata.kimiSessionId
@@ -137,6 +138,7 @@ public enum SummaryPatching {
             metadata.geminiSessionId,
             metadata.opencodeSessionId,
             metadata.grokSessionId,
+            metadata.hermesSessionId,
             metadata.agySessionId,
             metadata.cursorSessionId,
             metadata.kimiSessionId,

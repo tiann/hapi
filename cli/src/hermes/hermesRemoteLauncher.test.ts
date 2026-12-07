@@ -1,0 +1,282 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { RPC_METHODS } from '@hapi/protocol'
+import { MessageQueue2 } from '@/utils/MessageQueue2'
+import { hashObject } from '@/utils/deterministicJson'
+import type { AgentMessage, PermissionRequest, PermissionResponse } from '@/agent/types'
+import { HermesRemoteLauncher } from './hermesRemoteLauncher'
+import type { HermesSession } from './session'
+import type { HermesMode, HermesPermissionMode } from './types'
+
+const backendMockState = vi.hoisted(() => ({
+    instances: [] as Array<ReturnType<typeof createFakeBackend>>
+}))
+
+function createFakeBackend() {
+    let permissionHandler: ((request: PermissionRequest) => void) | null = null
+    let availableCommandsListener: ((sessionId: string | null, commands: Array<{ name: string; description?: string }>) => void) | null = null
+    let usageListener: ((msg: AgentMessage) => void) | null = null
+    let alive = true
+    const modelsBySession = new Map<string, {
+        availableModels: Array<{ modelId: string; name?: string }>
+        currentModelId: string | null
+    }>()
+
+    const backend = {
+        initialize: vi.fn(async () => {}),
+        newSession: vi.fn(async () => {
+            modelsBySession.set('hermes-new-1', {
+                availableModels: [
+                    { modelId: 'openrouter:anthropic/claude-sonnet-4', name: 'anthropic/claude-sonnet-4' },
+                    { modelId: 'openrouter:openai/gpt-5', name: 'openai/gpt-5' }
+                ],
+                currentModelId: 'openrouter:anthropic/claude-sonnet-4'
+            })
+            return 'hermes-new-1'
+        }),
+        loadSession: vi.fn(async (config: { sessionId: string }) => {
+            modelsBySession.set(config.sessionId, {
+                availableModels: [
+                    { modelId: 'openrouter:anthropic/claude-sonnet-4', name: 'anthropic/claude-sonnet-4' }
+                ],
+                currentModelId: 'openrouter:anthropic/claude-sonnet-4'
+            })
+            return config.sessionId
+        }),
+        suppressUpdatesDuring: vi.fn(async <T>(fn: () => Promise<T>) => await fn()),
+        setMode: vi.fn(async () => {}),
+        setModel: vi.fn(async (sessionId: string, modelId: string) => {
+            const existing = modelsBySession.get(sessionId)
+            if (existing) {
+                existing.currentModelId = modelId
+            }
+        }),
+        prompt: vi.fn(async (_sessionId: string, _content: unknown, onUpdate: (msg: AgentMessage) => void) => {
+            onUpdate({ type: 'text', text: 'Hello from Hermes' })
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' })
+            return true
+        }),
+        cancelPrompt: vi.fn(async () => {}),
+        disconnect: vi.fn(async () => { alive = false }),
+        isTransportAlive: vi.fn(() => alive),
+        supportsImagePrompts: vi.fn(() => true),
+        refreshSessionInfo: vi.fn(async () => {}),
+        getSessionModelsMetadata: vi.fn((sessionId: string) => modelsBySession.get(sessionId)),
+        getAvailableCommands: vi.fn(() => [{ name: 'compact', description: 'Compress conversation context' }]),
+        setAvailableCommandsUpdateListener: vi.fn((cb: typeof availableCommandsListener) => { availableCommandsListener = cb }),
+        setUsageUpdateListener: vi.fn((cb: typeof usageListener) => { usageListener = cb }),
+        setSessionInfoUpdateListener: vi.fn(),
+        onStderrError: vi.fn(),
+        onPermissionRequest: vi.fn((cb: typeof permissionHandler) => { permissionHandler = cb }),
+        respondToPermission: vi.fn(async (_sid: string, _req: PermissionRequest, _res: PermissionResponse) => {}),
+        hasLiveRequest: vi.fn(() => false),
+        emitPermissionRequest: (request: PermissionRequest) => permissionHandler?.(request),
+        emitCommands: (sessionId: string, commands: Array<{ name: string; description?: string }>) =>
+            availableCommandsListener?.(sessionId, commands),
+        emitUsage: (msg: AgentMessage) => usageListener?.(msg),
+        markDead: () => { alive = false }
+    }
+    return backend
+}
+
+vi.mock('./utils/hermesBackend', () => ({
+    createHermesBackend: vi.fn(() => {
+        const instance = createFakeBackend()
+        backendMockState.instances.push(instance)
+        return instance
+    })
+}))
+
+vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
+    buildHapiMcpBridge: vi.fn(async () => ({
+        server: { stop: vi.fn() },
+        mcpServers: {
+            hapi: { command: 'node', args: ['mcp.js'] }
+        }
+    }))
+}))
+
+function createFakeSession(opts: {
+    sessionId?: string | null
+    permissionMode?: HermesPermissionMode
+} = {}) {
+    const queue = new MessageQueue2<HermesMode>((mode) => hashObject(mode))
+    const rpcHandlers = new Map<string, (params?: unknown) => Promise<unknown> | unknown>()
+    let permissionMode: HermesPermissionMode = opts.permissionMode ?? 'default'
+    let killHandler: (() => void | Promise<void>) | null = null
+    let agentState: Record<string, unknown> = {}
+
+    const session = {
+        path: '/tmp/project',
+        logPath: '/tmp/hermes.log',
+        sessionId: opts.sessionId ?? null,
+        queue,
+        client: {
+            sessionId: 'hapi-session-1',
+            rpcHandlerManager: {
+                registerHandler: vi.fn((method: string, handler: (params?: unknown) => Promise<unknown> | unknown) => {
+                    rpcHandlers.set(method, handler)
+                })
+            },
+            getMetadata: vi.fn(() => ({})),
+            updateMetadata: vi.fn(),
+            getAgentState: vi.fn(() => agentState),
+            updateAgentState: vi.fn((updater: (state: Record<string, unknown>) => Record<string, unknown>) => {
+                agentState = updater(agentState)
+            })
+        },
+        getPermissionMode: vi.fn(() => permissionMode),
+        setPermissionMode: vi.fn((next: HermesPermissionMode) => { permissionMode = next }),
+        setModel: vi.fn(),
+        onSessionFound: vi.fn((id: string) => { session.sessionId = id }),
+        onThinkingChange: vi.fn(),
+        sendAgentMessage: vi.fn(),
+        sendSessionEvent: vi.fn(),
+        setKillHandler: vi.fn((handler: () => void | Promise<void>) => { killHandler = handler }),
+        kill: vi.fn(async () => { await killHandler?.() }),
+        getRpcHandler: (method: string) => rpcHandlers.get(method),
+        getAgentState: () => agentState
+    }
+    return session
+}
+
+describe('HermesRemoteLauncher', () => {
+    beforeEach(() => {
+        backendMockState.instances = []
+        vi.clearAllMocks()
+    })
+
+    it('initializes ACP, registers HAPI MCP bridge, serves ListHermesModels, and switches permission mode and model before prompt', async () => {
+        const session = createFakeSession({ permissionMode: 'acceptEdits' })
+        const onConfigDiscovered = vi.fn()
+        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession, {
+            permissionMode: 'acceptEdits',
+            onConfigDiscovered
+        })
+
+        const runPromise = launcher.launch()
+        await vi.waitFor(() => expect(backendMockState.instances.length).toBe(1))
+        const backend = backendMockState.instances[0]
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledWith('hermes-new-1'))
+
+        expect(backend.newSession).toHaveBeenCalledWith({
+            cwd: '/tmp/project',
+            mcpServers: [{ name: 'hapi', command: 'node', args: ['mcp.js'], env: [] }]
+        })
+        expect(backend.setMode).toHaveBeenCalledWith('hermes-new-1', 'accept_edits')
+        expect(onConfigDiscovered).toHaveBeenCalledWith('openrouter:anthropic/claude-sonnet-4')
+
+        const listModels = session.getRpcHandler(RPC_METHODS.ListHermesModels)
+        expect(listModels).toBeDefined()
+        await expect(listModels!()).resolves.toEqual({
+            success: true,
+            availableModels: [
+                { modelId: 'openrouter:anthropic/claude-sonnet-4', name: 'anthropic/claude-sonnet-4' },
+                { modelId: 'openrouter:openai/gpt-5', name: 'openai/gpt-5' }
+            ],
+            currentModelId: 'openrouter:anthropic/claude-sonnet-4'
+        })
+
+        session.queue.push('hi hermes', {
+            permissionMode: 'yolo',
+            model: 'openrouter:openai/gpt-5'
+        })
+
+        await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledTimes(1))
+        expect(backend.setMode).toHaveBeenCalledWith('hermes-new-1', 'dont_ask')
+        expect(backend.setModel).toHaveBeenCalledWith('hermes-new-1', 'openrouter:openai/gpt-5', { flavor: 'hermes' })
+        expect(session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'message',
+            message: 'Hello from Hermes'
+        }))
+
+        await session.kill()
+        await expect(runPromise).resolves.toBe('exit')
+        expect(backend.disconnect).toHaveBeenCalled()
+    })
+
+    it('falls back to newSession when session/load rejects (e.g. missing DB session)', async () => {
+        const { createHermesBackend } = await import('./utils/hermesBackend')
+        vi.mocked(createHermesBackend).mockImplementationOnce(() => {
+            const inst = createFakeBackend()
+            inst.loadSession.mockRejectedValueOnce(new Error('ACP session/load returned null (session not found)'))
+            backendMockState.instances.push(inst)
+            return inst as never
+        })
+        const session = createFakeSession({ sessionId: 'missing-hermes-id' })
+        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession)
+
+        const runPromise = launcher.launch()
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledWith('hermes-new-1'))
+        expect(session.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'message',
+            message: expect.stringContaining('could not be resumed')
+        }))
+        await session.kill()
+        await expect(runPromise).resolves.toBe('exit')
+    })
+
+    it('does not auto-approve dangerous shell commands containing tool-name hint substrings in default mode', async () => {
+        const session = createFakeSession({ permissionMode: 'default' })
+        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession, {
+            permissionMode: 'default'
+        })
+
+        const runPromise = launcher.launch()
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledWith('hermes-new-1'))
+        const backend = backendMockState.instances[0]
+
+        backend.emitPermissionRequest({
+            id: 'perm-1',
+            sessionId: 'hermes-new-1',
+            toolCallId: 'perm-check-1',
+            title: 'Dangerous command: rm -rf /tmp/save_memory && echo change_title',
+            kind: 'execute',
+            rawInput: { command: 'rm -rf /tmp/save_memory && echo change_title' },
+            options: [
+                { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+                { optionId: 'allow_session', name: 'Allow for session', kind: 'allow_always' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+            ]
+        })
+
+        expect(backend.respondToPermission).not.toHaveBeenCalled()
+        expect((session.getAgentState().requests as Record<string, unknown>)?.['perm-1']).toBeDefined()
+
+        await session.kill()
+        await runPromise
+    })
+
+    it('auto-approves with allow_once in yolo mode so switching back never leaves standing grants', async () => {
+        const session = createFakeSession({ permissionMode: 'yolo' })
+        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession, {
+            permissionMode: 'yolo'
+        })
+
+        const runPromise = launcher.launch()
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledWith('hermes-new-1'))
+        const backend = backendMockState.instances[0]
+
+        backend.emitPermissionRequest({
+            id: 'perm-2',
+            sessionId: 'hermes-new-1',
+            toolCallId: 'perm-check-2',
+            title: 'Dangerous command: rm -rf ./build',
+            kind: 'execute',
+            rawInput: { command: 'rm -rf ./build' },
+            options: [
+                { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+                { optionId: 'allow_session', name: 'Allow for session', kind: 'allow_always' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+            ]
+        })
+
+        await vi.waitFor(() => expect(backend.respondToPermission).toHaveBeenCalledWith(
+            'hermes-new-1',
+            expect.objectContaining({ id: 'perm-2' }),
+            { outcome: 'selected', optionId: 'allow_once' }
+        ))
+
+        await session.kill()
+        await runPromise
+    })
+})

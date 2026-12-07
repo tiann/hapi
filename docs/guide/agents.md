@@ -1,5 +1,5 @@
 ---
-description: "Coding agents supported by HAPI (Claude Code, Codex, Cursor, Grok Build, OpenCode, Kimi, Copilot, Antigravity, Pi, DeepSeek Harness) and which features each supports."
+description: "Coding agents supported by HAPI (Claude Code, Codex, Cursor, Grok Build, Hermes, OpenCode, Kimi, Copilot, Antigravity, Pi, DeepSeek Harness) and which features each supports."
 ---
 
 # Supported Agents
@@ -20,6 +20,7 @@ agent's integration; their supported syntax varies by agent.
 | Codex | `hapi codex` | Native terminal + `codex app-server` (Codex 0.154.0+) | ✓ | ✓ | `default` `read-only` `autoReview` `yolo` (+ `plan` collaboration mode) | ✓ |
 | Cursor Agent | `hapi cursor` | ACP (`agent acp`); legacy stream-json resume | ✓ | ✓ | `default` `plan` `ask` `debug` `autoReview` `yolo` | ✓ |
 | Grok Build | `hapi grok` | ACP (`grok agent stdio`) | ✓ | ✓ | `default` `auto` `plan` `bypassPermissions` | ✓ |
+| Hermes | `hapi hermes` | ACP (`hermes acp`) | — | ✓ | `default` `acceptEdits` `yolo` | ✓ |
 | GitHub Copilot | `hapi copilot` | ACP (`copilot --acp --stdio`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | Kimi | `hapi kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | OpenCode | `hapi opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
@@ -40,6 +41,7 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | Codex | ✓ | ✓ (reasoning effort) | Fork (no rewind) | ✓ | ✓ |
 | Cursor Agent | ✓ (ACP sessions) | — | — | — | — |
 | Grok Build | — | ✓ | Probed | — | — |
+| Hermes | — | — | — | — | — |
 | GitHub Copilot | — | ✓ | — | — | — |
 | Kimi | — | ✓ | — | — | — |
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
@@ -414,6 +416,14 @@ project's `.dsh/skills`, and the shared `~/.agents/skills` / `.agents/skills`
 directories. Since the ACP composition accepts no client-supplied MCP servers,
 HAPI's `skill_lookup` bridge is not available to DSH sessions; a skill named in
 the prompt is loaded by DSH through its own `skill` tool and catalog.
+
+## Hermes
+
+`hapi hermes` runs [Hermes Agent](https://github.com/NousResearch/hermes-agent) over ACP (`hermes acp`) in remote mode. Override the binary or arguments with `HAPI_HERMES_ACP_COMMAND` and `HAPI_HERMES_ACP_ARGS_JSON` when running a custom wrapper (such as `hermes-acp`).
+
+- **Permission modes:** `default` (`default`), `acceptEdits` (`accept_edits`), and `yolo` (`dont_ask` plus one-shot HAPI auto-approval for remaining requests).
+- **Models & resume:** HAPI persists the native Hermes session ID (`hermesSessionId`), restores prior context via ACP `session/load` (falling back to a new session if the stored DB session is gone), and exposes Hermes's live ACP model catalog in chat for inline `session/set_model` switching.
+- **MCP & skills:** HAPI mounts its MCP bridge (`change_title`, `session_job`, `skill_lookup`, peer tools) through ACP `mcpServers`, and discovers skills under `$HERMES_HOME/skills` (`~/.hermes/skills`), `.hermes/skills`, and `.agents/skills`.
 
 ## Other agents
 

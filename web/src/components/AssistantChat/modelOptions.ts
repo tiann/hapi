@@ -174,6 +174,9 @@ export function getModelOptionsForFlavor(
     if (flavor === 'dsh') {
         return []
     }
+    if (flavor === 'hermes') {
+        return []
+    }
     if (flavor === 'cursor') {
         return withCurrentModelOption([{ value: 'auto', label: CURSOR_AUTO_MODEL_LABEL }], currentModel)
     }

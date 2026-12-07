@@ -10,6 +10,7 @@ Choose a supported coding agent from your terminal and control its sessions remo
 - Starts Grok Build locally or via ACP for remote sessions.
 - Starts OpenCode mode via ACP and its plugin hook system.
 - Starts DeepSeek Harness through an external ACP stdio server.
+- Starts Hermes Agent through `hermes acp` over stdio.
 - Provides an MCP stdio bridge for external tools.
 - Manages a background runner for long-running sessions.
 - Includes diagnostics and auth helpers.
@@ -43,6 +44,7 @@ Choose a supported coding agent from your terminal and control its sessions remo
 - `hapi opencode` - Start OpenCode mode via ACP. See `src/opencode/runOpencode.ts`.
   Note: OpenCode supports local and remote modes; local mode streams via OpenCode plugins.
 - `hapi dsh` - Start DeepSeek Harness through ACP. See `src/dsh/runDsh.ts`.
+- `hapi hermes` - Start Hermes Agent through ACP (`hermes acp`). See `src/hermes/runHermes.ts`.
   DSH is remote-only and its ACP server must be configured separately.
 - `hapi resume [sessionId]` - List resumable sessions for this machine or resume one locally.
 - `hapi ping-peer <session-id-prefix> <message>` - Message another session. Inactive targets are refused (exit 5) unless `--wake` resumes them first. Prefer this or MCP `ping_peer` / `list_peers` over reinventing JWT+curl. Also `--message-file` / `--list [--all]` (active sessions with machine and cwd; `--all` includes inactive).
@@ -286,6 +288,7 @@ DSH owns MCP injection, live tool/reasoning telemetry and permission policy.
 - `HAPI_EXTRA_HEADERS_JSON` - JSON object of extra headers to send on CLI → hub requests, e.g. `{"Cookie":"CF_Authorization=..."}`. Can also be set as the `extraHeaders` object in `~/.hapi/settings.json` (environment variable wins).
 - `HAPI_CLAUDE_PATH` - Path to a specific `claude` executable.
 - `HAPI_DSH_ACP_COMMAND` - ACP server executable for `hapi dsh` (default: `dsh` with `--profile acp`).
+- `HAPI_HERMES_ACP_COMMAND` - ACP server executable for `hapi hermes` (default: `hermes` with `acp`; override args with `HAPI_HERMES_ACP_ARGS_JSON`).
 - `HAPI_DSH_ACP_CONFIG` - Optional config path for the configured DSH ACP server (`--config` with `HAPI_DSH_ACP_COMMAND`, `--patch` overlay on the default official CLI).
 - `HAPI_DSH_ACP_ARGS_JSON` - Optional JSON array of ACP server arguments.
 - `HAPI_HTTP_MCP_URL` - Default MCP target for `hapi mcp`.

@@ -115,6 +115,21 @@ describe('agent executable resolution', () => {
         })).toEqual({ agent: 'dsh', available: true })
     })
 
+    it('resolves Hermes ACP command and rejects malformed HAPI_HERMES_ACP_ARGS_JSON', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
+        await makeExecutable(directory, 'hermes')
+        await makeExecutable(directory, 'hermes-acp')
+        expect(getAgentAvailability('hermes', { PATH: directory })).toEqual({ agent: 'hermes', available: true })
+        expect(getAgentAvailability('hermes', {
+            PATH: directory,
+            HAPI_HERMES_ACP_COMMAND: 'hermes-acp',
+        })).toEqual({ agent: 'hermes', available: true })
+        expect(getAgentAvailability('hermes', {
+            PATH: directory,
+            HAPI_HERMES_ACP_ARGS_JSON: 'not json',
+        }).reason).toBe('invalid_configuration')
+    })
+
     it('accepts a macOS Codex app executable when the CLI is absent', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
         const appCommand = join(directory, 'Codex.app', 'Contents', 'Resources', 'codex')
