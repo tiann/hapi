@@ -925,7 +925,6 @@
     <string name="chat_model_error_bridge">Bridge &amp; retry</string>
     <string name="chat_model_error_bridging">Bridging…</string>
     <string name="chat_model_error_failed">Could not update the model error</string>
-
     <!-- Machines settings (web /settings/machines twin) -->
     <string name="settings_machines">Machines</string>
     <string name="settings_machines_summary">Give your machines names of your own. Only machines that are currently online are listed.</string>
@@ -943,4 +942,13 @@
     <string name="settings_dictation_provider">Transcription provider</string>
     <string name="settings_dictation_language">Language</string>
     <string name="settings_dictation_language_auto">Auto-detect</string>
+
+    <!-- Cursor reopen gate + migration banner (tiann/hapi#1084, #873; slice C) -->
+    <string name="sessions_reopen_cursor_missing">Cursor chat data is no longer available on the recorded machine.</string>
+    <string name="sessions_reopen_cursor_checking">Checking whether Cursor chat data is still available on the recorded machine.</string>
+    <string name="sessions_reopen_cursor_unverified">Could not verify Cursor chat data (runner may be outdated). Reopen is still available — upgrade the CLI on that machine if reopen fails.</string>
+    <string name="chat_cursor_migration_title">Upgrading Cursor session</string>
+    <string name="chat_cursor_migration_body">Switching this legacy chat to the safer ACP protocol. This takes 15-20 seconds for sessions with long history; your conversation will resume automatically and any draft text will survive.</string>
+    <string name="chat_cursor_migration_ambiguous_title">Cursor session upgrade needs manual review</string>
+    <string name="chat_cursor_migration_ambiguous_body">This chat exists on disk in multiple workspace folders or the on-disk size does not match the synced history, so HAPI refused to transplant it automatically. Check hub logs for the candidate list (search for "[migrator] ambiguous legacy store" or "[migrator] size sanity check refused"), delete the stale drawers under ~/.cursor/chats/, and reopen the session.</string>
 </resources>

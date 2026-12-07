@@ -994,6 +994,7 @@ private class SessionListViewModelHolder : ViewModel() {
             hubKey = hubGraph.hubUrl,
             connectionState = hubGraph.sseEngine.connectionState(SseSubscriptionKey.Global),
             orderStore = orderStore,
+            cursorChatStoreProbe = hubGraph.session.api::getCursorChatStoreStatus,
         ).also { model = it }
     }
 
