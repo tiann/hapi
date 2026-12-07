@@ -39,6 +39,8 @@ import app.hapi.companion.di.viewModelFactory
 import app.hapi.companion.feature.chat.ChatMedia
 import app.hapi.companion.feature.chat.ChatHost
 import app.hapi.companion.feature.chat.ChatViewModel
+import app.hapi.companion.feature.agentterminal.AgentTerminalViewModel
+import app.hapi.companion.feature.agentterminal.SocketIoAgentTerminalGateway
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
 import app.hapi.companion.feature.chat.attachments.PrepareResult
 import app.hapi.companion.feature.chat.attachments.ScratchlistPromoter
@@ -106,6 +108,7 @@ import app.hapi.companion.feature.terminal.SocketIoTerminalGateway
 import app.hapi.companion.feature.terminal.TerminalEventListener
 import app.hapi.companion.feature.terminal.TerminalScreen
 import app.hapi.companion.feature.terminal.TerminalViewModel
+import app.hapi.data.HubSession
 import app.hapi.data.auth.AuthTerminalReason
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.protocol.wire.PasskeySummary
@@ -641,6 +644,7 @@ fun HapiNavigation() {
                 onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
                 onOpenTerminal = { navController.navigate(Routes.terminal(sessionId)) },
+                agentTerminal = holder.agentTerminal,
                 sessionExport = remember(hubGraph, graph) {
                     SessionExportSupport(
                         fetcher = ApiSessionExportFetcher(hubGraph.session.api),
@@ -1143,13 +1147,46 @@ private class ChatViewModelHolder(
         languageCode = { dictationLanguage.value },
     )
 
+    /**
+     * Agent PTY panel, chat-embedded. Lives with the chat VM so the
+     * socket (and its unsubscribe-on-destroy) follows the chat screen's
+     * lifetime, not the panel's show/hide toggles. Lazy: it only connects
+     * once the panel is first opened (web connects at hidden mount).
+     */
+    val agentTerminal = AgentTerminalViewModel(
+        sessionId = sessionId,
+        sessionStore = hubGraph.sessionStore,
+        gatewayFactory = { listener: app.hapi.companion.feature.agentterminal.AgentTerminalEventListener ->
+            SocketIoAgentTerminalGateway(
+                baseUrl = hubGraph.hubUrl,
+                sessionId = sessionId,
+                tokenProvider = { hubGraph.session.freshTerminalToken() },
+                listener = listener,
+                scope = scope,
+                httpClient = hubGraph.terminalHttpClient,
+            )
+        },
+        scope = scope,
+    )
+
+    // Tear down the agent PTY immediately if the active hub switches or signs
+    // out before navigation pops this chat entry; disposed in onCleared() so
+    // HubGraph.scope never retains a closed holder.
+    private val hubCloseHandle = hubGraph.scope.coroutineContext[Job]?.invokeOnCompletion {
+        agentTerminal.close()
+    }
+
     override fun onCleared() {
+        hubCloseHandle?.dispose()
         dictation.cancel()
         // Leaving the chat for good (not rotation): un-sent uploaded
         // attachments are discarded after a best-effort hub delete (B-M3f;
         // attachments are not part of drafts v1).
         viewModel.discardAttachments()
         viewModel.stop()
+        // Best-effort unsubscribe + socket stop before the scope dies (the
+        // hub also idles the stream on socket-level disconnect).
+        agentTerminal.close()
         scope.cancel()
     }
 }
@@ -1355,6 +1392,18 @@ private class ScratchlistViewModelHolder(
     }
 }
 
+/**
+ * Token for the `/terminal` socket.io namespaces (user terminal and agent
+ * PTY), re-fetched on EVERY connection attempt. The namespace handshake is the
+ * only auth check there is — no 401 re-auth path — so an expired cached JWT
+ * would be re-submitted until the retry budget is gone; ensureFreshToken()
+ * returns the cached JWT only while it is provably fresh and re-exchanges an
+ * expired one. Store reads may block and the exchange is network I/O (same
+ * pattern as the settings holder).
+ */
+private suspend fun HubSession.freshTerminalToken(): String? =
+    withContext(Dispatchers.IO) { ensureFreshToken() }
+
 /** Shell for the interactive remote terminal. */
 private class TerminalViewModelHolder(
     hubGraph: HubGraph,
@@ -1372,16 +1421,7 @@ private class TerminalViewModelHolder(
             SocketIoTerminalGateway(
                 baseUrl = hubGraph.hubUrl,
                 sessionId = sessionId,
-                tokenProvider = {
-                    // Store reads may block; the exchange is network I/O (same
-                    // pattern as the settings holder). ensureFreshToken() on
-                    // EVERY attempt: it returns the cached JWT only while it is
-                    // provably fresh and re-exchanges an expired one — reading
-                    // currentJwt() first would reconnect with a stale token.
-                    withContext(Dispatchers.IO) {
-                        hubGraph.session.ensureFreshToken()
-                    }
-                },
+                tokenProvider = { hubGraph.session.freshTerminalToken() },
                 listener = listener,
                 scope = scope,
                 httpClient = hubGraph.terminalHttpClient,

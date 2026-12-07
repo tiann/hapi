@@ -61,6 +61,8 @@ internal fun ChatHost(
     onOpenSession: (String) -> Unit,
     onOpenScratchlist: (() -> Unit)?,
     onOpenTerminal: (() -> Unit)? = null,
+    /** Agent PTY panel VM; null in tests/previews without a hub graph. */
+    agentTerminal: app.hapi.companion.feature.agentterminal.AgentTerminalViewModel? = null,
     /** null ⇒ no export entry in the chat overflow menu (tests / previews). */
     sessionExport: SessionExportSupport? = null,
 ) {
@@ -181,6 +183,7 @@ internal fun ChatHost(
                             onOpenSession = openCitation,
                             onOpenScratchlist = onOpenScratchlist?.let { open -> { pauseReading(); open() } },
                             onOpenTerminal = onOpenTerminal?.let { open -> { pauseReading(); open() } },
+                            agentTerminal = agentTerminal,
                             sessionExport = sessionExport,
                             transcriptList = transcriptList, readingState = reading,
                         )

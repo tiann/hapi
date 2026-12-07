@@ -55,6 +55,14 @@ private const val PASTE_SYNC_LIMIT = 200
  * [TerminalTypeFieldState.syncAfterDispatch] drops it whenever a control key
  * (Enter, Ctrl+C, arrows, a multi-line paste…) makes the PTY's line state
  * unknowable again.
+ *
+ * [resetWhenDisabled]: a field that goes disabled because ITS PTY went away
+ * (the user terminal: the PTY lives and dies with the socket) must forget the
+ * line — a stale buffer would turn a later Backspace into bytes for a line
+ * that is gone. A caller whose PTY outlives the field's enabled state (the
+ * agent panel: one long-lived TUI per session, the viewer's socket dropping
+ * does not touch its input line) passes false and resets the buffer itself
+ * when the PTY really is gone.
  */
 @Composable
 internal fun TerminalTypeField(
@@ -64,11 +72,12 @@ internal fun TerminalTypeField(
     label: String,
     placeholder: String,
     modifier: Modifier = Modifier,
+    resetWhenDisabled: Boolean = true,
 ) {
-    // A dropped connection (or an exited PTY) starts a new line: a stale buffer
-    // must not translate a later Backspace into bytes for a line that is gone.
-    LaunchedEffect(enabled) {
-        if (!enabled) state.reset()
+    if (resetWhenDisabled) {
+        LaunchedEffect(enabled) {
+            if (!enabled) state.reset()
+        }
     }
     OutlinedTextField(
         value = state.value,
@@ -144,6 +153,17 @@ internal class TerminalTypeFieldState(initial: TextFieldValue = TextFieldValue()
     private var sentText: String = initial.text
 
     /**
+     * The text the field showed when [reset] last dropped the line, until the
+     * next edit. Compose's text field re-publishes the text it was last
+     * composed with when it is removed while focused (`TextFieldDelegate.onBlur`
+     * → `LegacyTextFieldState.onValueChange`), so a reset that removes the
+     * field in the same frame — the agent panel's gate closing — would be
+     * undone by that echo. An edit that re-presents exactly this line is that
+     * echo, not the user: ignored once.
+     */
+    private var discardedLine: String? = null
+
+    /**
      * True while the IME has a draft that was not sent yet: the composing text
      * differs from what the PTY holds. Hardware keys must then go to the text
      * field (Backspace edits the draft, Enter commits it) instead of the PTY.
@@ -160,6 +180,11 @@ internal class TerminalTypeFieldState(initial: TextFieldValue = TextFieldValue()
      * an edit position the terminal does not have.
      */
     fun onImeEdit(fresh: TextFieldValue): String? {
+        if (discardedLine != null) {
+            val echo = fresh.text == discardedLine && fresh.composition == null
+            discardedLine = null
+            if (echo) return null
+        }
         value = if (fresh.composition == null) {
             fresh.copy(selection = TextRange(fresh.text.length))
         } else {
@@ -209,6 +234,7 @@ internal class TerminalTypeFieldState(initial: TextFieldValue = TextFieldValue()
 
     /** Forgets the line (the PTY line it stood for is gone). */
     fun reset() {
+        discardedLine = value.text.ifEmpty { null }
         value = TextFieldValue()
         sentText = ""
     }

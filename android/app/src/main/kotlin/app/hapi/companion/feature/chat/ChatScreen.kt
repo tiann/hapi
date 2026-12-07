@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.hapi.companion.R
+import app.hapi.companion.feature.agentterminal.AgentTerminalPanel
+import app.hapi.companion.feature.agentterminal.AgentTerminalViewModel
 import app.hapi.companion.feature.chat.composer.DictationErrorKind
 import app.hapi.companion.feature.chat.attachments.AttachmentPickerSheet
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
@@ -127,6 +129,12 @@ internal fun ChatScreen(
     onOpenScratchlist: (() -> Unit)? = null,
     /** null ⇒ no terminal overflow entry (tests / previews). */
     onOpenTerminal: (() -> Unit)? = null,
+    /**
+     * Agent PTY panel: null ⇒ no entry and no panel (tests /
+     * previews). Entry additionally needs header.active + header.agentPty
+     * (web `canViewAgentTerminal`); the panel re-checks and shows reasons.
+     */
+    agentTerminal: AgentTerminalViewModel? = null,
     /** null ⇒ no export entry in the overflow menu (tests / previews). */
     sessionExport: SessionExportSupport? = null,
     transcriptList: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
@@ -163,19 +171,27 @@ internal fun ChatScreen(
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
     var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    // Web terminalVisible (SessionChat state): survives rotation, resets on a
+    // fresh app entry like the web's per-mount useState.
+    var agentTerminalVisible by rememberSaveable { mutableStateOf(false) }
     // Saveable: a SAF export picker open on top may rotate/kill this activity,
     // and the dialog must come back to re-register for its picker result.
     var exportDialogOpen by rememberSaveable { mutableStateOf(false) }
     var shareTurnBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
     var outlineSheetOpen by remember { mutableStateOf(false) }
 
+    val showAgentTerminal = agentTerminalVisible &&
+        agentTerminal != null &&
+        !state.isInitialLoading &&
+        !state.loadFailed
+
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
         onDispose { viewModel.setTranscriptVisible(false) }
     }
 
-    LaunchedEffect(foreground, state.readThroughRevision, state.isSyncingTail, state.warning) {
-        if (foreground && state.blocks.isEmpty() && !state.hasMore) {
+    LaunchedEffect(foreground, showAgentTerminal, state.readThroughRevision, state.isSyncingTail, state.warning) {
+        if (foreground && !showAgentTerminal && state.blocks.isEmpty() && !state.hasMore) {
             viewModel.markDisplayed(state.readThroughRevision, state.renderedReadState)
         }
     }
@@ -377,6 +393,10 @@ internal fun ChatScreen(
      */
     val onOutlineSelect: (ConversationOutlineItem) -> Unit = { item ->
         outlineSheetOpen = false
+        // Jumping to a message from the outline returns to the transcript so
+        // the scrolled target is actually visible instead of hidden behind the
+        // agent PTY panel.
+        agentTerminalVisible = false
         viewModel.dismissOutlinePaging()
         readingState.followsTail = false
         val rowIndex = state.blocks.indexOfFirst { it.stableId == item.targetBlockId }
@@ -412,6 +432,15 @@ internal fun ChatScreen(
                         // Web terminalSupport gating: entry needs an active
                         // session AND a host that reports the capability.
                         onOpenTerminal = if (state.header.active && state.header.terminalSupported) onOpenTerminal else null,
+                        // Web canViewAgentTerminal gating for the header toggle
+                        // (the PTY panel's own entry point).
+                        onToggleAgentTerminal = if (
+                            agentTerminal != null && state.header.active && state.header.agentPty
+                        ) {
+                            { agentTerminalVisible = !agentTerminalVisible }
+                        } else {
+                            null
+                        },
                         onOpenOutline = { outlineSheetOpen = true },
                         onRename = { renameDialogOpen = true },
                         translateInputEnabled = state.header.translateInput,
@@ -531,11 +560,24 @@ internal fun ChatScreen(
                 cursorMigrationBanner?.let { CursorMigrationBanner(state = it) }
                 // Collapsed-by-default panels, each mounted only while the
                 // session has something to show in it, sharing one height budget.
-                ChatPanels(status = state.sessionStatus, roster = state.teamRoster)
+                // Yield vertical space while the agent PTY panel replaces the
+                // transcript so expanded panels cannot crush the terminal grid
+                // and its quick-key controls on compact phone screens.
+                if (!showAgentTerminal) {
+                    ChatPanels(status = state.sessionStatus, roster = state.teamRoster)
+                }
                 Box(modifier = Modifier.weight(1f)) {
                     when {
                         state.isInitialLoading -> InitialLoading()
                         state.loadFailed -> LoadFailed(onRetry = viewModel::retry)
+                        // Web parity: the visible agent terminal REPLACES the
+                        // transcript (web hides the thread with display:none);
+                        // the composer below stays for chat.
+                        showAgentTerminal -> AgentTerminalPanel(
+                            viewModel = agentTerminal!!,
+                            onHide = { agentTerminalVisible = false },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                         state.blocks.isEmpty() && !state.hasMore -> EmptyChat()
                         else -> ChatTranscript(
                             state = state, paging = historyPaging, jumpToken = jumpToken,
@@ -697,6 +739,8 @@ private fun SessionOverflowMenu(
     onOpenScratchlist: (() -> Unit)? = null,
     /** null ⇒ terminal row hidden (inactive/unsupported session / tests). */
     onOpenTerminal: (() -> Unit)? = null,
+    /** null ⇒ agent-terminal toggle row hidden (non-PTY/inactive session / tests). */
+    onToggleAgentTerminal: (() -> Unit)? = null,
     /** null ⇒ outline row hidden (tests / previews). */
     onOpenOutline: (() -> Unit)? = null,
     /** null ⇒ hidden (no export support / tests). */
@@ -731,6 +775,15 @@ private fun SessionOverflowMenu(
                 onClick = {
                     open = false
                     onOpenTerminal()
+                },
+            )
+        }
+        if (onToggleAgentTerminal != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.agent_terminal_menu)) },
+                onClick = {
+                    open = false
+                    onToggleAgentTerminal()
                 },
             )
         }
