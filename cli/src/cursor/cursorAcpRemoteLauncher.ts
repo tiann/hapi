@@ -35,7 +35,7 @@ import {
 } from './utils/cursorModeConfig';
 import { CURSOR_AUTO_MODEL_ID, cursorSpawnModelId, isCursorAutoModelId } from '@hapi/protocol';
 import { CURSOR_PLAN_CONTINUE } from './utils/cursorPlanContinue';
-import { cursorPassThroughStatusMessage, parseCursorSpecialCommand } from './cursorSpecialCommands';
+import { cursorPassThroughStatusMessage, isCursorSlashCommand, parseCursorSpecialCommand } from './cursorSpecialCommands';
 import { buildCursorModelsSeedPayload, seedCursorModelsCache } from '@/modules/common/cursorModels';
 import { readSharedCursorModelsCache } from '@/modules/common/cursorModelsSharedCache';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
@@ -118,6 +118,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private unregisterModelApplyHandler: (() => void) | null = null;
     private readonly modelApplyLock = new AsyncLock();
     private activePromptModeHash: string | null = null;
+    /** A slash-command turn runs alone: nothing may be steered into it. */
+    private activePromptIsSlash = false;
     /** Concurrent soft-steer session/prompt RPCs still running after kickoff. */
     private softSteerWaiters: Promise<void>[] = [];
     /** True when ACP process was spawned with `--auto-review`. */
@@ -326,6 +328,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             // go through HAPI's prompt() window — bump thinking so the hub list
             // matches reality (#1470).
             this.wireAgentActivityThinking(backend, session);
+            this.wireAdvertisedCommands(backend);
 
             recentStderrHint = null;
             this.wireStderrErrorListener(backend, (hint) => {
@@ -440,6 +443,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         registerAcpSessionTitleSync(backend, session.client, titleSync);
                         backend.setUsageUpdateListener((message) => this.handleAgentMessage(message));
                         this.wireAgentActivityThinking(backend, session);
+                        this.wireAdvertisedCommands(backend);
                         recentStderrHint = null;
                         this.wireStderrErrorListener(backend, (hint) => {
                             recentStderrHint = hint;
@@ -502,6 +506,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         registerAcpSessionTitleSync(backend, session.client, titleSync);
                         backend.setUsageUpdateListener((message) => this.handleAgentMessage(message));
                         this.wireAgentActivityThinking(backend, session);
+                        this.wireAdvertisedCommands(backend);
                         recentStderrHint = null;
                         this.wireStderrErrorListener(backend, (hint) => {
                             recentStderrHint = hint;
@@ -613,7 +618,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 }
                 const backend = this.backend;
                 const acpSessionId = this.acpSessionId;
-                if (!this.promptInFlight || !acpSessionId || !backend) {
+                if (!this.promptInFlight || !acpSessionId || !backend || this.activePromptIsSlash) {
                     return { steered: false, error: 'No active steerable turn' };
                 }
                 const targetPromptGeneration = backend.getPromptGeneration();
@@ -622,7 +627,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     return { steered: false, error: 'Message not in queue' };
                 }
                 const isControlCommand = Boolean(taken.item.isolate)
-                    || parseCursorSpecialCommand(taken.item.message).type !== null;
+                    || isCursorSlashCommand(taken.item.message);
                 if (isControlCommand) {
                     session.queue.restoreReservation(taken);
                     return { steered: false, error: 'Control commands cannot be steered' };
@@ -1028,7 +1033,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             this.pendingTextFailure = null;
             this.pendingStderrFailure = null;
             this.promptInFlight = true;
-            session.client.updateAgentState?.((state) => ({ ...state, steeringActive: true }));
+            this.activePromptIsSlash = batch.isolate && isCursorSlashCommand(batch.message);
+            session.client.updateAgentState?.((state) => ({ ...state, steeringActive: !this.activePromptIsSlash }));
             this.activePromptModeHash = batch.hash;
 
             let requeueBatch = false;
@@ -1399,6 +1405,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     this.recordModelError(lateSoftSteerFailure, { bridgeable: false });
                 }
                 this.activePromptModeHash = null;
+                this.activePromptIsSlash = false;
                 this.pendingRetryableError = null;
                 this.pendingRetryableFromStderr = false;
                 this.pendingInlineRetryableError = false;
@@ -1645,6 +1652,20 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
      */
     private softSteerOutstanding(): boolean {
         return this.softSteerWaiters.length > 0;
+    }
+
+    /**
+     * Publish the slash commands the live ACP session advertises; the hub merges
+     * `metadata.slashCommands` into the slash menu. A backend that advertises
+     * nothing (silent reconnect) leaves the previous list in place.
+     */
+    private wireAdvertisedCommands(backend: AcpSdkBackend): void {
+        backend.setAvailableCommandsUpdateListener((_sessionId, commands) => {
+            this.session.client.updateMetadata((metadata) => ({
+                ...metadata,
+                slashCommands: commands.map((command) => command.name)
+            }));
+        });
     }
 
     private wireAgentActivityThinking(backend: AcpSdkBackend, session: CursorSession): void {
@@ -1907,7 +1928,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         // and would re-run completed shell/edit tools (same gate as ordinary retry).
         const fullMessage = this.lastUserMessage ?? '';
         const fitsBridgeLimit = fullMessage.length <= MAX_LAST_USER_MESSAGE_CHARS;
-        const isPassThroughCommand = parseCursorSpecialCommand(fullMessage).type === 'pass-through';
+        const isPassThroughCommand = isCursorSlashCommand(fullMessage);
         const bridgeable = opts?.bridgeable !== false
             && fitsBridgeLimit
             && !isPassThroughCommand
@@ -2554,6 +2575,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         registerAcpSessionTitleSync(backend, session.client, this.titleSync);
         backend.setUsageUpdateListener((message) => this.handleAgentMessage(message));
         this.wireAgentActivityThinking(backend, session);
+        this.wireAdvertisedCommands(backend);
         this.wireStderrErrorListener(backend, (hint) => {
             recentStderrHint = hint;
         });

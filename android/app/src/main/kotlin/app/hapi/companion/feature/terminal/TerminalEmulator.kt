@@ -95,7 +95,8 @@ class TerminalEmulator(
     private val csiParamIsSub = ArrayList<Boolean>(8)
     private var csiPrivate = false // CSI '?' prefix (DEC private modes)
     private var csiGreater = false // CSI '>' prefix (secondary sequences: XTMODKEYS, DA2 …)
-    private var csiIntermediate = ' '
+    private var csiIntermediate = NO_INTERMEDIATE
+    private var csiParamOverflow = false
     private val oscBuffer = StringBuilder()
 
     // --------------------------------------------------------------- API --
@@ -213,7 +214,11 @@ class TerminalEmulator(
             ParserState.ESCAPE_INTERMEDIATE -> feedEscapeIntermediate(codePoint)
             ParserState.CSI_ENTRY, ParserState.CSI_PARAM, ParserState.CSI_INTERMEDIATE ->
                 feedCsi(codePoint)
-            ParserState.CSI_IGNORE -> if (isCsiTerminator(codePoint)) parserState = ParserState.GROUND
+            ParserState.CSI_IGNORE -> when {
+                codePoint == CAN || codePoint == SUB -> parserState = ParserState.GROUND
+                codePoint == ESC -> parserState = ParserState.ESCAPE
+                isCsiTerminator(codePoint) -> parserState = ParserState.GROUND
+            }
             ParserState.OSC_STRING -> feedOsc(codePoint)
             ParserState.OSC_ESCAPE -> {
                 // ESC after OSC: only ESC \ (ST) terminates; anything else is
@@ -222,7 +227,10 @@ class TerminalEmulator(
                 if (codePoint != '\\'.code) unknownSequenceCountField++
                 if (codePoint == ESC) parserState = ParserState.ESCAPE
             }
-            ParserState.STRING_IGNORE -> if (codePoint == ESC) parserState = ParserState.STRING_IGNORE_ESCAPE
+            ParserState.STRING_IGNORE -> when (codePoint) {
+                ESC -> parserState = ParserState.STRING_IGNORE_ESCAPE
+                C1_ST, CAN, SUB -> parserState = ParserState.GROUND
+            }
             ParserState.STRING_IGNORE_ESCAPE -> {
                 parserState = ParserState.GROUND
                 if (codePoint == '\\'.code) return
@@ -340,7 +348,8 @@ class TerminalEmulator(
                 csiParamIsSub.clear()
                 csiPrivate = false
                 csiGreater = false
-                csiIntermediate = ' '
+                csiIntermediate = NO_INTERMEDIATE
+                csiParamOverflow = false
             }
             codePoint == ']'.code -> {
                 parserState = ParserState.OSC_STRING
@@ -416,6 +425,7 @@ class TerminalEmulator(
                 parserState = ParserState.CSI_PARAM
             }
             parserState == ParserState.CSI_PARAM && codePoint in 0x30..0x39 -> {
+                if (csiParamOverflow) return
                 if (csiParams.isEmpty()) addCsiParam(0, isSub = false)
                 val last = csiParams.size - 1
                 // Cap guards against hostile streams: 20+ digit params would
@@ -441,6 +451,7 @@ class TerminalEmulator(
                 parserState = ParserState.GROUND
                 dispatchCsi(codePoint.toChar())
             }
+            codePoint == CAN || codePoint == SUB -> parserState = ParserState.GROUND // VT500 abort
             codePoint == ESC -> parserState = ParserState.ESCAPE // malformed; try to resync
             else -> parserState = ParserState.CSI_IGNORE
         }
@@ -450,7 +461,10 @@ class TerminalEmulator(
 
     /** Appends one CSI parameter (see [csiParamIsSub]); the count cap bounds memory on junk streams. */
     private fun addCsiParam(value: Int, isSub: Boolean) {
-        if (csiParams.size >= MAX_CSI_PARAMS) return
+        if (csiParams.size >= MAX_CSI_PARAMS) {
+            csiParamOverflow = true
+            return
+        }
         csiParams.add(value)
         csiParamIsSub.add(isSub)
     }
@@ -479,6 +493,19 @@ class TerminalEmulator(
      * home the cursor, DECRC).
      */
     private fun dispatchCsi(final: Char) {
+        // None of the implemented CSI commands accept a '>' prefix or an
+        // intermediate byte (e.g. XTMODKEYS `CSI > 4;2 m`, kitty keyboard
+        // `CSI > 1 u`, XTRMTITLE `CSI > 0 T`, SL `CSI 1 SP @`, DECSCUSR
+        // `CSI 2 SP q`). Among '?' private sequences, only DECSET/DECRST
+        // (`h`/`l`) are implemented — reject `?u`, `?s`, `?r`, `?m`, etc.
+        if (csiGreater || csiIntermediate != NO_INTERMEDIATE) {
+            unknownSequenceCountField++
+            return
+        }
+        if (csiPrivate && final != 'h' && final != 'l') {
+            unknownSequenceCountField++
+            return
+        }
         when (final) {
             'A' -> moveCursor(vertical = -param(0, 1))
             'B' -> moveCursor(vertical = param(0, 1))
@@ -532,17 +559,7 @@ class TerminalEmulator(
             'M' -> deleteLines(param(0, 1))
             'S' -> scrollRegionUpLocked(param(0, 1))
             'T' -> scrollRegionDownLocked(param(0, 1))
-            'm' -> {
-                // SGR is the bare form only. `CSI > Pm m` (XTMODKEYS — vim
-                // sends `CSI > 4;2 m` on start-up) and `CSI ? Pm m` (XTQMODKEYS)
-                // are other sequences that happen to end in 'm'; xterm.js
-                // registers only the unprefixed `{final: 'm'}` handler.
-                if (csiPrivate || csiGreater || csiIntermediate != ' ') {
-                    unknownSequenceCountField++
-                } else {
-                    applySgr()
-                }
-            }
+            'm' -> applySgr()
             'r' -> { // DECSTBM
                 val top = param(0, 1) - 1
                 val bottom = param(1, rows) - 1
@@ -829,14 +846,24 @@ class TerminalEmulator(
         originMode = false
         autowrap = true
         cursorVisible = true
+        savedMain = SavedState()
+        savedAlt = SavedState()
         parserState = ParserState.GROUND
+        csiParams.clear()
+        csiParamIsSub.clear()
+        csiPrivate = false
+        csiGreater = false
+        csiIntermediate = NO_INTERMEDIATE
+        csiParamOverflow = false
+        oscBuffer.setLength(0)
     }
 
     // -------------------------------------------------------------- OSC --
 
     private fun feedOsc(codePoint: Int) {
         when {
-            codePoint == 7 -> parserState = ParserState.GROUND // BEL terminator
+            codePoint == 7 || codePoint == C1_ST -> parserState = ParserState.GROUND // BEL or C1 ST terminator
+            codePoint == CAN || codePoint == SUB -> parserState = ParserState.GROUND // VT500 abort
             codePoint == ESC -> parserState = ParserState.OSC_ESCAPE
             codePoint == 127 -> Unit
             else -> if (oscBuffer.length < MAX_OSC_LENGTH) oscBuffer.appendCodePoint(codePoint)
@@ -946,7 +973,7 @@ class TerminalEmulator(
             } else {
                 wrapPending = false
             }
-            cursorY = (rowStart + rowInLine - mainBuffer.scrollback.size).coerceIn(0, newRows - 1)
+            cursorY = (rowStart + rowInLine - keepFrom).coerceIn(0, newRows - 1)
             cursorX = col
         }
     }
@@ -1042,6 +1069,10 @@ class TerminalEmulator(
         const val MIN_ROWS = 2
         const val MAX_ROWS = 200
         private const val ESC = 27
+        private const val CAN = 24
+        private const val SUB = 26
+        private const val C1_ST = 0x9C
+        private const val NO_INTERMEDIATE = '\u0000'
         private const val MAX_OSC_LENGTH = 8192
         private const val MAX_CSI_PARAMS = 32
         private const val MAX_PARAM_VALUE = 65535

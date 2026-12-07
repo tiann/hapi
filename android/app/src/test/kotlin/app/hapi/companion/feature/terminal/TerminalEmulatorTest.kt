@@ -842,6 +842,75 @@ class TerminalEmulatorTest {
     }
 
     @Test
+    fun `prefixed and intermediate CSI sequences never misfire on non-SGR commands`() {
+        val term = emulator(cols = 20, rows = 5)
+        term.write("hello")
+        val beforeUnknown = term.unknownSequenceCount
+        // Kitty keyboard query/push (?u / >1u), XTSAVE (?1s), XTRESTORE (?1;2r),
+        // XTRMTITLE (>0T), and shift-left with space intermediate (1 SP @) must
+        // all be counted as unknown without disturbing cursor or buffer.
+        term.write("\u001B[?u\u001B[>1u\u001B[?1s\u001B[?1;2r\u001B[>0T\u001B[1 @")
+        val snap = term.snapshot()
+        assertEquals(beforeUnknown + 6, term.unknownSequenceCount)
+        assertEquals("hello", snap.screenRow(0).trimEnd())
+        assertEquals(0, snap.cursorLine)
+        assertEquals(5, snap.cursorCol)
+    }
+
+    @Test
+    fun `hostile giant OSC DCS and scrollback streams stay bounded and abort on CAN SUB C1 ST`() {
+        val term = emulator(cols = 20, rows = 5)
+        // 100 KB OSC terminated by C1 ST (0x9C) and 100 KB DCS aborted by CAN (0x18).
+        term.write("\u001B]0;" + "x".repeat(100_000) + "\u009C")
+        term.write("\u001BP" + "y".repeat(100_000) + "\u0018")
+        // Incomplete CSI aborted by SUB (0x1A), then 100-param CSI overflow.
+        term.write("\u001B[1;2\u001A")
+        term.write("\u001B[" + (1..100).joinToString(";") + "m")
+        // Overflow scrollback beyond 1000-line cap.
+        val bulk = buildString {
+            for (i in 0 until 1500) append("L$i\n")
+        }
+        term.write(bulk + "end")
+        val snap = term.snapshot()
+        assertEquals(1000, snap.scrollbackCount)
+        assertEquals("end", snap.screenRow(4).trimEnd())
+    }
+
+    @Test
+    fun `resize narrower with full scrollback keeps cursorY on its screen row`() {
+        val term = emulator(cols = 20, rows = 5)
+        // Fill scrollback to its 1000-line cap with wide lines that will wrap on narrow.
+        val sb = buildString {
+            repeat(50) { append("w".repeat(20) + "\n") }
+            repeat(955) { append("s\n") }
+        }
+        term.write(sb)
+        term.write("\u001B[2;1H") // screen row 1 (0-based), col 0
+        val before = term.snapshot()
+        assertEquals(1000, before.scrollbackCount)
+        assertEquals(1001, before.cursorLine)
+
+        term.resize(10, 5)
+        val after = term.snapshot()
+        assertEquals(1000, after.scrollbackCount)
+        // Cursor must stay on screen row 1 (absolute 1001), not get shifted down
+        // to the bottom row by the 50 dropped overflow scrollback lines.
+        assertEquals(1001, after.cursorLine)
+    }
+
+    @Test
+    fun `reset clears saved cursor state and incomplete escape parser state`() {
+        val term = emulator(cols = 20, rows = 5)
+        term.write("abcde\u001B7") // save cursor at col 5
+        term.write("\u001B[31") // leave parser mid-CSI
+        term.reset()
+        term.write("\u001B8ok") // DECRC must restore (0, 0), not stale col 5
+        val snap = term.snapshot()
+        assertEquals("ok", snap.screenRow(0).trimEnd())
+        assertEquals(2, snap.cursorCol)
+    }
+
+    @Test
     fun `mouse and bracketed paste modes are consumed silently`() {
         val term = emulator()
         val before = term.unknownSequenceCount

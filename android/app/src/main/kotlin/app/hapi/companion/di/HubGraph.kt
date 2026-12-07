@@ -2,8 +2,11 @@ package app.hapi.companion.di
 
 import android.content.Context
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.chat.composer.DataStoreRecentSkills
+import app.hapi.companion.feature.chat.composer.RecentSkills
 import app.hapi.companion.feature.home.ConnectionChrome
 import app.hapi.companion.feature.home.RunnerSkewChrome
+import app.hapi.companion.feature.terminal.TerminalIdRegistry
 import app.hapi.data.HubSession
 import app.hapi.data.auth.AuthEvents
 import app.hapi.data.auth.CredentialStore
@@ -25,9 +28,13 @@ import app.hapi.data.store.SessionStore
 import app.hapi.data.store.StoreSyncTargets
 import app.hapi.data.store.WindowSnapshots
 import app.hapi.protocol.wire.SyncEvent
+import app.hapi.companion.ui.markdown.SessionImageFetcher
+import app.hapi.companion.ui.markdown.SessionImageKeyer
 import coil.ImageLoader
 import java.io.Closeable
 import java.io.File
+import java.util.Base64
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,7 +43,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
 
 /**
  * Everything scoped to the **active** hub. [AppGraph] creates one per
@@ -199,14 +209,63 @@ class HubGraph(
     fun scratchlistAttachmentUrl(sessionId: String, attachmentId: String): String =
         "${session.hubUrl}/api/sessions/$sessionId/scratchlist/attachments/$attachmentId"
 
+    /**
+     * Coil loader for markdown inline images that point at workspace files
+     * (`![](chart.png)`): the default component set plus a fetcher for
+     * `SessionImageRequest`, which reads the file through the authed session
+     * file API (`GET /api/sessions/:id/file?path=&maxBytes=`, base64 body
+     * decoded) capped at 10 MiB like the web. Requests carry their own
+     * session id, so one loader serves every chat of this hub.
+     */
+    val sessionFileImageLoader: ImageLoader = ImageLoader.Builder(context)
+        .components {
+            add(SessionImageKeyer())
+            add(SessionImageFetcher.Factory { sessionId, path, maxBytes ->
+                val response = session.api.readSessionFile(sessionId, path, maxBytes)
+                if (!response.success) null
+                else response.content?.let { Base64.getDecoder().decode(it) }
+            })
+        }
+        .build()
+
     /** Per-session composer drafts, keyed under this hub (process-wide DataStore). */
     val chatDrafts: ChatDrafts = DataStoreChatDrafts(context.chatDraftsDataStore, hubKey = session.hubUrl)
+
+    private val skillPreferences = context.hapiDataStore
+
+    /** Use the namespace from this chat's existing server-provided session detail. */
+    internal fun recentSkills(sessionId: String): RecentSkills = DataStoreRecentSkills(
+        skillPreferences,
+        hubUrl,
+        sessionStore.sessionDetail(sessionId).map { detail -> detail?.takeIf { it.id == sessionId }?.namespace },
+    )
+
+    /**
+     * Shared WebSocket-tuned HTTP client for `/terminal` connections on this
+     * hub: dedicated [Dispatcher] so long-lived PTY sockets never starve REST
+     * requests, no read/write timeouts (streaming), and torn down cleanly on
+     * hub switch via [close] instead of leaking one OkHttpClient per screen.
+     */
+    val terminalHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(0, TimeUnit.MILLISECONDS)
+        .dispatcher(Dispatcher())
+        .build()
+
+    /** Hub-scoped parked terminal ids (reattached when returning to a session on this hub). */
+    val terminalIds: TerminalIdRegistry = TerminalIdRegistry()
 
     override fun close() {
         networkMonitor.close()
         lastSeenStore.shutdown()
         scope.cancel()
+        terminalHttpClient.dispatcher.cancelAll()
+        terminalHttpClient.dispatcher.executorService.shutdown()
+        terminalHttpClient.connectionPool.evictAll()
         imageLoader.shutdown()
+        sessionFileImageLoader.shutdown()
         session.close()
     }
 

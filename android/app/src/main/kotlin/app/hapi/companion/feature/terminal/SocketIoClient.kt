@@ -2,10 +2,13 @@ package app.hapi.companion.feature.terminal
 
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -139,8 +142,8 @@ class SocketIoClient(
     private val transportLostHandled = AtomicBoolean(false)
     @Volatile private var namespaceConnected = false
     @Volatile private var webSocketOpen = false
-    private var reconnectAttempt = 0
-    private var authFailures = 0
+    @Volatile private var reconnectAttempt = 0
+    @Volatile private var authFailures = 0
 
     @Volatile private var lastActivityMs: Long = 0
     @Volatile private var pingWindowMs: Long = DEFAULT_PING_INTERVAL_MS + DEFAULT_PING_TIMEOUT_MS
@@ -157,6 +160,7 @@ class SocketIoClient(
         givenUp.set(false)
         authFailures = 0
         if (readerJob?.isActive == true && attemptJob?.isActive == true) return
+        reconnectAttempt = 0
         startReaderIfNeeded()
         scheduleAttempt(0)
     }
@@ -173,9 +177,12 @@ class SocketIoClient(
         readerJob = null
         webSocket?.close(NORMAL_CLOSE_CODE, "client disconnect")
         webSocket = null
+        pendingAuthToken = null
         socketLive = false
         namespaceConnected = false
         webSocketOpen = false
+        reconnectAttempt = 0
+        authFailures = 0
     }
 
     /**
@@ -197,6 +204,7 @@ class SocketIoClient(
 
     @Synchronized
     private fun scheduleAttempt(delayMs: Long) {
+        if (closedByUser.get() || givenUp.get()) return
         attemptJob?.cancel()
         attemptJob = scope.launch {
             if (delayMs > 0) delay(delayMs)
@@ -205,8 +213,17 @@ class SocketIoClient(
     }
 
     private suspend fun openSocket() {
-        val token = runCatching { tokenProvider() }.getOrNull()
+        val token = try {
+            tokenProvider()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        val job = currentCoroutineContext()[Job]
+        job?.ensureActive()
         synchronized(this) {
+            job?.ensureActive()
             if (closedByUser.get() || givenUp.get()) return
             // Per-attempt loss bookkeeping: this attempt re-arms the loss
             // latch and supersedes the previous socket. Resetting only in
@@ -262,7 +279,13 @@ class SocketIoClient(
         if (readerJob?.isActive == true) return
         readerJob = scope.launch {
             for (event in wire) {
-                runCatching { handleWireEvent(event) }
+                try {
+                    handleWireEvent(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Malformed frames or listener faults must not kill the reader loop.
+                }
             }
         }
     }
@@ -281,7 +304,7 @@ class SocketIoClient(
                 lastActivityMs = nowMs()
                 listener.onEngineOpen()
                 val token = pendingAuthToken
-                webSocket?.send(SocketIoFrames.encodeConnect(namespace, token))
+                event.socket.send(SocketIoFrames.encodeConnect(namespace, token))
             }
             is WireEvent.Text -> {
                 if (event.socket !== webSocket) return
@@ -312,20 +335,47 @@ class SocketIoClient(
         startWatchdog()
     }
 
+    @Synchronized
     private fun startWatchdog() {
         watchdogJob?.cancel()
+        watchdogJob = null
+        if (closedByUser.get() || givenUp.get() || !socketLive) return
+        val watchedSocket = webSocket
         watchdogJob = scope.launch {
             while (true) {
                 delay(pingWindowMs)
+                if (closedByUser.get() || givenUp.get()) return@launch
+                if (watchedSocket !== webSocket) return@launch
                 val idle = nowMs() - lastActivityMs
                 if (idle > pingWindowMs) {
-                    // Server stopped pinging: treat as a dead transport and let
-                    // the reconnect path take over.
-                    webSocket?.close(NORMAL_CLOSE_CODE, "ping timeout")
+                    // Server stopped pinging: cancel the dead transport
+                    // immediately (close() alone waits on a close reply from a
+                    // blackholed peer) so OkHttp triggers failure + reconnect.
+                    watchedSocket?.cancel()
                     return@launch
                 }
             }
         }
+    }
+
+    @Synchronized
+    private fun cancelWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = null
+    }
+
+    /**
+     * Strips [namespace] from [rest] iff the packet targets this client's
+     * namespace. Rejects root-namespace packets when [namespace] is non-empty
+     * and prefix collisions such as `/terminal-other`.
+     */
+    private fun stripNamespace(rest: String): String? {
+        if (namespace.isEmpty()) {
+            return if (rest.startsWith("/")) null else rest
+        }
+        if (!rest.startsWith(namespace)) return null
+        val tail = rest.substring(namespace.length)
+        return if (tail.isEmpty() || tail.startsWith(",")) tail else null
     }
 
     /**
@@ -338,17 +388,16 @@ class SocketIoClient(
         val rest = sio.substring(1)
         when (type) {
             '0' -> {
-                // CONNECT ack for our namespace.
-                val nsPart = if (rest.startsWith(namespace)) rest.substring(namespace.length) else rest
-                if (nsPart.isEmpty() || nsPart.startsWith(",")) {
-                    namespaceConnected = true
-                    reconnectAttempt = 0
-                    listener.onNamespaceConnected(namespace)
-                }
+                // CONNECT ack strictly for our namespace.
+                stripNamespace(rest) ?: return
+                namespaceConnected = true
+                reconnectAttempt = 0
+                authFailures = 0
+                listener.onNamespaceConnected(namespace)
             }
             '4' -> {
                 // CONNECT_ERROR: `4` + `4` on the wire, `44<ns>,{message}` total.
-                val nsPart = if (rest.startsWith(namespace)) rest.substring(namespace.length) else rest
+                val nsPart = stripNamespace(rest) ?: return
                 val message = if (nsPart.startsWith(",")) {
                     runCatching {
                         json.parseToJsonElement(nsPart.substring(1)).jsonObject["message"]
@@ -365,7 +414,8 @@ class SocketIoClient(
                     // and leave the retry decision to the UI.
                     givenUp.set(true)
                     stopRetries()
-                    watchdogJob?.cancel()
+                    cancelWatchdog()
+                    pendingAuthToken = null
                     webSocket?.close(NORMAL_CLOSE_CODE, "connect_error")
                     socketLive = false
                     listener.onDisconnected("connect_error: $message")
@@ -380,7 +430,7 @@ class SocketIoClient(
                     // no-ops.
                     namespaceConnected = false
                     webSocketOpen = false
-                    watchdogJob?.cancel()
+                    cancelWatchdog()
                     transportLostHandled.set(true)
                     socketLive = false
                     scheduleAttempt(nextBackoff())
@@ -389,10 +439,13 @@ class SocketIoClient(
             }
             '2' -> {
                 // EVENT: `2` + `<ns>,["event",payload]`.
-                if (!rest.startsWith(namespace)) return
-                val argsJson = rest.substring(namespace.length)
-                if (!argsJson.startsWith(",")) return
-                val array = runCatching { json.parseToJsonElement(argsJson.substring(1)).jsonArray }.getOrNull() ?: return
+                val tail = stripNamespace(rest) ?: return
+                val payloadJson = when {
+                    namespace.isEmpty() -> tail
+                    tail.startsWith(",") -> tail.substring(1)
+                    else -> return
+                }
+                val array = runCatching { json.parseToJsonElement(payloadJson).jsonArray }.getOrNull() ?: return
                 val event = array.firstOrNull()?.jsonPrimitive?.content ?: return
                 val args = array.getOrNull(1) as? JsonObject
                 listener.onEvent(namespace, event, args)
@@ -414,7 +467,7 @@ class SocketIoClient(
         webSocketOpen = false
         namespaceConnected = false
         socketLive = false
-        watchdogJob?.cancel()
+        cancelWatchdog()
         // Report every failed attempt. Before the first successful upgrade this
         // used to be silent, which left the ViewModel in Connecting (no error,
         // no Retry) for as long as the hub stayed unreachable; the web hook's

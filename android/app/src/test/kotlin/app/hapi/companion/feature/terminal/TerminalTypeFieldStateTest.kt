@@ -267,4 +267,12 @@ class TerminalTypeFieldStateTest {
         // insertion of "bc" after what the PTY holds ("a").
         assertEquals("bc", state.onImeEdit(value("abc")))
     }
+
+    @Test
+    fun backspaceQuickKeyOnLoneLowSurrogateDoesNotCrash() {
+        val state = TerminalTypeFieldState(value("\uDC00"))
+        state.syncAfterDispatch("\u007f", typed = false)
+        assertEquals("", state.value.text)
+        assertEquals(TextRange(0), state.value.selection)
+    }
 }

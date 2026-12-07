@@ -382,6 +382,33 @@ class TerminalViewModelTest {
         assertNotEquals(one.terminalId, other.terminalId)
     }
 
+    @Test
+    fun closeIsIdempotentAndBlocksLateEventsFromReconnecting() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val ids = TerminalIdRegistry()
+        val vm = newViewModel(store, terminalIds = ids)
+        vm.close()
+        vm.close() // second close must not re-disconnect or re-park
+        assertEquals(1, gateway.disconnectCalls)
+        // Late buffered events after close() must not trigger a connect.
+        vm.onGridMeasured(80, 24)
+        vm.retry()
+        advance()
+        assertEquals(0, gateway.connectCalls)
+        assertEquals(TerminalStatus.Idle, vm.uiState.value.status)
+    }
+
+    @Test
+    fun simultaneousDetailAndMeasurementConnectOnce() = runTest(dispatcher) {
+        val store = FakeSessionStore()
+        val vm = newViewModel(store)
+        vm.onGridMeasured(80, 24)
+        store.setDetail(activeSession())
+        advance()
+        assertEquals(1, gateway.connectCalls)
+        assertEquals(1, gateway.creates.size)
+    }
+
     // -------------------------------------------------------------- fixtures --
 
     private fun advance() {
@@ -536,6 +563,9 @@ private class FakeSessionStore : SessionDetailStore {
     override suspend fun setPinMode(sessionId: String, mode: String) = Unit
     override suspend fun archiveSession(sessionId: String) = Unit
     override suspend fun renameSession(sessionId: String, name: String) = Unit
+    override suspend fun updateSessionSummary(sessionId: String, text: String) = Unit
+    override suspend fun suggestSessionTitle(sessionId: String): String = ""
+    override suspend fun titleSuggestionAvailable(): Boolean = false
     override suspend fun deleteSession(sessionId: String) = Unit
     override suspend fun reopenSession(sessionId: String): app.hapi.protocol.wire.ReopenSessionResponse =
         app.hapi.protocol.wire.ReopenSessionResponse(sessionId = sessionId, resumed = true)

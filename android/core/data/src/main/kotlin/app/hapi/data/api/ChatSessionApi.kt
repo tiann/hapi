@@ -2,14 +2,22 @@ package app.hapi.data.api
 
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.CancelMessageResponse
+import app.hapi.protocol.wire.CursorChatStoreStatus
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
 import app.hapi.protocol.wire.CodexModelsResponse
+import app.hapi.protocol.wire.CursorModelsResponse
 import app.hapi.protocol.wire.DeleteUploadResponse
 import app.hapi.protocol.wire.FeaturesResponse
 import app.hapi.protocol.wire.FileSearchResponse
+import app.hapi.protocol.wire.GrokReasoningEffortResponse
 import app.hapi.protocol.wire.HubSettingsResponse
+import app.hapi.protocol.wire.ForkConversationResponse
+import app.hapi.protocol.wire.OpencodeReasoningEffortResponse
+import app.hapi.protocol.wire.PiModelsResponse
 import app.hapi.protocol.wire.ResumeSessionResponse
+import app.hapi.protocol.wire.RewindConversationResponse
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.SkillsResponse
 import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
 import app.hapi.protocol.wire.UploadFileResponse
@@ -45,6 +53,9 @@ interface AttachmentUploadApi {
  * and [AttachmentUploadApi] for the composer attachment flow (B-M3f).
  */
 interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
+    /** `POST /model-error/bridge|acknowledge`; throws when the hub or the CLI refuses [eventId]. */
+    suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean)
+
     /** Shared root creation; only the initiating client navigates. */
     suspend fun clearConversation(sessionId: String): ResumeSessionResponse
 
@@ -78,6 +89,33 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
     /** `POST /api/sessions/:id/resume` — the returned id may differ (superseding spawn). */
     suspend fun resumeSession(sessionId: String, permissionMode: String? = null): ResumeSessionResponse
 
+    /**
+     * `GET /api/sessions/:id/cursor-chat-store` — runner capability probe for
+     * the Cursor reopen gate. Throws (old runner / offline) → callers treat as
+     * unknown status: soft-allow reopen with an unverified hint.
+     */
+    suspend fun getCursorChatStoreStatus(sessionId: String): CursorChatStoreStatus
+
+    /**
+     * `POST /api/sessions/:id/fork` (`ForkConversationRequestSchema`).
+     * `messageLocalId == null` forks the current conversation head; a value
+     * forks at that invoked history boundary. Returns the child session id —
+     * the caller navigates to it, the current session is untouched.
+     * Errors are HTTP 409 `{error}` (busy / boundary not invoked / …).
+     */
+    suspend fun forkConversation(
+        sessionId: String,
+        messageLocalId: String? = null,
+    ): ForkConversationResponse
+
+    /**
+     * `POST /api/sessions/:id/rewind` (`RewindConversationRequestSchema`) —
+     * truncates the session at the invoked [messageLocalId] boundary and
+     * emits `messages-invalidated` over SSE. 409 bodies may carry machine
+     * [code] `ambiguous_native_boundary` / `ambiguous_native_boundary_fork_safe`.
+     */
+    suspend fun rewindConversation(sessionId: String, messageLocalId: String): RewindConversationResponse
+
     /** `POST .../permissions/:rid/approve`; 404 not-pending, 409 `session_inactive`. */
     suspend fun approvePermission(
         sessionId: String,
@@ -100,8 +138,34 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
     /** `POST /api/sessions/:id/model-reasoning-effort` (codex, opencode) — null clears. */
     suspend fun setModelReasoningEffort(sessionId: String, modelReasoningEffort: String?)
 
+    /**
+     * `POST /api/sessions/:id/service-tier` (codex) — `'standard' | 'fast'`
+     * only (the hub schema rejects anything else, null included); an explicit
+     * `'standard'` persists Fast-off distinctly from an untouched session.
+     */
+    suspend fun setServiceTier(sessionId: String, serviceTier: String)
+
     /** `GET /api/sessions/:id/codex-models` (RPC-wrapped: check `success`). */
     suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse
+
+    /** `GET /api/sessions/:id/opencode-reasoning-effort-options` (RPC-wrapped). */
+    suspend fun getSessionOpencodeReasoningEffortOptions(sessionId: String): OpencodeReasoningEffortResponse
+
+    /** `GET /api/sessions/:id/grok-reasoning-effort-options` (RPC-wrapped). */
+    suspend fun getSessionGrokReasoningEffortOptions(sessionId: String): GrokReasoningEffortResponse
+
+    /** `GET /api/sessions/:id/pi-models` (RPC-wrapped) — the session's Pi catalog. */
+    suspend fun getSessionPiModels(sessionId: String): PiModelsResponse
+
+    /** `GET /api/sessions/:id/cursor-models` (RPC-wrapped: check `success`). */
+    suspend fun getSessionCursorModels(sessionId: String): CursorModelsResponse
+
+    /**
+     * `GET /api/machines/:id/cursor-models` — secondary catalog merged into
+     * the session's own ([getSessionCursorModels]) to fill display names and
+     * extra CLI skus. Failure is tolerated (session catalog still renders).
+     */
+    suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse
 
     /**
      * `GET /api/sessions/:id/slash-commands` (RPC-wrapped: check `success`) —
@@ -109,6 +173,9 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
      * session's `metadata.slashCommands` names.
      */
     suspend fun getSlashCommands(sessionId: String): SlashCommandsResponse
+
+    /** `GET /api/sessions/:id/skills` — the composer's `$` suggestion source. */
+    suspend fun getSkills(sessionId: String): SkillsResponse
 
     /**
      * `GET /api/sessions/:id/files?query=&limit=` — ripgrep-backed file search,
