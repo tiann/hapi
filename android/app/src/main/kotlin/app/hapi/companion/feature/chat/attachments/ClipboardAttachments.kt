@@ -37,4 +37,12 @@ object ClipboardAttachments {
         }
         return uris
     }
+
+    /**
+     * Best human-readable detail line for a clipboard attachment row:
+     * non-blank clip label, falling back to the first non-blank MIME type.
+     */
+    fun detailLabel(label: CharSequence?, firstMimeType: String?): String? =
+        label?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: firstMimeType?.trim()?.takeIf { it.isNotEmpty() }
 }

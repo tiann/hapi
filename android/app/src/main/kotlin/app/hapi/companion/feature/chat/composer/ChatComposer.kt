@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -22,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +53,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -60,13 +63,14 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -274,6 +278,7 @@ fun ChatComposer(
                         var draggingId by remember { mutableStateOf<String?>(null) }
                         val dragAnchor = remember { ReorderDragAnchor() }
                         val currentOnMove by rememberUpdatedState(onAttachmentMove)
+                        val currentIsRtl by rememberUpdatedState(LocalLayoutDirection.current == LayoutDirection.Rtl)
                         val haptics = LocalHapticFeedback.current
 
                         fun itemUnder(x: Float) =
@@ -283,41 +288,71 @@ fun ChatComposer(
 
                         LazyRow(
                             state = listState,
+                            userScrollEnabled = draggingId == null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 10.dp, end = 10.dp, top = 10.dp)
+                                .testTag("chat-composer-attachments")
                                 .pointerInput(Unit) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { offset ->
-                                            val picked = itemUnder(offset.x)
-                                            val pickedId = picked?.key as? String
-                                            if (picked != null && pickedId != null) {
-                                                draggingId = pickedId
-                                                dragAnchor.start(picked.index, picked.offset, picked.size, offset.x)
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    fun axisX(x: Float) =
+                                        if (currentIsRtl) size.width - x else x
+                                    // Observe down/hold passively on Initial so taps and
+                                    // normal horizontal scrolling pass through untouched
+                                    // (even when inner Surface/scrollable consumes Press on
+                                    // Main); once long-press activates, consume moves/up on
+                                    // Initial so LazyRow's inner scrollable cannot steal the
+                                    // drag and releasing never triggers chip click/remove.
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Initial,
+                                        )
+                                        var pointerX = down.position.x
+                                        val longPressed = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                if (change == null || !change.pressed) {
+                                                    return@withTimeoutOrNull false
+                                                }
+                                                if (event.changes.any { it.id != down.id && it.pressed }) {
+                                                    return@withTimeoutOrNull false
+                                                }
+                                                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                                    return@withTimeoutOrNull false
+                                                }
+                                                pointerX = change.position.x
                                             }
-                                        },
-                                        onDrag = { change, _ ->
-                                            change.consume()
-                                            if (!dragAnchor.active) {
-                                                return@detectDragGesturesAfterLongPress
+                                            @Suppress("UNREACHABLE_CODE")
+                                            false
+                                        } ?: true
+                                        if (!longPressed) return@awaitEachGesture
+
+                                        val picked = itemUnder(axisX(pointerX))
+                                        val pickedId = picked?.key as? String
+                                        if (picked == null || pickedId == null) return@awaitEachGesture
+
+                                        draggingId = pickedId
+                                        dragAnchor.start(picked.index)
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                change.consume()
+                                                if (!change.pressed) break
+                                                val x = axisX(change.position.x)
+                                                val target = itemUnder(x) ?: continue
+                                                // Swap on crossing; keyed items keep
+                                                // identity across swaps (no animateItem).
+                                                dragAnchor.enterSlot(target.index, target.offset, target.offset + target.size, x)
+                                                    ?.let { (from, to) -> currentOnMove(from, to) }
                                             }
-                                            val target = itemUnder(change.position.x)
-                                                ?: return@detectDragGesturesAfterLongPress
-                                            // Swap on crossing; keyed items keep
-                                            // identity across swaps (no animateItem).
-                                            dragAnchor.enterSlot(target.index, target.offset, target.offset + target.size, change.position.x)
-                                                ?.let { (from, to) -> currentOnMove(from, to) }
-                                        },
-                                        onDragEnd = {
+                                        } finally {
                                             draggingId = null
                                             dragAnchor.reset()
-                                        },
-                                        onDragCancel = {
-                                            draggingId = null
-                                            dragAnchor.reset()
-                                        },
-                                    )
+                                        }
+                                    }
                                 },
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -379,7 +414,7 @@ fun ChatComposer(
                                     // attachable files; the callback returns false otherwise so
                                     // the default text paste runs.
                                     val modifier = event.isCtrlPressed || event.isMetaPressed
-                                    if (event.type == KeyEventType.KeyDown && modifier && event.key == Key.V) {
+                                    if (!state.isImportingShare && event.type == KeyEventType.KeyDown && modifier && event.key == Key.V) {
                                         val paste = onPasteFromClipboard
                                         if (paste != null && paste()) return@onPreviewKeyEvent true
                                     }
@@ -510,7 +545,6 @@ internal fun composerSendGate(state: ComposerUiState, attachments: List<Composer
 /**
  * One tray chip: 36 dp thumb (image preview / MIME symbol, spinner while
  * uploading), filename + status line, × to remove. A failed chip tints error
- * and taps to retry.
  * and taps to retry. [dragging] lifts + dims the chip under a reorder drag
  * (web dims the dragged chip, SortableComposerAttachments.tsx).
  */

@@ -28,7 +28,7 @@ class ReorderDragAnchorTest {
         // Anchored: equal-width slots [0,100)[100,200)[200,300); the same
         // event stream (and a third stale re-report) issues exactly one move.
         val anchored = mutableListOf("a", "b", "c")
-        val anchor = ReorderDragAnchor().apply { start(0, chipStart = 0, chipWidth = 100, pointerX = 50f) }
+        val anchor = ReorderDragAnchor().apply { start(0) }
         listOf(150f, 150f, 150f).forEach { x ->
             anchor.enterSlot(targetIndex = 1, targetStart = 100, targetEnd = 200, pointerX = x)
                 ?.let { (from, to) -> anchored.moveEntry(from, to) }
@@ -39,7 +39,7 @@ class ReorderDragAnchorTest {
     @Test
     fun `anchor tracks the new slot across a multi-slot drag`() {
         val tray = mutableListOf("a", "b", "c")
-        val anchor = ReorderDragAnchor().apply { start(0, chipStart = 0, chipWidth = 100, pointerX = 50f) }
+        val anchor = ReorderDragAnchor().apply { start(0) }
 
         assertEquals(0 to 1, anchor.enterSlot(1, 100, 200, 150f))
         assertEquals(1 to 2, anchor.enterSlot(2, 200, 300, 250f))
@@ -52,31 +52,30 @@ class ReorderDragAnchorTest {
 
     @Test
     fun `a real retreat crosses back and reorders again`() {
-        // Hysteresis is one-directional: dragging the finger back across the
+        // Hysteresis is geometric: dragging the finger back across the
         // previous slot's midpoint is a deliberate move and must issue the
-        // reverse — only same-slot jitter (the stale double-fire) and the
+        // reverse — only same-slot jitter (the stale double-fire) and
         // relayout (below) are suppressed.
-        val anchor = ReorderDragAnchor().apply { start(0, chipStart = 0, chipWidth = 100, pointerX = 50f) }
+        val anchor = ReorderDragAnchor().apply { start(0) }
         assertEquals(0 to 1, anchor.enterSlot(1, 100, 200, 180f))
-        // Finger turns back (leftward) while still over slot 1: the displaced
-        // neighbor is re-armed, and crossing its midpoint reorders again.
+        // Finger turns back (leftward) while still over slot 1, then crosses
+        // slot 0's midpoint.
         assertNull(anchor.enterSlot(1, 100, 200, 120f))
         assertEquals(1 to 0, anchor.enterSlot(0, 0, 100, 40f))
     }
 
     @Test
-    fun `unequal-width relayout does not reverse a move without a retreat`() {
-        // Review repro (bot 11-04): a narrow chip A dragged rightward into a
-        // wide neighbor B. Moving A after B slides B LEFT under the pointer;
-        // B now holds A's previous index, so an index-only anchor would issue
-        // the reverse move on the very next event even though the finger only
-        // ever moved RIGHT.
-        val row = RowGeometry(widths = listOf(60, 200, 60), keys = listOf("a", "b", "c"))
+    fun `unequal-width relayout with preceding chip and jitter does not reverse without retreat`() {
+        // Review repro (bot 11-04): with a preceding visible chip P, a narrow
+        // chip A dragged rightward into a wide neighbor B moves A after B,
+        // sliding B LEFT under the pointer. Even with 1px leftward/rightward
+        // pointer jitter while still over B, no reverse move fires until the
+        // finger genuinely retreats past B's new midpoint.
+        val row = RowGeometry(widths = listOf(80, 60, 200, 60), keys = listOf("p", "a", "b", "c"))
         val anchor = ReorderDragAnchor()
         val moves = mutableListOf<Pair<Int, Int>>()
 
         fun onDrag(x: Int) {
-            val dragged = row.slotOf("a")
             val target = row.itemUnder(x) ?: return
             anchor.enterSlot(target.index, target.start, target.end, x.toFloat())?.let { (f, t) ->
                 moves += f to t
@@ -84,25 +83,64 @@ class ReorderDragAnchorTest {
             }
         }
 
-        // Pickup at x=30 on A, travel right to x=250 without ever retreating.
-        anchor.start(0, chipStart = 0, chipWidth = 60, pointerX = 30f)
-        for (x in listOf(70, 120, 170, 180, 190, 200, 210, 220, 230, 240, 250)) onDrag(x)
+        // Pickup on A (index 1, [80, 140)), travel right across B ([140, 340),
+        // midpoint 240) with micro-jitter after the swap.
+        anchor.start(1)
+        for (x in listOf(150, 200, 250, 260, 259, 265, 270, 290, 310, 330)) onDrag(x)
 
-        assertEquals(listOf(0 to 1), moves, "the move onto B must be issued exactly once")
-        assertEquals(listOf("b", "a", "c"), row.order, "A stays after B; no reverse without a retreat")
-        assertEquals(1, anchor.index)
+        assertEquals(listOf(1 to 2), moves, "the move onto B must be issued exactly once")
+        assertEquals(listOf("p", "b", "a", "c"), row.order, "A stays after B; no reverse without a retreat")
+        assertEquals(2, anchor.index)
 
-        // A genuine retreat (finger back over B's midpoint) reorders back.
-        for (x in listOf(200, 150, 100, 90)) onDrag(x)
-        assertEquals(listOf(0 to 1, 1 to 0), moves)
-        assertEquals(listOf("a", "b", "c"), row.order)
+        // A genuine retreat across B's new midpoint ([80, 280) -> 180) reorders back.
+        for (x in listOf(260, 220, 180, 170)) onDrag(x)
+        assertEquals(listOf(1 to 2, 2 to 1), moves)
+        assertEquals(listOf("p", "a", "b", "c"), row.order)
     }
 
     @Test
-    fun `a move is only issued once the projected centre crosses the target midpoint`() {
-        val anchor = ReorderDragAnchor().apply { start(0, chipStart = 0, chipWidth = 60, pointerX = 30f) }
-        // Over slot 1 (100..200) but the projected chip centre (x) is short
-        // of its midpoint (150).
+    fun `stationary pointer or reverse jitter before midpoint does not trigger a move`() {
+        val anchor = ReorderDragAnchor().apply { start(1) }
+        // Dragging slot 1 leftward onto slot 0 ([0, 100), midpoint 50) without
+        // reaching 50: holding still or jittering right must not fire 1 -> 0.
+        assertNull(anchor.enterSlot(0, 0, 100, 90f))
+        assertNull(anchor.enterSlot(0, 0, 100, 90f))
+        assertNull(anchor.enterSlot(0, 0, 100, 91f))
+        assertEquals(1, anchor.index)
+
+        // Crossing 50 leftward fires 1 -> 0.
+        assertEquals(1 to 0, anchor.enterSlot(0, 0, 100, 50f))
+        assertEquals(0, anchor.index)
+    }
+
+    @Test
+    fun `non-adjacent jump over wide chips does not reverse after relayout`() {
+        val row = RowGeometry(widths = listOf(60, 200, 200), keys = listOf("a", "b", "c"))
+        val anchor = ReorderDragAnchor()
+        val moves = mutableListOf<Pair<Int, Int>>()
+
+        fun onDrag(x: Int) {
+            val target = row.itemUnder(x) ?: return
+            anchor.enterSlot(target.index, target.start, target.end, x.toFloat())?.let { (f, t) ->
+                moves += f to t
+                row.move(f, t)
+            }
+        }
+
+        // Fast drag jumps straight past C's midpoint (360): [b(0..200), c(200..400), a(400..460)].
+        // Subsequent rightward events over C (370..395) stay right of C's new midpoint (300).
+        anchor.start(0)
+        for (x in listOf(370, 380, 395, 420)) onDrag(x)
+
+        assertEquals(listOf(0 to 2), moves)
+        assertEquals(listOf("b", "c", "a"), row.order)
+        assertEquals(2, anchor.index)
+    }
+
+    @Test
+    fun `a move is only issued once the pointer crosses the target midpoint`() {
+        val anchor = ReorderDragAnchor().apply { start(0) }
+        // Over slot 1 (100..200) but the pointer is short of its midpoint (150).
         assertNull(anchor.enterSlot(1, 100, 200, 140f))
         assertEquals(0, anchor.index)
         assertEquals(0 to 1, anchor.enterSlot(1, 100, 200, 150f))
@@ -115,7 +153,7 @@ class ReorderDragAnchorTest {
         assertFalse(anchor.active)
         assertNull(anchor.enterSlot(0, 0, 100, 50f))
 
-        anchor.start(1, chipStart = 100, chipWidth = 100, pointerX = 150f)
+        anchor.start(1)
         assertTrue(anchor.active)
         assertNull(anchor.enterSlot(1, 100, 200, 150f))
         assertEquals(1, anchor.index)
@@ -149,11 +187,6 @@ class ReorderDragAnchorTest {
         fun itemUnder(x: Int): Slot? = order.withIndex().firstOrNull { (_, k) ->
             val s = start.getValue(k); x >= s && x < s + width.getValue(k)
         }?.let { (i, k) -> Slot(i, start.getValue(k), start.getValue(k) + width.getValue(k)) }
-
-        fun slotOf(key: String): Slot {
-            val i = order.indexOf(key)
-            return Slot(i, start.getValue(key), start.getValue(key) + width.getValue(key))
-        }
     }
 
     private data class Slot(val index: Int, val start: Int, val end: Int)

@@ -266,33 +266,34 @@ internal fun ChatScreen(
         return ClipboardAttachments.attachableUris(items).map(Uri::parse)
     }
 
+    /** Snapshot the clipboard's attachable URIs and optional detail label. */
+    fun readClipboardPick(): Pair<String?, List<Uri>>? {
+        val clip = clipboardManager?.primaryClip ?: return null
+        val uris = clipboardAttachableUris(clip)
+        if (uris.isEmpty()) return null
+        val firstMime = if (clip.description.mimeTypeCount > 0) clip.description.getMimeType(0) else null
+        return ClipboardAttachments.detailLabel(clip.description.label, firstMime) to uris
+    }
+
     // Ctrl/Cmd+V in the composer: attach clipboard files when present, else
     // report false so the default text paste runs (web handlePaste semantics).
     val pasteFromClipboard: () -> Boolean = {
-        val uris = clipboardAttachableUris(clipboardManager.primaryClip)
-        if (uris.isEmpty()) false else {
-            ingestUris(uris)
+        val uris = clipboardAttachableUris(clipboardManager?.primaryClip)
+        if (uris.isEmpty()) {
+            false
+        } else {
+            // Web `handlePaste`: attachments and scheduledAt are mutually
+            // exclusive on the wire — consume the file paste without attaching
+            // while a schedule is armed (text-only paste still falls through).
+            if (pendingSchedule == null) ingestUris(uris)
             true
         }
     }
 
-    // Clipboard row state for the "+" sheet — read when it opens (user tap,
-    // satisfying the Android 10+ focused-app clipboard rule).
+    // Clipboard row state for the "+" sheet — read on user tap (satisfying the
+    // Android 10+ focused-app clipboard rule) and cleared on dismiss so
+    // reopening after copying plain text never flashes a stale clip.
     var clipboardPick by remember { mutableStateOf<Pair<String?, List<Uri>>?>(null) }
-    LaunchedEffect(attachmentSheetOpen) {
-        if (attachmentSheetOpen) {
-            clipboardPick = clipboardManager.primaryClip?.let { clip ->
-                val uris = clipboardAttachableUris(clip)
-                if (uris.isEmpty()) {
-                    null
-                } else {
-                    val label = clip.description.label?.toString()
-                        ?: if (clip.description.mimeTypeCount > 0) clip.description.getMimeType(0) else null
-                    label to uris
-                }
-            }
-        }
-    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
@@ -466,7 +467,10 @@ internal fun ChatScreen(
                         },
                         onAbort = viewModel::abortSession,
                         attachments = attachmentItems,
-                        onAddAttachment = { attachmentSheetOpen = true },
+                        onAddAttachment = {
+                            clipboardPick = readClipboardPick()
+                            attachmentSheetOpen = true
+                        },
                         onAttachmentRetry = viewModel.attachments::retry,
                         onAttachmentRemove = viewModel.attachments::remove,
                         onAttachmentMove = viewModel.attachments::move,
@@ -547,7 +551,10 @@ internal fun ChatScreen(
 
     if (attachmentSheetOpen) {
         AttachmentPickerSheet(
-            onDismiss = { attachmentSheetOpen = false },
+            onDismiss = {
+                attachmentSheetOpen = false
+                clipboardPick = null
+            },
             onPickPhotos = {
                 photoPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
@@ -556,7 +563,7 @@ internal fun ChatScreen(
             onTakePhoto = onTakePhoto,
             onPickFiles = { documentPickerLauncher.launch(arrayOf("*/*")) },
             clipboardLabel = clipboardPick?.first,
-            onPasteFromClipboard = { clipboardPick?.second?.let(::ingestUris) },
+            onPasteFromClipboard = clipboardPick?.let { (_, uris) -> { ingestUris(uris) } },
         )
     }
     if (configSheetOpen) {

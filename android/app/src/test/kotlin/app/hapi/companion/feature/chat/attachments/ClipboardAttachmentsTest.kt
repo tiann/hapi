@@ -2,6 +2,7 @@ package app.hapi.companion.feature.chat.attachments
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ClipboardAttachmentsTest {
@@ -63,5 +64,15 @@ class ClipboardAttachmentsTest {
     @Test
     fun `empty clipboard yields no picks`() {
         assertTrue(ClipboardAttachments.attachableUris(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun `detail label prefers non-blank label and falls back to mime type`() {
+        assertEquals("shot.png", ClipboardAttachments.detailLabel("shot.png", "image/png"))
+        assertEquals("image/png", ClipboardAttachments.detailLabel("", "image/png"))
+        assertEquals("image/png", ClipboardAttachments.detailLabel("   ", "image/png"))
+        assertEquals("image/png", ClipboardAttachments.detailLabel(null, "image/png"))
+        assertNull(ClipboardAttachments.detailLabel(null, null))
+        assertNull(ClipboardAttachments.detailLabel(" ", ""))
     }
 }

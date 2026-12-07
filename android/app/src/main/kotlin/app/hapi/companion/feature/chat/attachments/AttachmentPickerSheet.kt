@@ -27,8 +27,9 @@ import app.hapi.companion.ui.theme.hapi
 /**
  * The composer "+" sheet (B-M3f): attachment sources. The launchers (photo
  * picker / TakePicture / OpenDocument) live in the screen — this is pure
- * chrome. A fourth "paste from clipboard" row (paste-to-attach) renders only
- * when the caller passes both [clipboardLabel] and [onPasteFromClipboard].
+ * chrome. A fourth "paste from clipboard" row (paste-to-attach) renders when
+ * the caller passes [onPasteFromClipboard], with [clipboardLabel] as an
+ * optional detail line.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,8 +38,9 @@ fun AttachmentPickerSheet(
     onPickPhotos: () -> Unit,
     onTakePhoto: () -> Unit,
     onPickFiles: () -> Unit,
-    /** Clip label/mime for the clipboard row; non-null (with the callback) shows it. */
+    /** Optional clip label/mime detail line for the clipboard row. */
     clipboardLabel: String? = null,
+    /** Non-null shows the "Paste from clipboard" row. */
     onPasteFromClipboard: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -52,7 +54,7 @@ fun AttachmentPickerSheet(
             PickerRow(glyph = "🖼", label = stringResource(R.string.chat_picker_photos), onClick = { onDismiss(); onPickPhotos() })
             PickerRow(glyph = "📷", label = stringResource(R.string.chat_picker_camera), onClick = { onDismiss(); onTakePhoto() })
             PickerRow(glyph = "📄", label = stringResource(R.string.chat_picker_files), onClick = { onDismiss(); onPickFiles() })
-            if (clipboardLabel != null && onPasteFromClipboard != null) {
+            if (onPasteFromClipboard != null) {
                 PickerRow(
                     glyph = "📋",
                     label = stringResource(R.string.chat_picker_clipboard),
