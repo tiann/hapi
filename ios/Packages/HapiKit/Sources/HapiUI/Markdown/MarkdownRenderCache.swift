@@ -23,6 +23,8 @@ public final class MarkdownRenderCache: @unchecked Sendable {
 
     private struct Entry {
         let blocks: [MarkdownBlockNode]
+        let segments: [MarkdownSegment]
+        let reuseKind: String
         let cost: Int
         var accessed: Int
     }
@@ -32,7 +34,29 @@ public final class MarkdownRenderCache: @unchecked Sendable {
         var sealedByteOffset: Int
         var sealedBlocks: [MarkdownBlockNode]
         var blocks: [MarkdownBlockNode]
+        var segments: [MarkdownSegment]
+        var reuseKind: String
         var hasOpenCodeFence: Bool
+    }
+
+    private static func classifyReuseKind(_ segments: [MarkdownSegment]) -> String {
+        if segments.count == 1 {
+            switch segments[0] {
+            case .text: return "prose"
+            case .block(.table): return "table"
+            case .block(.codeBlock): return "code"
+            default: return "rich"
+            }
+        }
+        var hasTable = false
+        var hasCode = false
+        for segment in segments {
+            if case .block(.table) = segment { hasTable = true }
+            if case .block(.codeBlock) = segment { hasCode = true }
+        }
+        if hasTable { return "table" }
+        if hasCode { return "code" }
+        return "rich"
     }
 
     private let lock = NSLock()
@@ -59,6 +83,37 @@ public final class MarkdownRenderCache: @unchecked Sendable {
             }
             for slot in streamingSlots.values where slot.source == text {
                 return slot.blocks
+            }
+            return nil
+        }
+    }
+
+    /// Precomputed structural bucket (`"prose"`, `"code"`, `"table"`, `"rich"`)
+    /// so `UICollectionView` recycles cells with matching view trees together.
+    public func cachedReuseKind(_ text: String) -> String? {
+        lock.withLock {
+            if let entry = entries[text] {
+                return entry.reuseKind
+            }
+            for slot in streamingSlots.values where slot.source == text {
+                return slot.reuseKind
+            }
+            return nil
+        }
+    }
+
+    /// Pre-segmented blocks for `MarkdownView`, computed off the main thread
+    /// during `prepare` so scrolling cells skip re-segmenting prose runs.
+    func cachedSegments(_ text: String) -> [MarkdownSegment]? {
+        lock.withLock {
+            if var entry = entries[text] {
+                clock += 1
+                entry.accessed = clock
+                entries[text] = entry
+                return entry.segments
+            }
+            for slot in streamingSlots.values where slot.source == text {
+                return slot.segments
             }
             return nil
         }
@@ -103,14 +158,22 @@ public final class MarkdownRenderCache: @unchecked Sendable {
                 if alreadyCached { continue }
                 guard text.utf8.count * 4 <= maxCost else { continue }
 
-                let promoted: [MarkdownBlockNode]? = lock.withLock {
+                let promoted: ([MarkdownBlockNode], [MarkdownSegment])? = lock.withLock {
                     for slot in streamingSlots.values where slot.source == text {
-                        return slot.blocks
+                        return (slot.blocks, slot.segments)
                     }
                     return nil
                 }
-                let blocks = promoted ?? MarkdownBlockTree.build(from: text)
-                storeSettled(text: text, blocks: blocks)
+                let blocks: [MarkdownBlockNode]
+                let segments: [MarkdownSegment]
+                if let promoted {
+                    blocks = promoted.0
+                    segments = promoted.1
+                } else {
+                    blocks = MarkdownBlockTree.build(from: text)
+                    segments = MarkdownSegment.segments(of: blocks)
+                }
+                storeSettled(text: text, blocks: blocks, segments: segments)
             }
 
             // 3. Evict streaming slots that are no longer actively streaming.
@@ -125,13 +188,19 @@ public final class MarkdownRenderCache: @unchecked Sendable {
         }
     }
 
-    private func storeSettled(text: String, blocks: [MarkdownBlockNode]) {
+    private func storeSettled(text: String, blocks: [MarkdownBlockNode], segments: [MarkdownSegment]) {
         lock.withLock {
             guard entries[text] == nil else { return }
             clock += 1
             let cost = max(1, text.utf8.count * 4)
             guard cost <= maxCost else { return }
-            entries[text] = Entry(blocks: blocks, cost: cost, accessed: clock)
+            entries[text] = Entry(
+                blocks: blocks,
+                segments: segments,
+                reuseKind: Self.classifyReuseKind(segments),
+                cost: cost,
+                accessed: clock
+            )
             totalCost += cost
             while totalCost > maxCost || entries.count > 800 {
                 guard let oldest = entries.min(by: { $0.value.accessed < $1.value.accessed }) else { break }
@@ -172,6 +241,7 @@ public final class MarkdownRenderCache: @unchecked Sendable {
         let tailSource = String(text[tailStart...])
         let tailBlocks = tailSource.isEmpty ? [] : MarkdownBlockTree.build(from: tailSource)
         let combined = sealedBlocks + tailBlocks
+        let combinedSegments = MarkdownSegment.segments(of: combined)
         let openFence = StreamingMarkdownSplitter.hasUnclosedCodeFence(tailSource)
 
         lock.withLock {
@@ -180,6 +250,8 @@ public final class MarkdownRenderCache: @unchecked Sendable {
                 sealedByteOffset: sealedOffset,
                 sealedBlocks: sealedBlocks,
                 blocks: combined,
+                segments: combinedSegments,
+                reuseKind: Self.classifyReuseKind(combinedSegments),
                 hasOpenCodeFence: openFence
             )
             // Defensive cap so forgotten IDs can never accumulate unboundedly.
@@ -210,7 +282,9 @@ public struct CachedMarkdownView: View {
     public let markdown: String
     public let isStreaming: Bool
     @Environment(\.hapiMarkdownCache) private var cache
-    @State private var prepared: [MarkdownBlockNode]?
+    /// Keyed by source text so a recycled hosting cell never displays another
+    /// message's fallback blocks.
+    @State private var prepared: (source: String, segments: [MarkdownSegment])?
 
     public init(markdown: String, isStreaming: Bool = false) {
         self.markdown = markdown
@@ -224,10 +298,12 @@ public struct CachedMarkdownView: View {
     }
 
     public var body: some View {
+        let cachedSegments = cache?.cachedSegments(markdown)
+        let resolvedSegments = cachedSegments ?? (prepared?.source == markdown ? prepared?.segments : nil)
         Group {
-            if let cache {
-                if let blocks = cache.cached(markdown) ?? prepared {
-                    MarkdownView(blocks: blocks, deferTrailingCodeHighlight: deferTrailingCodeHighlight)
+            if cache != nil {
+                if let resolvedSegments {
+                    MarkdownView(segments: resolvedSegments, deferTrailingCodeHighlight: deferTrailingCodeHighlight)
                 } else {
                     Text(markdown).textSelection(.enabled)
                 }
@@ -237,22 +313,29 @@ public struct CachedMarkdownView: View {
         }
         .task(id: markdown) {
             guard let cache else { return }
-            if let blocks = cache.cached(markdown) {
-                prepared = blocks
+            // Cache hit: skip mutating `@State` so scrolling cells do not pay
+            // a redundant second SwiftUI/UIKit layout pass after dequeue.
+            if cache.cachedSegments(markdown) != nil {
+                if prepared != nil { prepared = nil }
                 return
             }
             if isStreaming {
                 let source = markdown
-                let blocks = await Task.detached { MarkdownBlockTree.build(from: source) }.value
-                if !Task.isCancelled { prepared = blocks }
+                let segments = await Task.detached {
+                    MarkdownSegment.segments(of: MarkdownBlockTree.build(from: source))
+                }.value
+                if !Task.isCancelled { prepared = (source, segments) }
             } else {
                 await cache.prepare([markdown])
                 guard !Task.isCancelled else { return }
-                if let blocks = cache.cached(markdown) { prepared = blocks }
-                else {
+                if let segments = cache.cachedSegments(markdown) {
+                    prepared = (markdown, segments)
+                } else {
                     let source = markdown
-                    let blocks = await Task.detached { MarkdownBlockTree.build(from: source) }.value
-                    if !Task.isCancelled { prepared = blocks }
+                    let segments = await Task.detached {
+                        MarkdownSegment.segments(of: MarkdownBlockTree.build(from: source))
+                    }.value
+                    if !Task.isCancelled { prepared = (source, segments) }
                 }
             }
         }

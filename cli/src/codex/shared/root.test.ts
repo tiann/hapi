@@ -70,10 +70,10 @@ afterEach(async () => {
 
 async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; create?: RootHost['create'];
     attached?: boolean; beforeSubscribe?: RootHost['beforeSubscribe']; validateHistory?: RootHost['validateHistory']; initialState?: AgentState;
-    resumeSettings?: Record<string, unknown> }) {
+    resumeSettings?: Record<string, unknown>; metadata?: Partial<Metadata>; turns?: NativeTurn[]; metadataFlushed?: boolean }) {
     const directory = await mkdtemp(join(tmpdir(), 'hapi-shared-root-'));
     let state: AgentState = opts?.initialState ?? { steeringActive: true };
-    let metadata: Metadata = { path: directory, host: 'test', flavor: 'codex' };
+    let metadata: Metadata = { path: directory, host: 'test', flavor: 'codex', ...opts?.metadata };
     if (opts?.attached) metadata.codexRuntime = { kind: 'attached', bindingId: '11111111-1111-4111-8111-111111111111', state: 'attached' };
     let reconnect: (() => void) | null = null;
     let userMessage: Parameters<ApiSessionClient['onUserMessage']>[0] | undefined;
@@ -101,7 +101,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
         rpcHandlerManager: { registerHandler: (name: string, handler: (raw: unknown) => Promise<unknown>) => rpc.set(name, handler) },
         sendSessionEvent: events, sendAgentMessage: send, emitSessionReady: sessionReady,
         sendUserMessage() {}, emitMessagesConsumed: consumed, emitSteerIndeterminate: uncertain, syncNativeQueuedMessage() {},
-        sendSessionDeath() {}, async flush() {}, close() {}
+        sendSessionDeath() {}, async flush() {}, async flushMetadata() { return opts?.metadataFlushed ?? true; }, close() {}
     } as unknown as ApiSessionClient;
     const end = opts?.end ?? (async () => { throw new Error('Unexpected root archive'); });
     const root = new SharedCodexRoot({ session, sessionInfo: { agentState: state }, workingDirectory: directory } as SessionBootstrapResult, {
@@ -112,6 +112,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
     } satisfies RootHost);
     cleanups.push(async () => { await root.close(false); await rm(directory, { recursive: true, force: true }); });
     await root.prepare();
+    if (opts?.turns) (root.client as unknown as { thread: { turns: NativeTurn[] } }).thread.turns = opts.turns;
     await root.bind('thread', { model: 'mock', thread: { turns: [] }, ...opts?.resumeSettings }, opts?.attached ?? false);
     const native = root.client as unknown as {
         initialized: boolean;
@@ -340,14 +341,74 @@ async function startCompaction(f: Awaited<ReturnType<typeof fixture>>, id = 'inp
     return turn;
 }
 
+describe('history stored by the pre-shared launcher (#2086)', () => {
+    const turn = (id: string, text = id): NativeTurn => ({ id, status: 'completed', items: [{ id: `${id}-answer`, type: 'agentMessage', text }] });
+    const replayed = (f: Awaited<ReturnType<typeof fixture>>) => f.send.mock.calls.map(([body]) => body.message ?? body);
+
+    it('captures the stored turns once and replays only later ones, also after a restart', async () => {
+        const f = await fixture({ metadata: { codexLegacyTurns: {} }, turns: [turn('old-1', 'same text'), turn('old-2')] });
+        expect(f.send).not.toHaveBeenCalled();
+        expect(f.metadata().codexLegacyTurns).toEqual({ thread: ['old-1', 'old-2'] });
+
+        f.native.thread.turns.push(turn('new', 'same text'));
+        await f.root.refresh();
+        expect(replayed(f)).toEqual(['same text']);
+        expect(f.send.mock.calls[0][1]).toBe('codex:thread:new:new-answer:agent_message');
+
+        const restarted = await fixture({ metadata: { codexLegacyTurns: f.metadata().codexLegacyTurns }, turns: f.native.thread.turns });
+        expect(replayed(restarted)).toEqual(['same text']);
+        expect(restarted.metadata().codexLegacyTurns).toEqual({ thread: ['old-1', 'old-2'] });
+    });
+
+    it('keeps the full stable-id replay for sessions the shared launcher created', async () => {
+        const f = await fixture({ turns: [turn('old')] });
+        expect(replayed(f)).toEqual(['old']);
+        expect(f.metadata().codexLegacyTurns).toBeUndefined();
+    });
+
+    it('captures child threads per turn, retries a flaky read, and keeps replaying an unreadable one', async () => {
+        const children: Record<string, NativeTurn[]> = { child: [turn('child-old')], flaky: [turn('flaky-old')], broken: [turn('broken-old')] };
+        let readable = false; let flakyFailures = 1;
+        const request = vi.spyOn(CodexAppServerClient.prototype, 'request').mockImplementation(async function (this: CodexAppServerClient, method, params) {
+            const id = String((params as Record<string, unknown> | undefined)?.threadId);
+            if (method === 'thread/list') return { data: Object.keys(children).map(id => ({ id, parentThreadId: 'thread' })) };
+            if (method === 'thread/loaded/list') return { data: [] };
+            if (method === 'thread/read' && id in children) {
+                if (id === 'broken' && !readable) throw new Error('unreadable');
+                if (id === 'flaky' && flakyFailures-- > 0) throw new Error('transient');
+                return { thread: { id, parentThreadId: 'thread', turns: children[id] } };
+            }
+            return { model: 'mock', thread: { id: 'thread', turns: [] }, data: [] };
+        });
+        try {
+            const f = await fixture({ metadata: { codexLegacyTurns: {} } });
+            expect(f.send).not.toHaveBeenCalled();
+            expect(f.metadata().codexLegacyTurns).toEqual({ thread: [], child: ['child-old'], flaky: ['flaky-old'], broken: [] });
+
+            // A reply the Hub missed while disconnected must still be recoverable.
+            readable = true;
+            for (const id of Object.keys(children)) children[id].push(turn(`${id}-new`));
+            await (f.root as unknown as { refreshChildren(subscribe: boolean): Promise<void> }).refreshChildren(false);
+            expect(replayed(f).filter(body => body.type === 'message').map(body => body.message).sort())
+                .toEqual(['broken-new', 'broken-old', 'child-new', 'flaky-new']);
+        } finally { request.mockRestore(); }
+    });
+
+    it('fails the bind when the capture cannot be persisted', async () => {
+        await expect(fixture({ metadata: { codexLegacyTurns: {} }, metadataFlushed: false })).rejects.toThrow('legacy Codex history boundary');
+    });
+});
+
 describe('optional bounded history replay', () => {
     it.each([
-        { selected: true, fullHistory: false, bounded: true },
-        { selected: true, fullHistory: true, bounded: false },
-        { selected: false, fullHistory: false, bounded: false },
-    ])('reads the expected history window: %j', async ({ selected, fullHistory, bounded }) => {
+        { configured: ' other, thread ', fullHistory: false, bounded: true },
+        { configured: ' * ', fullHistory: false, bounded: true },
+        { configured: '*', fullHistory: true, bounded: false },
+        { configured: 'other', fullHistory: false, bounded: false },
+        { configured: '', fullHistory: false, bounded: false },
+    ])('reads the expected history window: %j', async ({ configured, fullHistory, bounded }) => {
         const f = await fixture();
-        vi.stubEnv('HAPI_CODEX_LAZY_HISTORY_IDS', selected ? ' other, thread ' : 'other');
+        vi.stubEnv('HAPI_CODEX_LAZY_HISTORY_IDS', configured);
         const request = vi.spyOn(f.root.client, 'request');
         request.mockResolvedValueOnce({ thread: { id: 'thread', historyMode: 'paginated' } });
         if (bounded) request.mockResolvedValueOnce({ data: [{ id: 'new', items: [] }], nextCursor: 'older' });
@@ -366,7 +427,7 @@ describe('optional bounded history replay', () => {
 
     it('retains legacy history reads when the native thread does not support pagination', async () => {
         const f = await fixture();
-        vi.stubEnv('HAPI_CODEX_LAZY_HISTORY_IDS', 'thread');
+        vi.stubEnv('HAPI_CODEX_LAZY_HISTORY_IDS', '*');
         const request = vi.spyOn(f.root.client, 'request');
         request.mockResolvedValueOnce({ thread: { id: 'thread' } })
             .mockResolvedValueOnce({ thread: { id: 'thread', turns: [{ id: 'old', items: [] }] } });
