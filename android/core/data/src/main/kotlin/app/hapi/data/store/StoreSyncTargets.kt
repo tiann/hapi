@@ -160,6 +160,17 @@ class StoreSyncTargets(
                         }
 
                         is SseSubscriptionKey.Global -> {
+                            if (sessions is SessionDetailStore) {
+                                for (sid in sessions.cachedDetailIds()) {
+                                    add(
+                                        GapResyncTask(
+                                            key = "session-detail:$sid",
+                                            priority = GapResyncPriority.DETAIL,
+                                            run = { sessions.loadSessionDetail(sid) },
+                                        ),
+                                    )
+                                }
+                            }
                             add(
                                 GapResyncTask(
                                     key = "sessions-list",

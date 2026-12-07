@@ -179,6 +179,7 @@ class StoreSyncTargetsTest {
                 sessionsGate.await()
             }
             override fun sessionDetail(sessionId: String) = MutableStateFlow<app.hapi.protocol.wire.Session?>(null)
+            override fun cachedDetailIds(): List<String> = listOf("s1")
             override fun currentDetail(sessionId: String): app.hapi.protocol.wire.Session? = null
             override suspend fun loadSessionDetail(sessionId: String): app.hapi.protocol.wire.Session {
                 events += "detail:$sessionId"
@@ -233,10 +234,42 @@ class StoreSyncTargetsTest {
         repeat(10) { runCurrent() }
         assertEquals(GapResyncStats(inFlight = 0, queued = 0), targets.resyncQueue.stats())
 
-        // Dual SSE gap must only invoke sessions.refresh and machines.refresh ONCE each (deduplicated).
+        // Dual SSE gap must only invoke sessions.refresh, machines.refresh, and detail:s1 ONCE each (deduplicated).
         assertEquals(1, events.count { it == "sessions.refresh" })
         assertEquals(1, events.count { it == "machines.refresh" })
         assertEquals(1, events.count { it == "detail:s1" })
+    }
+
+    @Test
+    fun `global-only SSE gap refreshes all cached session details alongside list and machines`() = runTest {
+        val events = mutableListOf<String>()
+        val sessions = object : SessionDetailStore, SessionListStore by FakeSessionListStore() {
+            override suspend fun refresh() {
+                events += "sessions.refresh"
+            }
+            override fun sessionDetail(sessionId: String) = MutableStateFlow<app.hapi.protocol.wire.Session?>(null)
+            override fun cachedDetailIds(): List<String> = listOf("s-terminal", "s-other")
+            override fun currentDetail(sessionId: String): app.hapi.protocol.wire.Session? = null
+            override suspend fun loadSessionDetail(sessionId: String): app.hapi.protocol.wire.Session {
+                events += "detail:$sessionId"
+                throw RuntimeException("done")
+            }
+            override fun releaseDetail(sessionId: String) = Unit
+            override fun updateDetailLocal(sessionId: String, transform: (app.hapi.protocol.wire.Session) -> app.hapi.protocol.wire.Session) = Unit
+        }
+        val machines = object : MachineListStore by FakeMachineListStore() {
+            override suspend fun refresh() {
+                events += "machines.refresh"
+            }
+        }
+        val router = SyncEventRouter(StoreSyncTargets(sessions, machines, this))
+        router.route(global, EngineEvent.Handshake(subscriptionId = "sub-g", resume = EngineEvent.Resume.Gap))
+        advanceUntilIdle()
+
+        assertEquals(1, events.count { it == "detail:s-terminal" })
+        assertEquals(1, events.count { it == "detail:s-other" })
+        assertEquals(1, events.count { it == "sessions.refresh" })
+        assertEquals(1, events.count { it == "machines.refresh" })
     }
 
     @Test

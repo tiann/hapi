@@ -282,6 +282,8 @@ class HubEndpointRouter(
                 return null
             }
             return parsed.newBuilder()
+                .username("")
+                .password("")
                 .encodedPath("/")
                 .query(null)
                 .fragment(null)

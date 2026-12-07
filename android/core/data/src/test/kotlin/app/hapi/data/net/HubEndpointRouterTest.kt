@@ -186,14 +186,14 @@ class HubEndpointRouterTest {
     }
 
     @Test
-    fun `rejects cleartext HTTP fallbacks for HTTPS primary and scopes isAllowedOrigin strictly`() {
+    fun `rejects cleartext HTTP fallbacks for HTTPS primary, strips userinfo, and scopes isAllowedOrigin strictly`() {
         val router = HubEndpointRouter(
-            primaryUrl = "https://hub.example.com/ignored/path",
+            primaryUrl = "https://admin:secret@hub.example.com/ignored/path",
             fallbackUrls = listOf(
                 "http://insecure.example.com",
                 "ftp://bad.example.com",
                 "not-a-url",
-                "https://backup1.example.com:8443/api",
+                "https://user:pass@backup1.example.com:8443/api",
                 "https://hub.example.com",
             ),
             healthProbe = { false },
@@ -203,6 +203,7 @@ class HubEndpointRouterTest {
             listOf("https://hub.example.com", "https://backup1.example.com:8443"),
             router.currentEndpoints(),
         )
+        assertEquals("https://hub.example.com", router.primaryUrl)
         assertTrue(router.isAllowedOrigin("https://hub.example.com/api/sessions".toHttpUrl()))
         assertTrue(router.isAllowedOrigin("https://backup1.example.com:8443/api/sessions".toHttpUrl()))
         assertFalse(router.isAllowedOrigin("http://hub.example.com/api/sessions".toHttpUrl()))
