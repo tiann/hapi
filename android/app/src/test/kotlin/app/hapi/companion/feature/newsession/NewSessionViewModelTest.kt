@@ -13,6 +13,7 @@ import app.hapi.protocol.wire.CodexModelSummary
 import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.CopilotModelSummary
 import app.hapi.protocol.wire.CopilotModelsResponse
+import app.hapi.protocol.wire.CursorModelSummary
 import app.hapi.protocol.wire.CursorModelsResponse
 import app.hapi.protocol.wire.GrokModelSummary
 import app.hapi.protocol.wire.GrokModelsResponse
@@ -1778,8 +1779,8 @@ class NewSessionViewModelTest {
                 CursorModelsResponse(
                     success = true,
                     availableModels = listOf(
-                        OpencodeModelSummary(modelId = "composer-2.5[fast=true]", name = null),
-                        OpencodeModelSummary(modelId = "composer-2.5[smart=true]", name = null),
+                        CursorModelSummary(modelId = "composer-2.5[fast=true]", name = null),
+                        CursorModelSummary(modelId = "composer-2.5[smart=true]", name = null),
                     ),
                     cliModelSkus = emptyList(),
                 ),
@@ -1821,7 +1822,7 @@ class NewSessionViewModelTest {
         gateway.cursorResults = mutableListOf(
             CursorModelsResponse(
                 success = true,
-                availableModels = listOf(OpencodeModelSummary(modelId = "alpha-2", name = null)),
+                availableModels = listOf(CursorModelSummary(modelId = "alpha-2", name = null)),
                 cliModelSkus = emptyList(),
             ),
         )
@@ -1844,7 +1845,7 @@ class NewSessionViewModelTest {
         gateway.cursorResults = mutableListOf(
             CursorModelsResponse(
                 success = true,
-                availableModels = listOf(OpencodeModelSummary(modelId = "beta-1", name = null)),
+                availableModels = listOf(CursorModelSummary(modelId = "beta-1", name = null)),
                 cliModelSkus = emptyList(),
             ),
         )

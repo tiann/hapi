@@ -1,9 +1,10 @@
 package app.hapi.companion.feature.chat
 
 import app.hapi.companion.feature.newsession.CursorModels
+import app.hapi.protocol.catalog.CatalogOption
 import app.hapi.protocol.wire.CodexModelSummary
+import app.hapi.protocol.wire.CursorModelSummary
 import app.hapi.protocol.wire.GrokReasoningEffortOption
-import app.hapi.protocol.wire.OpencodeModelSummary
 import app.hapi.protocol.wire.OpencodeReasoningEffortOption
 import app.hapi.protocol.wire.PiModelSummary
 import app.hapi.protocol.wire.PiSelectedModelRef
@@ -223,14 +224,14 @@ class SessionConfigSectionsTest {
     private fun sessionPicker(
         sessionModel: String?,
         currentModelId: String?,
-        sessionModels: List<OpencodeModelSummary> = listOf(
-            OpencodeModelSummary("composer-2.5[fast=true]"),
-            OpencodeModelSummary("composer-2.5[]"),
+        sessionModels: List<CursorModelSummary> = listOf(
+            CursorModelSummary("composer-2.5[fast=true]"),
+            CursorModelSummary("composer-2.5[]"),
         ),
-        machineSkus: List<OpencodeModelSummary> = listOf(
-            OpencodeModelSummary("composer-2.5"),
-            OpencodeModelSummary("composer-2.5-high"),
-            OpencodeModelSummary("composer-2.5-high-fast"),
+        machineSkus: List<CursorModelSummary> = listOf(
+            CursorModelSummary("composer-2.5"),
+            CursorModelSummary("composer-2.5-high"),
+            CursorModelSummary("composer-2.5-high-fast"),
         ),
     ) = CursorModels.buildSessionPickerState(
         sessionModels = sessionModels,
@@ -279,7 +280,7 @@ class SessionConfigSectionsTest {
                 sessionPicker(
                     sessionModel = "solo-1[]",
                     currentModelId = null,
-                    sessionModels = listOf(OpencodeModelSummary("solo-1[]")),
+                    sessionModels = listOf(CursorModelSummary("solo-1[]")),
                     machineSkus = emptyList(),
                 ),
             ),
@@ -297,5 +298,22 @@ class SessionConfigSectionsTest {
         // Unknown, non-wire value → unselected.
         assertNull(SessionConfigSections.cursorVariantSelected("gpt-9", options))
         assertNull(SessionConfigSections.cursorVariantSelected(null, options))
+    }
+
+    @Test
+    fun `cursor variant highlight maps ACP wires onto cursor-prefixed CLI skus`() {
+        val options = listOf(
+            CatalogOption("cursor-grok-4.6", "Grok 4.6"),
+            CatalogOption("cursor-grok-4.6-high", "Grok 4.6 High"),
+            CatalogOption("cursor-grok-4.6-high-fast", "Grok 4.6 High Fast"),
+        )
+        assertEquals(
+            "cursor-grok-4.6-high",
+            SessionConfigSections.cursorVariantSelected("grok-4.6[reasoning=high]", options),
+        )
+        assertEquals(
+            "cursor-grok-4.6-high-fast",
+            SessionConfigSections.cursorVariantSelected("grok-4.6[fast=true]", options),
+        )
     }
 }

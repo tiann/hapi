@@ -25,6 +25,7 @@ import app.hapi.protocol.wire.CodexModelSummary
 import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.CopilotModelSummary
 import app.hapi.protocol.wire.CopilotModelsResponse
+import app.hapi.protocol.wire.CursorModelSummary
 import app.hapi.protocol.wire.CursorModelsResponse
 import app.hapi.protocol.wire.GrokModelSummary
 import app.hapi.protocol.wire.GrokModelsResponse
@@ -297,8 +298,8 @@ class NewSessionViewModel(
     )
 
     private data class CursorCatalog(
-        val models: List<OpencodeModelSummary>,
-        val cliSkus: List<OpencodeModelSummary>,
+        val models: List<CursorModelSummary>,
+        val cliSkus: List<CursorModelSummary>,
     )
 
     private data class OpencodeModelsCatalog(

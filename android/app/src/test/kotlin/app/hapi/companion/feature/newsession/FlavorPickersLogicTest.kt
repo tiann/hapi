@@ -1,10 +1,10 @@
 package app.hapi.companion.feature.newsession
 
 import app.hapi.protocol.wire.CopilotModelSummary
+import app.hapi.protocol.wire.CursorModelSummary
 import app.hapi.protocol.wire.GrokModelSummary
 import app.hapi.protocol.wire.GrokReasoningEffortOption
 import app.hapi.protocol.wire.KimiModelSummary
-import app.hapi.protocol.wire.OpencodeModelSummary
 import app.hapi.protocol.wire.PiModelSummary
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -187,7 +187,7 @@ class FlavorModelOptionsTest {
  */
 class CursorModelsTest {
 
-    private fun model(id: String, name: String? = null) = OpencodeModelSummary(modelId = id, name = name)
+    private fun model(id: String, name: String? = null) = CursorModelSummary(modelId = id, name = name)
 
     @Test
     fun `wire and sku id decomposition`() {
@@ -401,5 +401,16 @@ class CursorModelsTest {
         // Foreign base never maps; an ACP-wire-shaped sku id is skipped.
         assertNull(CursorModels.findBestCliSkuForAcpWire("gpt-5.5[]", skus))
         assertNull(CursorModels.findBestCliSkuForAcpWire("composer-2.5[]", listOf("composer-2.5[x=1]")))
+    }
+
+    @Test
+    fun `findBestCliSkuForAcpWire matches legacy cursor- prefixed skus via baseMatches`() {
+        val skus = listOf("cursor-grok-4.6", "cursor-grok-4.6-high", "cursor-grok-4.6-high-fast")
+        assertEquals("cursor-grok-4.6", CursorModels.findBestCliSkuForAcpWire("grok-4.6[]", skus))
+        assertEquals("cursor-grok-4.6-high", CursorModels.findBestCliSkuForAcpWire("grok-4.6[reasoning=high]", skus))
+        assertEquals("cursor-grok-4.6-high-fast", CursorModels.findBestCliSkuForAcpWire("grok-4.6[fast=true]", skus))
+        // Suffixed cursor- sku still refuses to collapse onto a bare, non-parameterized ACP base.
+        assertNull(CursorModels.findBestCliSkuForAcpWire("grok-4.6", listOf("cursor-grok-4.6-high")))
+        assertEquals("cursor-grok-4.6", CursorModels.findBestCliSkuForAcpWire("grok-4.6", skus))
     }
 }

@@ -128,6 +128,28 @@ data class ResumeSessionResponse(
 )
 
 /**
+ * `POST /api/sessions/:id/fork` — `{sessionId}` of the freshly spawned child
+ * session. Callers navigate to it; the current session is left untouched.
+ * Failure is HTTP 409 with a plain `{error}` body (no machine `code`).
+ */
+@Serializable
+data class ForkConversationResponse(
+    val sessionId: String,
+)
+
+/**
+ * `POST /api/sessions/:id/rewind` — `{success: true}` plus a `session`
+ * refresh. The authoritative transcript change also arrives via SSE
+ * (`messages-invalidated`); callers should force an authoritative reload.
+ * 409 bodies carry `{error, code?, hydrateFailed?}` — the only machine
+ * [code] is `ambiguous_native_boundary` (+ `_fork_safe` variant).
+ */
+@Serializable
+data class RewindConversationResponse(
+    val success: Boolean = true,
+)
+
+/**
  * `POST /api/sessions/:id/reopen` (`ReopenSessionResponseSchema`). Same
  * superseding-[sessionId] caveat as [ResumeSessionResponse].
  */
@@ -341,7 +363,7 @@ data class OpencodeModelsResponse(
     val error: String? = null,
 )
 
-/** `OpencodeModelSummary` (`shared/src/apiTypes.ts`); also the cursor CLI SKU row. */
+/** `OpencodeModelSummary` (`shared/src/apiTypes.ts`). */
 @Serializable
 data class OpencodeModelSummary(
     val modelId: String,
@@ -357,21 +379,6 @@ data class OpencodeModelSummary(
 data class OpencodeModelVariantsResponse(
     val success: Boolean,
     val variants: Map<String, List<String>>? = null,
-    val error: String? = null,
-)
-
-/**
- * `GET /api/machines/:id/cursor-models` — the opencode shape plus the
- * `parameterized` flag. Ported from `CursorModelsResponse`
- * (`shared/src/apiTypes.ts`).
- */
-@Serializable
-data class CursorModelsResponse(
-    val success: Boolean,
-    val availableModels: List<OpencodeModelSummary>? = null,
-    val cliModelSkus: List<OpencodeModelSummary>? = null,
-    val currentModelId: String? = null,
-    val parameterized: Boolean? = null,
     val error: String? = null,
 )
 
@@ -556,12 +563,18 @@ data class TranscriptionProviderInfo(
  * `GET /api/hub-settings` — only what the app reads (readable by every
  * namespace). [translateInputByDefault] is the hub-wide input-translation
  * default for sessions without an explicit `metadata.translateInput`;
- * absent (older hub) ⇒ off.
+ * absent (older hub) ⇒ off. [followUpDefault] (`'steer' | 'queue'`) is absent
+ * on a hub that does not accept `deliveryMode: "default"`.
  */
 @Serializable
 data class HubSettingsResponse(
     val translateInputByDefault: Boolean = false,
     val autoBridgeTransientModelErrors: Boolean? = null,
+    val followUpDefault: String? = null,
+    /** Hub opt-in for the AGENT_NOTIFY_SUMMARY prompt contract (web Settings → General). */
+    val sessionSummaryContract: Boolean? = null,
+    /** Show compact AGENT_NOTIFY_SUMMARY in chat (default off / hide). */
+    val sessionSummaryInChat: Boolean? = null,
 )
 
 /** `inputTranslation` in `GET /api/features` — true when the hub has a translation provider. */
@@ -581,3 +594,21 @@ data class FeaturesResponse(
 ) {
     val inputTranslationAvailable: Boolean get() = inputTranslation?.available == true
 }
+
+/**
+ * `GET /api/sessions/:id/cursor-models` and `GET /api/machines/:id/cursor-models`
+ * (`CursorModelsResponse` in `shared/src/apiTypes.ts`). RPC-wrapped: check [success].
+ */
+@Serializable
+data class CursorModelsResponse(
+    val success: Boolean,
+    val availableModels: List<CursorModelSummary>? = null,
+    /** CLI `agent --list-models` skus; variant rows under the ACP bases. */
+    val cliModelSkus: List<CursorModelSummary>? = null,
+    val currentModelId: String? = null,
+    val parameterized: Boolean? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class CursorModelSummary(val modelId: String, val name: String? = null)

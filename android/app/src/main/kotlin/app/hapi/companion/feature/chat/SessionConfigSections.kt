@@ -13,7 +13,7 @@ import app.hapi.protocol.wire.PiSelectedModelRef
  * Pure per-flavor section logic for the session config sheet (slice C) —
  * ports of `web/src/components/AssistantChat/codexFastMode.ts`,
  * `codexReasoningEffortOptions.ts`, the Pi/grok option branches of
- * `HappyComposer.tsx` + `SessionChat.tsx`, and the cursor variant rows of
+ * `HappyComposer.tsx` + `SessionChat.tsx`, and the cursor variant helpers of
  * `cursorModelOptions.ts` / `sessionChatCursorModel.ts`. No state, no
  * Android imports — the flavor→section decision table is unit-testable
  * from JVM.
@@ -27,8 +27,8 @@ import app.hapi.protocol.wire.PiSelectedModelRef
  * - grok: effort only while the dynamic RPC list is non-empty;
  * - pi: thinking levels only while the selected model is resolved and
  *   `reasoning != false`;
- * - cursor: variant rows (exact wire ids) while the current base has >1
- *   variants.
+ * - cursor: full two-level model/variant picker ([CursorModelCatalog.groups])
+ *   with ACP-wire → CLI-sku selection highlighting via [cursorVariantSelected].
  */
 object SessionConfigSections {
 
