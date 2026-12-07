@@ -224,7 +224,7 @@ object Routes {
     /** Interactive remote terminal, pushed above its chat. */
     const val TERMINAL = "chat/{sessionId}/terminal"
 
-    fun terminal(sessionId: String) = "chat/$sessionId/terminal"
+    fun terminal(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/terminal"
 
     /** New-session form (B-M3d); optional machine preselect. */
     const val NEW_SESSION = "newSession?machineId={machineId}"
