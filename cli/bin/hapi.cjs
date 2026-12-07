@@ -65,56 +65,28 @@ function getBinaryPath(platformName = platform, archName = arch) {
     return path.join(path.dirname(pkgPath), 'bin', binName);
 }
 
-function formatCommand(binPath, args) {
-    return [binPath, ...args].map((arg) => JSON.stringify(String(arg))).join(' ');
-}
-
-/**
- * Any `hapi [ -- ] job … -- <workload>` argv can carry tokens in flags /
- * shell -c text. Binary strips one leading runtime `--` (cliArgs); parser
- * also accepts flags before the action word. Keep CLI diagnostics (stdio
- * inherit), but never echo workload args from the npm launcher.
- */
-function jobWorkloadSeparatorIndex(args) {
-    if (!Array.isArray(args) || args.length === 0) {
-        return -1;
-    }
-    let commandIndex = 0;
-    if (args[0] === '--') {
-        commandIndex = 1;
-    }
-    if (args[commandIndex] !== 'job') {
-        return -1;
-    }
-    const separator = args.indexOf('--', commandIndex + 1);
-    if (separator === -1 || separator === args.length - 1) {
-        return -1;
-    }
-    return separator;
-}
-
-function displayArgsForFailure(args) {
-    const separator = jobWorkloadSeparatorIndex(args);
-    if (separator === -1) {
-        return args;
-    }
-    return args.slice(0, separator + 1).concat(['<workload>']);
-}
-
 function normalizeExecError(error) {
     return {
         status: typeof error?.status === 'number' ? error.status : null,
         signal: typeof error?.signal === 'string' ? error.signal : null,
-        message: error?.message ? String(error.message) : null,
+        code: typeof error?.code === 'string' ? error.code : null,
     };
 }
 
+/**
+ * argv can carry secrets (tokens in flags, `job run -- <workload>` text), and
+ * Node's exec error message repeats the whole command line. Print only the
+ * binary path, why it failed, and its exit status or signal; the binary's own
+ * diagnostics already reached stderr through stdio: 'inherit'.
+ */
 function reportExecutionFailure(error, binPath, args, log = console.error) {
-    const { status, signal, message } = normalizeExecError(error);
-    const displayArgs = displayArgsForFailure(args);
-    const omitRawExecMessage = jobWorkloadSeparatorIndex(args) !== -1;
+    const { status, signal, code } = normalizeExecError(error);
 
-    log(`Failed to execute: ${formatCommand(binPath, displayArgs)}`);
+    log(`Failed to execute: ${JSON.stringify(String(binPath))}`);
+
+    if (code) {
+        log(`Binary could not be started: ${code}.`);
+    }
 
     if (signal) {
         log(`Binary terminated by signal ${signal}.`);
@@ -122,13 +94,6 @@ function reportExecutionFailure(error, binPath, args, log = console.error) {
 
     if (status !== null) {
         log(`Binary exited with status ${status}.`);
-    }
-
-    // Token-by-token redaction of Node's argv-bearing message is unsafe when a
-    // short flag overlaps a longer credential arg. For job + workload argv,
-    // drop the raw message entirely — CLI diagnostics already went to stderr.
-    if (message && !omitRawExecMessage) {
-        log(message);
     }
 
     return { status, signal };
@@ -221,12 +186,9 @@ if (require.main === module) {
 }
 
 module.exports = {
-    displayArgsForFailure,
-    formatCommand,
     getPlatformKey,
     getBinaryPath,
     isSupportedPlatform,
-    jobWorkloadSeparatorIndex,
     normalizeExecError,
     reportExecutionFailure,
     reportMissingPlatformPackage,
