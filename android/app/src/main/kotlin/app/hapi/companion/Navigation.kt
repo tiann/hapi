@@ -76,7 +76,9 @@ import app.hapi.companion.feature.scratchlist.ContentResolverAttachmentImporter
 import app.hapi.companion.feature.scratchlist.ScratchlistMedia
 import app.hapi.companion.feature.scratchlist.ScratchlistScreen
 import app.hapi.companion.feature.scratchlist.ScratchlistViewModel
+import app.hapi.companion.feature.sessions.ApiSessionExportFetcher
 import app.hapi.companion.feature.sessions.InMemorySessionListOrderStore
+import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.feature.sessions.SessionListOrderStore
 import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.share.ShareScreen
@@ -435,6 +437,12 @@ fun HapiNavigation() {
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 connectionChrome = hubGraph.connectionChrome,
                 runnerSkewChrome = hubGraph.runnerSkewChrome,
+                sessionExport = remember(hubGraph, graph) {
+                    SessionExportSupport(
+                        fetcher = ApiSessionExportFetcher(hubGraph.session.api),
+                        formatStore = graph.sessionExportFormatStore,
+                    )
+                },
             )
         }
 
@@ -618,6 +626,12 @@ fun HapiNavigation() {
                 },
                 onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
+                sessionExport = remember(hubGraph, graph) {
+                    SessionExportSupport(
+                        fetcher = ApiSessionExportFetcher(hubGraph.session.api),
+                        formatStore = graph.sessionExportFormatStore,
+                    )
+                },
             )
         }
 

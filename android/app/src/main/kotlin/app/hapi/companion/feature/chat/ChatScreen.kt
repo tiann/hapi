@@ -79,6 +79,8 @@ import app.hapi.companion.feature.files.FolderGlyph
 import app.hapi.companion.feature.sessions.DeleteSessionDialog
 import app.hapi.companion.feature.sessions.CursorReopenGateReason
 import app.hapi.companion.feature.sessions.RenameSessionDialog
+import app.hapi.companion.feature.sessions.SessionExportDialog
+import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.theme.hapi
@@ -118,6 +120,8 @@ internal fun ChatScreen(
     onOpenSession: (String) -> Unit = {},
     /** null ⇒ no scratchlist top-bar entry (tests / previews). */
     onOpenScratchlist: (() -> Unit)? = null,
+    /** null ⇒ no export entry in the overflow menu (tests / previews). */
+    sessionExport: SessionExportSupport? = null,
     transcriptList: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     readingState: TranscriptReadingState = rememberTranscriptReadingState(viewModel.sessionId),
 ) {
@@ -151,6 +155,9 @@ internal fun ChatScreen(
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
     var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    // Saveable: a SAF export picker open on top may rotate/kill this activity,
+    // and the dialog must come back to re-register for its picker result.
+    var exportDialogOpen by rememberSaveable { mutableStateOf(false) }
     var shareTurnBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
     var outlineSheetOpen by remember { mutableStateOf(false) }
 
@@ -364,6 +371,11 @@ internal fun ChatScreen(
                         } else {
                             null
                         },
+                        onExport = if (sessionExport != null) {
+                            { exportDialogOpen = true }
+                        } else {
+                            null
+                        },
                         onReopen = viewModel::reopenSession,
                         reopenDisabledReason = reopenDisabledReason,
                         reopenHint = reopenHint,
@@ -559,6 +571,20 @@ internal fun ChatScreen(
             )
         }
     }
+    if (exportDialogOpen && sessionExport != null) {
+        SessionExportDialog(
+            sessionId = viewModel.sessionId,
+            support = sessionExport,
+            onDismiss = { exportDialogOpen = false },
+            onSaved = { filename ->
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.session_export_saved, filename),
+                    )
+                }
+            },
+        )
+    }
     shareTurnBlock?.let { shareBlock ->
         ShareTurnDialog(
             target = shareBlock,
@@ -604,6 +630,8 @@ private fun SessionOverflowMenu(
     onOpenScratchlist: (() -> Unit)? = null,
     /** null ⇒ outline row hidden (tests / previews). */
     onOpenOutline: (() -> Unit)? = null,
+    /** null ⇒ hidden (no export support / tests). */
+    onExport: (() -> Unit)? = null,
     /** null ⇒ hidden (scratchlist off or empty composer). */
     onParkDraft: (() -> Unit)? = null,
     /** null ⇒ hidden (hub has no translation provider and the session is off). */
@@ -661,6 +689,15 @@ private fun SessionOverflowMenu(
                 onRename()
             },
         )
+        if (onExport != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.sessions_action_export)) },
+                onClick = {
+                    open = false
+                    onExport()
+                },
+            )
+        }
         if (onToggleTranslateInput != null) {
             DropdownMenuItem(
                 text = {

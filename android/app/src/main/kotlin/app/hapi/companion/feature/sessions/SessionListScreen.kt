@@ -152,6 +152,8 @@ fun SessionListScreen(
     modifier: Modifier = Modifier,
     /** Shows the "+" FAB (new-session form, B-M3d) when non-null. */
     onNewSession: (() -> Unit)? = null,
+    /** null ⇒ no export entry in the actions sheet (tests / previews). */
+    sessionExport: SessionExportSupport? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     // Compose restores saved state by position, not by rememberSaveable inputs.
@@ -162,6 +164,9 @@ fun SessionListScreen(
     var sheetRow by remember { mutableStateOf<SessionRowUi?>(null) }
     var renameRow by remember { mutableStateOf<SessionRowUi?>(null) }
     var deleteRow by remember { mutableStateOf<SessionRowUi?>(null) }
+    // Saveable session id: the export dialog must come back after the SAF
+    // picker rotates/kills the activity, to re-register for its result.
+    var exportSessionId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -324,6 +329,10 @@ fun SessionListScreen(
                 renameRow = row
                 sheetRow = null
             },
+            onExport = {
+                exportSessionId = row.id
+                sheetRow = null
+            },
             onReopen = {
                 viewModel.reopenSession(row.id)
                 sheetRow = null
@@ -367,6 +376,20 @@ fun SessionListScreen(
                 deleteRow = null
             },
             onDismiss = { deleteRow = null },
+        )
+    }
+    if (exportSessionId != null && sessionExport != null) {
+        SessionExportDialog(
+            sessionId = exportSessionId.orEmpty(),
+            support = sessionExport,
+            onDismiss = { exportSessionId = null },
+            onSaved = { filename ->
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.session_export_saved, filename),
+                    )
+                }
+            },
         )
     }
 }
@@ -988,6 +1011,7 @@ internal fun SessionActionsSheet(
     onReopen: () -> Unit,
     onDelete: () -> Unit,
     onMarkRead: () -> Unit = {},
+    onExport: () -> Unit = {},
     /** Cursor reopen gate reason (missing/checking) — disables the entry. */
     reopenDisabledReason: String? = null,
     /** Cursor probe-unverified hint — entry stays enabled with a caveat. */
@@ -1017,6 +1041,7 @@ internal fun SessionActionsSheet(
         }
         SheetAction(stringResource(R.string.sessions_action_rename), onClick = onRename)
         SheetAction(stringResource(R.string.sessions_action_copy_reference), onClick = onCopyReference)
+        SheetAction(stringResource(R.string.sessions_action_export), onClick = onExport)
         // Web `SessionActionMenu`: Archive follows `canArchive` (connected, or a
         // CLI still owns the row by lifecycle — the hub takes those split-brain
         // rows on purpose, #916 / #1820); Reopen and Delete follow `!active` on

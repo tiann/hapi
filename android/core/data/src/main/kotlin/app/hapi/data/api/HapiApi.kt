@@ -64,7 +64,10 @@ import app.hapi.protocol.wire.ScratchlistEntryResponse
 import app.hapi.protocol.wire.ScratchlistEntryUpdateRequest
 import app.hapi.protocol.wire.ScratchlistLimitsResponse
 import app.hapi.protocol.wire.ScratchlistUploadResponse
+import app.hapi.protocol.wire.SESSION_EXPORT_MOBILE_MAX_BYTES
+import app.hapi.protocol.wire.SESSION_EXPORT_SCHEMA_VERSION
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.SessionExportResponse
 import app.hapi.protocol.wire.SessionResponse
 import app.hapi.protocol.wire.SessionsResponse
 import app.hapi.protocol.wire.SetSessionPinRequest
@@ -85,13 +88,17 @@ import app.hapi.protocol.wire.UsageQuotasResponse
 import app.hapi.protocol.wire.UsageSummaryResponse
 import app.hapi.protocol.wire.VisibilityRequest
 import java.io.IOException
+import java.io.InputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -120,6 +127,18 @@ class ScratchlistAttachmentFile(
     /** `Content-Type` response header (stored attachment metadata). */
     val mimeType: String?,
 )
+
+/**
+ * Thrown by [HapiApi.getSessionExport] when the HTTP 200 response body exceeds
+ * Android's safe export size cap ([maxBytes]) before full JSON decoding
+ * completes, preventing uncaught [OutOfMemoryError] on constrained devices.
+ */
+class SessionExportResponseTooLargeException(
+    val observedBytes: Long,
+    val maxBytes: Long,
+    /** True when [observedBytes] came from `Content-Length` rather than an early stream abort. */
+    val exactBytes: Boolean,
+) : IOException("Session export response exceeded $maxBytes byte limit (observed $observedBytes bytes)")
 
 /**
  * Typed REST surface of one hub — plain OkHttp + kotlinx.serialization
@@ -298,6 +317,61 @@ class HapiApi internal constructor(
 
     suspend fun getSession(sessionId: String): SessionResponse =
         request("GET", url("api", "sessions", sessionId).build())
+
+    /**
+     * `GET /api/sessions/:id/export[?force=true]` — 200 answers either the
+     * full payload ([SessionExportResponse.Full], raw element kept for the
+     * JSON outlet) or the over-limit warning (unforced requests past the
+     * message threshold). The 413 hard cap still throws [ApiError] with code
+     * `session_export_too_large`; parse details via
+     * [app.hapi.protocol.wire.SessionExportTooLarge.fromBody].
+     *
+     * Decodes directly from a byte-capped stream ([maxBytes], defaulting to
+     * [SESSION_EXPORT_MOBILE_MAX_BYTES]) instead of buffering the full body as
+     * a [String], failing cleanly with [SessionExportResponseTooLargeException]
+     * if the response exceeds the device safety limit.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    suspend fun getSessionExport(
+        sessionId: String,
+        force: Boolean = false,
+        maxBytes: Long = SESSION_EXPORT_MOBILE_MAX_BYTES,
+    ): SessionExportResponse {
+        val target = url("api", "sessions", sessionId, "export").apply {
+            if (force) addQueryParameter("force", "true")
+        }
+        val req = Request.Builder().url(target.build()).get().build()
+        val element = client.newCall(req).await().use { response ->
+            val body = response.body
+            if (!response.isSuccessful) {
+                throw ApiError.from(response.code, body?.string().orEmpty())
+            }
+            if (body == null) {
+                throw SerializationException("Empty session export response")
+            }
+            val declaredLength = body.contentLength()
+            if (declaredLength > maxBytes) {
+                throw SessionExportResponseTooLargeException(
+                    observedBytes = declaredLength,
+                    maxBytes = maxBytes,
+                    exactBytes = true,
+                )
+            }
+            BoundedSessionExportInputStream(body.byteStream(), maxBytes).use { bounded ->
+                HapiJson.decodeFromStream<JsonElement>(bounded)
+            }
+        }
+        val parsed = SessionExportResponse.from(element)
+        if (parsed is SessionExportResponse.Full &&
+            parsed.export.schemaVersion != SESSION_EXPORT_SCHEMA_VERSION
+        ) {
+            // zod's literal(2) rejects mismatches loudly; mirror that.
+            throw SerializationException(
+                "Unsupported session export schema version ${parsed.export.schemaVersion}",
+            )
+        }
+        return parsed
+    }
 
     /**
      * `GET /api/sessions/:id/messages`. Cursors are `(seq, at)` pairs that
@@ -1102,4 +1176,53 @@ internal suspend fun Call.await(): Response = suspendCancellableCoroutine { cont
         }
     })
     continuation.invokeOnCancellation { cancel() }
+}
+
+/**
+ * Input stream wrapper that enforces a hard decompressed byte ceiling on
+ * session export responses so chunked/gzipped bodies cannot grow unchecked in
+ * heap during JSON parsing.
+ */
+private class BoundedSessionExportInputStream(
+    private val delegate: InputStream,
+    private val maxBytes: Long,
+) : InputStream() {
+    private var readBytes: Long = 0L
+
+    override fun read(): Int {
+        val b = delegate.read()
+        if (b != -1) {
+            readBytes += 1
+            if (readBytes > maxBytes) {
+                throw SessionExportResponseTooLargeException(
+                    observedBytes = readBytes,
+                    maxBytes = maxBytes,
+                    exactBytes = false,
+                )
+            }
+        }
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (len <= 0) return 0
+        val remaining = maxBytes - readBytes
+        val toRead = if (remaining >= len.toLong()) len else (remaining + 1L).toInt()
+        val count = delegate.read(b, off, toRead)
+        if (count > 0) {
+            readBytes += count
+            if (readBytes > maxBytes) {
+                throw SessionExportResponseTooLargeException(
+                    observedBytes = readBytes,
+                    maxBytes = maxBytes,
+                    exactBytes = false,
+                )
+            }
+        }
+        return count
+    }
+
+    override fun close() {
+        delegate.close()
+    }
 }
