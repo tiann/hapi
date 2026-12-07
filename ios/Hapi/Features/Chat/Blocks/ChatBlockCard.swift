@@ -64,13 +64,14 @@ extension EnvironmentValues {
 struct ChatBlockCard: View {
     let block: VisibleChatBlock
     let basePath: String?
+    var isStreaming: Bool = false
 
     var body: some View {
         switch block {
         case .toolGroup(let group):
             ToolGroupBlockView(presentation: ToolGroupPresentation(group))
         case .block(let chatBlock):
-            ChatSubBlockView(block: chatBlock, basePath: basePath)
+            ChatSubBlockView(block: chatBlock, basePath: basePath, isStreaming: isStreaming)
         }
     }
 }
@@ -80,15 +81,16 @@ struct ChatBlockCard: View {
 struct ChatSubBlockView: View {
     let block: ChatBlock
     let basePath: String?
+    var isStreaming: Bool = false
 
     var body: some View {
         switch block {
         case .userText(let value):
             UserTextBlockView(block: value)
         case .agentText(let value):
-            AgentTextBlockView(block: value)
+            AgentTextBlockView(block: value, isStreaming: isStreaming)
         case .agentReasoning(let value):
-            AgentReasoningBlockView(block: value)
+            AgentReasoningBlockView(block: value, isStreaming: isStreaming)
         case .agentEvent(let value):
             AgentEventBlockView(block: value)
         case .cliOutput(let value):

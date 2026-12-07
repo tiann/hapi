@@ -702,6 +702,27 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         store.close()
     })
 
+    it('preserves the group leader across sparse metadata updates', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'group-member',
+            { path: '/tmp/project', host: 'example', groupLeaderId: 'leader-1' },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', flavor: 'claude' },
+            session.metadataVersion,
+            'default'
+        )
+
+        expect(result.result).toBe('success')
+        expect(getMetadata(store, session.id)?.groupLeaderId).toBe('leader-1')
+        store.close()
+    })
+
     it('preserves cursorSessionId when archive payload omits it (Cursor crash-archive)', () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(

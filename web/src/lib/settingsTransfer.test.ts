@@ -38,6 +38,8 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi:message-window:v2:',
     // Transient UI state and filters
     'hapi.closed-projects.v1:',
+    'hapi.open-session-groups.v1:',
+    'hapi.dissolve-unconfirmed.v1:',
     'hapi-dir-scroll-',
     'hapi-dir-expanded-',
     'hapi-file-candidate',

@@ -24,12 +24,20 @@ import HapiProtocol
 public struct WindowSnapshotStore: Sendable {
     public let directory: URL
     public let maxSessions: Int
+    /// Maximum total bytes across all retained window snapshots.
+    public let maxTotalBytes: Int
 
+    public static let defaultMaxTotalBytes = 16 * 1024 * 1024
     private static let suffix = ".window.json"
 
-    public init(directory: URL, maxSessions: Int = 10) {
+    public init(
+        directory: URL,
+        maxSessions: Int = 10,
+        maxTotalBytes: Int = WindowSnapshotStore.defaultMaxTotalBytes
+    ) {
         self.directory = directory
         self.maxSessions = maxSessions
+        self.maxTotalBytes = maxTotalBytes
     }
 
     /// Default location: `Caches/hapi-message-windows` (purgeable by the OS —
@@ -40,12 +48,20 @@ public struct WindowSnapshotStore: Sendable {
         return WindowSnapshotStore(directory: caches.appendingPathComponent("hapi-message-windows"))
     }
 
-    public func save(sessionId: String, snapshot: PersistedMessageWindow) {
+    public func save(sessionId: String, snapshot: PersistedMessageWindow, pruneNow: Bool = true) {
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let data = try HapiJSON.encoder.encode(snapshot)
-            try data.write(to: fileURL(for: sessionId), options: .atomic)
-            prune()
+            let target = fileURL(for: sessionId)
+            // Never let a single oversized snapshot blow the cache budget and evict other sessions.
+            if data.count > maxTotalBytes {
+                try? FileManager.default.removeItem(at: target)
+                return
+            }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: target, options: .atomic)
+            if pruneNow {
+                prune()
+            }
         } catch {
             // Best-effort persistence, mirroring the web store.
         }
@@ -70,20 +86,39 @@ public struct WindowSnapshotStore: Sendable {
         try? FileManager.default.removeItem(at: fileURL(for: sessionId))
     }
 
-    /// Drop the least-recently-written files beyond ``maxSessions``.
-    private func prune() {
+    /// Drop the least-recently-written files beyond ``maxSessions`` or ``maxTotalBytes``.
+    public func prune() {
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey]
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]
         ) else { return }
         let snapshots = contents.filter { $0.lastPathComponent.hasSuffix(Self.suffix) }
-        guard snapshots.count > maxSessions else { return }
-        func modificationDate(_ url: URL) -> Date {
-            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-                ?? .distantPast
+        guard !snapshots.isEmpty else { return }
+        struct Entry {
+            let url: URL
+            let modified: Date
+            let size: Int
         }
-        for stale in snapshots.sorted(by: { modificationDate($0) > modificationDate($1) }).dropFirst(maxSessions) {
-            try? FileManager.default.removeItem(at: stale)
+        let entries: [Entry] = snapshots.map { url in
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            return Entry(
+                url: url,
+                modified: values?.contentModificationDate ?? .distantPast,
+                size: values?.fileSize ?? 0
+            )
+        }.sorted { $0.modified > $1.modified }
+
+        var keptCount = 0
+        var keptBytes = 0
+        for entry in entries {
+            let fitsCount = keptCount < maxSessions
+            let fitsBytes = keptBytes + entry.size <= maxTotalBytes
+            if fitsCount && fitsBytes {
+                keptCount += 1
+                keptBytes += entry.size
+            } else {
+                try? FileManager.default.removeItem(at: entry.url)
+            }
         }
     }
 

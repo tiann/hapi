@@ -649,12 +649,10 @@ html:has(.chat-scroll-y) #root {
     outline-offset: 2px;
 }
 
-/*
- * Keep message layout fully realized while scrolling. `content-visibility: auto`
- * made Chromium replace rough intrinsic heights as older messages entered view,
- * which could change scrollTop and bounce the chat away from the user's target.
- */
-.happy-thread-messages > * {
+/* HappyThread owns vertical positioning. Disable native scroll anchoring for
+ * the whole viewport: Chromium can otherwise keep a focused code control
+ * anchored after reflow and move the chat when the next message arrives. */
+.chat-scroll-y {
     overflow-anchor: none;
 }
 

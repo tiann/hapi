@@ -2337,6 +2337,11 @@ export class SessionCache {
             // "old row stays alive" carve-out just above.
             inheritTitleLockFrom: options.deleteOldSession ? oldSessionId : undefined
         })
+        // Group-leader transfer (upstream): kept alongside the fork's own
+        // metadata-transfer helper above rather than folded into it — it's
+        // an orthogonal concern (which row a group considers its leader),
+        // not part of what mergeSessionMetadataForTransfer's retry loop owns.
+        if (options.deleteOldSession) this.transferGroupMembership(oldSessionId, newSessionId, namespace)
 
         const movedMessages = this.store.messages.mergeSessionMessages(oldSessionId, newSessionId)
         this.syncReadState(newSessionId)
@@ -2660,6 +2665,8 @@ export class SessionCache {
             }
             this.agentProgressAtBySessionId.delete(oldSessionId)
             this.attachedJobEmitVersion.delete(oldSessionId)
+            // So do the receipts waiting on it, or on a session that messaged it.
+            this.store.sessionReceipts.transfer(oldSessionId, newSessionId)
             this.hooks.onSessionMergedAway?.(oldSessionId, newSessionId)
         } else {
             this.refreshSession(oldSessionId)
@@ -3077,6 +3084,7 @@ export class SessionCache {
         return mergeSessionMetadataForSessionMerge(oldMetadata, newMetadata, options)
     }
 
+
     private async mergeSessionMetadataForTransfer(
         oldMetadata: unknown | null,
         newSessionId: string,
@@ -3148,6 +3156,54 @@ export class SessionCache {
                 throw new Error('Session metadata changed concurrently during merge')
             }
         }
+    }
+
+    /**
+     * Session groups name their leader by row id. When a merge replaces a row
+     * (resume, dedup), the group follows the surviving row: a replaced member
+     * stays in its group, and a replaced leader keeps its members.
+     */
+    private transferGroupMembership(oldSessionId: string, newSessionId: string, namespace: string): void {
+        const leaderOf = (metadata: unknown): string | undefined => {
+            const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
+            return typeof leader === 'string' && leader ? leader : undefined
+        }
+        const stored = (sessionId: string) => this.store.sessions.getSessionByNamespace(sessionId, namespace)
+        const oldLeader = leaderOf(stored(oldSessionId)?.metadata)
+        let newLeader = leaderOf(stored(newSessionId)?.metadata)
+        if (newLeader === oldSessionId) {
+            // A member takes over from its leader and leads the group itself.
+            this.setGroupLeader(newSessionId, null, namespace)
+            newLeader = undefined
+        } else if (!newLeader && oldLeader && oldLeader !== newSessionId) {
+            this.setGroupLeader(newSessionId, oldLeader, namespace)
+            newLeader = oldLeader
+        }
+        // Groups are two levels, so a member cannot take members along.
+        if (newLeader) return
+        for (const session of this.store.sessions.getSessionsByNamespace(namespace)) {
+            if (session.id !== newSessionId && leaderOf(session.metadata) === oldSessionId) {
+                this.setGroupLeader(session.id, newSessionId, namespace)
+            }
+        }
+    }
+
+    private setGroupLeader(sessionId: string, groupLeaderId: string | null, namespace: string): void {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const stored = this.store.sessions.getSessionByNamespace(sessionId, namespace)
+            const metadata = stored?.metadata
+            if (!stored || typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                // `null` is the store's explicit-clear sentinel for carried fields.
+                { ...metadata, groupLeaderId },
+                stored.metadataVersion,
+                namespace,
+                { touchUpdatedAt: false, preservePreallocation: true }
+            )
+            if (result.result !== 'version-mismatch') break
+        }
+        this.refreshSession(sessionId)
     }
 
     private persistPreferredPermissionMode(session: Session, permissionMode: PermissionMode): void {

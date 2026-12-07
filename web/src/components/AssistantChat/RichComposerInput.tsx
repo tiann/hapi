@@ -48,7 +48,8 @@ export type RichComposerInputHandle = {
     ) => { text: string; selection: ComposerSelection }
     applyPlainSuggestion: (
         suggestionText: string,
-        prefixes?: string[]
+        prefixes?: string[],
+        skillNames?: readonly string[]
     ) => { text: string; selection: ComposerSelection }
 }
 
@@ -884,14 +885,14 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
             const serialized = commitSegments(root, result.segments, result.selection)
             return { text: serialized, selection: result.selection }
         },
-        applyPlainSuggestion: (suggestionText, prefixes = ['@', '/', '$']) => {
+        applyPlainSuggestion: (suggestionText, prefixes = ['@', '/', '$'], skillNames) => {
             const root = rootRef.current
             if (!root) {
                 return { text: value, selection: { start: value.length, end: value.length } }
             }
             const segments = segmentsFromEditor(root)
             const selection = getMirrorSelection(root)
-            const result = insertPlainTextInComposerSegments(segments, selection, suggestionText, prefixes)
+            const result = insertPlainTextInComposerSegments(segments, selection, suggestionText, prefixes, true, skillNames)
             recordUndo(segments, selection)
             const serialized = commitSegments(root, result.segments, result.selection)
             return { text: serialized, selection: result.selection }

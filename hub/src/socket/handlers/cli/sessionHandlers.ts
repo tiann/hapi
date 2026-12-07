@@ -97,7 +97,8 @@ const HUB_OWNED_METADATA_KEYS = [
     'jobsTransferredToSessionId',
     'jobKeyRedirects',
     'promptTitle',
-    'translateInput'
+    'translateInput',
+    'groupLeaderId'
 ] as const
 
 /**
@@ -354,9 +355,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
     })
 
     const handleUpdateMetadata: UpdateMetadataHandler = (data, cb) => {
+        // The acknowledgement is the client's to send; one that leaves it out must not take the hub down.
+        const reply = typeof cb === 'function' ? cb : () => {}
         const parsed = updateMetadataSchema.safeParse(data)
         if (!parsed.success) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
 
@@ -367,17 +370,17 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // resurrect a concurrently-cleared one in this very write.
         const sessionAccess = resolveSessionAccess(sid, { fresh: true })
         if (!sessionAccess.ok) {
-            cb({ result: 'error', reason: sessionAccess.reason })
+            reply({ result: 'error', reason: sessionAccess.reason })
             return
         }
 
         const gatedMetadata = gateExternalRefs(omitEmptyExternalRefsOnCliMetadataWrite(metadata))
         if (!externalRefsInMetadataValid(gatedMetadata)) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
         if (!cliMetadataWaitingValid(gatedMetadata)) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
 
@@ -388,11 +391,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             sessionAccess.value.namespace
         )
         if (result.result === 'success') {
-            cb({ result: 'success', version: result.version, metadata: result.value })
+            reply({ result: 'success', version: result.version, metadata: result.value })
         } else if (result.result === 'version-mismatch') {
-            cb({ result: 'version-mismatch', version: result.version, metadata: result.value })
+            reply({ result: 'version-mismatch', version: result.version, metadata: result.value })
         } else {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
         }
 
         if (result.result === 'success') {
@@ -434,16 +437,18 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
     socket.on('update-metadata', handleUpdateMetadata)
 
     const handleUpdateState: UpdateStateHandler = (data, cb) => {
+        // The acknowledgement is the client's to send; one that leaves it out must not take the hub down.
+        const reply = typeof cb === 'function' ? cb : () => {}
         const parsed = updateStateSchema.safeParse(data)
         if (!parsed.success) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
 
         const { sid, agentState, expectedVersion } = parsed.data
         const sessionAccess = resolveSessionAccess(sid)
         if (!sessionAccess.ok) {
-            cb({ result: 'error', reason: sessionAccess.reason })
+            reply({ result: 'error', reason: sessionAccess.reason })
             return
         }
 
@@ -454,11 +459,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             sessionAccess.value.namespace
         )
         if (result.result === 'success') {
-            cb({ result: 'success', version: result.version, agentState: result.value })
+            reply({ result: 'success', version: result.version, agentState: result.value })
         } else if (result.result === 'version-mismatch') {
-            cb({ result: 'version-mismatch', version: result.version, agentState: result.value })
+            reply({ result: 'version-mismatch', version: result.version, agentState: result.value })
         } else {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
         }
 
         if (result.result === 'success') {

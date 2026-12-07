@@ -1,0 +1,500 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SessionSummary } from '@/types/api'
+import { I18nProvider } from '@/lib/i18n-context'
+import { ToastProvider } from '@/lib/toast-context'
+import { SessionList } from './SessionList'
+
+const PROJECT_PATH = '/work/proj'
+
+afterEach(() => {
+    cleanup()
+    localStorage.clear()
+})
+
+function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
+    return {
+        active: false,
+        thinking: false,
+        activeAt: 0,
+        updatedAt: 0,
+        metadata: null,
+        metadataVersion: 0,
+        agentStateVersion: 0,
+        todosUpdatedAt: 0,
+        todoProgress: null,
+        pendingRequestsCount: 0,
+        pendingRequestKinds: [],
+        pendingRequests: [],
+        backgroundTaskCount: 0,
+        futureScheduledMessageCount: 0,
+        nextScheduledAt: null,
+        model: null,
+        effort: null,
+        attachedJob: null,
+        attachedJobUpdatedAt: 0,
+        ...overrides,
+    }
+}
+
+function groupSessions(memberOverrides: Partial<SessionSummary> = {}): SessionSummary[] {
+    return [
+        makeSession({
+            id: 'leader',
+            active: true,
+            updatedAt: 300,
+            metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+        }),
+        makeSession({
+            id: 'member-a',
+            active: true,
+            updatedAt: 200,
+            metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+            ...memberOverrides,
+        }),
+        makeSession({
+            id: 'member-b',
+            active: true,
+            updatedAt: 100,
+            metadata: { path: '/work/other', name: 'Update docs', flavor: 'claude', groupLeaderId: 'leader' },
+        }),
+    ]
+}
+
+function renderList(sessions: SessionSummary[], selectedSessionId: string | null = null) {
+    return render(
+        <QueryClientProvider
+            client={new QueryClient({
+                defaultOptions: {
+                    queries: { retry: false },
+                    mutations: { retry: false },
+                },
+            })}
+        >
+            <ToastProvider>
+                <I18nProvider>
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={selectedSessionId}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        renderHeader={false}
+                        api={null}
+                    />
+                </I18nProvider>
+            </ToastProvider>
+        </QueryClientProvider>
+    )
+}
+
+describe('SessionList session groups', () => {
+    it('folds members under their leader and opens them on request', () => {
+        renderList(groupSessions())
+
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Fix login/ })).not.toBeInTheDocument()
+        // The member in another directory does not get a folder of its own.
+        expect(screen.queryByTitle('/work/other')).not.toBeInTheDocument()
+
+        const toggle = screen.getByRole('button', { name: /2 members/ })
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        // The summary is the leader row's own line, beside (not inside) its button.
+        expect(toggle.closest('[data-session-row-id]')).toHaveAttribute('data-session-row-id', 'leader')
+        expect(screen.getByRole('button', { name: /Release leader/ })).not.toContainElement(toggle)
+        fireEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+        const members = within(screen.getByTestId('session-group-members'))
+        expect(members.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(members.getByRole('button', { name: /Update docs/ })).toBeInTheDocument()
+        // A member working elsewhere says where.
+        expect(members.getByText('work/other')).toBeInTheDocument()
+        // Members are single rows: no member carries a group line of its own.
+        expect(screen.getAllByTestId('session-group-summary')).toHaveLength(1)
+
+        fireEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('reports members that wait on the operator on the folded leader', () => {
+        renderList(groupSessions({ pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }))
+
+        expect(screen.getByRole('button', { name: /2 members.*1 waiting/ })).toBeInTheDocument()
+    })
+
+    it('keeps the leader as the container of a member that matches a search', () => {
+        renderList(groupSessions())
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'login' } })
+
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /1 member\b/ })).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Update docs/ })).not.toBeInTheDocument()
+    })
+
+    it('shows a matching member even after its list was folded by hand', () => {
+        renderList(groupSessions())
+        const toggle = () => screen.getByRole('button', { name: /\d+ members?\b/ })
+        fireEvent.click(toggle())
+        fireEvent.click(toggle())
+        expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'login' } })
+        expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+
+        // A fold made during the search does not outlive it.
+        // (Folded rows stay mounted until the close transition ends.)
+        fireEvent.click(toggle())
+        expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'docs' } })
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: '' } })
+        expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'login' } })
+        expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('ranks a leader by its best matching member', () => {
+        renderList([
+            // Weak match: the query only appears in the path.
+            makeSession({ id: 'path-only', updatedAt: 900, metadata: { path: PROJECT_PATH + '/zebra', name: 'Unrelated', flavor: 'claude' } }),
+            makeSession({ id: 'leader', updatedAt: 300, metadata: { path: PROJECT_PATH + '/zebra', name: 'Release leader', flavor: 'claude' } }),
+            makeSession({ id: 'weak-member', updatedAt: 800, metadata: { path: PROJECT_PATH + '/zebra', name: 'Other work', flavor: 'claude', groupLeaderId: 'leader' } }),
+            makeSession({ id: 'exact-member', updatedAt: 100, metadata: { path: PROJECT_PATH + '/zebra', name: 'zebra', flavor: 'claude', groupLeaderId: 'leader' } }),
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'zebra' } })
+
+        const rows = screen.getAllByRole('button')
+            .map(row => row.closest('[data-session-row-id]')?.getAttribute('data-session-row-id'))
+            .filter((id, index, all): id is string => Boolean(id) && all.indexOf(id) === index)
+        expect(rows).toEqual(['leader', 'exact-member', 'weak-member', 'path-only'])
+    })
+
+    it('keeps a quiet leader in the folder preview while a member waits on the operator', () => {
+        localStorage.setItem('hapi-session-preview-limit', '1')
+        const waiting = { active: true, pendingRequestsCount: 1, pendingRequestKinds: ['permission' as const] }
+        renderList([
+            makeSession({ id: 'newer', active: true, updatedAt: 900, metadata: { path: PROJECT_PATH, name: 'Newer row', flavor: 'claude' } }),
+            makeSession({ id: 'leader', updatedAt: 300, metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' } }),
+            makeSession({ id: 'member', updatedAt: 100, ...waiting, metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' } }),
+        ])
+
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /1 member.*1 waiting/ })).toBeInTheDocument()
+    })
+
+    it('opens the folder of an inactive leader whose member is active', () => {
+        renderList([
+            makeSession({ id: 'leader', updatedAt: 300, metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' } }),
+            makeSession({ id: 'member', active: true, updatedAt: 100, metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' } }),
+        ])
+
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+    })
+
+    it('lists a project-pinned member before newer members', () => {
+        const sessions = groupSessions()
+        sessions[2] = { ...sessions[2]!, pinned: true }
+        renderList(sessions)
+
+        fireEvent.click(screen.getByRole('button', { name: /\d+ members?\b/ }))
+
+        const rows = within(screen.getByTestId('session-group-members')).getAllByRole('button')
+            .map(row => row.closest('[data-session-row-id]')?.getAttribute('data-session-row-id'))
+            .filter((id, index, all): id is string => Boolean(id) && all.indexOf(id) === index)
+        expect(rows).toEqual(['member-b', 'member-a'])
+    })
+
+    it('opens the member list that holds the selected session', () => {
+        renderList(groupSessions(), 'member-a')
+
+        expect(screen.getByRole('button', { name: /2 members/ })).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+    })
+})
+
+function openLeaderMenu() {
+    const row = screen.getByRole('button', { name: /Release leader/ })
+    fireEvent.mouseDown(row, { button: 2, clientX: 10, clientY: 10 })
+    fireEvent.mouseUp(row, { button: 2, clientX: 10, clientY: 10 })
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 })
+}
+
+describe('SessionList dissolve group', () => {
+    const openDissolve = () => {
+        openLeaderMenu()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Dissolve group' }))
+    }
+
+    function renderWithApi(
+        sessions: SessionSummary[],
+        archiveSession: (id: string) => Promise<void>,
+        // What the hub lists when the leader's turn comes. By default, the
+        // sessions whose archive succeeded read as archived.
+        getSessionsOverride?: () => Promise<{ sessions: SessionSummary[] }>
+    ) {
+        const done = new Set<string>()
+        const requestArchive = archiveSession
+        archiveSession = async (id) => {
+            await requestArchive(id)
+            done.add(id)
+        }
+        const getSessions = getSessionsOverride
+            ?? (async () => ({ sessions: sessions.map(session => done.has(session.id) ? archived(session) : session) }))
+        return render(
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={sessions}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={{ archiveSession, getSessions, getReadStateScope: () => 'test' } as never}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+    }
+
+    it('warns about what it interrupts, then archives the members before the leader', async () => {
+        const archived: string[] = []
+        const sessions = groupSessions({ thinking: true })
+        sessions[2] = {
+            ...sessions[2]!,
+            metadata: { ...sessions[2]!.metadata!, worktree: { basePath: '/work/other', branch: 'docs', name: 'docs' } },
+        }
+        // An archived member has nothing left to stop.
+        sessions.push(makeSession({
+            id: 'member-done',
+            metadata: { path: PROJECT_PATH, name: 'Done earlier', flavor: 'claude', groupLeaderId: 'leader', lifecycleState: 'archived' },
+        }))
+        renderWithApi(sessions, async (id) => { archived.push(id) })
+
+        openDissolve()
+        const dialog = within(screen.getByRole('dialog'))
+        expect(dialog.getByText(/Archive the 3 running sessions of the group led by "Release leader"\?/)).toBeInTheDocument()
+        expect(dialog.getByText(/1 still working\./)).toBeInTheDocument()
+        expect(dialog.getByText(/1 in a worktree/)).toBeInTheDocument()
+
+        fireEvent.click(dialog.getByRole('button', { name: 'Archive' }))
+        await vi.waitFor(() => expect(archived).toHaveLength(3))
+        expect(archived.slice(0, 2).sort()).toEqual(['member-a', 'member-b'])
+        expect(archived[2]).toBe('leader')
+    })
+
+    it('keeps the leader running when a member cannot be archived', async () => {
+        const attempted: string[] = []
+        renderWithApi(groupSessions(), async (id) => {
+            attempted.push(id)
+            if (id === 'member-a') throw new Error('runner reports the session is still alive')
+        })
+
+        openDissolve()
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+
+        // The dialog closes once the whole run, leader step included, has settled.
+        await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(attempted.sort()).toEqual(['member-a', 'member-b'])
+    })
+
+    it('retries a member whose archive failed even after it shows as archived', async () => {
+        const attempted: string[] = []
+        let failMember = true
+        const sessions = groupSessions()
+        const view = renderWithApi(sessions, async (id) => {
+            attempted.push(id)
+            if (id === 'member-a' && failMember) throw new Error('cleanup not confirmed')
+        })
+        const dissolve = async () => {
+            openDissolve()
+            fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+            await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        }
+        await dissolve()
+        expect(attempted).not.toContain('leader')
+
+        // Both members now read as archived; member-a's cleanup was never confirmed.
+        const archivedMember = (session: SessionSummary): SessionSummary => ({
+            ...session, active: false, metadata: { ...session.metadata!, lifecycleState: 'archived' },
+        })
+        const next = [sessions[0]!, archivedMember(sessions[1]!), archivedMember(sessions[2]!)]
+        view.rerender(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={next}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={{
+                                archiveSession: async (id: string) => { attempted.push(id) },
+                                getSessions: async () => ({ sessions: next }),
+                                getReadStateScope: () => 'test',
+                            } as never}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        failMember = false
+        attempted.length = 0
+        await dissolve()
+
+        expect(attempted).toEqual(['member-a', 'leader'])
+    })
+
+    it('keeps the leader running when a member joined during the dissolve', async () => {
+        const attempted: string[] = []
+        const sessions = groupSessions()
+        const joined = makeSession({
+            id: 'member-late',
+            active: true,
+            metadata: { path: PROJECT_PATH, name: 'Spawned late', flavor: 'claude', groupLeaderId: 'leader' },
+        })
+        renderWithApi(sessions, async (id) => { attempted.push(id) }, async () => ({ sessions: [...sessions, joined] }))
+
+        openDissolve()
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+        await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+        expect(attempted.sort()).toEqual(['member-a', 'member-b'])
+    })
+
+    const archived = (session: SessionSummary): SessionSummary => ({
+        ...session, active: false, metadata: { ...session.metadata!, lifecycleState: 'archived' },
+    })
+    const confirmDissolve = async () => {
+        openDissolve()
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+        await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    }
+
+    it('keeps the leader running when an archived member was reopened meanwhile', async () => {
+        const attempted: string[] = []
+        const sessions = groupSessions()
+        // Reopen reuses the session id, so the hub lists member-a as live again.
+        renderWithApi(sessions, async (id) => { attempted.push(id) }, async () => ({
+            sessions: [sessions[0]!, sessions[1]!, archived(sessions[2]!)],
+        }))
+
+        await confirmDissolve()
+
+        expect(attempted.sort()).toEqual(['member-a', 'member-b'])
+    })
+
+    it('still retries an unconfirmed member when browser storage cannot be written', async () => {
+        const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('quota', 'QuotaExceededError')
+        })
+        const [leader, memberA, memberB] = groupSessions()
+        const view = renderWithApi([leader!, memberA!, memberB!], async (id) => {
+            if (id === 'member-a') throw new Error('cleanup not confirmed')
+        })
+        try {
+            await confirmDissolve()
+        } finally {
+            setItem.mockRestore()
+        }
+
+        view.unmount()
+        const attempted: string[] = []
+        renderWithApi([leader!, archived(memberA!), archived(memberB!)], async (id) => { attempted.push(id) })
+        await confirmDissolve()
+
+        expect(attempted).toEqual(['member-a', 'leader'])
+    })
+
+    it('keeps the leader running while a newly spawned member is still starting', async () => {
+        const attempted: string[] = []
+        const sessions = groupSessions()
+        // The hub creates the row before the member's agent connects.
+        const starting = makeSession({
+            id: 'member-starting',
+            createdAt: Date.now(),
+            metadata: { path: PROJECT_PATH, flavor: 'claude', groupLeaderId: 'leader' },
+        })
+        renderWithApi(sessions, async (id) => { attempted.push(id) }, async () => ({ sessions: [...sessions, starting] }))
+
+        await confirmDissolve()
+
+        expect(attempted.sort()).toEqual(['member-a', 'member-b'])
+    })
+
+    it('retries an unconfirmed member archive after a reload', async () => {
+        localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify({ leader: ['member-a'] }))
+        const attempted: string[] = []
+        const [leader, memberA, memberB] = groupSessions()
+        renderWithApi([leader!, archived(memberA!), archived(memberB!)], async (id) => { attempted.push(id) })
+
+        await confirmDissolve()
+
+        expect(attempted).toEqual(['member-a', 'leader'])
+        expect(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')).toBe('{}')
+    })
+
+    it('keeps a retry for a leader whose archive was not confirmed', async () => {
+        const sessions = groupSessions()
+        const view = renderWithApi(sessions, async (id) => {
+            if (id === 'leader') throw new Error('cleanup not confirmed')
+        })
+        await confirmDissolve()
+        expect(JSON.parse(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')!)).toEqual({ leader: ['leader'] })
+
+        // The whole group now reads as archived, yet the leader is still owed a retry.
+        view.unmount()
+        const attempted: string[] = []
+        renderWithApi(sessions.map(archived), async (id) => { attempted.push(id) })
+        // A folder of archived sessions starts folded.
+        fireEvent.click(screen.getByTitle(PROJECT_PATH))
+        await confirmDissolve()
+
+        expect(attempted).toEqual(['leader'])
+        openLeaderMenu()
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+    })
+
+    it('stays available when no member is nested under the leader', () => {
+        const sessions = groupSessions()
+        sessions[1] = { ...sessions[1]!, globalPinned: true }
+        sessions[2] = { ...sessions[2]!, globalPinned: true }
+        renderWithApi(sessions, async () => {})
+
+        // No toggle: nothing is nested, but the leader still says it leads a group.
+        expect(screen.queryByRole('button', { name: /\d+ members?\b/ })).not.toBeInTheDocument()
+        expect(screen.getByTestId('session-group-summary')).toHaveTextContent('2 members')
+        openDissolve()
+        expect(within(screen.getByRole('dialog')).getByText(/Archive the 3 running sessions/)).toBeInTheDocument()
+    })
+
+    it('offers nothing to dissolve once the whole group is archived', () => {
+        const archivedGroup = groupSessions().map(session => ({
+            ...session,
+            active: false,
+            metadata: { ...session.metadata!, lifecycleState: 'archived' },
+        }))
+        renderWithApi(archivedGroup, async () => {})
+        // A folder of archived sessions starts folded.
+        fireEvent.click(screen.getByTitle(PROJECT_PATH))
+
+        openLeaderMenu()
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+    })
+})

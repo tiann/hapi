@@ -104,6 +104,7 @@ const HUB_OWNED_METADATA_FIELDS = [
     'promptTitle',
     'translateInput',
     'forkedFrom',
+    'groupLeaderId',
     'conversationBranch'
 ] as const
 
