@@ -386,6 +386,18 @@
     <string name="team_roster_tasks_section">タスク</string>
     <string name="team_roster_messages_section">最近のメッセージ</string>
 
+    <!-- Conversation outline panel (jump-to-message list) -->
+    <string name="outline_open">会話のアウトライン</string>
+    <string name="outline_close">アウトラインを閉じる</string>
+    <string name="outline_title">アウトライン</string>
+    <string name="outline_load_older">以前のものを読み込む</string>
+    <string name="outline_empty">読み込み済みのメッセージにアウトライン項目はありません</string>
+    <string name="outline_search_hint">アウトラインを検索</string>
+    <string name="outline_search_label">アウトライン項目を検索</string>
+    <string name="outline_search_results">%2$d 件中 %1$d 件</string>
+    <string name="outline_no_search_results">一致するアウトライン項目はありません</string>
+    <string name="outline_empty_message">空のメッセージ</string>
+
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">Hub に文字起こしプロバイダーが設定されていません</string>
     <string name="chat_notice_mic_permission">音声入力にはマイクの権限が必要です</string>

@@ -82,6 +82,7 @@ import app.hapi.companion.feature.sessions.RenameSessionDialog
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.protocol.chat.ConversationOutlineItem
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.buildMessageMetadataLabels
 import app.hapi.protocol.chat.messageMetadataForBlock
@@ -151,6 +152,7 @@ internal fun ChatScreen(
     var deleteDialogOpen by remember { mutableStateOf(false) }
     var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
     var shareTurnBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    var outlineSheetOpen by remember { mutableStateOf(false) }
 
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
@@ -309,6 +311,24 @@ internal fun ChatScreen(
         )
     }
 
+    /**
+     * Reveal an outline entry's message in the transcript. Detaching from
+     * the tail comes first — the follow-tail correction would otherwise
+     * snap the list straight back to the newest message. The list keeps a
+     * fixed header row at index 0, hence the +1; each outline entry targets
+     * a block id the transcript rows are keyed by, so the lookup cannot
+     * drift between the panel and the list.
+     */
+    val onOutlineSelect: (ConversationOutlineItem) -> Unit = { item ->
+        outlineSheetOpen = false
+        viewModel.dismissOutlinePaging()
+        readingState.followsTail = false
+        val rowIndex = state.blocks.indexOfFirst { it.stableId == item.targetBlockId }
+        if (rowIndex >= 0) {
+            scope.launch { transcriptList.scrollToItem(rowIndex + 1) }
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
@@ -334,6 +354,7 @@ internal fun ChatScreen(
                         onOpenFiles = onOpenFiles,
                         scratchlistCount = scratchlistCount,
                         onOpenScratchlist = if (viewModel.scratchlistEnabled) onOpenScratchlist else null,
+                        onOpenOutline = { outlineSheetOpen = true },
                         onRename = { renameDialogOpen = true },
                         translateInputEnabled = state.header.translateInput,
                         // Web parity: offered when the hub has a provider, or to
@@ -489,6 +510,21 @@ internal fun ChatScreen(
             onLoadModelOptions = viewModel::loadModelOptions,
         )
     }
+    if (outlineSheetOpen) {
+        OutlinePanel(
+            items = state.conversationOutline,
+            hasMore = state.hasMore,
+            loadingMore = state.isLoadingOlder || state.isSyncingTail,
+            // Bounded: one page per tap, in history mode; never the
+            // transcript's persistent viewport demand.
+            onLoadMore = viewModel::loadOlderForOutline,
+            onSelect = onOutlineSelect,
+            onDismiss = {
+                outlineSheetOpen = false
+                viewModel.dismissOutlinePaging()
+            },
+        )
+    }
     if (renameDialogOpen) {
         RenameSessionDialog(
             initialName = state.header.name ?: state.header.title,
@@ -565,6 +601,8 @@ private fun SessionOverflowMenu(
     scratchlistCount: Int = 0,
     /** null ⇒ scratchlist row hidden (feature off / tests). */
     onOpenScratchlist: (() -> Unit)? = null,
+    /** null ⇒ outline row hidden (tests / previews). */
+    onOpenOutline: (() -> Unit)? = null,
     /** null ⇒ hidden (scratchlist off or empty composer). */
     onParkDraft: (() -> Unit)? = null,
     /** null ⇒ hidden (hub has no translation provider and the session is off). */
@@ -602,6 +640,15 @@ private fun SessionOverflowMenu(
                 onClick = {
                     open = false
                     onOpenScratchlist()
+                },
+            )
+        }
+        if (onOpenOutline != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.outline_open)) },
+                onClick = {
+                    open = false
+                    onOpenOutline()
                 },
             )
         }
