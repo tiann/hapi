@@ -349,6 +349,13 @@ func toolCardPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCardPr
             subtitle: query.map { chatTruncate($0, 80) }
         )
 
+    case "CursorTask":
+        return ToolCardPresentation(
+            icon: ToolIcon.agent,
+            title: chatInputString(input, ["title", "description"]) ?? "Task",
+            subtitle: chatInputString(input, ["prompt"]).map { chatTruncate($0, 120) }
+        )
+
     case "Task", "Agent":
         let inputName = chatInputString(input, ["name"])
         let teamName = chatInputString(input, ["team_name"])
@@ -425,6 +432,13 @@ func toolCardPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCardPr
 
     case "ExitPlanMode", "exit_plan_mode":
         return ToolCardPresentation(icon: ToolIcon.plan, title: String(localized: "Plan proposal"), subtitle: nil)
+
+    case "CursorCreatePlan":
+        return ToolCardPresentation(
+            icon: ToolIcon.plan,
+            title: String(localized: "Plan proposal"),
+            subtitle: chatInputString(input, ["name"])
+        )
 
     case "Skill":
         let skill = chatInputString(input, ["skill"])

@@ -111,14 +111,16 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
         if (patch.thinkingConfirmed !== undefined) assign('thinkingConfirmed', patch.thinkingConfirmed)
         if (patch.thinkingAt !== undefined) assign('thinkingAt', patch.thinkingAt)
         if (patch.thinkingRevision !== undefined) assign('thinkingRevision', patch.thinkingRevision)
-        // `active`/`activeAt` are presence, not thinking state, but the hub
-        // bumps `thinkingRevision` on every path that touches them too
-        // (handleSessionAlive, handleSessionEnd, expireInactive) — so a
-        // patch trusted enough to update thinking is trusted enough to
-        // update presence, and one stale on an untrusted patch must leave
-        // BOTH alone (#1717 cold-review round 33).
+        // `active`/`activeAt`/`activeTurnStartedAt` are presence, not thinking
+        // state, but the hub bumps `thinkingRevision` on every path that
+        // touches them too (handleSessionAlive, handleSessionEnd,
+        // expireInactive, markMessageQueued) — so a patch trusted enough to
+        // update thinking is trusted enough to update presence, and one
+        // stale on an untrusted patch must leave ALL of them alone (#1717
+        // cold-review round 33).
         if (patch.active !== undefined) assign('active', patch.active)
         if (patch.activeAt !== undefined) assign('activeAt', patch.activeAt)
+        if (patch.activeTurnStartedAt !== undefined) assign('activeTurnStartedAt', patch.activeTurnStartedAt)
     }
     if (patch.hubGeneration !== undefined) assign('hubGeneration', patch.hubGeneration)
     // Monotonic with hub applySessionPatch: a rejected stale
