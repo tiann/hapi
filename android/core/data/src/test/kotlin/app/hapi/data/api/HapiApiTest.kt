@@ -69,6 +69,30 @@ class HapiApiTest {
         assertEquals("""{"autoBridgeTransientModelErrors":true}""", req.body.readUtf8())
     }
 
+    @Test fun followUpDefaultUpdateSendsOnlyThatSettingAndReturnsTheHubState() {
+        server.enqueue(ok("""{"followUpDefault":"queue"}"""))
+        assertEquals("queue", runBlocking { session.api.setFollowUpDefault("queue") }.followUpDefault)
+        val req = server.takeRequest()
+        assertEquals("PUT", req.method)
+        assertEquals("/api/hub-settings", req.path)
+        assertEquals("""{"followUpDefault":"queue"}""", req.body.readUtf8())
+        server.enqueue(ok("{}")) // older hub: field absent
+        assertEquals(null, runBlocking { session.api.getHubSettings() }.followUpDefault)
+    }
+
+    @Test fun sessionSummaryUpdateSendsOnlyTheOneFieldAndReturnsTheHubState() {
+        // The hub rejects a PUT with more than one field ("Update one hub setting
+        // per request"), so the switch's PUT must carry its field on its own.
+        server.enqueue(ok("""{"sessionSummaryContract":true,"sessionSummaryInChat":false}"""))
+        val confirmed = runBlocking { session.api.setSessionSummaryContract(true) }
+        assertEquals(true, confirmed.sessionSummaryContract)
+        assertEquals(false, confirmed.sessionSummaryInChat)
+        val req = server.takeRequest()
+        assertEquals("PUT", req.method)
+        assertEquals("/api/hub-settings", req.path)
+        assertEquals("""{"sessionSummaryContract":true}""", req.body.readUtf8())
+    }
+
     @Test
     fun `production clients reject cleartext hub urls`() {
         assertFailsWith<IllegalArgumentException> {
@@ -135,6 +159,18 @@ class HapiApiTest {
         assertEquals("/api/sessions/session%2F1/codex/plan/implement", request.path)
         assertEquals("Bearer $jwt", request.getHeader("Authorization"))
         assertEquals("""{"planId":"plan:thread:turn:item"}""", request.body.readUtf8())
+    }
+
+    @Test fun `model error actions post the event id and throw on a refusal`() = runBlocking {
+        for ((bridge, action) in listOf(true to "bridge", false to "acknowledge")) {
+            server.enqueue(ok("""{"ok":true}"""))
+            session.api.resolveModelError("s/1", "evt", bridge)
+            val request = server.takeRequest()
+            assertEquals("/api/sessions/s%2F1/model-error/$action", request.path)
+            assertEquals("""{"eventId":"evt"}""", request.body.readUtf8())
+        }
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"ok":false,"reason":"prompt_in_flight"}"""))
+        assertEquals(409, assertFailsWith<ApiError> { session.api.resolveModelError("s", "evt", true) }.status)
     }
 
     @Test fun `uncertain plan implementation reports its error without automatic resubmission`() = runBlocking {
@@ -235,6 +271,59 @@ class HapiApiTest {
             body,
             "a scheduled send rides the wire as an epoch-millis number",
         )
+    }
+
+    @Test
+    fun `fork conversation omits messageLocalId for the current head`() {
+        server.enqueue(ok("""{"sessionId":"s2"}"""))
+
+        val response = runBlocking { session.api.forkConversation("s1", messageLocalId = null) }
+
+        assertEquals("s2", response.sessionId)
+        val request = server.takeRequest()
+        assertEquals("/api/sessions/s1/fork", request.path)
+        assertEquals("POST", request.method)
+        val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertNull(body["messageLocalId"], "null messageLocalId must be omitted (web sends {})")
+    }
+
+    @Test
+    fun `fork conversation at a boundary carries the messageLocalId`() {
+        server.enqueue(ok("""{"sessionId":"s3"}"""))
+
+        runBlocking { session.api.forkConversation("s1", messageLocalId = "lm-1") }
+
+        val request = server.takeRequest()
+        assertEquals("/api/sessions/s1/fork", request.path)
+        assertEquals("POST", request.method)
+        val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals("lm-1", body.getValue("messageLocalId").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `rewind conversation posts the boundary messageLocalId`() {
+        server.enqueue(ok("""{"success":true}"""))
+
+        val response = runBlocking { session.api.rewindConversation("s1", messageLocalId = "lm-1") }
+
+        assertTrue(response.success)
+        val request = server.takeRequest()
+        assertEquals("/api/sessions/s1/rewind", request.path)
+        assertEquals("POST", request.method)
+        val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals("lm-1", body.getValue("messageLocalId").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `rewind fork-safe ambiguity surfaces the machine code`() {
+        server.enqueue(
+            MockResponse().setResponseCode(409)
+                .setBody("""{"error":"Native boundary is ambiguous","code":"ambiguous_native_boundary_fork_safe"}""")
+        )
+
+        val error = assertFailsWith<ApiError> { runBlocking { session.api.rewindConversation("s1", "lm-1") } }
+        assertEquals(409, error.status)
+        assertEquals("ambiguous_native_boundary_fork_safe", error.code)
     }
 
     @Test
@@ -387,7 +476,7 @@ class HapiApiTest {
             )
         )
 
-        val response = runBlocking { session.api.getMachineGrokModelsForCwd("m1", "/home/dev/proj") }
+        val response = runBlocking { session.api.getMachineGrokModels("m1", "/home/dev/proj") }
         val request = server.takeRequest()
         assertEquals("GET", request.method)
         assertEquals("/api/machines/m1/grok-models", request.path!!.substringBefore('?'))
@@ -400,8 +489,72 @@ class HapiApiTest {
 
         // Field omitted (runner never reported it): null — must never read as false.
         server.enqueue(ok("""{"success":true,"availableModels":[]}"""))
-        val omitted = runBlocking { session.api.getMachineGrokModelsForCwd("m1", "/cwd") }
+        val omitted = runBlocking { session.api.getMachineGrokModels("m1", "/cwd") }
         assertNull(omitted.autoPermissionModeSupported)
+    }
+
+    @Test
+    fun `session config catalog endpoints hit their per-flavor paths and decode`() {
+        server.enqueue(
+            ok("""{"success":true,"options":[{"value":"low","name":"Low"},{"value":"high"}],"currentValue":"high","currentModelId":"m1","targetModelId":"m1"}""")
+        )
+        val opencode = runBlocking { session.api.getSessionOpencodeReasoningEffortOptions("s1") }
+        assertEquals("/api/sessions/s1/opencode-reasoning-effort-options", server.takeRequest().path)
+        assertTrue(opencode.success)
+        assertEquals("low", opencode.options!!.first().value)
+        assertEquals("Low", opencode.options!!.first().name)
+        assertEquals("high", opencode.currentValue)
+
+        server.enqueue(ok("""{"success":true,"options":[{"value":"high","name":"Think hard"}],"currentValue":null}"""))
+        val grok = runBlocking { session.api.getSessionGrokReasoningEffortOptions("s1") }
+        assertEquals("/api/sessions/s1/grok-reasoning-effort-options", server.takeRequest().path)
+        assertEquals("Think hard", grok.options!!.single().name)
+        assertNull(grok.currentValue)
+
+        server.enqueue(ok("""{"success":true,"availableModels":[{"provider":"pi","modelId":"0.5-pro","reasoning":true}]}"""))
+        val pi = runBlocking { session.api.getSessionPiModels("s1") }
+        assertEquals("/api/sessions/s1/pi-models", server.takeRequest().path)
+        assertEquals("0.5-pro", pi.availableModels!!.single().modelId)
+        assertTrue(pi.availableModels!!.single().reasoning == true)
+
+        server.enqueue(
+            ok(
+                """{"success":true,"availableModels":[{"modelId":"composer-2.5[fast=true]"}],"cliModelSkus":[{"modelId":"composer-2.5-high","name":"High"}],"currentModelId":"composer-2.5[fast=true]","parameterized":true}"""
+            )
+        )
+        val sessionCursor = runBlocking { session.api.getSessionCursorModels("s1") }
+        assertEquals("/api/sessions/s1/cursor-models", server.takeRequest().path)
+        assertEquals("composer-2.5[fast=true]", sessionCursor.currentModelId)
+        assertEquals("composer-2.5[fast=true]", sessionCursor.availableModels!!.single().modelId)
+        assertEquals("High", sessionCursor.cliModelSkus!!.single().name)
+        assertTrue(sessionCursor.parameterized == true)
+
+        server.enqueue(ok("""{"success":true,"availableModels":[],"cliModelSkus":[]}"""))
+        runBlocking { session.api.getMachineCursorModels("m1") }
+        assertEquals("/api/machines/m1/cursor-models", server.takeRequest().path)
+    }
+
+    @Test
+    fun `service tier posts the string value`() {
+        // The hub schema takes `'fast' | 'standard'` only (`null` is a 400),
+        // so the parameter is non-null and nothing else is ever sent.
+        server.enqueue(ok("""{"ok":true}"""))
+        runBlocking { session.api.setServiceTier("s1", "fast") }
+        val request = server.takeRequest()
+        assertEquals("/api/sessions/s1/service-tier", request.path)
+        assertEquals(
+            "fast",
+            Json.parseToJsonElement(request.body.readUtf8()).jsonObject.getValue("serviceTier").jsonPrimitive.content,
+        )
+
+        server.enqueue(ok("""{"ok":true}"""))
+        runBlocking { session.api.setServiceTier("s1", "standard") }
+        val standard = server.takeRequest()
+        assertEquals("/api/sessions/s1/service-tier", standard.path)
+        assertEquals(
+            "standard",
+            Json.parseToJsonElement(standard.body.readUtf8()).jsonObject.getValue("serviceTier").jsonPrimitive.content,
+        )
     }
 
     @Test
@@ -529,6 +682,23 @@ class HapiApiTest {
     }
 
     @Test
+    fun `rename machine patches the display name and an empty string clears it`() {
+        server.enqueue(ok("{}"))
+
+        runBlocking { session.api.renameMachine("m1", "Laptop") }
+
+        val request = server.takeRequest()
+        assertEquals("PATCH", request.method)
+        assertEquals("/api/machines/m1", request.path)
+        assertEquals("""{"displayName":"Laptop"}""", request.body.readUtf8())
+
+        // Empty display name = clear the custom name back to the hostname.
+        server.enqueue(ok("{}"))
+        runBlocking { session.api.renameMachine("m1", "") }
+        assertEquals("""{"displayName":""}""", server.takeRequest().body.readUtf8())
+    }
+
+    @Test
     fun `transcription providers decode from the discovery endpoint`() {
         server.enqueue(
             ok(
@@ -571,5 +741,26 @@ class HapiApiTest {
         assertTrue("""name="language"""" in raw && "en-US" in raw)
         assertEquals("hello world", result.text)
         assertEquals("en", result.language)
+    }
+
+    @Test
+    fun `session file read sends the path and the byte cap as query params`() {
+        server.enqueue(ok("""{"success":true,"content":"AQID","size":3,"modified":1700000000000}"""))
+
+        val result = runBlocking { session.api.readSessionFile("s1", "docs/shot.png", maxBytes = 10L * 1024 * 1024) }
+
+        val request = server.takeRequest()
+        assertEquals("/api/sessions/s1/file?path=docs%2Fshot.png&maxBytes=10485760", request.path)
+        assertEquals("AQID", result.content)
+        assertEquals(3L, result.size)
+    }
+
+    @Test
+    fun `session file read without a cap omits maxBytes`() {
+        server.enqueue(ok("""{"success":true,"content":"AQID","size":3}"""))
+
+        runBlocking { session.api.readSessionFile("s1", "README.md") }
+
+        assertEquals("/api/sessions/s1/file?path=README.md", server.takeRequest().path)
     }
 }

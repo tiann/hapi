@@ -536,6 +536,9 @@ private class FakeSessionStore : SessionDetailStore {
     override suspend fun setPinMode(sessionId: String, mode: String) = Unit
     override suspend fun archiveSession(sessionId: String) = Unit
     override suspend fun renameSession(sessionId: String, name: String) = Unit
+    override suspend fun updateSessionSummary(sessionId: String, text: String) = Unit
+    override suspend fun suggestSessionTitle(sessionId: String): String = ""
+    override suspend fun titleSuggestionAvailable(): Boolean = false
     override suspend fun deleteSession(sessionId: String) = Unit
     override suspend fun reopenSession(sessionId: String): app.hapi.protocol.wire.ReopenSessionResponse =
         app.hapi.protocol.wire.ReopenSessionResponse(sessionId = sessionId, resumed = true)

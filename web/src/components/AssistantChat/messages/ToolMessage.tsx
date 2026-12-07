@@ -69,10 +69,16 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const { t } = useTranslation()
     const [objectUrl, setObjectUrl] = useState<string | null>(null)
     const [fileSize, setFileSize] = useState<number | undefined>(undefined)
-    const [error, setError] = useState<string | null>(null)
+    const [hasError, setHasError] = useState(false)
     const [imageStyle, setImageStyle] = useState<CSSProperties | undefined>(undefined)
     const [loadMedia, setLoadMedia] = useState(false)
+    const [loadRetryCount, setLoadRetryCount] = useState(0)
+    const [isFetching, setIsFetching] = useState(false)
     const objectUrlRef = useRef<string | null>(null)
+    const loadedImageIdRef = useRef(props.block.imageId)
+    const cardRef = useRef<HTMLDivElement | null>(null)
+    const retryButtonRef = useRef<HTMLButtonElement | null>(null)
+    const restoreFocusRef = useRef(false)
     const isVideo = isInlineVideoMimeType(props.block.mimeType)
     const isAudio = isInlineAudioMimeType(props.block.mimeType)
     const isImage = isInlineImageMimeType(props.block.mimeType)
@@ -105,7 +111,14 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         setObjectUrl(null)
         setFileSize(undefined)
         setImageStyle(undefined)
-        setError(null)
+        setIsFetching(true)
+        // Clear a previous failure only when we moved to a different block. On a
+        // retry the error state stays, which keeps the Retry button mounted so
+        // keyboard focus survives the second failure.
+        if (loadedImageIdRef.current !== props.block.imageId) {
+            loadedImageIdRef.current = props.block.imageId
+            setHasError(false)
+        }
 
         void ctx.api.getGeneratedImageBlob(ctx.sessionId, props.block.imageId)
             .then((blob) => {
@@ -115,6 +128,12 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                     URL.revokeObjectURL(objectUrlRef.current)
                 }
                 objectUrlRef.current = nextObjectUrl
+                // Revalidate while the Retry button is still mounted: focus may have
+                // moved to another control, or been blurred, while the request ran.
+                // Both land on document.body once the error branch is replaced, so
+                // decide here instead of guessing afterwards.
+                restoreFocusRef.current = restoreFocusRef.current
+                    && document.activeElement === retryButtonRef.current
                 setObjectUrl(nextObjectUrl)
                 setFileSize(blob.size)
                 if (isImage) {
@@ -123,24 +142,52 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                     probe.onload = () => {
                         if (disposed) return
                         const scale = computeTinyImageScale(probe.naturalWidth, probe.naturalHeight)
-                        setImageStyle(scale === 1 ? undefined : { transform: `scale(${scale})` })
+                        setImageStyle(scale === 1 ? undefined : {
+                            // Keep the enlarged preview inside normal layout flow. CSS transforms
+                            // only change painting, so a w-fit card would reserve the tiny source
+                            // dimensions and could overlap adjacent chat content.
+                            width: probe.naturalWidth * scale,
+                            height: probe.naturalHeight * scale,
+                        })
                     }
                     probe.src = nextObjectUrl
                 }
             })
-            .catch((err: unknown) => {
+            .catch(() => {
                 if (disposed) return
-                setError(err instanceof Error ? err.message : 'Failed to load inline media')
+                setHasError(true)
+            })
+            .finally(() => {
+                if (disposed) return
+                setIsFetching(false)
             })
 
         return () => {
             disposed = true
         }
-    }, [ctx.api, ctx.sessionId, props.block.imageId, isImage, shouldFetch])
+    }, [ctx.api, ctx.sessionId, props.block.imageId, isImage, shouldFetch, loadRetryCount])
+
+    useEffect(() => {
+        if (!objectUrl || !restoreFocusRef.current) return
+        restoreFocusRef.current = false
+        // Revalidated at swap time in the fetch handler; this second check only
+        // guards against focus landing somewhere else during the commit itself.
+        const active = document.activeElement
+        const focusWasLost = !active || active === document.body || active === retryButtonRef.current
+        if (!focusWasLost) return
+        // Land the keyboard user on the control that replaced Retry. A wheel scroll
+        // keeps Retry focused, so a plain focus() would yank the chat back to the
+        // card; take focus without touching the reading position.
+        const target = cardRef.current?.querySelector<HTMLElement>(
+            '[data-image-preview-trigger], a[data-hapi-generated-media-download="true"], video, audio'
+        )
+        target?.focus({ preventScroll: true })
+    }, [objectUrl])
 
     return (
         <div
-            className="max-w-[92%] rounded-2xl border border-[var(--app-border)] bg-[var(--app-tool-card-bg)] p-3"
+            ref={cardRef}
+            className="w-fit max-w-[92%] rounded-2xl border border-[var(--app-border)] bg-[var(--app-tool-card-bg)] p-3"
             data-hapi-generated-media-id={props.block.imageId}
             data-hapi-generated-media-file-name={props.block.fileName}
             data-hapi-generated-media-loaded={isFile && objectUrl ? 'true' : undefined}
@@ -176,7 +223,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                         <span className="min-w-0 truncate">Download {props.block.fileName}</span>
                     </a>
                 ) : (
-                    <div className="flex min-h-32 min-w-[12rem] items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
+                    <div className="flex w-fit max-w-full items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
                         <ImagePreview
                             src={objectUrl}
                             fileName={props.block.fileName}
@@ -188,9 +235,26 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                         />
                     </div>
                 )
-            ) : error ? (
-                <div className="text-sm text-[var(--app-hint)]">
-                    {t('media.displayed.unavailable', { label: mediaLabel, error })}
+            ) : hasError ? (
+                <div className="flex min-h-32 w-72 max-w-full flex-col items-center justify-center gap-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-3 text-center text-sm text-[var(--app-hint)]">
+                    <span>{t('media.displayed.unavailable', { label: mediaLabel })}</span>
+                    <button
+                        type="button"
+                        // Share Turn snapshots copy markup without React handlers, so the
+                        // sanitizer drops this action and keeps the message above it.
+                        data-hapi-share-action="true"
+                        aria-busy={isFetching ? 'true' : undefined}
+                        aria-disabled={isFetching || undefined}
+                        ref={retryButtonRef}
+                        onClick={() => {
+                            if (isFetching) return
+                            restoreFocusRef.current = retryButtonRef.current === document.activeElement
+                            setLoadRetryCount((count) => count + 1)
+                        }}
+                        className="rounded text-xs font-medium text-[var(--app-fg)] underline underline-offset-2 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] aria-disabled:opacity-60"
+                    >
+                        {t('media.displayed.retry')}
+                    </button>
                 </div>
             ) : !isImage && !loadMedia ? (
                 <button

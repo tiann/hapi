@@ -24,6 +24,7 @@ public struct AnchoredTranscriptList<Item: Identifiable & Equatable>: UIViewCont
     public var onLayout: (Int, Bool) -> Void
     public var onTailDisplayed: () -> Void
     public var spacingBefore: (Item?, Item) -> CGFloat
+    public var reuseIdentifier: (Item) -> String
     public var content: (Item) -> AnyView
     fileprivate var environment = EnvironmentValues()
 
@@ -33,6 +34,7 @@ public struct AnchoredTranscriptList<Item: Identifiable & Equatable>: UIViewCont
                 onLayout: @escaping (Int, Bool) -> Void,
                 onTailDisplayed: @escaping () -> Void = {},
                 spacingBefore: @escaping (Item?, Item) -> CGFloat = { _, _ in 12 },
+                reuseIdentifier: @escaping (Item) -> String = { _ in "message" },
                 content: @escaping (Item) -> AnyView) {
         self.items = items
         self.historyVersion = historyVersion
@@ -43,6 +45,7 @@ public struct AnchoredTranscriptList<Item: Identifiable & Equatable>: UIViewCont
         self.onLayout = onLayout
         self.onTailDisplayed = onTailDisplayed
         self.spacingBefore = spacingBefore
+        self.reuseIdentifier = reuseIdentifier
         self.content = content
     }
 
@@ -104,13 +107,27 @@ final class TranscriptLayout: UICollectionViewLayout {
         let spacing = spacingBefore ?? Array(repeating: CGFloat(12), count: ids.count)
         precondition(spacing.count == ids.count)
         let structureChanged = self.ids != ids
-        guard structureChanged || self.width != width || self.spacingBefore != spacing || invalidateMeasurements else { return }
-        if invalidateMeasurements || abs(HapiReadingLayout.contentWidth(in: self.width) - HapiReadingLayout.contentWidth(in: width)) > 0.5 {
+        let widthChanged = self.width != width
+        let spacingChanged = self.spacingBefore != spacing
+        guard structureChanged || widthChanged || spacingChanged || invalidateMeasurements else { return }
+        let contentWidthChanged = abs(HapiReadingLayout.contentWidth(in: self.width) - HapiReadingLayout.contentWidth(in: width)) > 0.5
+        if invalidateMeasurements || contentWidthChanged {
             anchorHeightEstimate = anchorForUpdate.flatMap { anchor in
                 guard let index = indicesByID[anchor.id], frames.indices.contains(index) else { return nil }
                 return (anchor.id, max(frames[index].height, 1 - anchor.offset))
             }
             heights.removeAll()
+        }
+        // Preserve already-computed frames and cached attributes for an unchanged
+        // leading prefix (the common case when streaming appends rows at the tail).
+        var preservedPrefix = 0
+        if !invalidateMeasurements && !widthChanged {
+            let limit = min(self.ids.count, ids.count)
+            while preservedPrefix < limit
+                && self.ids[preservedPrefix] == ids[preservedPrefix]
+                && self.spacingBefore[preservedPrefix] == spacing[preservedPrefix] {
+                preservedPrefix += 1
+            }
         }
         self.width = width
         self.spacingBefore = spacing
@@ -119,10 +136,25 @@ final class TranscriptLayout: UICollectionViewLayout {
             indicesByID.removeAll(keepingCapacity: true)
             for (index, id) in ids.enumerated() { indicesByID[id] = index }
             heights = heights.filter { indicesByID[$0.key] != nil }
-            frames = Array(repeating: .zero, count: ids.count)
-            attributes = Array(repeating: nil, count: ids.count)
+            if preservedPrefix > 0 {
+                if frames.count > ids.count {
+                    frames.removeSubrange(ids.count..<frames.count)
+                    attributes.removeSubrange(ids.count..<attributes.count)
+                } else if frames.count < ids.count {
+                    frames.append(contentsOf: repeatElement(.zero, count: ids.count - frames.count))
+                    attributes.append(contentsOf: repeatElement(nil, count: ids.count - attributes.count))
+                }
+                for index in preservedPrefix..<ids.count {
+                    frames[index] = .zero
+                    attributes[index] = nil
+                }
+            } else {
+                frames = Array(repeating: .zero, count: ids.count)
+                attributes = Array(repeating: nil, count: ids.count)
+            }
         }
-        dirtyFromIndex = 0
+        let nextDirty = preservedPrefix
+        dirtyFromIndex = dirtyFromIndex.map { min($0, nextDirty) } ?? nextDirty
         invalidateLayout()
     }
 
@@ -136,9 +168,10 @@ final class TranscriptLayout: UICollectionViewLayout {
         super.prepare()
         guard let start = dirtyFromIndex else { return }
         dirtyFromIndex = nil
-        var y: CGFloat = start == 0 ? 0 : frames[start - 1].maxY
+        let clampedStart = min(start, ids.count)
+        var y: CGFloat = clampedStart == 0 ? 0 : frames[clampedStart - 1].maxY
         let contentWidth = HapiReadingLayout.contentWidth(in: width)
-        for index in start..<ids.count {
+        for index in clampedStart..<ids.count {
             y += spacingBefore[index]
             let height = estimatedHeight(for: ids[index])
             let frame = CGRect(x: (width - contentWidth) / 2, y: y, width: contentWidth, height: height)
@@ -245,6 +278,15 @@ final class TranscriptLayout: UICollectionViewLayout {
         return proposedContentOffset
     }
 
+    func frame(for id: String) -> CGRect? {
+        guard let index = indicesByID[id], frames.indices.contains(index) else { return nil }
+        return frames[index]
+    }
+
+    func invalidateHeight(for id: String) {
+        heights.removeValue(forKey: id)
+    }
+
     func bottomOffset(_ view: UICollectionView) -> CGFloat {
         max(-view.adjustedContentInset.top,
             collectionViewContentSize.height - view.bounds.height + view.adjustedContentInset.bottom)
@@ -323,11 +365,6 @@ extension UIResponder {
     }
 }
 
-/// Keep hosting roots alive across unrelated transcript updates. The small
-/// SwiftUI wrapper reads the latest builder and inherited environment,
-/// including action captures. SwiftUI can diff the resulting row instead of UIKit
-/// reinstalling every visible hosting configuration and measuring it again.
-@MainActor @Observable
 /// Lets the keyboard-dismiss tap run alongside cell gestures instead of
 /// waiting for them to fail.
 private final class SimultaneousGestureDelegate: NSObject, UIGestureRecognizerDelegate {
@@ -335,9 +372,32 @@ private final class SimultaneousGestureDelegate: NSObject, UIGestureRecognizerDe
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
+/// Drops lingering text selections when UIKit recycles a hosting cell without
+/// forcing SwiftUI to tear down the underlying view subtree.
+private final class TranscriptCollectionCell: UICollectionViewCell {
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        Self.clearTextSelection(in: contentView)
+    }
+
+    private static func clearTextSelection(in view: UIView) {
+        if let textView = view as? UITextView, textView.selectedRange.length > 0 {
+            textView.selectedRange = NSRange(location: 0, length: 0)
+        }
+        for subview in view.subviews {
+            clearTextSelection(in: subview)
+        }
+    }
+}
+
+/// Keep hosting roots alive across unrelated transcript updates. The small
+/// SwiftUI wrapper reads `revision` only when environment/capture context
+/// changes; ordinary offscreen item updates never wake unchanged visible rows.
+@MainActor @Observable
 private final class TranscriptContent<Item> {
-    var render: (Item) -> AnyView = { _ in AnyView(EmptyView()) }
-    var environment = EnvironmentValues()
+    @ObservationIgnored var render: (Item) -> AnyView = { _ in AnyView(EmptyView()) }
+    @ObservationIgnored var environment = EnvironmentValues()
+    var revision = 0
 }
 
 private struct TranscriptHostedRow<Item>: View {
@@ -345,7 +405,8 @@ private struct TranscriptHostedRow<Item>: View {
     let content: TranscriptContent<Item>
 
     var body: some View {
-        content.render(item).environment(\.self, content.environment)
+        _ = content.revision
+        return content.render(item).environment(\.self, content.environment)
     }
 }
 
@@ -363,9 +424,18 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
     private var renderedHistoryVersion = -1
     private var lastJumpToken = 0
     private var reportScheduled = false
+    private var contentBumpScheduled = false
     private var lastViewport: TranscriptViewport?
     private var bottomProximity = TranscriptBottomProximity()
     private let content = TranscriptContent<Item>()
+    private var registeredReuseIdentifiers: Set<String> = ["message"]
+    /// Reuse identifier last dequeued for each live item ID. UIKit forbids
+    /// `reconfigureItems` when an item's reuse identifier changes — `drain()`
+    /// routes those IDs through `reloadItems` instead.
+    private var cellReuseIdentifiersByItemID: [String: String] = [:]
+    /// Far-offscreen items whose value changed while skipped from `source.apply`;
+    /// cleared on dequeue or applied on `willDisplay` if UIKit retained a cell.
+    private var pendingOffscreenReconfigureIDs: Set<String> = []
     #if DEBUG
     private(set) var cellConfigurationCount = 0
     #endif
@@ -394,21 +464,28 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
         collection.alwaysBounceVertical = true
         collection.delegate = self
         collection.accessibilityIdentifier = "chat-transcript"
-        collection.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "message")
+        collection.register(TranscriptCollectionCell.self, forCellWithReuseIdentifier: "message")
         collection.accessibilityIntent = { [weak self] in
             self?.layout.followsTail = false
             self?.reportViewport(deferred: false)
         }
         source = UICollectionViewDiffableDataSource<Int, String>(collectionView: collection) { [weak self] view, index, id in
-            let cell = view.dequeueReusableCell(withReuseIdentifier: "message", for: index)
-            guard let self, let item = self.values[id] else { return cell }
+            guard let self, let item = self.values[id] else {
+                return view.dequeueReusableCell(withReuseIdentifier: "message", for: index)
+            }
+            let reuseID = self.configuration?.reuseIdentifier(item) ?? "message"
+            if self.registeredReuseIdentifiers.insert(reuseID).inserted {
+                view.register(TranscriptCollectionCell.self, forCellWithReuseIdentifier: reuseID)
+            }
+            let cell = view.dequeueReusableCell(withReuseIdentifier: reuseID, for: index)
+            self.cellReuseIdentifiersByItemID[id] = cell.reuseIdentifier ?? reuseID
+            self.pendingOffscreenReconfigureIDs.remove(id)
             #if DEBUG
             self.cellConfigurationCount += 1
             #endif
             let width = HapiReadingLayout.contentWidth(in: view.bounds.width)
             cell.contentConfiguration = UIHostingConfiguration {
                 TranscriptHostedRow(item: item, content: self.content)
-                    .id(id)
                     .frame(width: width, alignment: .leading)
             }.margins(.all, 0)
             cell.backgroundColor = .clear
@@ -457,7 +534,9 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
         // at the first occurrence's position. Normalize ALL consumers, not
         // only the dictionary: diffable snapshots also reject duplicate IDs.
         var order: [String] = []
+        order.reserveCapacity(next.items.count)
         var nextValues: [String: Item] = [:]
+        nextValues.reserveCapacity(next.items.count)
         for item in next.items {
             if nextValues[item.id] == nil { order.append(item.id) }
             nextValues[item.id] = item
@@ -467,7 +546,7 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
             logger.error("Coalesced \(duplicates) duplicate transcript row IDs")
             next.items = order.compactMap { nextValues[$0] }
         }
-        let oldIDs = Set(items.map(\.id))
+        let previousValues = values
         let oldHeight = layout.collectionViewContentSize.height
         let widthChanged = abs(configuredWidth - collection.bounds.width) > 0.5
         let contentWidthChanged = abs(HapiReadingLayout.contentWidth(in: configuredWidth)
@@ -479,12 +558,31 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
                 || $0.environment.locale != next.environment.locale
                 || $0.environment.layoutDirection != next.environment.layoutDirection
         } ?? true
-        let spacing = next.items.enumerated().map { index, item in
-            max(0, next.spacingBefore(index > 0 ? next.items[index - 1] : nil, item))
+        let environmentChanged = configuration.map {
+            metricsChanged
+                || $0.environment.colorScheme != next.environment.colorScheme
+                || $0.environment.hapiTheme != next.environment.hapiTheme
+                || $0.environment.isEnabled != next.environment.isEnabled
+        } ?? false
+        var spacing: [CGFloat] = []
+        spacing.reserveCapacity(next.items.count)
+        for index in next.items.indices {
+            let previous = index > 0 ? next.items[index - 1] : nil
+            spacing.append(max(0, next.spacingBefore(previous, next.items[index])))
         }
         let spacingChanged = configuredSpacing != spacing
-        let changed = next.items.filter { contentWidthChanged || metricsChanged || values[$0.id] != $0 }.map(\.id)
-        let structureChanged = items.map(\.id) != next.items.map(\.id)
+        let structureChanged = items.count != next.items.count
+            || zip(items, next.items).contains { $0.id != $1.id }
+        var changedExisting: [String] = []
+        var anyItemChanged = false
+        for item in next.items {
+            if contentWidthChanged || metricsChanged || previousValues[item.id] != item {
+                anyItemChanged = true
+                if previousValues[item.id] != nil {
+                    changedExisting.append(item.id)
+                }
+            }
+        }
         let jump = next.jumpToken != lastJumpToken
         lastJumpToken = next.jumpToken
         if jump { layout.followsTail = true }
@@ -493,29 +591,90 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
         if next.isInspectionPresented { layout.followsTail = false }
         // Capture at COMMIT, after any reader motion during the request.
         layout.anchorForUpdate = layout.followsTail ? nil : captureAnchor()
+        let previousConfig = configuration
         configuration = next
-        // Do not compare/whitelist EnvironmentValues: custom services and
-        // closure captures must propagate too, even when every Item is equal.
+        // Always refresh the backing render closure and environment snapshot,
+        // but only wake existing visible hosting rows when environment/context
+        // changed (not on offscreen-only item streaming updates).
         content.render = next.content
         content.environment = next.environment
+        let contextOnlyUpdate = previousConfig != nil
+            && !structureChanged && !widthChanged && !spacingChanged && !anyItemChanged
+            && !jump
+            && previousConfig?.isInspectionPresented == next.isInspectionPresented
+            && previousConfig?.historyVersion == next.historyVersion
+        if environmentChanged || contextOnlyUpdate {
+            scheduleContentRevisionBump()
+        }
         items = next.items
         values = nextValues
         configuredWidth = collection.bounds.width
         configuredSpacing = spacing
-        guard structureChanged || widthChanged || metricsChanged || spacingChanged || !changed.isEmpty else {
+        guard structureChanged || widthChanged || metricsChanged || spacingChanged || anyItemChanged else {
             if jump { layout.correctOffset(to: layout.bottomOffset(collection)) }
             layout.anchorForUpdate = nil
             acknowledgeLayout(version: next.historyVersion, madeProgress: false)
             reportViewport()
             return
         }
+        // When only far-offscreen items changed (e.g. live streaming at the tail
+        // while reading history), skip `NSDiffableDataSourceSnapshot` / `source.apply`
+        // and `layoutIfNeeded()`. `values` already holds the latest items, and
+        // `willDisplay` guarantees any prefetched cell is reconfigured if shown.
+        if !structureChanged && !widthChanged && !metricsChanged && !spacingChanged && !layout.followsTail {
+            let activeBounds = collection.bounds.insetBy(dx: 0, dy: -max(400, collection.bounds.height * 2))
+            var nearChanged: [String] = []
+            for id in changedExisting {
+                let isMounted = source.indexPath(for: id).flatMap { collection.cellForItem(at: $0) } != nil
+                let isNear = layout.frame(for: id).map { $0.intersects(activeBounds) } ?? true
+                if isMounted || isNear {
+                    nearChanged.append(id)
+                } else {
+                    pendingOffscreenReconfigureIDs.insert(id)
+                    layout.invalidateHeight(for: id)
+                }
+            }
+            if nearChanged.isEmpty {
+                if jump { layout.correctOffset(to: layout.bottomOffset(collection)) }
+                layout.anchorForUpdate = nil
+                acknowledgeLayout(version: next.historyVersion, madeProgress: false)
+                reportViewport()
+                return
+            }
+            changedExisting = nearChanged
+        } else {
+            // Structural/layout changes apply a fresh snapshot; prune stale IDs.
+            pendingOffscreenReconfigureIDs = pendingOffscreenReconfigureIDs.filter { nextValues[$0] != nil }
+            if structureChanged {
+                cellReuseIdentifiersByItemID = cellReuseIdentifiersByItemID.filter { nextValues[$0.key] != nil }
+            }
+        }
         applying = true
-        layout.setItems(items.map(\.id), width: configuredWidth, spacingBefore: spacing,
+        layout.setItems(order, width: configuredWidth, spacingBefore: spacing,
                         invalidateMeasurements: metricsChanged)
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
-        snapshot.appendItems(items.map(\.id))
-        snapshot.reconfigureItems(changed.filter { oldIDs.contains($0) })
+        snapshot.appendItems(order)
+        if !changedExisting.isEmpty {
+            var reconfigureIDs: [String] = []
+            var reloadIDs: [String] = []
+            reconfigureIDs.reserveCapacity(changedExisting.count)
+            for id in changedExisting {
+                if let existingReuseID = cellReuseIdentifiersByItemID[id],
+                   let item = nextValues[id],
+                   next.reuseIdentifier(item) != existingReuseID {
+                    reloadIDs.append(id)
+                } else {
+                    reconfigureIDs.append(id)
+                }
+            }
+            if !reconfigureIDs.isEmpty {
+                snapshot.reconfigureItems(reconfigureIDs)
+            }
+            if !reloadIDs.isEmpty {
+                snapshot.reloadItems(reloadIDs)
+            }
+        }
         source.apply(snapshot, animatingDifferences: false) { [weak self] in
             guard let self else { return }
             self.collection.layoutIfNeeded()
@@ -523,11 +682,23 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
             self.layout.correctOffset(to: target.y)
             self.layout.anchorForUpdate = nil
             self.applying = false
-            let addedRows = self.items.contains { $0.id != next.historyControlID && !oldIDs.contains($0.id) }
+            let addedRows = self.items.contains { $0.id != next.historyControlID && previousValues[$0.id] == nil }
             let grew = self.layout.collectionViewContentSize.height > oldHeight + 1
             self.acknowledgeLayout(version: next.historyVersion, madeProgress: addedRows || grew)
             self.reportViewport()
             self.drain()
+        }
+    }
+
+    private func scheduleContentRevisionBump() {
+        guard !contentBumpScheduled else { return }
+        contentBumpScheduled = true
+        // Mutate `@Observable` outside SwiftUI's `updateUIViewController` pass
+        // to avoid re-entering SwiftUI's graph lock on iOS 27+.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.contentBumpScheduled = false
+            self.content.revision += 1
         }
     }
 
@@ -570,6 +741,27 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
         guard viewport != lastViewport else { return }
         lastViewport = viewport
         configuration?.onViewport(viewport)
+    }
+
+    public func collectionView(_ collectionView: UICollectionView,
+                               willDisplay cell: UICollectionViewCell,
+                               forItemAt indexPath: IndexPath) {
+        guard let id = source.itemIdentifier(for: indexPath),
+              pendingOffscreenReconfigureIDs.remove(id) != nil,
+              let item = values[id] else { return }
+        #if DEBUG
+        cellConfigurationCount += 1
+        #endif
+        let width = HapiReadingLayout.contentWidth(in: collectionView.bounds.width)
+        cell.contentConfiguration = UIHostingConfiguration {
+            TranscriptHostedRow(item: item, content: self.content)
+                .frame(width: width, alignment: .leading)
+        }.margins(.all, 0)
+        if let reuseID = cell.reuseIdentifier {
+            cellReuseIdentifiersByItemID[id] = reuseID
+        }
+        cell.backgroundColor = .clear
+        cell.accessibilityIdentifier = "chat-row-\(id)"
     }
 
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {

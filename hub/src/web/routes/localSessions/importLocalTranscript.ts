@@ -319,6 +319,13 @@ export function runLocalImportSync(options: {
                         error: { code: 'session_active', message: result.message }
                     }, 'failed')
                 }
+                if (result.status === 'transcript_diverged') {
+                    return finishErrorState({
+                        sessionId: transcript.id,
+                        hapiSessionId: result.targetSessionId,
+                        error: { code: 'transcript_diverged', message: result.message }
+                    }, 'diverged')
+                }
                 if (result.targetSessionId) {
                     const resolved = store.sessions.getSessionByNamespace(result.targetSessionId, namespace)
                     if (!resolved) throw new Error('Imported HAPI session disappeared')
