@@ -41,10 +41,11 @@ import app.hapi.protocol.catalog.PermissionModeTone
 import app.hapi.protocol.catalog.PermissionModes
 
 /**
- * Session config sheet (B-M3b): permission mode / model / effort sections,
+ * Session config sheet (B-M3b + slice C): permission mode / model / effort /
+ * fast mode (codex service tier) / two-level cursor model & variant sections,
  * catalog-driven per flavor. Pickers apply optimistically through the
  * ViewModel ([ChatViewModel.setPermissionMode] & co.); a flavor without a
- * known model catalog simply hides that section.
+ * known catalog simply hides that section (web parity).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,8 +57,14 @@ fun SessionConfigSheet(
     onSetModel: (String?) -> Unit,
     onSetEffort: (String?) -> Unit,
     onLoadModelOptions: () -> Unit,
+    onSetServiceTier: (String) -> Unit = {},
 ) {
-    LaunchedEffect(Unit) { onLoadModelOptions() }
+    // Re-run on flavor change: a reopened session of another flavor must fetch
+    // its own catalogs. Also on model change — the opencode effort options are
+    // model-scoped, so a switch (from this sheet or another client's patch)
+    // must refresh them. [ChatViewModel.loadModelOptions] dedupes per flavor
+    // and, for opencode, per model.
+    LaunchedEffect(config.flavor to config.model) { onLoadModelOptions() }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SessionConfigSheetContent(
@@ -66,6 +73,7 @@ fun SessionConfigSheet(
             onSetPermissionMode = onSetPermissionMode,
             onSetModel = onSetModel,
             onSetEffort = onSetEffort,
+            onSetServiceTier = onSetServiceTier,
         )
     }
 }
@@ -76,6 +84,7 @@ internal fun SessionConfigSheetContent(
     onSetPermissionMode: (PermissionMode) -> Unit,
     onSetModel: (String?) -> Unit,
     onSetEffort: (String?) -> Unit,
+    onSetServiceTier: (String) -> Unit = {},
     contextUsage: ContextUsageIndicator? = null,
 ) {
     Column(
@@ -155,16 +164,46 @@ internal fun SessionConfigSheetContent(
             }
         }
 
-        config.effortOptions?.let { effortOptions ->
-            SectionTitle(stringResource(R.string.chat_config_effort))
+        val effortOptions = config.effortOptions
+        if (effortOptions != null) {
+            val reasoningFlavor = config.flavor == "codex" || config.flavor == "opencode"
+            SectionTitle(
+                stringResource(
+                    if (reasoningFlavor) R.string.chat_config_reasoning_effort else R.string.chat_config_effort,
+                ),
+            )
             val currentEffort = normalizedCurrentEffort(config)
+            // Pi only: tapping the selected level toggles it off (posts null);
+            // other flavors re-post the same value (web parity).
+            val piToggleOff = config.flavor == "pi"
             effortOptions.forEach { option ->
                 OptionRow(
                     label = option.label,
                     selected = option.value == currentEffort,
-                    onClick = { onSetEffort(option.value) },
+                    onClick = {
+                        if (piToggleOff && option.value != null && option.value == currentEffort) {
+                            onSetEffort(null)
+                        } else {
+                            onSetEffort(option.value)
+                        }
+                    },
                 )
             }
+        }
+
+        if (config.fastModeAvailable) {
+            SectionTitle(stringResource(R.string.chat_config_fast_mode))
+            val displayedTier = SessionConfigSections.displayedServiceTier(config.serviceTier)
+            OptionRow(
+                label = stringResource(R.string.chat_config_fast_mode_standard),
+                selected = displayedTier == "standard",
+                onClick = { onSetServiceTier("standard") },
+            )
+            OptionRow(
+                label = stringResource(R.string.chat_config_fast_mode_fast),
+                selected = displayedTier == "fast",
+                onClick = { onSetServiceTier("fast") },
+            )
         }
     }
 }
@@ -173,8 +212,11 @@ internal fun SessionConfigSheetContent(
 private fun normalizedCurrentModel(config: SessionConfigUi): String? =
     if (config.flavor == "claude") ModelCatalog.normalizeClaudeModel(config.model) else config.model
 
-private fun normalizedCurrentEffort(config: SessionConfigUi): String? =
-    if (config.flavor == "claude") ModelCatalog.normalizeClaudeEffort(config.effort) else config.effort
+private fun normalizedCurrentEffort(config: SessionConfigUi): String? = when (config.flavor) {
+    "claude" -> ModelCatalog.normalizeClaudeEffort(config.effort)
+    "codex", "opencode" -> SessionConfigSections.normalizeCodexReasoningEffort(config.effort)
+    else -> config.effort
+}
 
 /**
  * Cursor dual picker (web parity): opening a multi-variant base only shows
@@ -192,10 +234,11 @@ private fun CursorModelRows(groups: List<CursorModelGroup>, model: String?, onSe
             onClick = { if (single != null) onSetModel(single.value) else openedBase = group.base },
         )
         if (single == null && group.base == openedBase) {
+            val selectedVariant = SessionConfigSections.cursorVariantSelected(model, group.variants)
             group.variants.forEach { variant ->
                 OptionRow(
                     label = variant.label,
-                    selected = variant.value == model,
+                    selected = variant.value != null && variant.value == selectedVariant,
                     onClick = { onSetModel(variant.value) },
                     indent = 24.dp,
                 )
@@ -279,6 +322,34 @@ private fun SessionConfigSheetPreview() {
                     modelOptionsLoading = false,
                     effort = "high",
                     effortOptions = ModelCatalog.claudeEffortOptions("high"),
+                ),
+                onSetPermissionMode = {},
+                onSetModel = {},
+                onSetEffort = {},
+            )
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun SessionConfigSheetCodexFastPreview() {
+    HapiTheme {
+        Surface {
+            SessionConfigSheetContent(
+                config = SessionConfigUi(
+                    flavor = "codex",
+                    active = true,
+                    controlledByUser = false,
+                    permissionMode = "default",
+                    permissionModes = PermissionModes.forFlavor("codex"),
+                    model = "gpt-5.3-codex",
+                    modelOptions = emptyList(),
+                    modelOptionsLoading = false,
+                    effort = "high",
+                    effortOptions = SessionConfigSections.codexReasoningEffortOptions("high", listOf("low", "medium", "high")),
+                    serviceTier = "priority",
+                    fastModeAvailable = true,
                 ),
                 onSetPermissionMode = {},
                 onSetModel = {},
