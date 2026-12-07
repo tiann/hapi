@@ -78,6 +78,30 @@ data class SessionMetadata(
      * whole session undecodable here.
      */
     val claudeRewind: JsonElement? = null,
+    /**
+     * `cursorMigrationState` (`MetadataSchema`, tiann/hapi#873) — drives the
+     * migration banner while a legacy stream-json Cursor store is transplanted
+     * to ACP: `'in_progress'` = banner spinner, `'ambiguous'` = migrator
+     * refused (manual review), absent = no migration in flight. The hub clears
+     * it in the same metadata write that flips `cursorSessionProtocol`, so the
+     * banner disappears in the same SSE patch that re-renders the chat as ACP.
+     * Nullable-with-default per the fork-extension precedent: older hubs never
+     * send it and unknown future values stay opaque strings.
+     */
+    val cursorMigrationState: String? = null,
+    /**
+     * Provider-qualified Pi selection the hub persists alongside the legacy
+     * bare modelId — disambiguates when two providers share a modelId (the
+     * session config sheet resolves the thinking-level map through it).
+     */
+    val piSelectedModel: PiSelectedModelRef? = null,
+)
+
+/** `metadata.piSelectedModel` — `{provider, modelId}` (`MetadataSchema`). */
+@Serializable
+data class PiSelectedModelRef(
+    val provider: String,
+    val modelId: String,
 )
 
 /** `metadata.summary` on the detail session (`{text, updatedAt}`). */

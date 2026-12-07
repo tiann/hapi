@@ -14,6 +14,8 @@
     <string name="code_copied">コピーしました</string>
     <string name="code_plain_fallback">テキスト</string>
     <string name="mermaid_render_error">図を表示できませんでした。</string>
+    <string name="code_wrap_enable">折り返しを有効にする</string>
+    <string name="code_wrap_disable">折り返しを無効にする</string>
     <string name="diff_binary_file">バイナリファイルは表示されません</string>
     <string name="diff_show_more">さらに %1$d 行を表示</string>
     <string name="diff_collapse">折りたたむ</string>
@@ -317,6 +319,7 @@
     <string name="sessions_action_delete">削除</string>
     <string name="sessions_error_pin">ピン留めに失敗しました</string>
     <string name="sessions_error_archive">アーカイブに失敗しました</string>
+    <string name="sessions_error_summary">生成したタイトルを保存できませんでした</string>
     <string name="sessions_error_rename">名前の変更に失敗しました</string>
     <string name="sessions_error_delete">削除に失敗しました</string>
     <string name="sessions_error_reopen">再開に失敗しました</string>
@@ -324,6 +327,12 @@
     <string name="sessions_error_delete_active">セッションはまだアクティブです。先にアーカイブしてください</string>
     <string name="sessions_reopen_failed_fallback">セッションの再開に失敗しました</string>
     <string name="sessions_rename_title">セッション名を変更</string>
+    <string name="sessions_action_rename_save">保存</string>
+    <string name="sessions_action_copy_reference">参照をコピー</string>
+    <string name="sessions_reference_copied">参照をコピーしました</string>
+    <string name="sessions_rename_suggest">生成</string>
+    <string name="sessions_rename_suggesting">生成中…</string>
+    <string name="sessions_rename_suggest_error">タイトルを生成できませんでした。もう一度お試しください。</string>
     <string name="sessions_rename_placeholder">セッション名</string>
     <string name="sessions_delete_title">セッションを削除しますか？</string>
     <string name="sessions_delete_message">「%1$s」とそのメッセージ履歴は Hub から完全に削除されます。アクティブなセッションは先にアーカイブする必要があります。</string>
@@ -347,6 +356,47 @@
     <string name="chat_empty_hint">エージェントが作業を進めると、ここにメッセージが表示されます。</string>
     <string name="chat_new_messages_one">新着メッセージ 1 件 ↓</string>
     <string name="chat_new_messages_many">新着メッセージ %1$d 件 ↓</string>
+
+    <!-- Session status panel (live goal / todos / subagents / terminals) -->
+    <string name="session_status_title">セッションの状態</string>
+    <string name="session_status_goal">目標</string>
+    <string name="session_status_tasks">タスク</string>
+    <string name="session_status_subagents">サブエージェント</string>
+    <string name="session_status_terminals">バックグラウンドターミナル</string>
+    <string name="session_status_terminals_unavailable">%1$d 件が実行中 · コマンドの詳細は不明</string>
+    <string name="session_status_terminals_possible">実行中の可能性があるコマンド</string>
+    <string name="session_status_goal_active">進行中</string>
+    <string name="session_status_goal_paused">一時停止中</string>
+    <string name="session_status_goal_budget_limited">制限あり</string>
+    <string name="session_status_goal_usage_limited">使用量制限あり</string>
+    <string name="session_status_goal_blocked">ブロック中</string>
+    <string name="session_status_goal_complete">完了</string>
+    <string name="session_status_subagent_running">実行中</string>
+    <string name="session_status_subagent_waiting">待機中</string>
+    <string name="session_status_subagent_error">エラー</string>
+    <string name="session_status_task_empty">（空）</string>
+
+    <!-- Team roster panel (subagent team members / tasks / messages) -->
+    <string name="team_roster_title">チーム: %1$s</string>
+    <string name="team_roster_members_one">メンバー 1 件</string>
+    <string name="team_roster_members_many">メンバー %1$d 件</string>
+    <string name="team_roster_active_members">（%1$d 件が作業中）</string>
+    <string name="team_roster_task_progress">タスク %1$d/%2$d 件</string>
+    <string name="team_roster_members_section">メンバー</string>
+    <string name="team_roster_tasks_section">タスク</string>
+    <string name="team_roster_messages_section">最近のメッセージ</string>
+
+    <!-- Conversation outline panel (jump-to-message list) -->
+    <string name="outline_open">会話のアウトライン</string>
+    <string name="outline_close">アウトラインを閉じる</string>
+    <string name="outline_title">アウトライン</string>
+    <string name="outline_load_older">以前のものを読み込む</string>
+    <string name="outline_empty">読み込み済みのメッセージにアウトライン項目はありません</string>
+    <string name="outline_search_hint">アウトラインを検索</string>
+    <string name="outline_search_label">アウトライン項目を検索</string>
+    <string name="outline_search_results">%2$d 件中 %1$d 件</string>
+    <string name="outline_no_search_results">一致するアウトライン項目はありません</string>
+    <string name="outline_empty_message">空のメッセージ</string>
 
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">Hub に文字起こしプロバイダーが設定されていません</string>
@@ -443,6 +493,10 @@
     <string name="chat_config_loading_models">モデルを読み込み中…</string>
     <string name="chat_config_models_unavailable">このセッションではモデル一覧を利用できません。</string>
     <string name="chat_config_effort">エフォート</string>
+    <string name="chat_config_reasoning_effort">推論エフォート</string>
+    <string name="chat_config_fast_mode">高速モード</string>
+    <string name="chat_config_fast_mode_standard">標準</string>
+    <string name="chat_config_fast_mode_fast">高速</string>
 
     <!-- Chat blocks (B-M2c/d) -->
     <string name="chat_tool_awaiting_approval">承認待ち</string>
@@ -820,6 +874,25 @@
     <string name="sessions_time_filter_empty_title">この期間のセッションはありません</string>
     <string name="sessions_time_filter_empty_hint">日付フィルターを調整または解除すると、より多くのセッションが表示されます。</string>
     <string name="sessions_time_filter_recent_activity">最近のアクティビティ</string>
+    <string name="sessions_action_export">会話をエクスポート</string>
+    <string name="session_export_title">会話をエクスポート</string>
+    <string name="session_export_description">形式を選択して、表示されている会話全体とスクラッチリストのメモをエクスポートします。</string>
+    <string name="session_export_format_json">JSON</string>
+    <string name="session_export_format_json_description">セッションのメタデータ、メッセージ、スクラッチリストのメモ（添付ファイルはメタデータのみ）を含む可逆ペイロード。</string>
+    <string name="session_export_format_markdown">Markdown</string>
+    <string name="session_export_format_markdown_description">同じエクスポートペイロードから生成された読みやすいビュー。</string>
+    <string name="session_export_save">保存</string>
+    <string name="session_export_save_anyway">それでも保存</string>
+    <string name="session_export_share">共有</string>
+    <string name="session_export_share_anyway">それでも共有</string>
+    <string name="session_export_progress">エクスポート中…</string>
+    <string name="session_export_warning_title">大きなエクスポート</string>
+    <string name="session_export_warning_description">このエクスポートには %1$s 件のメッセージが含まれ、推定サイズは %2$s です。推奨しきい値の %3$s 件を超えています。</string>
+    <string name="session_export_error_too_large">このエクスポートは大きすぎるため、安全に準備できません（%1$s 件のメッセージ、%2$s、上限 %3$s）。</string>
+    <string name="session_export_error_too_large_device">このエクスポートはこのデバイスの安全上限（%1$s）を超えているため、ここでは準備できません。</string>
+    <string name="session_export_error_default">会話のエクスポートに失敗しました</string>
+    <string name="session_export_error_write">エクスポートファイルを書き込めませんでした。</string>
+    <string name="session_export_saved">%1$s を保存しました</string>
     <string name="privacy_policy">プライバシーポリシー</string>
     <string name="privacy_open_failed">このリンクを開けるアプリがありません。</string>
     <!-- Incoming Android shares. -->
@@ -916,4 +989,30 @@
     <string name="chat_model_error_bridge">ブリッジして再試行</string>
     <string name="chat_model_error_bridging">ブリッジ中…</string>
     <string name="chat_model_error_failed">モデルエラーを更新できませんでした</string>
+    <!-- Machines settings (web /settings/machines twin) -->
+    <string name="settings_machines">マシン</string>
+    <string name="settings_machines_summary">マシンに好きな名前を付けられます。現在オンラインのマシンのみ表示されます。</string>
+    <string name="machines_your">あなたのマシン</string>
+    <string name="machines_empty">オンラインのマシンはありません。</string>
+    <string name="machines_rename">%1$s の名前を変更</string>
+    <string name="machines_name_hint">ホスト名を使用</string>
+    <string name="machines_save">保存</string>
+    <string name="machines_rename_error">このマシンの名前を変更できませんでした。</string>
+    <string name="machines_status_online">オンライン</string>
+    <string name="machines_status_offline">オフライン</string>
+
+    <!-- Dictation settings (provider + language override) -->
+    <string name="settings_section_dictation">ディクテーション</string>
+    <string name="settings_dictation_provider">文字起こしプロバイダー</string>
+    <string name="settings_dictation_language">言語</string>
+    <string name="settings_dictation_language_auto">自動検出</string>
+
+    <!-- Cursor reopen gate + migration banner (tiann/hapi#1084, #873; slice C) -->
+    <string name="sessions_reopen_cursor_missing">記録されたマシン上の Cursor チャットデータは利用できなくなりました。</string>
+    <string name="sessions_reopen_cursor_checking">記録されたマシン上で Cursor のチャットデータがまだ利用可能か確認しています。</string>
+    <string name="sessions_reopen_cursor_unverified">Cursor チャットデータを確認できませんでした（runner が古い可能性があります）。再開は引き続き可能です。再開に失敗する場合は、そのマシンの CLI をアップグレードしてください。</string>
+    <string name="chat_cursor_migration_title">Cursor セッションをアップグレード中</string>
+    <string name="chat_cursor_migration_body">この従来のチャットをより安全な ACP プロトコルに切り替えています。履歴が長いセッションでは 15～20 秒かかります。会話は自動的に再開され、入力中の下書きも保持されます。</string>
+    <string name="chat_cursor_migration_ambiguous_title">Cursor セッションのアップグレードには手動確認が必要です</string>
+    <string name="chat_cursor_migration_ambiguous_body">このチャットが複数のワークスペースフォルダのディスク上に存在するか、ディスク上のサイズが同期済み履歴と一致しないため、HAPI は自動移行を行いませんでした。hub のログで候補リストを確認し（"[migrator] ambiguous legacy store" または "[migrator] size sanity check refused" で検索）、~/.cursor/chats/ 配下の古い drawer を削除してから、セッションを開き直してください。</string>
 </resources>

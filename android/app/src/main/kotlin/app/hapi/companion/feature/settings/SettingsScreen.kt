@@ -25,6 +25,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,19 +41,22 @@ import app.hapi.companion.BuildConfig
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.ColorThemePreset
 import app.hapi.protocol.wire.SUPPORTED_PROTOCOL_VERSION
+import app.hapi.protocol.wire.TranscriptionProviderInfo
 
 /**
  * General subpage of the settings hub (P2 IA): the catch-all category for
  * everything without a dedicated category on this branch — Appearance (theme
  * mode + color theme + Material You), the owner-only Cursor auto-retry,
  * follow-up default, and session-summary switches (web Settings → General),
- * Language, and About (app/protocol versions + hub health). The former
- * owner-only Usage/Storage rows moved hub-level (see [SettingsHubCatalog]);
- * their owner gate is unchanged.
+ * Language, Dictation (provider + language when the hub offers standard
+ * transcription), and About (app/protocol versions + hub health). Machines is
+ * its own hub category (see [SettingsHubCatalog]); the former owner-only
+ * Usage/Storage rows moved hub-level, their owner gate unchanged.
  */
 @Composable
 fun SettingsGeneralScreen(
     viewModel: SettingsViewModel,
+    dictation: DictationSettingsViewModel,
     onBack: () -> Unit,
 ) {
     val theme by viewModel.themeSettings.collectAsState()
@@ -61,6 +65,9 @@ fun SettingsGeneralScreen(
     val cursorRetry by viewModel.cursorRetry.collectAsState()
     val followUpDefault by viewModel.followUpDefault.collectAsState()
     val sessionSummaries by viewModel.sessionSummaries.collectAsState()
+    val dictationState by dictation.state.collectAsState()
+
+    LaunchedEffect(dictation) { dictation.start() }
 
     SettingsGeneralContent(
         theme = theme,
@@ -80,6 +87,9 @@ fun SettingsGeneralScreen(
         sessionSummaries = sessionSummaries,
         onRefreshSessionSummaries = viewModel::refreshSessionSummaries,
         onSetSessionSummary = viewModel::setSessionSummary,
+        dictationState = dictationState,
+        onSetDictationProvider = dictation::setProvider,
+        onSetDictationLanguage = dictation::setLanguage,
         onBack = onBack,
     )
 }
@@ -105,6 +115,9 @@ internal fun SettingsGeneralContent(
     sessionSummaries: SessionSummaryState = SessionSummaryState(),
     onRefreshSessionSummaries: () -> Unit = {},
     onSetSessionSummary: (SessionSummaryField, Boolean) -> Unit = { _, _ -> },
+    dictationState: DictationSettingsUiState = DictationSettingsUiState(),
+    onSetDictationProvider: (String) -> Unit = {},
+    onSetDictationLanguage: (String?) -> Unit = {},
     onBack: () -> Unit,
 ) {
     var showFollowUpDialog by rememberSaveable { mutableStateOf(false) }
@@ -115,6 +128,8 @@ internal fun SettingsGeneralContent(
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showColorThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+    var showDictationProviderDialog by rememberSaveable { mutableStateOf(false) }
+    var showDictationLanguageDialog by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -239,6 +254,26 @@ internal fun SettingsGeneralContent(
                 )
             }
 
+            // Hidden until the hub confirms a standard-capable provider — the
+            // chat mic button follows the same availability rule.
+            if (dictationState.loaded && dictationState.providers.isNotEmpty()) {
+                SettingsSection(title = stringResource(R.string.settings_section_dictation)) {
+                    SettingsRow(
+                        label = stringResource(R.string.settings_dictation_provider),
+                        value = dictationState.providers
+                            .firstOrNull { it.id == dictationState.resolvedProviderId }
+                            ?.label,
+                        onClick = { showDictationProviderDialog = true },
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        label = stringResource(R.string.settings_dictation_language),
+                        value = dictationLanguageValue(dictationState.language),
+                        onClick = { showDictationLanguageDialog = true },
+                    )
+                }
+            }
+
             SettingsSection(title = stringResource(R.string.settings_section_about)) {
                 SettingsRow(
                     label = stringResource(R.string.settings_app_version),
@@ -321,6 +356,29 @@ internal fun SettingsGeneralContent(
                 )
             },
             onDismiss = { showLanguageDialog = false },
+        )
+    }
+
+    if (showDictationProviderDialog) {
+        DictationProviderDialog(
+            providers = dictationState.providers,
+            selectedId = dictationState.resolvedProviderId,
+            onSelect = { providerId ->
+                showDictationProviderDialog = false
+                onSetDictationProvider(providerId)
+            },
+            onDismiss = { showDictationProviderDialog = false },
+        )
+    }
+
+    if (showDictationLanguageDialog) {
+        DictationLanguageDialog(
+            selectedCode = dictationState.language,
+            onSelect = { code ->
+                showDictationLanguageDialog = false
+                onSetDictationLanguage(code)
+            },
+            onDismiss = { showDictationLanguageDialog = false },
         )
     }
 }
@@ -494,6 +552,67 @@ private fun ColorThemeDialog(
         dismissLabel = stringResource(R.string.settings_cancel),
     )
 }
+
+
+/** Transcription provider picker — the hub's standard-capable entries only. */
+@Composable
+private fun DictationProviderDialog(
+    providers: List<TranscriptionProviderInfo>,
+    selectedId: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ChoiceDialog(
+        title = stringResource(R.string.settings_dictation_provider),
+        options = providers.map { provider ->
+            ChoiceOption(
+                value = provider.id,
+                label = provider.label,
+            )
+        },
+        selected = selectedId.orEmpty(),
+        onSelect = onSelect,
+        onDismiss = onDismiss,
+        dismissLabel = stringResource(R.string.settings_cancel),
+    )
+}
+
+/** Dictation language picker: localized Auto-detect row + native-name rows. */
+@Composable
+internal fun DictationLanguageDialog(
+    selectedCode: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ChoiceDialog(
+        title = stringResource(R.string.settings_dictation_language),
+        options = buildList {
+            add(
+                ChoiceOption(
+                    value = null,
+                    label = stringResource(R.string.settings_dictation_language_auto),
+                ),
+            )
+            DICTATION_LANGUAGES.forEach { language ->
+                add(
+                    ChoiceOption(
+                        value = language.code,
+                        label = language.label,
+                    ),
+                )
+            }
+        },
+        selected = selectedCode,
+        onSelect = onSelect,
+        onDismiss = onDismiss,
+        dismissLabel = stringResource(R.string.settings_cancel),
+    )
+}
+
+/** Language row value: catalog label, or Auto-detect for null. */
+@Composable
+private fun dictationLanguageValue(code: String?): String =
+    findDictationLanguage(code)?.label ?: stringResource(R.string.settings_dictation_language_auto)
 
 private fun themeModeLabelRes(mode: ThemeMode): Int = when (mode) {
     ThemeMode.SYSTEM -> R.string.settings_theme_system
