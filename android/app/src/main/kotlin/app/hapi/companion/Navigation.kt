@@ -45,12 +45,17 @@ import app.hapi.companion.feature.chat.composer.DictationController
 import app.hapi.companion.feature.chat.composer.HapiDictationApi
 import app.hapi.companion.feature.chat.composer.MediaRecorderDictation
 import app.hapi.companion.feature.files.ApiFilesGateway
+import app.hapi.companion.feature.files.DirectoryExpandPrefs
+import app.hapi.companion.feature.files.DirectorySortPrefs
+import app.hapi.companion.feature.files.FilePaths
 import app.hapi.companion.feature.files.FileViewerScreen
 import app.hapi.companion.feature.files.FileViewerStrings
 import app.hapi.companion.feature.files.FileViewerViewModel
 import app.hapi.companion.feature.files.FilesScreen
 import app.hapi.companion.feature.files.FilesStrings
 import app.hapi.companion.feature.files.FilesViewModel
+import app.hapi.companion.feature.files.MarkdownPreviewPrefs
+import app.hapi.companion.feature.files.PendingDownloadPrefs
 import app.hapi.companion.feature.files.ViewerMode
 import app.hapi.companion.feature.home.HomeScreen
 import app.hapi.companion.feature.newsession.ApiNewSessionGateway
@@ -71,16 +76,22 @@ import app.hapi.companion.feature.scratchlist.ContentResolverAttachmentImporter
 import app.hapi.companion.feature.scratchlist.ScratchlistMedia
 import app.hapi.companion.feature.scratchlist.ScratchlistScreen
 import app.hapi.companion.feature.scratchlist.ScratchlistViewModel
+import app.hapi.companion.feature.sessions.ApiSessionExportFetcher
 import app.hapi.companion.feature.sessions.InMemorySessionListOrderStore
+import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.feature.sessions.SessionListOrderStore
 import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.share.ShareScreen
 import app.hapi.companion.feature.share.ShareSessionGateway
 import app.hapi.companion.feature.share.ShareTarget
 import app.hapi.companion.feature.share.ShareTargetController
+import app.hapi.companion.feature.settings.DictationSettingsViewModel
+import app.hapi.companion.feature.settings.MachinesScreen
+import app.hapi.companion.feature.settings.MachinesViewModel
 import app.hapi.companion.feature.settings.PasskeysGateway
 import app.hapi.companion.feature.settings.PasskeysScreen
 import app.hapi.companion.feature.settings.PasskeysViewModel
+import app.hapi.companion.feature.settings.RenameMachineGateway
 import app.hapi.companion.feature.settings.SettingsGeneralScreen
 import app.hapi.companion.feature.settings.SettingsHubScreen
 import app.hapi.companion.feature.settings.SettingsViewModel
@@ -98,6 +109,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
@@ -224,6 +238,9 @@ object Routes {
     const val SETTINGS_USAGE = "settings/usage"
     const val SETTINGS_STORAGE = "settings/storage"
     const val SETTINGS_PASSKEYS = "settings/passkeys"
+
+    /** Machines management (rename) under settings (web `/settings/machines`). */
+    const val SETTINGS_MACHINES = "settings/machines"
 }
 
 /**
@@ -420,6 +437,12 @@ fun HapiNavigation() {
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 connectionChrome = hubGraph.connectionChrome,
                 runnerSkewChrome = hubGraph.runnerSkewChrome,
+                sessionExport = remember(hubGraph, graph) {
+                    SessionExportSupport(
+                        fetcher = ApiSessionExportFetcher(hubGraph.session.api),
+                        formatStore = graph.sessionExportFormatStore,
+                    )
+                },
             )
         }
 
@@ -443,6 +466,19 @@ fun HapiNavigation() {
                 factory = viewModelFactory { SettingsViewModelHolder(graph, hubGraph) },
             )
             SettingsGeneralScreen(
+                viewModel = holder.viewModel,
+                dictation = holder.dictation,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.SETTINGS_MACHINES) {
+            val hubGraph = activeHubGraph ?: return@composable
+            val holder = viewModel<MachinesViewModelHolder>(
+                key = "settingsMachines:${hubGraph.hubUrl}",
+                factory = viewModelFactory { MachinesViewModelHolder(hubGraph) },
+            )
+            MachinesScreen(
                 viewModel = holder.viewModel,
                 onBack = { navController.popBackStack() },
             )
@@ -506,7 +542,12 @@ fun HapiNavigation() {
             }
             val holder = viewModel<ChatViewModelHolder>(
                 key = "chat:${hubGraph.hubUrl}:$sessionId",
-                factory = viewModelFactory { ChatViewModelHolder(hubGraph, sessionId, appContext) },
+                factory = viewModelFactory {
+                    ChatViewModelHolder(
+                        hubGraph, sessionId, appContext,
+                        graph.dictationProviderId, graph.dictationLanguage,
+                    )
+                },
             )
             DisposableEffect(holder) {
                 composedChat.value = ComposedChat(hubGraph.hubUrl, holder.viewModel)
@@ -558,6 +599,14 @@ fun HapiNavigation() {
                                 fileName,
                             )
                         },
+                        // Markdown images pointing at workspace files
+                        // (`![](chart.png)`) load through the session-file
+                        // loader for this session. The workspace root used to
+                        // containment-check absolute paths (web `workspacePath`)
+                        // rides on the media object from ChatScreen, where the
+                        // session detail is in scope.
+                        sessionFileImageLoader = hubGraph.sessionFileImageLoader,
+                        sessionId = sessionId,
                     )
                 },
                 onBack = closeChat,
@@ -577,6 +626,12 @@ fun HapiNavigation() {
                 },
                 onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
+                sessionExport = remember(hubGraph, graph) {
+                    SessionExportSupport(
+                        fetcher = ApiSessionExportFetcher(hubGraph.session.api),
+                        formatStore = graph.sessionExportFormatStore,
+                    )
+                },
             )
         }
 
@@ -587,17 +642,51 @@ fun HapiNavigation() {
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val filesContext = LocalContext.current
+            val appContext = filesContext.applicationContext
             val holder = viewModel<FilesViewModelHolder>(
                 key = "files:${hubGraph.hubUrl}:$sessionId",
                 factory = viewModelFactory {
-                    FilesViewModelHolder(hubGraph, sessionId, filesStrings(filesContext))
+                    FilesViewModelHolder(
+                        hubGraph,
+                        sessionId,
+                        filesStrings(filesContext),
+                        graph.directorySortPrefs,
+                        graph.directoryExpandPrefs,
+                        graph.pendingDownloadPrefs,
+                    )
                 },
             )
+            // "Add to composer" reuses the chat ViewModel of the entry below
+            // this route (same holder key + the chat entry as owner), so the
+            // backticked reference lands in the live composer draft, not a
+            // stale one. Guarded: without a chat below, the menu item hides
+            // (web `canAddToComposer` twin).
+            val chatEntry = remember(entry) {
+                runCatching { navController.getBackStackEntry(Routes.CHAT) }.getOrNull()
+            }
+            val chatHolder = chatEntry?.let { owner ->
+                viewModel<ChatViewModelHolder>(
+                    viewModelStoreOwner = owner,
+                    key = "chat:${hubGraph.hubUrl}:$sessionId",
+                    factory = viewModelFactory {
+                        ChatViewModelHolder(
+                            hubGraph, sessionId, appContext,
+                            graph.dictationProviderId, graph.dictationLanguage,
+                        )
+                    },
+                )
+            }
             FilesScreen(
                 viewModel = holder.viewModel,
                 onBack = { navController.popBackStack() },
                 onOpenFile = { path, staged ->
                     navController.navigate(Routes.fileViewer(sessionId, path, staged = staged))
+                },
+                onAddFileToComposer = chatHolder?.let { chat ->
+                    { path ->
+                        chat.viewModel.insertComposerText(FilePaths.formatFileReference(path))
+                        navController.popBackStack()
+                    }
                 },
             )
         }
@@ -646,6 +735,8 @@ fun HapiNavigation() {
                     FileViewerViewModelHolder(
                         hubGraph, sessionId, path, staged, mode, line,
                         fileViewerStrings(viewerContext),
+                        graph.markdownPreviewPrefs,
+                        graph.pendingDownloadPrefs,
                     )
                 },
             )
@@ -677,7 +768,12 @@ fun HapiNavigation() {
                 viewModel<ChatViewModelHolder>(
                     viewModelStoreOwner = owner,
                     key = "chat:${hubGraph.hubUrl}:$sessionId",
-                    factory = viewModelFactory { ChatViewModelHolder(hubGraph, sessionId, appContext) },
+                    factory = viewModelFactory {
+                        ChatViewModelHolder(
+                            hubGraph, sessionId, appContext,
+                            graph.dictationProviderId, graph.dictationLanguage,
+                        )
+                    },
                 )
             }
             ScratchlistScreen(
@@ -917,6 +1013,7 @@ private class SessionListViewModelHolder : ViewModel() {
             hubKey = hubGraph.hubUrl,
             connectionState = hubGraph.sseEngine.connectionState(SseSubscriptionKey.Global),
             orderStore = orderStore,
+            cursorChatStoreProbe = hubGraph.session.api::getCursorChatStoreStatus,
         ).also { model = it }
     }
 
@@ -931,6 +1028,11 @@ private class ChatViewModelHolder(
     hubGraph: HubGraph,
     sessionId: String,
     appContext: Context,
+    // Defaults keep the holder compilable for callers that predate dictation
+    // overrides (e.g. forks with extra chat entry points): null flows mean
+    // auto provider + auto language, i.e. the pre-override behavior.
+    dictationProviderId: StateFlow<String?> = MutableStateFlow(null),
+    dictationLanguage: StateFlow<String?> = MutableStateFlow(null),
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -946,16 +1048,21 @@ private class ChatViewModelHolder(
         scope = scope,
         drafts = hubGraph.chatDrafts,
         scratchlist = hubGraph.scratchlistStore,
+        recentSkills = hubGraph.recentSkills(sessionId),
     )
 
     /**
      * Holder-scoped so a recording survives rotation; [onCleared] discards
-     * any take still open when the screen goes away for good.
+     * any take still open when the screen goes away for good. The provider /
+     * language overrides read the app-graph caches live, so settings changes
+     * apply from the next take without recreating the chat.
      */
     val dictation = DictationController(
         api = HapiDictationApi(hubGraph.session.api),
         recorder = MediaRecorderDictation(appContext),
         scope = scope,
+        preferredProviderId = { dictationProviderId.value },
+        languageCode = { dictationLanguage.value },
     )
 
     override fun onCleared() {
@@ -974,14 +1081,25 @@ private class FilesViewModelHolder(
     hubGraph: HubGraph,
     sessionId: String,
     strings: FilesStrings,
+    sortPrefs: DirectorySortPrefs,
+    expandPrefs: DirectoryExpandPrefs,
+    pendingDownloadPrefs: PendingDownloadPrefs,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val pendingOwner = "files:${hubGraph.hubUrl}:$sessionId"
 
     val viewModel = FilesViewModel(
         sessionId = sessionId,
         gateway = ApiFilesGateway(hubGraph.session.api),
         scope = scope,
         strings = strings,
+        sortSource = sortPrefs.sort,
+        onSortChanged = { sort -> sortPrefs.setSort(sort) },
+        expandedSource = expandPrefs.expandedPaths(hubGraph.hubUrl, sessionId),
+        onExpandedChanged = { paths -> expandPrefs.setExpandedPaths(hubGraph.hubUrl, sessionId, paths) },
+        pendingDownloadSource = pendingDownloadPrefs.pendingDownload(pendingOwner),
+        onPendingDownloadChanged = { request -> pendingDownloadPrefs.setPendingDownload(pendingOwner, request) },
+        sessions = hubGraph.sessionStore.sessions,
     )
 
     override fun onCleared() {
@@ -998,8 +1116,12 @@ private class FileViewerViewModelHolder(
     mode: ViewerMode?,
     line: Int?,
     strings: FileViewerStrings,
+    markdownPrefs: MarkdownPreviewPrefs,
+    pendingDownloadPrefs: PendingDownloadPrefs,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Include path so two stacked viewers of different files never collide.
+    private val pendingOwner = "viewer:${hubGraph.hubUrl}:$sessionId:$path"
 
     val viewModel = FileViewerViewModel(
         sessionId = sessionId,
@@ -1010,6 +1132,12 @@ private class FileViewerViewModelHolder(
         gateway = ApiFilesGateway(hubGraph.session.api),
         scope = scope,
         strings = strings,
+        // The pref stores the non-default Source choice (web twin); the VM
+        // state is the preview flag, so flip at the seam.
+        markdownPreviewSource = markdownPrefs.source.map { source -> !source },
+        onMarkdownPreviewChanged = { preview -> markdownPrefs.setSource(!preview) },
+        pendingDownloadSource = pendingDownloadPrefs.pendingDownload(pendingOwner),
+        onPendingDownloadChanged = { request -> pendingDownloadPrefs.setPendingDownload(pendingOwner, request) },
     )
 
     override fun onCleared() {
@@ -1045,6 +1173,17 @@ private class SettingsViewModelHolder(
         probeHealth = probeHealth,
         fetchCursorRetry = { hubGraph.session.api.getHubSettings().autoBridgeTransientModelErrors },
         updateCursorRetry = { hubGraph.session.api.setCursorAutoRetry(it).autoBridgeTransientModelErrors },
+        fetchFollowUpDefault = { hubGraph.session.api.getHubSettings().followUpDefault },
+        updateFollowUpDefault = { hubGraph.session.api.setFollowUpDefault(it).followUpDefault },
+        fetchSessionSummaries = { hubGraph.session.api.getHubSettings() },
+        setSummaryContract = { hubGraph.session.api.setSessionSummaryContract(it) },
+    )
+
+    /** Dictation provider/language rows: app-wide prefs + this hub's providers. */
+    val dictation = DictationSettingsViewModel(
+        prefs = graph.dictationPrefs,
+        api = HapiDictationApi(hubGraph.session.api),
+        scope = scope,
     )
 
     override fun onCleared() {
@@ -1064,6 +1203,23 @@ private class PasskeysViewModelHolder(hubGraph: HubGraph) : ViewModel() {
             override suspend fun registerVerify(response: JsonObject, name: String?) =
                 api.passkeyRegisterVerify(response, name)
             override suspend fun delete(id: String) = api.deletePasskey(id)
+        },
+        scope = scope,
+    )
+
+    override fun onCleared() {
+        scope.cancel()
+    }
+}
+
+/** Shell for the machines screen; live store keeps names current after rename. */
+private class MachinesViewModelHolder(hubGraph: HubGraph) : ViewModel() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val viewModel = MachinesViewModel(
+        machineStore = hubGraph.machineStore,
+        renameGateway = RenameMachineGateway { machineId, displayName ->
+            hubGraph.session.api.renameMachine(machineId, displayName)
         },
         scope = scope,
     )
@@ -1274,12 +1430,15 @@ private fun filesStrings(context: Context) = FilesStrings(
     unknownError = context.getString(R.string.files_error_unknown),
     listDirectoryFailed = context.getString(R.string.files_error_list),
     searchFailed = context.getString(R.string.files_error_search),
+    downloadFailedTitle = context.getString(R.string.files_download_failed),
+    downloadFailedDefault = context.getString(R.string.files_download_failed_default),
 )
 
 /** Resource-resolved [FileViewerStrings] (B-M5a Strings seam). */
 private fun fileViewerStrings(context: Context) = FileViewerStrings(
     loadDiffFailed = context.getString(R.string.files_error_load_diff),
     readFileFailed = context.getString(R.string.files_error_read_file),
+    downloadFailedDefault = context.getString(R.string.files_download_failed_default),
 )
 
 /** Resource-resolved [NewSessionStrings] (B-M5a Strings seam). */
@@ -1297,5 +1456,10 @@ private fun newSessionStrings(context: Context) = NewSessionStrings(
     runnerUpgradeRequired = context.getString(R.string.new_session_error_runner_upgrade_required),
     noAvailableAgents = context.getString(R.string.new_session_error_no_available_agents),
     selectedAgentUnavailable = context.getString(R.string.new_session_error_selected_agent_unavailable),
+    agyNotListed = context.getString(R.string.new_session_agy_not_listed),
+    opencodeLoadFailedDetail = context.getString(R.string.new_session_error_opencode_models_detail),
+    opencodeDefaultLabel = context.getString(R.string.new_session_opencode_default),
+    selectVariant = context.getString(R.string.new_session_select_variant),
     grokAutoUnavailable = context.getString(R.string.new_session_grok_auto_unavailable),
+    grokAutoUnavailableDesc = context.getString(R.string.new_session_grok_auto_unavailable_desc),
 )

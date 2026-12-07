@@ -6,6 +6,8 @@ import type { SessionSummary } from '@/types/api'
 import type { Session } from '@/types/api'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
+import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
+import type { VisibleChatBlock } from '@/chat/toolGroups'
 import {
     applySessionDetailPatch,
     isGlobalScopedMessageStreamEvent,
@@ -444,6 +446,57 @@ describe('applySessionDetailPatch (PR #897 review, Copilot keep-alive)', () => {
             activeAt: 11_000,
             copilotAgentMode: 'interactive'
         })).toBeNull()
+    })
+})
+
+describe('activeTurnStartedAt session patches (#2783)', () => {
+    const idle = {
+        id: 'session-1',
+        active: true,
+        thinking: false,
+        activeAt: 1_000,
+        updatedAt: 11_000,
+        activeTurnStartedAt: null,
+        metadataVersion: 1,
+        agentStateVersion: 1,
+        todosUpdatedAt: 0,
+        teamStateUpdatedAt: 0
+    } as unknown as Session
+    const queuedTurnPatch = { thinking: true, activeTurnStartedAt: 20_000, updatedAt: 20_000 }
+
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('sets the turn start, keeps it when omitted, and clears it on null', () => {
+        const started = applySessionDetailPatch(idle, queuedTurnPatch)
+        expect(started?.activeTurnStartedAt).toBe(20_000)
+        const kept = applySessionDetailPatch(started!, { updatedAt: 21_000 })
+        expect(kept?.activeTurnStartedAt).toBe(20_000)
+        const cleared = applySessionDetailPatch(kept!, { thinking: false, activeTurnStartedAt: null })
+        expect(cleared?.activeTurnStartedAt).toBeNull()
+    })
+
+    it('keeps Fork/Branch on the completed turn while a queued prompt has not been invoked yet', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        queryClient.setQueryData(queryKeys.session('session-1'), { session: idle })
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'session-updated', sessionId: 'session-1', data: queuedTurnPatch
+        }))
+        const cached = queryClient.getQueryData<{ session: Session }>(queryKeys.session('session-1'))!.session
+        expect(cached.activeTurnStartedAt).toBe(20_000)
+        // The queued prompt is not in the visible blocks yet: only the
+        // completed turn is. With a stale null turn start the running check
+        // would anchor on u1 and report no safe boundary at all.
+        const blocks = [
+            { kind: 'user-text', id: 'u1', localId: null, createdAt: 10_000, invokedAt: 10_000, text: 'hi' },
+            { kind: 'agent-text', id: 'a1', localId: null, createdAt: 11_000, text: 'done' }
+        ] as unknown as VisibleChatBlock[]
+        expect(findLatestCompletedBoundaryId(blocks, cached.thinking, cached.activeTurnStartedAt ?? null))
+            .toBe('agent-text:a1')
+        unmount()
     })
 })
 

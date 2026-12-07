@@ -3,11 +3,13 @@ package app.hapi.companion.feature.chat
 import app.hapi.companion.feature.chat.attachments.ComposerAttachmentStatus
 import app.hapi.companion.feature.chat.attachments.PreparedAttachment
 import app.hapi.companion.feature.chat.attachments.PrepareResult
+import app.hapi.companion.feature.chat.composer.RecentSkills
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.PendingSchedule
 import app.hapi.companion.feature.share.PendingShare
 import app.hapi.companion.feature.share.SharedFile
 import app.hapi.companion.feature.share.SharedFileStatus
+import app.hapi.companion.feature.sessions.CursorReopenGateReason
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.api.MessagesQuery
@@ -37,27 +39,37 @@ import app.hapi.protocol.wire.MessageContextResponse
 import app.hapi.protocol.chat.NormalizedMessage
 import app.hapi.protocol.chat.normalizeDecryptedMessage
 import app.hapi.protocol.wire.CodexModelsResponse
+import app.hapi.protocol.wire.CursorModelSummary
+import app.hapi.protocol.wire.CursorModelsResponse
 import app.hapi.protocol.wire.DecryptedMessage
 import app.hapi.protocol.wire.DeleteUploadResponse
 import app.hapi.protocol.wire.FeaturesResponse
 import app.hapi.protocol.wire.InputTranslationFeature
 import app.hapi.protocol.wire.FileSearchItem
 import app.hapi.protocol.wire.FileSearchResponse
+import app.hapi.protocol.wire.GrokReasoningEffortResponse
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.MessagesPage
 import app.hapi.protocol.wire.MessagesResponse
+import app.hapi.protocol.wire.OpencodeReasoningEffortResponse
 import app.hapi.protocol.wire.OptionalField
+import app.hapi.protocol.wire.PiModelsResponse
+import app.hapi.protocol.wire.PiModelSummary
+import app.hapi.protocol.wire.PiSelectedModelRef
 import app.hapi.protocol.wire.QueuedStateResponse
 import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.ModelError
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SessionCapabilities
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
+import app.hapi.protocol.wire.SkillSummary
+import app.hapi.protocol.wire.SkillsResponse
 import app.hapi.protocol.wire.SlashCommand
 import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
@@ -65,9 +77,12 @@ import app.hapi.protocol.wire.SyncEvent
 import app.hapi.protocol.wire.UploadFileResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import java.io.IOException
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.suspendCoroutine
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -85,6 +100,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
@@ -158,10 +174,15 @@ private class InteractionSessionStore : SessionDetailStore {
         reopenFailure?.let { throw it }
         return reopenResult ?: ReopenSessionResponse(sessionId = sessionId, resumed = true)
     }
+
+    override suspend fun updateSessionSummary(sessionId: String, text: String) = record("summary:$sessionId")
+    override suspend fun suggestSessionTitle(sessionId: String): String = "Suggested title"
+    override suspend fun titleSuggestionAvailable(): Boolean = true
 }
 
 private class InteractionMachineStore : MachineListStore {
-    override val machines: StateFlow<List<Machine>> = MutableStateFlow(emptyList())
+    val backing = MutableStateFlow<List<Machine>>(emptyList())
+    override val machines: StateFlow<List<Machine>> = backing
     override suspend fun refresh() {}
     override fun scheduleRefresh() {}
     override fun applyMachineEvent(event: SyncEvent.MachineUpdated) {}
@@ -238,13 +259,25 @@ private class RecordingChatApi : ChatSessionApi {
         configCalls.value = configCalls.value + "abort:$sessionId"
     }
 
+    var modelErrorFailure: Exception? = null
+    override suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean) {
+        configCalls.value = configCalls.value + "modelError:$eventId:$bridge"
+        modelErrorFailure?.let { throw it }
+    }
+
     override suspend fun clearConversation(sessionId: String): ResumeSessionResponse = error("Unexpected clear")
 
     var featuresResult: FeaturesResponse = FeaturesResponse()
     override suspend fun getFeatures(): FeaturesResponse = featuresResult
 
     var hubSettingsResult: app.hapi.protocol.wire.HubSettingsResponse = app.hapi.protocol.wire.HubSettingsResponse()
-    override suspend fun getHubSettings(): app.hapi.protocol.wire.HubSettingsResponse = hubSettingsResult
+    var hubSettingsFailure: Exception? = null
+    val hubSettingsCalls = MutableStateFlow(0)
+    override suspend fun getHubSettings(): app.hapi.protocol.wire.HubSettingsResponse {
+        hubSettingsCalls.value += 1
+        hubSettingsFailure?.let { throw it }
+        return hubSettingsResult
+    }
 
     val translateCalls = MutableStateFlow<List<Pair<String, Boolean>>>(emptyList())
     var translateFailure: Exception? = null
@@ -267,6 +300,25 @@ private class RecordingChatApi : ChatSessionApi {
         return resumeResult ?: throw RuntimeException("resume not scripted")
     }
 
+    /** Cursor chat-store probe script (slice C): null → not-applicable default is erroring. */
+    var cursorChatStoreResult: app.hapi.protocol.wire.CursorChatStoreStatus? = null
+    var cursorChatStoreFailure: Exception? = null
+    val cursorChatStoreCalls = MutableStateFlow(0)
+    override suspend fun getCursorChatStoreStatus(sessionId: String): app.hapi.protocol.wire.CursorChatStoreStatus {
+        cursorChatStoreCalls.value += 1
+        cursorChatStoreFailure?.let { throw it }
+        return cursorChatStoreResult ?: error("cursor chat-store probe not scripted")
+    }
+
+    override suspend fun forkConversation(
+        sessionId: String,
+        messageLocalId: String?,
+    ): app.hapi.protocol.wire.ForkConversationResponse = error("Unexpected fork")
+
+    override suspend fun rewindConversation(
+        sessionId: String,
+        messageLocalId: String,
+    ): app.hapi.protocol.wire.RewindConversationResponse = error("Unexpected rewind")
     override suspend fun approvePermission(sessionId: String, requestId: String, options: ApprovePermissionRequest) {
         approveCalls.value = approveCalls.value + (requestId to options)
         approveFailure?.let { throw it }
@@ -296,13 +348,56 @@ private class RecordingChatApi : ChatSessionApi {
         configFailure?.let { throw it }
     }
 
+    override suspend fun setServiceTier(sessionId: String, serviceTier: String) {
+        configCalls.value = configCalls.value + "serviceTier:$serviceTier"
+        configFailure?.let { throw it }
+    }
+
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse = codexModelsResult
+
+    var opencodeEffortsResult: OpencodeReasoningEffortResponse =
+        OpencodeReasoningEffortResponse(success = false, error = "not scripted")
+    val opencodeEffortsCalls = MutableStateFlow(0)
+    /** Optional suspending intercept to park a response in flight. */
+    var opencodeEffortsHandler: (suspend (String) -> OpencodeReasoningEffortResponse)? = null
+
+    override suspend fun getSessionOpencodeReasoningEffortOptions(sessionId: String): OpencodeReasoningEffortResponse {
+        opencodeEffortsCalls.value += 1
+        opencodeEffortsHandler?.let { return it(sessionId) }
+        return opencodeEffortsResult
+    }
+
+    var grokEffortsResult: GrokReasoningEffortResponse =
+        GrokReasoningEffortResponse(success = false, error = "not scripted")
+    override suspend fun getSessionGrokReasoningEffortOptions(sessionId: String): GrokReasoningEffortResponse =
+        grokEffortsResult
+
+    var piModelsResult: PiModelsResponse = PiModelsResponse(success = false, error = "not scripted")
+    override suspend fun getSessionPiModels(sessionId: String): PiModelsResponse = piModelsResult
+
+    var cursorModelsResult = CursorModelsResponse(success = false, error = "not scripted")
+    override suspend fun getSessionCursorModels(sessionId: String) = cursorModelsResult
+
+    var machineCursorModelsResult: CursorModelsResponse =
+        CursorModelsResponse(success = false, error = "not scripted")
+    override suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse = machineCursorModelsResult
 
     var slashCommandsResult: SlashCommandsResponse = SlashCommandsResponse(success = false, error = "not scripted")
     val slashCommandsCalls = MutableStateFlow(0)
     override suspend fun getSlashCommands(sessionId: String): SlashCommandsResponse {
         slashCommandsCalls.value += 1
         return slashCommandsResult
+    }
+
+    var skillsResult = SkillsResponse(success = false, error = "not scripted")
+    var skillsGate: CompletableDeferred<Unit>? = null
+    var skillsFailure: Exception? = null
+    val skillsCalls = mutableListOf<String>()
+    override suspend fun getSkills(sessionId: String): SkillsResponse {
+        skillsCalls += sessionId
+        skillsGate?.await()
+        skillsFailure?.let { throw it }
+        return skillsResult
     }
 
     var fileSearchResult: FileSearchResponse = FileSearchResponse(success = false, error = "not scripted")
@@ -465,6 +560,7 @@ private class InteractionHarness(
     testScope: TestScope,
     detail: Session = detail(),
     val scratchlist: FakeScratchlist? = null,
+    recentSkills: RecentSkills? = null,
 ) {
     val api = RecordingChatApi()
     val scope = testScope.backgroundScope
@@ -481,18 +577,20 @@ private class InteractionHarness(
         scope = scope,
     )
     var localIdCounter = 0
+    val machineStore = InteractionMachineStore()
     val viewModel = ChatViewModel(
         sessionId = IX_SESSION,
         api = api,
         sessionStore = sessionStore,
-        machineStore = InteractionMachineStore(),
+        machineStore = machineStore,
         lastSeenStore = LastSeenStore(scope),
         messageWindows = messageWindows,
         sseEngine = engine,
-        syncTargets = StoreSyncTargets(sessionStore, InteractionMachineStore(), scope, messageWindows),
+        syncTargets = StoreSyncTargets(sessionStore, machineStore, scope, messageWindows),
         scope = scope,
         drafts = drafts,
         scratchlist = scratchlist,
+        recentSkills = recentSkills,
         pipelineDispatcher = StandardTestDispatcher(testScope.testScheduler),
         uiDispatcher = StandardTestDispatcher(testScope.testScheduler),
         draftSaveDebounceMs = 10,
@@ -651,6 +749,43 @@ class ChatViewModelInteractionTest {
         assertEquals("local-1", row.id) // optimistic until the SSE echo replaces it
         assertEquals(0, harness.viewModel.composer.value.text.length)
         assertNull(harness.drafts.map[IX_SESSION])
+    }
+
+    @Test
+    fun `ordinary send follows an advertised hub follow-up default and long-press overrides it`() = runTest {
+        // Not advertised (older hub) stays "queue": covered by the happy-path test above.
+        for ((steer, expected) in listOf(null to "default", true to "steer", false to "queue")) {
+            val harness = InteractionHarness(this, detail(thinking = true))
+            harness.api.hubSettingsResult = app.hapi.protocol.wire.HubSettingsResponse(followUpDefault = "steer")
+            harness.viewModel.start()
+            harness.viewModel.followUpDefaultAdvertised.first { it }
+
+            harness.viewModel.setComposerText("follow up")
+            harness.viewModel.sendMessage(steer)
+            assertEquals(expected, harness.api.sendCalls.first { it.isNotEmpty() }.single().second.deliveryMode)
+        }
+    }
+
+    @Test
+    fun `a failed hub settings read is retried on reconnect`() = runTest {
+        val harness = InteractionHarness(this, detail(thinking = true))
+        harness.api.hubSettingsResult = app.hapi.protocol.wire.HubSettingsResponse(followUpDefault = "steer")
+        harness.api.hubSettingsFailure = ApiError(status = 503, message = "unavailable")
+        harness.viewModel.start()
+        harness.engine.connectionState(app.hapi.data.sse.SseSubscriptionKey.Session(IX_SESSION))
+            .first { it.phase == app.hapi.data.sse.ConnectionState.Phase.Connected }
+        runCurrent() // Let the open-time and connect-time reads both fail first.
+        val failedCalls = harness.api.hubSettingsCalls.first { it > 0 }
+        assertFalse(harness.viewModel.followUpDefaultAdvertised.value)
+
+        harness.api.hubSettingsFailure = null
+        harness.engine.requestReconnect(app.hapi.data.sse.SseSubscriptionKey.Session(IX_SESSION))
+        harness.viewModel.followUpDefaultAdvertised.first { it }
+        assertTrue(harness.api.hubSettingsCalls.value > failedCalls)
+
+        harness.viewModel.setComposerText("follow up")
+        harness.viewModel.sendMessage()
+        assertEquals("default", harness.api.sendCalls.first { it.isNotEmpty() }.single().second.deliveryMode)
     }
 
     @Test
@@ -1030,6 +1165,21 @@ class ChatViewModelInteractionTest {
             createdAt = 500,
             invokedAt = OptionalField.Present(null),
             scheduledAt = scheduledAt,
+            content = buildJsonObject {
+                put("role", "user")
+                putJsonObject("content") {
+                    put("type", "text")
+                    put("text", text)
+                }
+            },
+        )
+
+    /** A user message already in the window: invoked, so not queued for invocation. */
+    private fun sentUserRow(id: String, text: String): DecryptedMessage =
+        DecryptedMessage(
+            id = id,
+            seq = 3,
+            createdAt = 400,
             content = buildJsonObject {
                 put("role", "user")
                 putJsonObject("content") {
@@ -1460,6 +1610,16 @@ class ChatViewModelInteractionTest {
         harness.api.approveCalls.value.map { (_, body) -> HapiJson.encodeToString(body) }
 
     @Test
+    fun `Cursor plan approval uses the one-shot body`() = runTest {
+        val requests = mapOf("plan" to AgentStateRequest(tool = "CursorCreatePlan"))
+        val harness = InteractionHarness(this, detail(flavor = "cursor", agentState = AgentState(requests = requests)))
+        harness.viewModel.start()
+        harness.viewModel.resolvePermission("plan", PermissionAction.Allow)
+        harness.api.approveCalls.first { it.isNotEmpty() }
+        assertEquals(listOf("{}"), approvedBodies(harness))
+    }
+
+    @Test
     fun `claude approve bodies match the web PermissionFooter exactly`() = runTest {
         val requests = mapOf(
             "r-allow" to bashRequest(),
@@ -1710,6 +1870,433 @@ class ChatViewModelInteractionTest {
         assertEquals(listOf(null, "low", "medium", "high"), config.effortOptions?.map { it.value })
     }
 
+    @Test
+    fun `cursor catalog load sends nothing and a variant pick sends its complete id once`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "cursor", model = "composer-2.5"))
+        harness.api.cursorModelsResult = app.hapi.protocol.wire.CursorModelsResponse(
+            success = true,
+            availableModels = listOf("composer-2.5", "gpt-5.5").map { app.hapi.protocol.wire.CursorModelSummary(it) },
+            cliModelSkus = listOf("gpt-5.5-medium", "gpt-5.5-high-fast").map { app.hapi.protocol.wire.CursorModelSummary(it) },
+        )
+        harness.viewModel.start()
+
+        harness.viewModel.loadModelOptions()
+        val groups = harness.viewModel.config.first { it.cursorModelGroups != null }.cursorModelGroups.orEmpty()
+        assertEquals(listOf("gpt-5.5", "gpt-5.5-medium", "gpt-5.5-high-fast"), groups.last().variants.map { it.value })
+        assertTrue(harness.api.configCalls.value.isEmpty())
+
+        harness.viewModel.setModel("gpt-5.5-high-fast")
+        assertEquals(listOf("model:gpt-5.5-high-fast"), harness.api.configCalls.first { it.isNotEmpty() })
+    }
+
+    @Test
+    fun `codex fast mode gates on the active model, posts explicit tiers and rolls back`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "codex", model = "gpt-5.3-codex"))
+        harness.api.codexModelsResult = CodexModelsResponse(
+            success = true,
+            models = listOf(
+                app.hapi.protocol.wire.CodexModelSummary(
+                    id = "gpt-5.3-codex",
+                    displayName = "GPT-5.3 Codex",
+                    isDefault = true,
+                    supportedReasoningEfforts = listOf("high"),
+                    serviceTiers = listOf("standard", "fast"),
+                ),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.fastModeAvailable }
+        // No persisted tier renders as the standard row (fast not yet selected).
+        assertEquals("standard", SessionConfigSections.displayedServiceTier(config.serviceTier))
+
+        harness.viewModel.setServiceTier("fast")
+        harness.api.configCalls.first { "serviceTier:fast" in it }
+        assertEquals("fast", harness.sessionStore.currentDetail(IX_SESSION)?.serviceTier)
+        assertEquals("fast", SessionConfigSections.displayedServiceTier(harness.viewModel.config.value.serviceTier))
+
+        // Failure rolls back to the scripted server truth (serviceTier = null).
+        harness.api.configFailure = ApiError(409, code = "apply_failed")
+        harness.viewModel.setServiceTier("standard")
+        harness.api.configCalls.first { it.count { it == "serviceTier:standard" } == 1 }
+        // Rollback = second detail reload landing the scripted truth.
+        harness.sessionStore.calls.first { calls -> calls.count { it == "loadDetail:$IX_SESSION" } >= 2 }
+        assertNull(harness.sessionStore.currentDetail(IX_SESSION)?.serviceTier)
+    }
+
+    @Test
+    fun `codex fast mode resolves the effective tier from the catalog default without an override`() = runTest {
+        // A priority account: the active model's catalog advertises
+        // defaultServiceTier=priority. The persisted tier is null (no
+        // override) — the sheet must show Fast selected, not Standard-with-
+        // Fast-disabled (web `getEffectiveCodexServiceTier`).
+        val harness = InteractionHarness(this, detail(flavor = "codex", model = "gpt-5.3-pro"))
+        harness.api.codexModelsResult = CodexModelsResponse(
+            success = true,
+            models = listOf(
+                app.hapi.protocol.wire.CodexModelSummary(
+                    id = "gpt-5.3-pro",
+                    displayName = "GPT-5.3 Pro",
+                    isDefault = true,
+                    defaultServiceTier = "priority",
+                    serviceTiers = listOf("standard", "fast"),
+                ),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.fastModeAvailable }
+        assertEquals("priority", config.serviceTier)
+        assertEquals("fast", SessionConfigSections.displayedServiceTier(config.serviceTier))
+
+        // An explicit standard override wins over the catalog default.
+        harness.viewModel.setServiceTier("standard")
+        harness.api.configCalls.first { "serviceTier:standard" in it }
+        assertEquals("standard", harness.viewModel.config.value.serviceTier)
+        assertEquals("standard", SessionConfigSections.displayedServiceTier(harness.viewModel.config.value.serviceTier))
+    }
+
+    @Test
+    fun `opencode reasoning options load from the session rpc and route to model-reasoning-effort`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(
+                app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low"),
+                app.hapi.protocol.wire.OpencodeReasoningEffortOption("high"),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        // Before the RPC lands the section is hidden (no static fallback).
+        assertNull(harness.viewModel.config.value.effortOptions)
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "low", "high"), config.effortOptions?.map { it.value })
+        // The model picker stays create-form only for opencode.
+        assertNull(config.modelOptions)
+
+        harness.viewModel.setEffort("high")
+        harness.api.configCalls.first { "modelReasoningEffort:high" in it }
+        assertEquals("high", harness.sessionStore.currentDetail(IX_SESSION)?.modelReasoningEffort)
+    }
+
+    @Test
+    fun `opencode options cached for another model are hidden and refetched after a model switch`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(
+                app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low"),
+                app.hapi.protocol.wire.OpencodeReasoningEffortOption("high"),
+            ),
+            currentModelId = "qwen3-coder",
+            targetModelId = "qwen3-coder",
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "low", "high"), config.effortOptions?.map { it.value })
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+
+        // Another client switches the model (an SSE patch lands a new
+        // detail): the stale qwen3-coder options must stop rendering.
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.viewModel.config.first { it.effortOptions == null }
+
+        // Reopening the sheet must refetch — the cache is keyed by model, so
+        // the new model's options replace the old ones.
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "gpt-5.5-codex",
+            targetModelId = "gpt-5.5-codex",
+        )
+        harness.viewModel.loadModelOptions()
+        val switched = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), switched.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `opencode options invalidate when another client returns the session to Default`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "qwen3-coder",
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+
+        // Another client selects Default: session.model becomes null. The
+        // cache was fetched for the explicit qwen3-coder selection, so it is
+        // stale even though Default may resolve to qwen3-coder — the previous
+        // code treated a null session model as "matches anything".
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = null))
+        harness.viewModel.config.first { it.effortOptions == null }
+
+        // The gate refetches for the Default selection instead of reusing.
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "qwen3-coder",
+        )
+        harness.viewModel.loadModelOptions()
+        val onDefault = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), onDefault.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+
+        // And back the other way: an explicit pick after Default is stale too.
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.viewModel.config.first { it.effortOptions == null }
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(3, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `opencode discovery restarts when the model changes while a request is in flight`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        // Model A's request stays parked.
+        var parkedA: Continuation<OpencodeReasoningEffortResponse>? = null
+        harness.api.opencodeEffortsHandler = { _ -> suspendCoroutine { parkedA = it } }
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+
+        // Another client switches A → B while A is pending. The sheet's
+        // model-keyed effect calls the gate again: it must cancel A's load
+        // and fetch for B immediately (previously it returned because a load
+        // was in flight, and A's late response was only hidden — the section
+        // stayed empty until the sheet was reopened).
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.api.opencodeEffortsHandler = null
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "gpt-5.5-codex",
+            targetModelId = "gpt-5.5-codex",
+        )
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+        val switched = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), switched.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+
+        // A's late response (cancelled) never lands over B's options.
+        parkedA?.resumeWith(
+            Result.success(
+                OpencodeReasoningEffortResponse(
+                    success = true,
+                    options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+                    currentModelId = "qwen3-coder",
+                    targetModelId = "qwen3-coder",
+                ),
+            ),
+        )
+        testScheduler.runCurrent()
+        assertEquals(listOf(null, "medium"), harness.viewModel.config.value.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `opencode options mismatching the effective model are withheld until the switch settles`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        // The backend still reports the previous model while the switch
+        // settles — those variants describe qwen3-coder and must not be
+        // cached or shown for gpt-5.5-codex.
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "gpt-5.5-codex",
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+        assertNull(harness.viewModel.config.value.effortOptions)
+
+        // The loader keeps polling (bounded); once the backend catches up the
+        // effective model's options land without another sheet open.
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "gpt-5.5-codex",
+            targetModelId = "gpt-5.5-codex",
+        )
+        val config = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), config.effortOptions?.map { it.value })
+    }
+
+    @Test
+    fun `opencode mismatch polling is bounded and marks nothing permanently loaded`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "gpt-5.5-codex",
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+
+        // 60 mismatched polls at 1s apart, then the loader gives up silently
+        // (an idle session that never settles must not poll forever).
+        testScheduler.advanceTimeBy(120_000)
+        testScheduler.runCurrent()
+        assertEquals(60, harness.api.opencodeEffortsCalls.value)
+        assertNull(harness.viewModel.config.value.effortOptions)
+
+        // Giving up left no permanent mark: the next sheet open retries.
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(61, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `grok effort options hide while the rpc list is empty`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "grok", model = "grok-4", effort = "high"))
+        harness.api.grokEffortsResult = GrokReasoningEffortResponse(success = true, options = emptyList())
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        // Drain the load coroutine: loaded flavor settles, but empty options
+        // keep the section hidden (no static fallback for live sessions).
+        testScheduler.runCurrent()
+        assertNull(harness.viewModel.config.value.effortOptions)
+
+        harness.api.grokEffortsResult = GrokReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.GrokReasoningEffortOption("high", "Think hard")),
+        )
+        harness.viewModel.setEffort("high")
+        harness.api.configCalls.first { "effort:high" in it }
+        assertEquals("high", harness.sessionStore.currentDetail(IX_SESSION)?.effort)
+    }
+
+    @Test
+    fun `pi thinking rows resolve the provider ref and toggle off posts null`() = runTest {
+        // Bare modelId is ambiguous across providers; the metadata ref must win
+        // or the non-reasoning row would hide the section.
+        val piDetail = detail(flavor = "pi", model = "0.5-pro", effort = "high").copy(
+            metadata = SessionMetadata(
+                path = "/repo/app", host = "devbox", flavor = "pi",
+                piSelectedModel = PiSelectedModelRef(provider = "pi", modelId = "0.5-pro"),
+            ),
+        )
+        val harness = InteractionHarness(this, piDetail)
+        harness.api.piModelsResult = PiModelsResponse(
+            success = true,
+            availableModels = listOf(
+                PiModelSummary(provider = "other", modelId = "0.5-pro", reasoning = false),
+                PiModelSummary(
+                    provider = "pi", modelId = "0.5-pro", reasoning = true,
+                    thinkingLevelMap = mapOf("xhigh" to null),
+                ),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf("off", "minimal", "low", "medium", "high"), config.effortOptions?.map { it.value })
+
+        // Tapping the selected level posts null (pi toggle-off, web parity).
+        harness.viewModel.setEffort(null)
+        harness.api.configCalls.first { "effort:null" in it }
+        assertNull(harness.sessionStore.currentDetail(IX_SESSION)?.effort)
+    }
+
+    @Test
+    fun `cursor model groups merge machine skus and highlight stored ACP wire`() = runTest {
+        val cursorDetail = detail(flavor = "cursor", model = "composer-2.5[fast=true]").copy(
+            metadata = SessionMetadata(path = "/repo/app", host = "devbox", flavor = "cursor", machineId = "m-1"),
+        )
+        val harness = InteractionHarness(this, cursorDetail)
+        harness.api.cursorModelsResult = CursorModelsResponse(
+            success = true,
+            availableModels = listOf(
+                CursorModelSummary("composer-2.5[fast=true]"),
+                CursorModelSummary("composer-2.5[]"),
+            ),
+        )
+        harness.api.machineCursorModelsResult = CursorModelsResponse(
+            success = true,
+            cliModelSkus = listOf(
+                CursorModelSummary("composer-2.5"),
+                CursorModelSummary("composer-2.5-high"),
+                CursorModelSummary("composer-2.5-high-fast"),
+            ),
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.cursorModelGroups != null }
+        val group = config.cursorModelGroups!!.single()
+        assertEquals("composer-2.5", group.base)
+        // Machine SKUs attach to the ACP base and replace raw bracket wires.
+        assertEquals(
+            listOf("composer-2.5", "composer-2.5-high", "composer-2.5-high-fast"),
+            group.variants.map { it.value },
+        )
+        assertEquals(
+            "composer-2.5-high-fast",
+            SessionConfigSections.cursorVariantSelected(config.model, group.variants),
+        )
+
+        harness.viewModel.setModel("composer-2.5-high-fast")
+        harness.api.configCalls.first { "model:composer-2.5-high-fast" in it }
+        assertEquals("composer-2.5-high-fast", harness.sessionStore.currentDetail(IX_SESSION)?.model)
+    }
+
+    @Test
+    fun `cursor machine catalog failure degrades to session-only wires`() = runTest {
+        val cursorDetail = detail(flavor = "cursor", model = "composer-2.5[fast=true]").copy(
+            metadata = SessionMetadata(path = "/repo/app", host = "devbox", flavor = "cursor", machineId = "m-1"),
+        )
+        val harness = InteractionHarness(this, cursorDetail)
+        harness.api.cursorModelsResult = CursorModelsResponse(
+            success = true,
+            availableModels = listOf(
+                CursorModelSummary("composer-2.5[fast=true]"),
+                CursorModelSummary("composer-2.5[]"),
+            ),
+        )
+        harness.api.machineCursorModelsResult = CursorModelsResponse(success = false, error = "rpc down")
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+
+        harness.viewModel.loadModelOptions()
+        val config = harness.viewModel.config.first { it.cursorModelGroups != null }
+        val group = config.cursorModelGroups!!.single()
+        // Without skus the raw ACP wires stay the variants.
+        assertEquals(
+            listOf("composer-2.5[fast=true]", "composer-2.5[]"),
+            group.variants.map { it.value },
+        )
+    }
+
     // --------------------------------------------------------------- misc --
 
     @Test
@@ -1733,6 +2320,47 @@ class ChatViewModelInteractionTest {
         harness.viewModel.start()
         harness.viewModel.abortSession()
         harness.api.configCalls.first { "abort:$IX_SESSION" in it }
+    }
+
+    @Test
+    fun `model error bridges once on an idle Cursor session and reports a refusal`() = runTest {
+        val error = ModelError("e1", "timeout", transient = true)
+        val session = detail(flavor = "cursor").let { it.copy(metadata = it.metadata?.copy(lastModelError = error)) }
+        val harness = InteractionHarness(this, session)
+        harness.viewModel.start()
+        assertTrue(harness.viewModel.modelError.first { it != null }!!.canBridge)
+
+        harness.viewModel.resolveModelError("e1", bridge = true)
+        harness.viewModel.resolveModelError("e1", bridge = true) // double tap
+        val bridging = harness.viewModel.modelError.first { it?.bridging == true }!!
+        assertFalse(bridging.canBridge)
+        assertEquals(listOf("modelError:e1:true"), harness.api.configCalls.value.filter { it.startsWith("modelError") })
+
+        // Cursor closes the replay gate as the retry starts; the accepted bridge stays visible
+        // until it settles, here through a permission-card abort.
+        harness.sessionStore.setDetail(session.copy(metadata = session.metadata?.copy(
+            lastModelError = error.copy(bridgeable = false))))
+        assertTrue(harness.viewModel.modelError.first { it?.error?.bridgeable == false }!!.bridging)
+        harness.viewModel.resolvePermission("r1", PermissionAction.Abort)
+        harness.viewModel.modelError.first { it?.bridging == false }
+        harness.viewModel.resolveModelError("e1", bridge = true)
+        harness.viewModel.modelError.first { it?.bridging == true }
+
+        // The hub's outcome ends the bridge; a refused dismiss surfaces as a notice.
+        harness.sessionStore.setDetail(session.copy(metadata = session.metadata?.copy(
+            lastModelError = error.copy(retriedAndFailed = true))))
+        harness.viewModel.modelError.first { it?.bridging == false }
+        harness.api.modelErrorFailure = IOException("Model error changed")
+        val notice = async(start = CoroutineStart.UNDISPATCHED) { harness.viewModel.events.first { it is ChatEvent.Notice } }
+        harness.viewModel.resolveModelError("e1", bridge = false)
+        assertEquals(ChatEvent.Notice(ChatNotice.ModelErrorFailed("Model error changed")), notice.await())
+
+        // Other flavors, running turns and acknowledged errors offer no bridge.
+        harness.sessionStore.setDetail(detail().let { it.copy(metadata = it.metadata?.copy(lastModelError = error)) })
+        assertFalse(harness.viewModel.modelError.first { it?.error == error }!!.canBridge)
+        harness.sessionStore.setDetail(session.copy(metadata = session.metadata?.copy(
+            lastModelError = error.copy(acknowledgedAt = 5))))
+        harness.viewModel.modelError.first { it == null }
     }
 
     // -------------------------------------------------------- session ops --
@@ -1934,6 +2562,833 @@ class ChatViewModelInteractionTest {
 
         harness.viewModel.setComposerText("/co bar")
         harness.viewModel.slashSuggestions.first { it.isEmpty() }
+    }
+
+    @Test
+    fun `skill picker loads on dollar and replaces the complete active word without sending`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review", "Review a change")
+        harness.api.skillsResult = SkillsResponse(
+            success = true,
+            skills = listOf(SkillSummary("code-review"), SkillSummary("review-utils"), review),
+        )
+        vm.start()
+        vm.setComposerText("cost\$review")
+        testScheduler.runCurrent()
+        assertTrue(harness.api.skillsCalls.isEmpty())
+
+        vm.setComposerText("\$")
+        testScheduler.runCurrent()
+        assertEquals(3, vm.skillSuggestions.value.size)
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        val text = "Run \$review-old please"
+        val caret = "Run \$review".length
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(listOf("review", "review-utils", "code-review"), vm.skillSuggestions.value.map { it.skill.name })
+        assertEquals("Review a change", vm.skillSuggestions.value.first().skill.description)
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.first())
+        testScheduler.runCurrent()
+        assertEquals("Run \$review please", vm.composer.value.text)
+        assertEquals("Run \$review ".length, vm.composer.value.caretPosition)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        assertTrue(vm.slashSuggestions.value.isEmpty())
+        assertTrue(vm.mentionSuggestions.value.isEmpty())
+    }
+
+    @Test
+    fun `skill picker deduplicates exact names but keeps case distinct skills selectable`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val lower = SkillSummary("review", "First match")
+        val upper = SkillSummary("Review", "Different case")
+        harness.api.skillsResult = SkillsResponse(
+            success = true,
+            skills = listOf(lower, SkillSummary("review", "Duplicate"), upper),
+        )
+        vm.start()
+
+        for (skill in listOf(lower, upper)) {
+            vm.setComposerText("Run \$rev")
+            testScheduler.runCurrent()
+            assertEquals(listOf(upper, lower), vm.skillSuggestions.value.map { it.skill })
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+            assertEquals("Run \$${skill.name} ", vm.composer.value.text)
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `inserting a skill preserves surrounding full width punctuation and prose`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.start()
+
+        for ((before, after) in listOf("请用 " to "，检查这段", "请用（" to "）检查这段", "请用 " to "。再检查")) {
+            val draft = "$before\$rev$after"
+            val caret = before.length + "\$rev".length
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+
+            assertEquals("$before\$Review$after", vm.composer.value.text)
+            assertEquals(before.length + "\$Review".length + 1, vm.composer.value.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `inserting a skill preserves adjacent references and symbol separators`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("review")))
+        vm.start()
+
+        for (separator in listOf("+", "", "💬")) {
+            val caret = "Run \$rev".length
+            vm.onComposerChange("Run \$rev$separator\$lint", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+
+            assertEquals("Run \$review$separator\$lint", vm.composer.value.text)
+            assertEquals("Run \$review$separator".length, vm.composer.value.caretPosition, "separator: '$separator'")
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `a skill with plus signs stays open while typing and replaces its existing name`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val cpp = SkillSummary("c++")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(cpp))
+        vm.start()
+
+        for (query in listOf("c", "c+", "c++")) {
+            val typed = "Run \$$query"
+            vm.onComposerChange("$typed please", typed.length, typed.length)
+            testScheduler.runCurrent()
+            assertEquals(listOf(cpp), vm.skillSuggestions.value.map { it.skill })
+            assertEquals(1, harness.api.skillsCalls.size)
+        }
+
+        val text = "Run \$c++ please"
+        for (query in listOf("c", "c+", "c++")) {
+            val caret = "Run \$$query".length
+            vm.onComposerChange(text, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            assertEquals(text, vm.composer.value.text)
+            assertEquals("Run \$c++ ".length, vm.composer.value.caretPosition)
+        }
+    }
+
+    @Test
+    fun `typing a hash in a skill name keeps the same picker open`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        vm.start()
+
+        for ((index, name) in listOf("c#", "c#.lint", "c#:lint").withIndex()) {
+            val skill = SkillSummary(name)
+            harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(skill))
+            for (length in 1..name.length) {
+                val draft = "Run \$${name.take(length)}"
+                vm.setComposerText(draft)
+                testScheduler.runCurrent()
+                assertEquals(listOf(skill), vm.skillSuggestions.value.map { it.skill }, draft)
+                assertEquals(index + 1, harness.api.skillsCalls.size)
+            }
+            vm.setComposerText("")
+            testScheduler.runCurrent()
+        }
+    }
+
+    @Test
+    fun `selecting a skill before its existing hash replaces the complete name`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val skills = listOf("c#", "c#.lint", "c#:lint").map { SkillSummary(it) }
+        harness.api.skillsResult = SkillsResponse(success = true, skills = skills)
+        vm.start()
+
+        val caret = "Run \$c".length
+        for (skill in skills) {
+            val draft = "Run \$${skill.name}"
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+
+            assertEquals("$draft ", vm.composer.value.text)
+            assertEquals(draft.length + 1, vm.composer.value.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `typing a qualifier after plus signs keeps the same picker open`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val qualified = SkillSummary("c++:lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(qualified))
+        vm.start()
+
+        for (query in listOf("c", "c+", "c++", "c++:", "c++:li")) {
+            val typed = "Run \$$query"
+            vm.onComposerChange("$typed please", typed.length, typed.length)
+            testScheduler.runCurrent()
+            assertEquals(listOf(qualified), vm.skillSuggestions.value.map { it.skill }, query)
+            assertEquals(1, harness.api.skillsCalls.size)
+        }
+    }
+
+    @Test
+    fun `selecting a qualified skill replaces a suffix after plus signs but preserves prose`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val qualified = SkillSummary("c++:lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(qualified))
+        vm.start()
+
+        val caret = "Run \$c".length
+        for ((suffix, expected) in listOf(
+            "++:lint" to "Run \$c++:lint please",
+            "++:li" to "Run \$c++:lint please",
+            "++:continue" to "Run \$c++:lint:continue please",
+        )) {
+            vm.onComposerChange("Run \$c$suffix please", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            assertEquals(expected, vm.composer.value.text, suffix)
+            assertEquals("Run \$c++:lint ".length, vm.composer.value.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `typing a dot after plus signs keeps the same picker open`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val dotted = SkillSummary("c++.lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(dotted))
+        vm.start()
+
+        for (query in listOf("c", "c+", "c++", "c++.", "c++.li")) {
+            val typed = "Run \$$query"
+            vm.onComposerChange("$typed please", typed.length, typed.length)
+            testScheduler.runCurrent()
+            assertEquals(listOf(dotted), vm.skillSuggestions.value.map { it.skill }, query)
+            assertEquals(1, harness.api.skillsCalls.size)
+        }
+    }
+
+    @Test
+    fun `selecting a dotted skill replaces a suffix after plus signs but preserves sentence punctuation`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val dotted = SkillSummary("c++.lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(dotted))
+        vm.start()
+
+        val caret = "Run \$c".length
+        for ((suffix, expectedSuffix) in listOf(
+            "++.lint please" to " please",
+            "++.li please" to " please",
+            "++. Then continue" to ". Then continue",
+            "++.continue please" to ".continue please",
+        )) {
+            vm.onComposerChange("Run \$c$suffix", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            assertEquals("Run \$c++.lint$expectedSuffix", vm.composer.value.text, suffix)
+            assertEquals("Run \$c++.lint ".length, vm.composer.value.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `plus between references is preserved even if a skill name could include it`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review, SkillSummary("review+")))
+        val text = "Run \$review+\$lint"
+        val caret = "Run \$review".length
+        vm.start()
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == review })
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        assertEquals(caret + 1, vm.composer.value.caretPosition)
+    }
+
+    @Test
+    fun `an adjacent skill keeps trailing plus signs that belong to the selected name`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val cpp = SkillSummary("c++")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(cpp))
+        vm.start()
+
+        for ((suffix, caretAfter) in listOf("++" to "", "+++" to "+")) {
+            val text = "Run \$c$suffix\$lint"
+            for (query in listOf("c", "c+", "c++")) {
+                vm.setComposerText("")
+                val caret = "Run \$$query".length
+                vm.onComposerChange(text, caret, caret)
+                testScheduler.runCurrent()
+                assertEquals(listOf(cpp), vm.skillSuggestions.value.map { it.skill }, "$suffix at $query")
+                vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+                testScheduler.runCurrent()
+
+                assertEquals(text, vm.composer.value.text, "$suffix at $query")
+                assertEquals("Run \$c++$caretAfter".length, vm.composer.value.caretPosition)
+            }
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `switching away from a known skill replaces its trailing plus before another reference`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val cpp17 = SkillSummary("c++17")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("c++"), cpp17))
+        vm.start()
+
+        for (query in listOf("c++", "c+", "c")) {
+            val caret = "Run \$$query".length
+            vm.onComposerChange("Run \$c++\$lint", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == cpp17 })
+            testScheduler.runCurrent()
+
+            assertEquals("Run \$c++17\$lint", vm.composer.value.text, query)
+            assertEquals("Run \$c++17".length, vm.composer.value.caretPosition)
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `qualified Claude skills match past the colon and replace the existing qualified word`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val qualified = SkillSummary("url-plugin:url-skill")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(qualified, SkillSummary("review")))
+        vm.start()
+
+        vm.setComposerText("\$url-plugin:")
+        testScheduler.runCurrent()
+        assertEquals(listOf(qualified), vm.skillSuggestions.value.map { it.skill })
+        vm.setComposerText("\$url-plugin:url-sk")
+        testScheduler.runCurrent()
+        assertEquals(listOf(qualified), vm.skillSuggestions.value.map { it.skill })
+        vm.setComposerText("\$plugin:URL")
+        testScheduler.runCurrent()
+        assertEquals(listOf(qualified), vm.skillSuggestions.value.map { it.skill })
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        for (suffix in listOf(" then continue", ".then continue")) {
+            val draft = "Run \$plugin:URL$suffix"
+            vm.setComposerText(draft)
+            val beforeColon = "Run \$plugin".length
+            vm.onComposerChange(draft, beforeColon, beforeColon)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            assertEquals("Run \$url-plugin:url-skill$suffix", vm.composer.value.text)
+        }
+
+        val prose = "Run \$rev:继续"
+        val beforeProseColon = "Run \$rev".length
+        vm.onComposerChange(prose, beforeProseColon, beforeProseColon)
+        testScheduler.runCurrent()
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+        testScheduler.runCurrent()
+        assertEquals("Run \$review:继续", vm.composer.value.text)
+    }
+
+    @Test
+    fun `leading skill before punctuation is delimited for the wrappers without dropping prose`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("review")))
+        vm.start()
+
+        for ((prefix, punctuation) in listOf("" to ", then check the diff", "  " to "，然后检查", "" to ": then check")) {
+            val caret = "$prefix\$rev".length
+            vm.onComposerChange("$prefix\$rev$punctuation", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            val completed = vm.composer.value
+            assertEquals("$prefix\$review $punctuation", completed.text)
+            val wrapperToken = Regex("""^\s*\$([^\s]+)(?=\s|$)""").find(completed.text)?.groupValues?.get(1)
+            assertEquals("review", wrapperToken)
+            assertEquals("$prefix\$review ".length, completed.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+    }
+
+    @Test
+    fun `only the chosen skill can consume a matching punctuation suffix`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        val qualified = SkillSummary("pre:continue")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review, qualified))
+        vm.start()
+
+        val draft = "Run \$re:continue"
+        val caret = "Run \$re".length
+        for ((skill, completed) in listOf(review to "Run \$review:continue", qualified to "Run \$pre:continue ")) {
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            assertEquals(listOf(review, qualified), vm.skillSuggestions.value.map { it.skill })
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+            assertEquals(completed, vm.composer.value.text)
+        }
+    }
+
+    @Test
+    fun `completing a different skill replaces an existing exact qualified skill but not prose`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val replacement = SkillSummary("plugin:lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("plugin:review"), replacement))
+        vm.start()
+
+        for (suffix in listOf(" please", ".then continue")) {
+            val draft = "Run \$plugin:review$suffix"
+            val caret = "Run \$plugin".length
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == replacement })
+            testScheduler.runCurrent()
+            assertEquals("Run \$plugin:lint$suffix", vm.composer.value.text)
+        }
+    }
+
+    @Test
+    fun `a caret just after punctuation keeps prose but replaces a partial skill suffix`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val dotted = SkillSummary("review.lint")
+        vm.start()
+
+        val prefix = "Run \$review."
+        for (skills in listOf(listOf(SkillSummary("review"), dotted), listOf(dotted))) {
+            harness.api.skillsResult = SkillsResponse(success = true, skills = skills)
+            for ((suffix, completed) in listOf(
+                "then continue" to "Run \$review.lint.then continue",
+                "li continue" to "Run \$review.lint continue",
+                " continue" to "Run \$review.lint continue",
+            )) {
+                vm.onComposerChange(prefix + suffix, prefix.length, prefix.length)
+                testScheduler.runCurrent()
+                vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == dotted })
+                testScheduler.runCurrent()
+                assertEquals(completed, vm.composer.value.text)
+            }
+        }
+    }
+
+    @Test
+    fun `typing dots or colons before existing text keeps the same skill picker open`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val dotted = SkillSummary("foo.bar")
+        val qualified = SkillSummary("plugin:review")
+        val doubleDot = SkillSummary("guide..lint")
+        val doubleColon = SkillSummary("tools::review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(dotted, qualified, doubleDot, doubleColon))
+        vm.start()
+
+        for ((prefix, punctuation, next, skill) in listOf(
+            listOf("foo", ".", "b", dotted.name),
+            listOf("plugin", ":", "r", qualified.name),
+            listOf("guide", "..", "l", doubleDot.name),
+            listOf("tools", "::", "r", doubleColon.name),
+        )) {
+            val before = harness.api.skillsCalls.size
+            val queries = listOf(prefix) + (1..punctuation.length).map { prefix + punctuation.take(it) } +
+                (prefix + punctuation + next)
+            for (term in queries) {
+                val typed = "Run \$$term"
+                vm.onComposerChange("$typed then continue", typed.length, typed.length)
+                testScheduler.runCurrent()
+                assertEquals(listOf(skill), vm.skillSuggestions.value.map { it.skill.name })
+                assertEquals(before + 1, harness.api.skillsCalls.size)
+            }
+            vm.setComposerText("Run then continue")
+            testScheduler.runCurrent()
+        }
+    }
+
+    @Test
+    fun `dotted skill name is one word at mid name and at word end`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val skill = SkillSummary("foo.bar")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(skill))
+        vm.start()
+
+        val draft = "Run \$foo.ba please"
+        val caret = "Run \$foo".length
+        vm.onComposerChange(draft, caret, caret)
+        testScheduler.runCurrent()
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+        testScheduler.runCurrent()
+        assertEquals("Run \$foo.bar please", vm.composer.value.text)
+        assertEquals("Run \$foo.bar ".length, vm.composer.value.caretPosition)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+
+        vm.setComposerText("\$foo.bar")
+        testScheduler.runCurrent()
+        assertEquals(listOf(skill), vm.skillSuggestions.value.map { it.skill })
+    }
+
+    @Test
+    fun `inserting before ASCII punctuation preserves it and does not add a space`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.start()
+
+        for (suffix in listOf(", then run", ". Then run", ".then continue", "#notes")) {
+            // Exact match exercises the caret-only path: the text should not change.
+            val draft = "Run \$Review$suffix"
+            val caret = "Run \$Review".length
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+
+            assertEquals(draft, vm.composer.value.text)
+            assertEquals(caret + 1, vm.composer.value.caretPosition)
+            assertTrue(vm.composer.value.adoptCaret)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+    }
+
+    @Test
+    fun `selecting a skill that ends in a dot or colon replaces the existing punctuation`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val plain = SkillSummary("review")
+        val skills = listOf(SkillSummary("review."), SkillSummary("review:"), SkillSummary("review..."), SkillSummary("review::"))
+        harness.api.skillsResult = SkillsResponse(success = true, skills = skills + plain)
+        vm.start()
+
+        val caret = "Run \$review".length
+        for (skill in skills) {
+            for (suffix in listOf(" please", "")) {
+                val draft = "Run \$${skill.name}$suffix"
+                vm.onComposerChange(draft, caret, caret)
+                testScheduler.runCurrent()
+                vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+                testScheduler.runCurrent()
+                assertEquals(if (suffix.isEmpty()) "$draft " else draft, vm.composer.value.text, draft)
+                assertEquals("Run \$${skill.name} ".length, vm.composer.value.caretPosition)
+
+                vm.onComposerChange(draft, caret, caret)
+                testScheduler.runCurrent()
+                vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == plain })
+                testScheduler.runCurrent()
+                assertEquals(draft, vm.composer.value.text, "Preserve punctuation when selecting the shorter name")
+            }
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `consecutive punctuation is replaced only when it belongs to the skill`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val plain = SkillSummary("tools")
+        val qualified = SkillSummary("tools::review")
+        val other = SkillSummary("tools::lint")
+        val dotted = SkillSummary("tools..review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(plain, qualified, other, dotted))
+        vm.start()
+
+        val prefix = "Run \$tools"
+        val caret = prefix.length
+        for ((suffix, skill, expectedSuffix) in listOf(
+            Triple("::review please", qualified, " please"),
+            Triple("::review，然后继续", other, "，然后继续"),
+            Triple("..review+\$lint", dotted, "+\$lint"),
+            Triple("..rev please", dotted, " please"),
+            Triple(":: Then continue", qualified, ":: Then continue"),
+            Triple("... Then continue", dotted, "... Then continue"),
+            Triple("::continue please", plain, "::continue please"),
+            Triple("::continue please", qualified, "::continue please"),
+        )) {
+            vm.onComposerChange(prefix + suffix, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+            assertEquals("Run \$${skill.name}$expectedSuffix", vm.composer.value.text, suffix)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        // Moving into a punctuation run must not consume just its first mark.
+        for (typedMarks in 1..2) {
+            vm.onComposerChange("$prefix::continue please", caret + typedMarks, caret + typedMarks)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == qualified })
+            testScheduler.runCurrent()
+            assertEquals("Run \$tools::review::continue please", vm.composer.value.text)
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `a sentence ending after the caret is not a partial skill suffix`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val skills = listOf(SkillSummary("review.lint"), SkillSummary("review:lint"))
+        harness.api.skillsResult = SkillsResponse(success = true, skills = skills)
+        vm.start()
+
+        val caret = "Run \$review".length
+        for (skill in skills) {
+            val punctuation = skill.name["review".length]
+            vm.onComposerChange("Run \$review$punctuation Then continue", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+            assertEquals("Run \$${skill.name}$punctuation Then continue", vm.composer.value.text)
+        }
+    }
+
+    @Test
+    fun `selecting before a period dismisses the menu even with a dotted completion`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        val dotted = SkillSummary("review.lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review, dotted))
+        val text = "Run \$review. Then continue"
+        val caret = "Run \$review".length
+        vm.start()
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review, dotted), vm.skillSuggestions.value.map { it.skill })
+
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.first())
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        assertEquals(caret + 1, vm.composer.value.caretPosition)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+
+        vm.onComposerChange(text, caret + 1, caret + 1) // no actual edit
+        testScheduler.runCurrent()
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review, dotted), vm.skillSuggestions.value.map { it.skill })
+    }
+
+    @Test
+    fun `selecting an exact skill before a space moves the caret without changing the draft`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review))
+        val text = "Run \$review please"
+        val caret = "Run \$review".length
+        vm.start()
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review), vm.skillSuggestions.value.map { it.skill })
+
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.first())
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        assertEquals(caret + 1, vm.composer.value.caretPosition)
+        assertTrue(vm.composer.value.adoptCaret)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+    }
+
+    @Test
+    fun `skill discovery failure clears the menu and retries only on a new opening`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        vm.start()
+        vm.setComposerText("\$")
+        testScheduler.runCurrent()
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+        vm.setComposerText("\$re")
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        vm.onComposerChange("\$re", 1, 3) // Selection, not a caret: closes the menu.
+        testScheduler.runCurrent()
+        val review = SkillSummary("review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review))
+        vm.onComposerChange("\$re", 3, 3)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review), vm.skillSuggestions.value.map { it.skill })
+        assertEquals(2, harness.api.skillsCalls.size)
+    }
+
+    @Test
+    fun `closing the skill picker discards a late response`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        val gate = CompletableDeferred<Unit>()
+        harness.api.skillsGate = gate
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review))
+        vm.start()
+        vm.setComposerText("\$re")
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.skillsCalls.size)
+        vm.setComposerText("ordinary draft")
+        testScheduler.runCurrent()
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals("ordinary draft", vm.composer.value.text)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+    }
+
+    @Test
+    fun `restoring a dollar draft opens the picker and typing does not refetch`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("Review")
+        harness.drafts.map[IX_SESSION] = "请用 \$rev"
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review, SkillSummary("Run")))
+        vm.start()
+        testScheduler.runCurrent()
+        assertEquals(listOf(review), vm.skillSuggestions.value.map { it.skill })
+        vm.onComposerChange("请用 \$revi", "请用 \$revi".length, "请用 \$revi".length)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review), vm.skillSuggestions.value.map { it.skill })
+        assertEquals(listOf(IX_SESSION), harness.api.skillsCalls)
+    }
+
+    @Test
+    fun `a transport failure can retry after leaving and reentering by moving only the caret`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val text = "\$rev\tplease"
+        val caret = "\$rev".length
+        harness.api.skillsFailure = java.io.IOException("offline")
+        vm.start()
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.skillsCalls.size)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+
+        vm.onComposerChange(text, text.length, text.length)
+        testScheduler.runCurrent()
+        harness.api.skillsFailure = null
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(2, harness.api.skillsCalls.size)
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+        testScheduler.runCurrent()
+        assertEquals("\$Review\tplease", vm.composer.value.text)
+        assertEquals("\$Review\t".length, vm.composer.value.caretPosition)
+    }
+
+    @Test
+    fun `a stale row cannot insert into a second token or into a newly opened picker`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val text = "\$rev \$rev"
+        val firstCaret = "\$rev".length
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.start()
+        vm.onComposerChange(text, firstCaret, firstCaret)
+        testScheduler.runCurrent()
+        val old = vm.skillSuggestions.value.single()
+
+        vm.onComposerChange(text, text.length, text.length)
+        // UI has not rendered the new suggestions yet.
+        vm.selectSkillSuggestion(old)
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        assertEquals(text.length, vm.composer.value.caretPosition)
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        vm.onComposerChange(text, 0, text.length)
+        testScheduler.runCurrent()
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+        vm.onComposerChange(text, firstCaret, firstCaret)
+        testScheduler.runCurrent()
+        vm.selectSkillSuggestion(old)
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+        testScheduler.runCurrent()
+        assertEquals("\$Review \$rev", vm.composer.value.text)
+    }
+
+    @Test
+    fun `a quick reopen of the same token invalidates its old catalogue and taps`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.start()
+        vm.setComposerText("\$rev")
+        testScheduler.runCurrent()
+        val old = vm.skillSuggestions.value.single()
+
+        // A selection close + reopen can be conflated into one emission downstream.
+        vm.onComposerChange("\$rev", 0, 4)
+        vm.onComposerChange("\$rev", 4, 4)
+        vm.selectSkillSuggestion(old)
+        testScheduler.runCurrent()
+        assertEquals("\$rev", vm.composer.value.text)
+        assertEquals(2, harness.api.skillsCalls.size)
+        assertTrue(vm.skillSuggestions.value.single() !== old)
+    }
+
+    @Test
+    fun `a successful skill insertion records the original name without blocking on preferences`() = runTest {
+        val written = mutableListOf<String>()
+        val recent = object : RecentSkills {
+            override val names = MutableStateFlow(emptyList<String>())
+            override suspend fun record(name: String) {
+                written += name
+                throw java.io.IOException("cannot persist")
+            }
+        }
+        val harness = InteractionHarness(this, recentSkills = recent)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Code-Review")))
+        vm.start()
+        vm.setComposerText("\$CODE")
+        testScheduler.runCurrent()
+        val row = vm.skillSuggestions.value.single()
+        vm.selectSkillSuggestion(row)
+        vm.selectSkillSuggestion(row) // Duplicate tap must not record two writes.
+        testScheduler.runCurrent()
+        assertEquals("\$Code-Review ", vm.composer.value.text)
+        assertEquals(listOf("Code-Review"), written)
     }
 
     @Test
@@ -2219,5 +3674,268 @@ class ChatViewModelInteractionTest {
         )
 
         harness.viewModel.scratchlistCount.first { it == 2 }
+    }
+
+    // ---------------------------------- slice C: cursor reopen gate ------
+
+    private fun cursorDetail(
+        active: Boolean = false,
+        onDiskMetadata: String? = null,
+        machineId: String? = null,
+    ): Session = detail(active = active).copy(
+        metadata = SessionMetadata(
+            path = "/repo/app",
+            host = "devbox",
+            flavor = "cursor",
+            cursorSessionId = "cu-1",
+            cursorMigrationState = onDiskMetadata,
+            machineId = machineId,
+        ),
+    )
+
+    private fun onlineMachine(id: String): Machine = Machine(
+        id = id,
+        namespace = "default",
+        seq = 1,
+        createdAt = 1,
+        updatedAt = 1,
+        active = true,
+        activeAt = 1,
+        metadata = null,
+        metadataVersion = 1,
+        runnerState = null,
+        runnerStateVersion = 1,
+    )
+
+    @Test
+    fun `applicable cursor sessions probe once and a missing store closes the gate`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail())
+        harness.api.cursorChatStoreResult = app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null)
+        harness.viewModel.start()
+
+        harness.viewModel.cursorReopenGate.first { it.disabledReason == CursorReopenGateReason.Missing }
+        assertEquals(1, harness.api.cursorChatStoreCalls.value)
+        assertFalse(harness.viewModel.cursorReopenGate.value.probeUnverified)
+    }
+
+    @Test
+    fun `probe errors soft-allow reopen with the unverified hint`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail())
+        harness.api.cursorChatStoreFailure = RuntimeException("RPC handler not registered")
+        harness.viewModel.start()
+
+        harness.viewModel.cursorReopenGate.first { it.probeUnverified }
+        // Unknown is NOT missing: reopen stays available, with the hint.
+        assertNull(harness.viewModel.cursorReopenGate.value.disabledReason)
+    }
+
+    @Test
+    fun `an on-disk store keeps the gate open and other sessions never probe`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail())
+        harness.api.cursorChatStoreResult = app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = true, store = "legacy")
+        harness.viewModel.start()
+
+        // Wait on the probe itself — the gate's open state is also the
+        // initial value, so waiting on it would race ahead of the probe.
+        harness.api.cursorChatStoreCalls.first { it == 1 }
+        assertNull(harness.viewModel.cursorReopenGate.value.disabledReason)
+        assertFalse(harness.viewModel.cursorReopenGate.value.probeUnverified)
+
+        // Non-cursor (and active) sessions are not applicable — no probe call.
+        val claude = InteractionHarness(this, detail(active = false))
+        claude.viewModel.start()
+        testScheduler.advanceTimeBy(150)
+        testScheduler.runCurrent()
+        assertEquals(0, claude.api.cursorChatStoreCalls.value)
+        assertNull(claude.viewModel.cursorReopenGate.value.disabledReason)
+    }
+
+    @Test
+    fun `cursor migration banner rides the session metadata`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail(onDiskMetadata = "in_progress"))
+        harness.viewModel.start()
+
+        harness.viewModel.cursorMigrationBanner.first { it == CursorMigrationBannerState.InProgress }
+
+        // Sequence past start()'s own detail fetch before staging metadata
+        // transitions — the scripted load overwrites whatever the map holds,
+        // so a later landing would clobber the staged writes below.
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+
+        // Hub flips to ambiguous (#873): same SSE metadata channel, new state.
+        harness.sessionStore.setDetail(cursorDetail(onDiskMetadata = "ambiguous"))
+        harness.viewModel.cursorMigrationBanner.first { it == CursorMigrationBannerState.Ambiguous }
+
+        // …and clears it with the same write that flips cursorSessionProtocol.
+        harness.sessionStore.setDetail(cursorDetail())
+        harness.viewModel.cursorMigrationBanner.first { it == null }
+    }
+
+    @Test
+    fun `session_inactive send on a missing cursor store fails without calling resume`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail())
+        harness.api.cursorChatStoreResult = app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null)
+        harness.viewModel.start()
+        harness.viewModel.cursorReopenGate.first { it.disabledReason == CursorReopenGateReason.Missing }
+
+        // The first POST must 409 (session_inactive) to enter the retry path;
+        // the pre-check there refuses before POST /resume. Android sends first
+        // and resumes on 409 (established interaction architecture), where the
+        // web refuses in resolveSessionId before any request — the refusal
+        // point, not the request count, is the ported semantics.
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+
+        var notice: ChatNotice? = null
+        val collector = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            notice = harness.viewModel.events.filterIsInstance<ChatEvent.Notice>().first().notice
+        }
+        harness.viewModel.setComposerText("wake up")
+        harness.viewModel.sendMessage()
+        collector.join()
+
+        // Pre-check refuses before POST /resume: the row fails and the
+        // notice surfaces, but the hub is never asked.
+        assertEquals(ChatNotice.ResumeFailed, notice)
+        assertTrue(harness.api.resumeCalls.value.isEmpty())
+        assertEquals(1, harness.api.sendCalls.value.size)
+        val row = harness.window().state.value.messages.first { it.localId == "local-1" }
+        assertEquals(MessageStatus.Failed, row.status)
+    }
+
+    @Test
+    fun `session_inactive retry with an unloaded detail asks the hub instead of refusing`() = runTest {
+        // Independent review (2026-12-04): the detail fetch can fail on open
+        // (hub unreachable) — loadDetail swallows it and the transcript shows
+        // LoadFailed, but the composer still sends. The hub answers the send
+        // 409 session_inactive: with no metadata the pre-check used to refuse
+        // (cursorChatOnDisk unknown ≠ missing) and never POST /resume, so the
+        // row was stuck Failed until the user found the transcript retry.
+        // Unknown metadata must defer to the hub, like main does.
+        val harness = InteractionHarness(this, cursorDetail())
+        // `GET /sessions/:id` fails on open; the list summary still knows the row.
+        harness.sessionStore.releaseDetail(IX_SESSION)
+        harness.sessionStore.detailToLoad = null
+        harness.sessionStore.summaries.value = listOf(
+            SessionSummary(
+                id = IX_SESSION,
+                active = false,
+                metadata = SessionSummaryMetadata(
+                    path = "/repo/app",
+                    flavor = "cursor",
+                    agentSessionId = "cu-1",
+                ),
+            ),
+        )
+        // The runner is still unreachable, so the store probe is unverified.
+        harness.api.cursorChatStoreFailure = RuntimeException("RPC handler not registered")
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = IX_SESSION)
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        assertNull(harness.sessionStore.currentDetail(IX_SESSION))
+
+        // The send 409s session_inactive; with no metadata the hub decides:
+        // POST /resume goes out and the row is retried against its answer.
+        harness.viewModel.setComposerText("wake up")
+        harness.viewModel.sendMessage()
+        harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        }
+        assertEquals(listOf(IX_SESSION to null), harness.api.resumeCalls.value)
+        assertEquals(2, harness.api.sendCalls.value.size)
+        assertEquals(IX_SESSION, harness.api.sendCalls.value[1].first)
+    }
+
+    @Test
+    fun `session_inactive send on a DSH session with history resumes through its dshSessionId`() = runTest {
+        // Review 2026-11-04: the resolver used to hand back null for dsh, so an
+        // inactive DSH session with loaded history was refused before POST
+        // /resume although the hub resolves metadata.dshSessionId.
+        val dsh = detail(flavor = "dsh", active = false, permissionMode = "acceptEdits").copy(
+            metadata = SessionMetadata(path = "/repo/app", host = "devbox", flavor = "dsh", dshSessionId = "dsh-1"),
+        )
+        val harness = InteractionHarness(this, dsh)
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = IX_SESSION)
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        // Loaded history: an already-invoked row. The pending send's own
+        // optimistic row is queued and does not count at the pre-check.
+        harness.window().ingestSseMessages(
+            listOf(app.hapi.protocol.window.WindowMessage(sentUserRow("hist-1", "earlier"))),
+        )
+        harness.window().state.first { window ->
+            window.messages.any { row -> row.id == "hist-1" && !row.isQueuedForInvocation }
+        }
+
+        harness.viewModel.setComposerText("wake up")
+        harness.viewModel.sendMessage()
+
+        harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        }
+        assertEquals(listOf(IX_SESSION to "acceptEdits"), harness.api.resumeCalls.value)
+        assertEquals(2, harness.api.sendCalls.value.size)
+    }
+
+    @Test
+    fun `a probe that failed while the machine was stopped re-probes when it comes back online`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail(machineId = "m-1"))
+        harness.api.cursorChatStoreFailure = RuntimeException("no machine online")
+        harness.viewModel.start()
+
+        // Machine stopped → hub 503 → probe fails → soft-allow + unverified.
+        harness.viewModel.cursorReopenGate.first { it.probeUnverified }
+        assertEquals(1, harness.api.cursorChatStoreCalls.value)
+
+        // Machine reconnects (`machine-updated` SSE): the failure was
+        // transient, so the rising edge re-probes and the definitive
+        // verdict unlocks reopen (no unverified hint, no Missing lock).
+        harness.api.cursorChatStoreFailure = null
+        harness.api.cursorChatStoreResult =
+            app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = true, store = "legacy")
+        harness.machineStore.backing.value = listOf(onlineMachine("m-1"))
+
+        harness.api.cursorChatStoreCalls.first { it == 2 }
+        // The gate recomputes from the definitive verdict: reopen unlocked.
+        harness.viewModel.cursorReopenGate.first {
+            !it.probeUnverified && it.disabledReason == null
+        }
+    }
+
+    @Test
+    fun `a machine online transition re-probes a missing store verdict into a hard block`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail(machineId = "m-1"))
+        harness.api.cursorChatStoreFailure = RuntimeException("no machine online")
+        harness.viewModel.start()
+        harness.viewModel.cursorReopenGate.first { it.probeUnverified }
+        assertEquals(1, harness.api.cursorChatStoreCalls.value)
+
+        // The runner came back but the store is truly gone: the re-probe
+        // must settle the DEFINITIVE Missing verdict (not stay unverified).
+        harness.api.cursorChatStoreFailure = null
+        harness.api.cursorChatStoreResult =
+            app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null)
+        harness.machineStore.backing.value = listOf(onlineMachine("m-1"))
+
+        harness.viewModel.cursorReopenGate.first { it.disabledReason == CursorReopenGateReason.Missing }
+        assertFalse(harness.viewModel.cursorReopenGate.value.probeUnverified)
+        assertEquals(2, harness.api.cursorChatStoreCalls.value)
+    }
+
+    @Test
+    fun `a failed probe does not re-probe while the machine stays offline`() = runTest {
+        val harness = InteractionHarness(this, cursorDetail(machineId = "m-1"))
+        harness.api.cursorChatStoreFailure = RuntimeException("no machine online")
+        harness.viewModel.start()
+        harness.viewModel.cursorReopenGate.first { it.probeUnverified }
+
+        // A different machine reconnects — not this session's machine: the
+        // failure must stand (no probe loop, no false definitive verdict).
+        harness.machineStore.backing.value = listOf(onlineMachine("m-other"))
+        testScheduler.advanceTimeBy(150)
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.cursorChatStoreCalls.value)
+        assertTrue(harness.viewModel.cursorReopenGate.value.probeUnverified)
     }
 }

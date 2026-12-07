@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.CompletableDeferred
@@ -73,11 +74,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-private const val SESSION_ID = "sess-1"
+internal const val SESSION_ID = "sess-1"
 
 // ------------------------------------------------------------------ fakes --
 
-private class FakeSessionStore : SessionDetailStore {
+internal class FakeSessionStore : SessionDetailStore {
     val summaries = MutableStateFlow<List<SessionSummary>>(emptyList())
     override val sessions: StateFlow<List<SessionSummary>> = summaries
 
@@ -130,9 +131,13 @@ private class FakeSessionStore : SessionDetailStore {
         record("reopen")
         return app.hapi.protocol.wire.ReopenSessionResponse(sessionId = sessionId, resumed = true)
     }
+
+    override suspend fun updateSessionSummary(sessionId: String, text: String) = record("summary")
+    override suspend fun suggestSessionTitle(sessionId: String): String = "Suggested title"
+    override suspend fun titleSuggestionAvailable(): Boolean = true
 }
 
-private class FakeMachineStore : MachineListStore {
+internal class FakeMachineStore : MachineListStore {
     override val machines: StateFlow<List<Machine>> = MutableStateFlow(emptyList())
     override suspend fun refresh() {}
     override fun scheduleRefresh() {}
@@ -140,7 +145,7 @@ private class FakeMachineStore : MachineListStore {
 }
 
 /** Scripted [ChatSessionApi]: `latest`/`after` serve [tailResponses] in order, `before` serves [beforePage]. */
-private open class FakeMessagesApi : ChatSessionApi {
+internal open class FakeMessagesApi : ChatSessionApi {
     val queries = MutableStateFlow<List<MessagesQuery>>(emptyList())
     val tailResponses = ArrayDeque<MessagesResponse>()
     var beforePage: MessagesResponse? = null
@@ -184,6 +189,7 @@ private open class FakeMessagesApi : ChatSessionApi {
     override suspend fun steerMessage(sessionId: String, messageId: String): SteerQueuedMessageResponse =
         SteerQueuedMessageResponse(status = "steered", localId = messageId)
     override suspend fun abortSession(sessionId: String) {}
+    override suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean) {}
     override suspend fun clearConversation(sessionId: String): ResumeSessionResponse = error("Unexpected clear")
     override suspend fun implementCodexPlan(sessionId: String, planId: String) = error("Unexpected plan implementation")
     override suspend fun getFeatures(): app.hapi.protocol.wire.FeaturesResponse =
@@ -194,16 +200,41 @@ private open class FakeMessagesApi : ChatSessionApi {
 
     override suspend fun resumeSession(sessionId: String, permissionMode: String?): ResumeSessionResponse =
         ResumeSessionResponse(sessionId = sessionId)
+    override suspend fun getCursorChatStoreStatus(sessionId: String): app.hapi.protocol.wire.CursorChatStoreStatus =
+        error("cursor chat-store probe not scripted")
+
+    override suspend fun forkConversation(
+        sessionId: String,
+        messageLocalId: String?,
+    ): app.hapi.protocol.wire.ForkConversationResponse = error("Unexpected fork")
+
+    override suspend fun rewindConversation(
+        sessionId: String,
+        messageLocalId: String,
+    ): app.hapi.protocol.wire.RewindConversationResponse = error("Unexpected rewind")
     override suspend fun approvePermission(sessionId: String, requestId: String, options: ApprovePermissionRequest) {}
     override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?) {}
     override suspend fun setPermissionMode(sessionId: String, mode: String) {}
     override suspend fun setModel(sessionId: String, model: String?) {}
     override suspend fun setEffort(sessionId: String, effort: String?) {}
     override suspend fun setModelReasoningEffort(sessionId: String, modelReasoningEffort: String?) {}
+    override suspend fun setServiceTier(sessionId: String, serviceTier: String) {}
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse =
         CodexModelsResponse(success = false, error = "not scripted")
+    override suspend fun getSessionOpencodeReasoningEffortOptions(sessionId: String): app.hapi.protocol.wire.OpencodeReasoningEffortResponse =
+        app.hapi.protocol.wire.OpencodeReasoningEffortResponse(success = false, error = "not scripted")
+    override suspend fun getSessionGrokReasoningEffortOptions(sessionId: String): app.hapi.protocol.wire.GrokReasoningEffortResponse =
+        app.hapi.protocol.wire.GrokReasoningEffortResponse(success = false, error = "not scripted")
+    override suspend fun getSessionPiModels(sessionId: String): app.hapi.protocol.wire.PiModelsResponse =
+        app.hapi.protocol.wire.PiModelsResponse(success = false, error = "not scripted")
+    override suspend fun getSessionCursorModels(sessionId: String) =
+        app.hapi.protocol.wire.CursorModelsResponse(success = false, error = "not scripted")
+    override suspend fun getMachineCursorModels(machineId: String) =
+        app.hapi.protocol.wire.CursorModelsResponse(success = false, error = "not scripted")
     override suspend fun getSlashCommands(sessionId: String): app.hapi.protocol.wire.SlashCommandsResponse =
         app.hapi.protocol.wire.SlashCommandsResponse(success = false, error = "not scripted")
+    override suspend fun getSkills(sessionId: String): app.hapi.protocol.wire.SkillsResponse =
+        app.hapi.protocol.wire.SkillsResponse(success = false, error = "not scripted")
     override suspend fun searchSessionFiles(
         sessionId: String,
         query: String,
@@ -221,7 +252,7 @@ private open class FakeMessagesApi : ChatSessionApi {
         app.hapi.protocol.wire.DeleteUploadResponse(success = true)
 }
 
-private fun page(
+internal fun page(
     direction: String,
     hasMore: Boolean,
     nextBeforeAt: Long? = null,
@@ -240,11 +271,11 @@ private fun page(
     hasMore = hasMore,
 )
 
-private fun emptyLatest(direction: String) =
+internal fun emptyLatest(direction: String) =
     MessagesResponse(messages = emptyList(), page = page(direction, hasMore = false))
 
 /** Codex-flavor agent text message (the simplest renderable wire shape). */
-private fun agentMessage(id: String, seq: Long, at: Long, text: String): DecryptedMessage =
+internal fun agentMessage(id: String, seq: Long, at: Long, text: String): DecryptedMessage =
     DecryptedMessage(
         id = id,
         seq = seq,
@@ -261,7 +292,7 @@ private fun agentMessage(id: String, seq: Long, at: Long, text: String): Decrypt
         },
     )
 
-private fun summary(updatedAt: Long): SessionSummary = SessionSummary(
+internal fun summary(updatedAt: Long): SessionSummary = SessionSummary(
     id = SESSION_ID,
     active = true,
     thinking = false,
@@ -270,7 +301,7 @@ private fun summary(updatedAt: Long): SessionSummary = SessionSummary(
     metadata = SessionSummaryMetadata(name = "Chat session", path = "/repo/app", flavor = "codex"),
 )
 
-private fun detailSession(): Session = Session(
+internal fun detailSession(): Session = Session(
     id = SESSION_ID,
     namespace = "default",
     seq = 1,
@@ -284,7 +315,7 @@ private fun detailSession(): Session = Session(
 )
 
 /** Transport that hands each connection a handshake verdict from [verdicts] (last repeats). */
-private class ScriptedTransport(private val verdicts: List<String>) : SseTransport {
+internal class ScriptedTransport(private val verdicts: List<String>) : SseTransport {
     var connects = 0
         private set
 
@@ -317,7 +348,7 @@ private class GatedTransport : SseTransport {
     }
 }
 
-private class Harness(
+internal class Harness(
     testScope: TestScope,
     transport: SseTransport,
     val api: FakeMessagesApi = FakeMessagesApi(),
@@ -552,6 +583,196 @@ class ChatViewModelTest {
         h.viewModel.historyLaidOut(first.historyVersion, madeProgress = true)
         h.viewModel.uiState.first { it.historyVersion == 2L }
         assertEquals(2, h.api.queries.value.filterIsInstance<MessagesQuery.Before>().size)
+        h.viewModel.stop()
+    }
+
+    /**
+     * The outline's "Load earlier" while the transcript sits at the tail
+     * (review on #2196): the viewport demand stays `(following, no more)`,
+     * so it never republishes. One tap must load exactly one page, even after
+     * the page's layout is acknowledged, and the window must keep its tail.
+     */
+    @Test
+    fun `outline paging loads one bounded page while the transcript stays at the tail`() = runTest {
+        val h = Harness(this, ScriptedTransport(listOf("ok")))
+        h.api.tailResponses += MessagesResponse(
+            listOf(agentMessage("new", 10, 10_000, "new")),
+            page("latest", true, nextBeforeAt = 10_000, nextBeforeSeq = 10),
+        )
+        // Every "before" answer still has more behind it, as a long session does.
+        h.api.beforePage = MessagesResponse(
+            listOf(agentMessage("older", 9, 9_000, "older")),
+            page("before", true, nextBeforeAt = 9_000, nextBeforeSeq = 9),
+        )
+        h.viewModel.start()
+        val loaded = h.viewModel.uiState.first { it.blocks.isNotEmpty() }
+        runCurrent()
+        val store = h.messageWindows.open(SESSION_ID)
+        val beforeQueries = { h.api.queries.value.filterIsInstance<MessagesQuery.Before>().size }
+        assertEquals(0, beforeQueries())
+
+        h.viewModel.loadOlderForOutline()
+        val first = h.viewModel.uiState.first { it.historyVersion == 1L }
+        runCurrent()
+        assertEquals(1, beforeQueries(), "one tap is one page")
+        assertTrue(h.viewModel.historyPaging.value.phase is ChatHistoryPagingState.Phase.AwaitingLayout)
+        assertEquals(MessageViewMode.History, store.state.value.viewMode, "the request enters history mode")
+
+        // The page is laid out while the reader is still at the tail: the
+        // transcript republishes nothing, so nothing may start another page.
+        h.viewModel.historyLaidOut(first.historyVersion, madeProgress = true)
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(1, beforeQueries(), "the acknowledged layout does not page again")
+        assertEquals(listOf("older", "new"), store.state.value.messages.map { it.id }, "the live tail stays in the window")
+
+        // A second tap is a second bounded page (the hub's cursor moved on).
+        h.api.beforePage = MessagesResponse(
+            listOf(agentMessage("older-2", 8, 8_000, "older-2")),
+            page("before", true, nextBeforeAt = 8_000, nextBeforeSeq = 8),
+        )
+        h.viewModel.loadOlderForOutline()
+        val second = h.viewModel.uiState.first { it.historyVersion == 2L }
+        runCurrent()
+        assertEquals(2, beforeQueries())
+        h.viewModel.historyLaidOut(second.historyVersion, madeProgress = true)
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(2, beforeQueries(), "still one page per tap")
+        assertEquals(listOf("older-2", "older", "new"), store.state.value.messages.map { it.id }, "the tail is still there")
+        h.viewModel.stop()
+    }
+
+    @Test
+    fun `dismissing the outline drops the page it asked for that has not landed`() = runTest {
+        val h = Harness(this, ScriptedTransport(listOf("ok")))
+        h.api.tailResponses += MessagesResponse(
+            listOf(agentMessage("new", 10, 10_000, "new")),
+            page("latest", true, nextBeforeAt = 10_000, nextBeforeSeq = 10),
+        )
+        h.api.beforePage = MessagesResponse(
+            listOf(agentMessage("older", 9, 9_000, "older")),
+            page("before", true, nextBeforeAt = 9_000, nextBeforeSeq = 9),
+        )
+        val gate = CompletableDeferred<Unit>()
+        h.api.beforeGate = gate
+        h.viewModel.start()
+        h.viewModel.uiState.first { it.blocks.isNotEmpty() }
+        runCurrent()
+
+        h.viewModel.loadOlderForOutline()
+        runCurrent()
+        assertEquals(1, h.api.queries.value.filterIsInstance<MessagesQuery.Before>().size)
+        assertEquals(ChatHistoryPagingState.Phase.Loading, h.viewModel.historyPaging.value.phase)
+
+        // The sheet closes before the response arrives: the request is cancelled,
+        // and the late response must neither apply nor leave demand behind.
+        h.viewModel.dismissOutlinePaging()
+        runCurrent()
+        assertEquals(ChatHistoryPagingState.Phase.Idle, h.viewModel.historyPaging.value.phase)
+        gate.complete(Unit)
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        val store = h.messageWindows.open(SESSION_ID)
+        assertEquals(listOf("new"), store.state.value.messages.map { it.id })
+        assertEquals(1, h.api.queries.value.filterIsInstance<MessagesQuery.Before>().size)
+        h.viewModel.stop()
+    }
+
+    /**
+     * The outline's "Load earlier" while the reader sits at the tail: the
+     * transcript's demand stays `(following, no more)` and is only
+     * republished on a change, so the ViewModel must keep believing the
+     * reader follows the tail — otherwise the next rendered tail is never
+     * marked as displayed (independent review on #2196).
+     */
+    @Test
+    fun `outline paging at the tail keeps marking the rendered tail as displayed`() = runTest {
+        val h = Harness(this, ScriptedTransport(listOf("ok")))
+        h.sessionStore.summaries.value = listOf(summary(updatedAt = 500).copy(contentRevision = 4))
+        h.api.tailResponses += MessagesResponse(
+            listOf(agentMessage("new", 10, 10_000, "new")),
+            page("latest", true, nextBeforeAt = 10_000, nextBeforeSeq = 10).copy(readThroughRevision = 3),
+        )
+        h.api.beforePage = MessagesResponse(
+            listOf(agentMessage("older", 9, 9_000, "older")),
+            page("before", true, nextBeforeAt = 9_000, nextBeforeSeq = 9),
+        )
+        h.viewModel.start()
+        val loaded = h.viewModel.uiState.first { it.blocks.isNotEmpty() && !it.isSyncingTail && it.readThroughRevision == 3L }
+        runCurrent()
+        val store = h.messageWindows.open(SESSION_ID)
+
+        // At the tail, the rendered tail is marked as displayed.
+        h.viewModel.markDisplayed(loaded.readThroughRevision, loaded.renderedReadState)
+        h.lastSeenStore.state.first { it.lastSeen[SESSION_ID] == 3L }
+
+        // The outline loads one page; the reader never moved, so the transcript
+        // republishes nothing.
+        h.viewModel.loadOlderForOutline()
+        val paged = h.viewModel.uiState.first { it.historyVersion == 1L }
+        runCurrent()
+        h.viewModel.historyLaidOut(paged.historyVersion, madeProgress = true)
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(MessageViewMode.History, store.state.value.viewMode, "the request still enters history mode")
+        assertEquals(listOf("older", "new"), store.state.value.messages.map { it.id }, "the live tail stays in the window")
+
+        // The reader is still at the tail: the next rendered tail (revision 4) must still be marked.
+        h.viewModel.markDisplayed(4L, paged.renderedReadState)
+        runCurrent()
+        // The store commits on IO; this wait runs in real time so a lost mark fails fast instead of idling.
+        withContext(Dispatchers.Default.limitedParallelism(1)) {
+            withTimeout(5_000) { h.lastSeenStore.state.first { it.lastSeen[SESSION_ID] == 4L } }
+        }
+        h.viewModel.stop()
+    }
+
+    /**
+     * An outline page asked for while a jump to the latest is in flight is
+     * not lost: the pump is held by the jump, and the window's return to tail
+     * mode reschedules it once the jump has landed (independent review on #2196).
+     */
+    @Test
+    fun `outline paging asked during a jump to the latest lands once the jump does`() = runTest {
+        val h = Harness(this, ScriptedTransport(listOf("ok")))
+        h.api.tailResponses += MessagesResponse(
+            listOf(agentMessage("new", 10, 10_000, "new")),
+            page("latest", true, nextBeforeAt = 10_000, nextBeforeSeq = 10),
+        )
+        h.api.beforePage = MessagesResponse(
+            listOf(agentMessage("older", 9, 9_000, "older")),
+            page("before", true, nextBeforeAt = 9_000, nextBeforeSeq = 9),
+        )
+        h.viewModel.start()
+        h.viewModel.uiState.first { it.blocks.isNotEmpty() && !it.isSyncingTail }
+        runCurrent()
+        val store = h.messageWindows.open(SESSION_ID)
+        val beforeQueries = { h.api.queries.value.filterIsInstance<MessagesQuery.Before>().size }
+
+        // Scrolled back, then "jump to latest"; the outline asks for a page while the jump is in flight.
+        h.viewModel.readingViewportChanged(followsTail = false, needsOlder = false)
+        runCurrent()
+        assertEquals(MessageViewMode.History, store.state.value.viewMode)
+        h.viewModel.jumpToLatest()
+        assertTrue(h.viewModel.jumpingLatest.value, "the jump is in flight")
+        h.viewModel.loadOlderForOutline()
+
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(false, h.viewModel.jumpingLatest.value)
+        assertEquals(1, beforeQueries(), "the page lands once the jump does")
+        h.viewModel.historyLaidOut(h.viewModel.uiState.value.historyVersion, madeProgress = true)
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(1, beforeQueries(), "and it is still one page")
+        assertEquals(listOf("older", "new"), store.state.value.messages.map { it.id }, "the live tail stays in the window")
         h.viewModel.stop()
     }
 

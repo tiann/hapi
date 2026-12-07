@@ -431,4 +431,50 @@ describe('contentPrefix match', () => {
         })
         expect(result).toMatchObject({ status: 'ok', targetSessionId: 'hapi-1', deltaStartIndex: 2 })
     })
+
+    it('refuses a diverged sync only against a session holding the thread itself (#2044)', () => {
+        const stored = [storedMessage('codex-desktop:thread-1:0', userContent('A'))]
+        const run = (metadata: Record<string, unknown>) => {
+            const { candidates, getAllMessages } = harness([candidate({ metadata: { ...metadata, machineId: 'm-1' } })], { 'hapi-1': stored })
+            return matchContentPrefix({ candidates, transcript: codexTranscript([userContent('B')]), nativeIdKeys: KEYS, sourceMachineId: 'm-1', getAllMessages })
+        }
+        expect(run({ codexSessionId: NATIVE_ID })).toMatchObject({ status: 'transcript_diverged', targetSessionId: 'hapi-1' })
+        // A HAPI fork only names the thread as its source.
+        expect(run({ codexSessionId: 'fork-thread', codexSourceSessionId: NATIVE_ID })).toMatchObject({ status: 'ok', targetSessionId: null })
+    })
+
+    it('appends to the session owning the thread even when a HAPI fork matches further', () => {
+        const { candidates, getAllMessages } = harness([
+            candidate({ sessionId: 'owner', updatedAt: 1 }),
+            candidate({ sessionId: 'fork', updatedAt: 2, metadata: { codexSessionId: 'fork-thread', codexSourceSessionId: NATIVE_ID } })
+        ], {
+            owner: [storedMessage('codex-desktop:thread-1:0', userContent('A'))],
+            fork: [storedMessage('codex-desktop:thread-1:0', userContent('A')), storedMessage('codex-desktop:thread-1:1', userContent('B'))]
+        })
+        const result = matchContentPrefix({ candidates, transcript: codexTranscript([userContent('A'), userContent('B'), userContent('C')]), nativeIdKeys: KEYS, getAllMessages })
+        expect(result).toMatchObject({ status: 'ok', targetSessionId: 'owner', deltaStartIndex: 1 })
+    })
+
+    it('keeps a prompt repeated after tool activity distinct from a duplicate run', () => {
+        const tool = { role: 'agent', content: { type: 'codex', data: { type: 'tool-call', name: 'CodexBash', callId: 'c1', input: {} } }, meta: { sentFrom: 'cli' } }
+        const { candidates, getAllMessages } = harness([candidate()], {
+            'hapi-1': [
+                storedMessage('codex-desktop:thread-1:0', userContent('go')),
+                storedMessage('codex-desktop:thread-1:1', tool),
+                storedMessage('codex-desktop:thread-1:2', userContent('go'))
+            ]
+        })
+        // The native history no longer has the repeated prompt: it diverged.
+        const result = matchContentPrefix({ candidates, transcript: codexTranscript([userContent('go'), tool, agentContent('a', 'done')]),
+            nativeIdKeys: KEYS, compareKey: codexCompareKey, getAllMessages })
+        expect(result).toMatchObject({ status: 'ok', targetSessionId: null })
+    })
+
+    it('ignores only live turn-failure replies in the Codex comparison', () => {
+        const failure = (data: Record<string, unknown>) => codexCompareKey({ role: 'agent', content: { type: 'codex', data: { type: 'message', ...data } } })
+        expect(failure({ message: 'Codex error: boom', id: 'codex:thread-1:turn-1:thread:task_failed', turn_id: 'turn-1' })).toBeNull()
+        // A genuine reply is compared, whatever its text.
+        expect(failure({ message: 'Codex error: boom', id: 'codex:thread-1:turn-1:item-1:agent_message', turn_id: 'turn-1' })).not.toBeNull()
+        expect(failure({ message: 'Codex error: boom', id: 'x' })).not.toBeNull()
+    })
 })
