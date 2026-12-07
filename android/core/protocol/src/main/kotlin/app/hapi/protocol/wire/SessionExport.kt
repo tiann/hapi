@@ -28,8 +28,17 @@ const val SESSION_EXPORT_SCHEMA_VERSION: Int = 2
 /** `SESSION_EXPORT_MESSAGE_LIMIT` — over this the hub answers the warning (unless forced). */
 const val SESSION_EXPORT_MESSAGE_LIMIT: Int = 20_000
 
-/** `SESSION_EXPORT_MAX_BYTES` — the client-side second guard on the built artifact. */
+/** `SESSION_EXPORT_MAX_BYTES` — hub/web hard cap from `shared/src/sessionExport.ts`. */
 const val SESSION_EXPORT_MAX_BYTES: Long = 100L * 1024 * 1024
+
+/**
+ * Android client safety cap for session exports (16 MiB). Even with streaming
+ * serialization to disk, decoding a JSON export response into the wire tree
+ * and DTOs uses several multiples of the payload size in heap; capping mobile
+ * exports here prevents uncaught [OutOfMemoryError] on constrained devices
+ * while failing gracefully in the UI.
+ */
+const val SESSION_EXPORT_MOBILE_MAX_BYTES: Long = 16L * 1024 * 1024
 
 /** Stable `code` of the 413 too-large body. */
 const val SESSION_EXPORT_TOO_LARGE_CODE: String = "session_export_too_large"

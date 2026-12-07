@@ -12,7 +12,9 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerializationException
 import okhttp3.OkHttpClient
@@ -127,5 +129,49 @@ class HapiApiSessionExportTest {
 
         val error = assertFailsWith<SerializationException> { session.api.getSessionExport("s1") }
         assertEquals("Unsupported session export schema version 3", error.message)
+    }
+
+    @Test
+    fun `response whose Content-Length exceeds maxBytes fails fast with too-large exception`() = runBlocking {
+        val payloadBytes = payloadBody.toByteArray(Charsets.UTF_8).size.toLong()
+        server.enqueue(ok(payloadBody))
+
+        val error = assertFailsWith<SessionExportResponseTooLargeException> {
+            session.api.getSessionExport("s1", maxBytes = payloadBytes - 1)
+        }
+        assertEquals(payloadBytes, error.observedBytes)
+        assertEquals(payloadBytes - 1, error.maxBytes)
+        assertTrue(error.exactBytes)
+    }
+
+    @Test
+    fun `chunked response exceeding maxBytes aborts stream with too-large exception`() = runBlocking {
+        val payloadBytes = payloadBody.toByteArray(Charsets.UTF_8).size.toLong()
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setChunkedBody(payloadBody, 32),
+        )
+
+        val error = assertFailsWith<SessionExportResponseTooLargeException> {
+            session.api.getSessionExport("s1", maxBytes = payloadBytes - 1)
+        }
+        assertEquals(payloadBytes - 1, error.maxBytes)
+        assertTrue(error.observedBytes > error.maxBytes)
+        assertFalse(error.exactBytes)
+    }
+
+    @Test
+    fun `response matching exact maxBytes succeeds`() = runBlocking {
+        val payloadBytes = payloadBody.toByteArray(Charsets.UTF_8).size.toLong()
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setChunkedBody(payloadBody, 32),
+        )
+
+        val response = session.api.getSessionExport("s1", maxBytes = payloadBytes)
+        val full = assertIs<SessionExportResponse.Full>(response)
+        assertEquals("s1", full.export.session.id)
     }
 }

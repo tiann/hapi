@@ -121,14 +121,35 @@ class SessionExportPendingSaveTest {
             override suspend fun read(): SessionExportFormat = SessionExportFormat.JSON
             override suspend fun write(format: SessionExportFormat) = Unit
         }
-        val dispatcher = eager()
-        val before = SessionExportController("sess-1", fetcher, store, CoroutineScope(dispatcher), dispatcher, dispatcher)
-        before.requestExport(SessionExportOutlet.SAVE)
-        assertIs<SessionExportUiState.Ready>(before.state.value)
+        val cacheDir = tempDir()
+        try {
+            val dispatcher = eager()
+            val before = SessionExportController(
+                "sess-1",
+                fetcher,
+                store,
+                CoroutineScope(dispatcher),
+                cacheDir,
+                dispatcher,
+                dispatcher,
+            )
+            before.requestExport(SessionExportOutlet.SAVE)
+            assertIs<SessionExportUiState.Ready>(before.state.value)
 
-        val after = SessionExportController("sess-1", fetcher, store, CoroutineScope(dispatcher), dispatcher, dispatcher)
-        assertIs<SessionExportUiState.Idle>(after.state.value)
-        assertNull((after.state.value as? SessionExportUiState.Ready)?.artifact)
+            val after = SessionExportController(
+                "sess-1",
+                fetcher,
+                store,
+                CoroutineScope(dispatcher),
+                cacheDir,
+                dispatcher,
+                dispatcher,
+            )
+            assertIs<SessionExportUiState.Idle>(after.state.value)
+            assertNull((after.state.value as? SessionExportUiState.Ready)?.artifact)
+        } finally {
+            cacheDir.deleteRecursively()
+        }
     }
 
     @Test
@@ -265,6 +286,27 @@ class SessionExportPendingSaveTest {
             }
             assertEquals("application/json" to armed.filename, launchInput)
             assertEquals(artifactText, File(armed.path).readText())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `armStagedAndLaunch deletes already-staged file when picker launch fails`() = runTest {
+        val cacheDir = tempDir()
+        try {
+            val full = fullResponse() as SessionExportResponse.Full
+            val staged = assertIs<StageSessionExportResult.Staged>(
+                stageSessionExportStream(full.export, full.raw, SessionExportFormat.JSON, cacheDir),
+            ).artifact
+            assertTrue(File(staged.path).isFile)
+
+            assertFailsWith<IllegalStateException> {
+                SessionExportPendingSave.armStagedAndLaunch(staged, eager()) {
+                    throw IllegalStateException("picker unavailable")
+                }
+            }
+            assertFalse(File(staged.path).exists(), "staged file survived refused launch")
         } finally {
             cacheDir.deleteRecursively()
         }

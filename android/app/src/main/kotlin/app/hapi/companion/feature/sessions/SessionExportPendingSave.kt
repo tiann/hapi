@@ -3,6 +3,11 @@ package app.hapi.companion.feature.sessions
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import app.hapi.protocol.chat.SessionExportArtifact
+import app.hapi.protocol.chat.SessionExportFormat
+import app.hapi.protocol.chat.SessionExportWriteResult
+import app.hapi.protocol.chat.writeSessionExportArtifact
+import app.hapi.protocol.wire.SESSION_EXPORT_MOBILE_MAX_BYTES
+import app.hapi.protocol.wire.SessionExport
 import java.io.File
 import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
@@ -10,27 +15,94 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 
 /** Age past which a staged export is swept from the cache (FullTextAction precedent). */
 private const val STAGED_EXPORT_MAX_AGE_MS: Long = 86_400_000
+
+/** A built export artifact already streamed to a cache file (no full text held in heap). */
+data class SessionExportStagedArtifact(
+    val path: String,
+    val filename: String,
+    val format: SessionExportFormat,
+    val messageCount: Int,
+    /** Exact UTF-8 byte count written to [path]. */
+    val byteCount: Long,
+)
+
+/** Outcome of streaming a fetched session export directly into the cache directory. */
+internal sealed class StageSessionExportResult {
+    data class Staged(val artifact: SessionExportStagedArtifact) : StageSessionExportResult()
+    data class TooLarge(val count: Int, val estimatedBytes: Long, val maxBytes: Long) : StageSessionExportResult()
+}
+
+private fun prepareExportCacheDir(cacheDir: File): File {
+    val directory = File(cacheDir, "text-exports").apply { mkdirs() }
+    directory.listFiles()
+        ?.filter { System.currentTimeMillis() - it.lastModified() > STAGED_EXPORT_MAX_AGE_MS }
+        ?.forEach { it.delete() }
+    return directory
+}
+
+/**
+ * Streams a fetched export directly into a UTF-8 file in `cacheDir/text-exports`
+ * via [writeSessionExportArtifact] (BufferedWriter / OutputStreamWriter),
+ * avoiding full-payload [String] and [ByteArray] copies in heap. Removes the
+ * temp file on any write failure or when [maxBytes] is exceeded.
+ */
+internal fun stageSessionExportStream(
+    export: SessionExport,
+    raw: JsonElement,
+    format: SessionExportFormat,
+    cacheDir: File,
+    maxBytes: Long = SESSION_EXPORT_MOBILE_MAX_BYTES,
+): StageSessionExportResult {
+    val directory = prepareExportCacheDir(cacheDir)
+    val staged = File.createTempFile("hapi-export-", ".${format.extension}", directory)
+    try {
+        val result = staged.outputStream().use { out ->
+            writeSessionExportArtifact(export, raw, format, out, maxBytes)
+        }
+        return when (result) {
+            is SessionExportWriteResult.Written -> StageSessionExportResult.Staged(
+                SessionExportStagedArtifact(
+                    path = staged.absolutePath,
+                    filename = result.info.filename,
+                    format = result.info.format,
+                    messageCount = result.info.messageCount,
+                    byteCount = result.info.byteCount,
+                ),
+            )
+            is SessionExportWriteResult.TooLarge -> {
+                staged.delete()
+                StageSessionExportResult.TooLarge(
+                    count = result.count,
+                    estimatedBytes = result.estimatedBytes,
+                    maxBytes = result.maxBytes,
+                )
+            }
+        }
+    } catch (failure: Throwable) {
+        staged.delete()
+        throw failure
+    }
+}
 
 /**
  * Stages export [text] as a UTF-8 file in the cache directory both outlets
  * share (`text-exports`, swept of day-old files first — the FullTextAction
  * precedent). A failed write removes the file it started, so a full disk
  * leaves no partial artifact behind. [write] is the seam that regression
- * drives; production writes [text].
+ * drives; production streams [text] through a [java.io.BufferedWriter] without
+ * allocating a full-payload [ByteArray].
  */
 internal fun stageSessionExport(
     text: String,
     extension: String,
     cacheDir: File,
-    write: (File) -> Unit = { it.writeText(text, Charsets.UTF_8) },
+    write: (File) -> Unit = { file -> file.bufferedWriter(Charsets.UTF_8).use { it.write(text) } },
 ): File {
-    val directory = File(cacheDir, "text-exports").apply { mkdirs() }
-    directory.listFiles()
-        ?.filter { System.currentTimeMillis() - it.lastModified() > STAGED_EXPORT_MAX_AGE_MS }
-        ?.forEach { it.delete() }
+    val directory = prepareExportCacheDir(cacheDir)
     val staged = File.createTempFile("hapi-export-", ".$extension", directory)
     try {
         write(staged)
@@ -145,6 +217,30 @@ class SessionExportPendingSave(
                 filename = artifact.filename,
                 byteCount = staged.length(),
             )
+        }
+
+        /**
+         * Hands off an already-streamed [SessionExportStagedArtifact] to the
+         * SAF picker. If launching the picker fails or is cancelled, the staged
+         * file is removed cleanly and the failure propagates.
+         */
+        suspend fun armStagedAndLaunch(
+            staged: SessionExportStagedArtifact,
+            io: CoroutineDispatcher = Dispatchers.IO,
+            launch: (pending: SessionExportPendingSave) -> Unit,
+        ): SessionExportPendingSave {
+            val pending = SessionExportPendingSave(
+                path = staged.path,
+                filename = staged.filename,
+                byteCount = staged.byteCount,
+            )
+            try {
+                launch(pending)
+            } catch (failure: Throwable) {
+                withContext(NonCancellable + io) { File(pending.path).delete() }
+                throw failure
+            }
+            return pending
         }
 
         /**

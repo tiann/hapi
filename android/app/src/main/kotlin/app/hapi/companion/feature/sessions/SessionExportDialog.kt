@@ -42,12 +42,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.HapiTheme
-import app.hapi.protocol.chat.SessionExportArtifact
 import app.hapi.protocol.chat.SessionExportFormat
 import app.hapi.protocol.chat.formatExportSize
+import java.io.File
 import java.text.NumberFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -93,8 +94,8 @@ fun SessionExportDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val controller = remember(sessionId, support) {
-        SessionExportController(sessionId, support.fetcher, support.formatStore, scope)
+    val controller = remember(sessionId, support, context) {
+        SessionExportController(sessionId, support.fetcher, support.formatStore, scope, context.cacheDir)
     }
     val state by controller.state.collectAsState()
     val format by controller.format.collectAsState()
@@ -102,12 +103,11 @@ fun SessionExportDialog(
     val ready = state is SessionExportUiState.Ready
     val warned = state is SessionExportUiState.Warned
 
-    fun shareArtifact(artifact: SessionExportArtifact) {
+    fun shareArtifact(artifact: SessionExportStagedArtifact) {
         scope.launch {
+            val file = File(artifact.path)
             try {
                 val uri = withContext(Dispatchers.IO) {
-                    // FullTextAction precedent: cache/text-exports with a 24h sweep.
-                    val file = stageSessionExport(artifact.text, artifact.format.extension, context.cacheDir)
                     FileProvider.getUriForFile(context, context.packageName + ".attachments", file)
                 }
                 val send = Intent(Intent.ACTION_SEND).apply {
@@ -120,8 +120,10 @@ fun SessionExportDialog(
                 controller.reset()
                 onDismiss()
             } catch (cancel: CancellationException) {
+                withContext(NonCancellable + Dispatchers.IO) { file.delete() }
                 throw cancel
             } catch (_: Exception) {
+                withContext(NonCancellable + Dispatchers.IO) { file.delete() }
                 controller.writeFailed()
             }
         }
@@ -183,7 +185,7 @@ fun SessionExportDialog(
                 // like the Share outlet does, instead of escaping this
                 // effect and crashing the app.
                 try {
-                    SessionExportPendingSave.armAndLaunch(current.artifact, context.cacheDir) { armed ->
+                    SessionExportPendingSave.armStagedAndLaunch(current.artifact) { armed ->
                         pendingSave = armed
                         saveLauncher.launch(current.artifact.format.mimeType to armed.filename)
                     }
@@ -306,12 +308,19 @@ fun SessionExportDialog(
 /** Maps the terminal states to their message; null when there is no error box. */
 @Composable
 private fun sessionExportErrorText(state: SessionExportUiState): String? = when (state) {
-    is SessionExportUiState.TooLarge -> stringResource(
-        R.string.session_export_error_too_large,
-        grouped(state.count),
-        formatExportSize(state.estimatedBytes),
-        formatExportSize(state.maxBytes),
-    )
+    is SessionExportUiState.TooLarge -> if (state.count != null && state.estimatedBytes != null) {
+        stringResource(
+            R.string.session_export_error_too_large,
+            grouped(state.count),
+            formatExportSize(state.estimatedBytes),
+            formatExportSize(state.maxBytes),
+        )
+    } else {
+        stringResource(
+            R.string.session_export_error_too_large_device,
+            formatExportSize(state.maxBytes),
+        )
+    }
     is SessionExportUiState.Failed -> when (val failure = state.failure) {
         is SessionExportFailure.Write -> stringResource(R.string.session_export_error_write)
         is SessionExportFailure.Transport ->

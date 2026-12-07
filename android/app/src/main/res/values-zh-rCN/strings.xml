@@ -835,6 +835,7 @@
     <string name="session_export_warning_title">导出内容较大</string>
     <string name="session_export_warning_description">此导出包含 %1$s 条消息，预计大小为 %2$s，超过建议的 %3$s 条消息阈值。</string>
     <string name="session_export_error_too_large">导出内容过大，无法安全准备（%1$s 条消息，%2$s；上限 %3$s）。</string>
+    <string name="session_export_error_too_large_device">导出内容超出本设备的 %1$s 安全上限，无法在此设备上准备。</string>
     <string name="session_export_error_default">导出对话失败</string>
     <string name="session_export_error_write">无法写入导出文件。</string>
     <string name="session_export_saved">已保存 %1$s</string>

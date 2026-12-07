@@ -50,21 +50,30 @@ private fun formatFrontMatter(export: SessionExport, title: String): String {
     return lines.joinToString("\n")
 }
 
-private fun formatScratchlistSection(export: SessionExport): String? {
-    if (export.scratchlist.isEmpty()) return null
-    val blocks = mutableListOf("## Scratchlist")
+private fun writeScratchlistSection(export: SessionExport, out: Appendable): Boolean {
+    if (export.scratchlist.isEmpty()) return false
+    out.append("\n\n## Scratchlist")
     for (entry in export.scratchlist) {
         val timestamp = formatExportTimestamp(entry.createdAt)
-        val attachments = if (entry.attachments.isNotEmpty()) {
-            "\n\n" + entry.attachments.joinToString("\n") { attachment ->
-                "- Attachment: ${attachment.filename} (${attachment.mimeType}, ${attachment.size} bytes)"
+        out.append("\n\n### Note\n\n_Time: ")
+        out.append(timestamp)
+        out.append("_\n\n")
+        out.append(entry.text)
+        if (entry.attachments.isNotEmpty()) {
+            out.append("\n\n")
+            entry.attachments.forEachIndexed { index, attachment ->
+                if (index > 0) out.append('\n')
+                out.append("- Attachment: ")
+                out.append(attachment.filename)
+                out.append(" (")
+                out.append(attachment.mimeType)
+                out.append(", ")
+                out.append(attachment.size.toString())
+                out.append(" bytes)")
             }
-        } else {
-            ""
         }
-        blocks.add("### Note\n\n_Time: ${timestamp}_\n\n${entry.text}${attachments}")
     }
-    return blocks.joinToString("\n\n")
+    return true
 }
 
 private fun truncateExportText(value: String, maxLength: Int): String =
@@ -126,19 +135,32 @@ private fun formatNormalizedMessage(message: NormalizedMessage): String? {
     return "## Assistant\n\n_Time: ${timestamp}_\n\n${parts.joinToString("\n\n")}"
 }
 
-/** `serializeSessionMarkdown` — the whole document, sections joined by blank lines. */
-fun serializeSessionMarkdown(export: SessionExport): String {
+/**
+ * Streams the Markdown export directly into [out] (e.g. a
+ * [java.io.BufferedWriter] over a staging file), formatting one message at a
+ * time instead of collecting every section into a giant intermediate list and
+ * joined [String].
+ */
+fun writeSessionMarkdown(export: SessionExport, out: Appendable) {
     val title = getSessionTitle(export)
-    val sections = mutableListOf(
-        formatFrontMatter(export, title),
-        "# $title",
-        "Session: `${export.session.id}`",
-        "Exported: ${formatExportTimestamp(export.exportedAt)}",
-    )
-    formatScratchlistSection(export)?.let { sections.add(it) }
+    out.append(formatFrontMatter(export, title))
+    out.append("\n\n# ")
+    out.append(title)
+    out.append("\n\nSession: `")
+    out.append(export.session.id)
+    out.append("`\n\nExported: ")
+    out.append(formatExportTimestamp(export.exportedAt))
+    writeScratchlistSection(export, out)
     for (message in export.messages) {
         val normalized = normalizeDecryptedMessage(message) ?: continue
-        formatNormalizedMessage(normalized)?.let { sections.add(it) }
+        val formatted = formatNormalizedMessage(normalized) ?: continue
+        out.append("\n\n")
+        out.append(formatted)
     }
-    return sections.joinToString("\n\n") + "\n"
+    out.append('\n')
+}
+
+/** `serializeSessionMarkdown` — the whole document, sections joined by blank lines. */
+fun serializeSessionMarkdown(export: SessionExport): String = buildString {
+    writeSessionMarkdown(export, this)
 }

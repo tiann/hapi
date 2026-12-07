@@ -835,6 +835,7 @@
     <string name="session_export_warning_title">大きなエクスポート</string>
     <string name="session_export_warning_description">このエクスポートには %1$s 件のメッセージが含まれ、推定サイズは %2$s です。推奨しきい値の %3$s 件を超えています。</string>
     <string name="session_export_error_too_large">このエクスポートは大きすぎるため、安全に準備できません（%1$s 件のメッセージ、%2$s、上限 %3$s）。</string>
+    <string name="session_export_error_too_large_device">このエクスポートはこのデバイスの安全上限（%1$s）を超えているため、ここでは準備できません。</string>
     <string name="session_export_error_default">会話のエクスポートに失敗しました</string>
     <string name="session_export_error_write">エクスポートファイルを書き込めませんでした。</string>
     <string name="session_export_saved">%1$s を保存しました</string>

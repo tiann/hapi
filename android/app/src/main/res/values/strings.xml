@@ -835,6 +835,7 @@
     <string name="session_export_warning_title">Large export</string>
     <string name="session_export_warning_description">This export contains %1$s messages and is estimated at %2$s. That exceeds the recommended threshold of %3$s messages.</string>
     <string name="session_export_error_too_large">This export is too large to safely prepare (%1$s messages, %2$s; maximum %3$s).</string>
+    <string name="session_export_error_too_large_device">This export exceeds this device\'s %1$s safety limit and cannot be prepared here.</string>
     <string name="session_export_error_default">Failed to export conversation</string>
     <string name="session_export_error_write">Could not write the export file.</string>
     <string name="session_export_saved">Saved %1$s</string>

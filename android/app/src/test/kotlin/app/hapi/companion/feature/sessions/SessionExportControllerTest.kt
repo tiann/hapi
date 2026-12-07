@@ -1,15 +1,20 @@
 package app.hapi.companion.feature.sessions
 
 import app.hapi.data.api.ApiError
+import app.hapi.data.api.SessionExportResponseTooLargeException
 import app.hapi.protocol.chat.SessionExportFormat
+import app.hapi.protocol.wire.SESSION_EXPORT_MOBILE_MAX_BYTES
 import app.hapi.protocol.wire.SessionExportResponse
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -33,6 +38,19 @@ import kotlinx.coroutines.withTimeoutOrNull
  * real builder (its byte-parity has its own fixture tests).
  */
 class SessionExportControllerTest {
+
+    private val cacheDirs = mutableListOf<File>()
+
+    private fun tempCacheDir(): File =
+        File(System.getProperty("java.io.tmpdir"), "hapi-export-ctrl-${System.nanoTime()}").also {
+            cacheDirs += it
+        }
+
+    @AfterTest
+    fun tearDown() {
+        cacheDirs.forEach { it.deleteRecursively() }
+        cacheDirs.clear()
+    }
 
     private class FakeFetcher(
         private val respond: suspend (force: Boolean) -> SessionExportResponse,
@@ -108,7 +126,9 @@ class SessionExportControllerTest {
         // their step-by-step semantics; the streamed-response test injects
         // the real single threads it asserts about.
         fetchDispatcher: CoroutineDispatcher = artifactDispatcher,
-    ) = SessionExportController("sess-1", fetcher, store, scope, artifactDispatcher, fetchDispatcher)
+        cacheDir: File = tempCacheDir(),
+        maxBytes: Long = SESSION_EXPORT_MOBILE_MAX_BYTES,
+    ) = SessionExportController("sess-1", fetcher, store, scope, cacheDir, artifactDispatcher, fetchDispatcher, maxBytes)
 
     /** Unconfined scope + artifact dispatcher: every step runs to completion synchronously. */
     private fun eagerDispatcher() = UnconfinedTestDispatcher()
@@ -259,6 +279,7 @@ class SessionExportControllerTest {
                 fetcher = fetcher,
                 formatStore = FakeStore(),
                 scope = scope,
+                cacheDir = tempCacheDir(),
                 artifactDispatcher = fetch,
                 fetchDispatcher = fetch,
             )
@@ -275,7 +296,7 @@ class SessionExportControllerTest {
                 "main dispatcher was blocked while the export body streamed",
             )
 
-            // …and the streamed body decodes into the exact artifact.
+            // …and the streamed body decodes and stages into the exact artifact file.
             val ready = runBlocking {
                 withTimeout(30_000) {
                     while (controller.state.value !is SessionExportUiState.Ready) delay(10)
@@ -283,7 +304,7 @@ class SessionExportControllerTest {
                 }
             }
             assertEquals(3_000, ready.artifact.messageCount)
-            assertTrue(ready.artifact.text.contains("streamed-chunk-marker-xyz"))
+            assertTrue(File(ready.artifact.path).readText().contains("streamed-chunk-marker-xyz"))
             assertTrue(ready.artifact.byteCount > 0)
             assertTrue(
                 "export-main-under-test" !in fetchThreads,
@@ -294,5 +315,70 @@ class SessionExportControllerTest {
             main.close()
             fetch.close()
         }
+    }
+
+    @Test
+    fun `oversized HTTP response surfaces cleanly as TooLarge without message count`() = runTest {
+        val store = FakeStore()
+        val fetcher = FakeFetcher { _ ->
+            throw SessionExportResponseTooLargeException(
+                observedBytes = 20L * 1024 * 1024,
+                maxBytes = SESSION_EXPORT_MOBILE_MAX_BYTES,
+                exactBytes = false,
+            )
+        }
+        val controller = controller(fetcher, store, CoroutineScope(eagerDispatcher()), eagerDispatcher())
+
+        controller.requestExport(SessionExportOutlet.SAVE)
+
+        val tooLarge = assertIs<SessionExportUiState.TooLarge>(controller.state.value)
+        assertNull(tooLarge.count)
+        assertNull(tooLarge.estimatedBytes)
+        assertEquals(SESSION_EXPORT_MOBILE_MAX_BYTES, tooLarge.maxBytes)
+    }
+
+    @Test
+    fun `warning whose estimated size already exceeds mobile cap lands directly in TooLarge`() = runTest {
+        val store = FakeStore()
+        val hugeEstimate = SESSION_EXPORT_MOBILE_MAX_BYTES + 1024
+        val fetcher = FakeFetcher { _ ->
+            SessionExportResponse.parse(
+                """{"type":"warning","count":35000,"limit":20000,"estimatedBytes":$hugeEstimate}""",
+            )
+        }
+        val controller = controller(fetcher, store, CoroutineScope(eagerDispatcher()), eagerDispatcher())
+
+        controller.requestExport(SessionExportOutlet.SAVE)
+
+        val tooLarge = assertIs<SessionExportUiState.TooLarge>(controller.state.value)
+        assertEquals(35_000, tooLarge.count)
+        assertEquals(hugeEstimate, tooLarge.estimatedBytes)
+        assertEquals(SESSION_EXPORT_MOBILE_MAX_BYTES, tooLarge.maxBytes)
+    }
+
+    @Test
+    fun `streamed output exceeding maxBytes deletes partial file and reports TooLarge`() = runTest {
+        val cacheDir = tempCacheDir()
+        val store = FakeStore()
+        val fetcher = FakeFetcher { _ -> fullResponse() }
+        val controller = controller(
+            fetcher = fetcher,
+            store = store,
+            scope = CoroutineScope(eagerDispatcher()),
+            artifactDispatcher = eagerDispatcher(),
+            cacheDir = cacheDir,
+            maxBytes = 32,
+        )
+
+        controller.requestExport(SessionExportOutlet.SAVE)
+
+        val tooLarge = assertIs<SessionExportUiState.TooLarge>(controller.state.value)
+        assertEquals(1, tooLarge.count)
+        assertEquals(32L, tooLarge.maxBytes)
+        assertTrue((tooLarge.estimatedBytes ?: 0L) > 32L)
+        assertTrue(
+            File(cacheDir, "text-exports").listFiles().orEmpty().isEmpty(),
+            "partial staged file was left behind after cap exceeded",
+        )
     }
 }

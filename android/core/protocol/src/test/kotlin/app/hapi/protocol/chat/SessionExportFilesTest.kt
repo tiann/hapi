@@ -1,8 +1,11 @@
 package app.hapi.protocol.chat
 
 import app.hapi.protocol.wire.HapiJson
+import app.hapi.protocol.wire.SESSION_EXPORT_MOBILE_MAX_BYTES
 import app.hapi.protocol.wire.SessionExportResponse
+import java.io.ByteArrayOutputStream
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -256,5 +259,105 @@ class SessionExportFilesTest {
             .jsonObject["messages"]!!.jsonArray[0].jsonObject["content"]!!
             .jsonObject["content"]!!.jsonObject["text"]!!.jsonPrimitive.content
         assertEquals("split \ud83d and \ude00, pair 😀", text)
+    }
+
+    // --------------------------------------------------- streaming writer --
+
+    @Test
+    fun `streaming json and markdown writers match in-memory builders byte for byte`() {
+        val full = export()
+        for (format in SessionExportFormat.entries) {
+            val expected = assertIs<SessionExportArtifactResult.Ready>(
+                buildSessionExportArtifact(full.export, full.raw, format),
+            ).artifact
+
+            val out = ByteArrayOutputStream()
+            val result = writeSessionExportArtifact(full.export, full.raw, format, out)
+            val written = assertIs<SessionExportWriteResult.Written>(result).info
+
+            assertEquals(expected.filename, written.filename)
+            assertEquals(expected.format, written.format)
+            assertEquals(expected.messageCount, written.messageCount)
+            assertEquals(expected.byteCount, written.byteCount)
+            assertContentEquals(expected.text.toByteArray(Charsets.UTF_8), out.toByteArray())
+        }
+    }
+
+    @Test
+    fun `streaming json writer escapes lone surrogates and keeps pairs intact across 8 KiB buffer boundary`() {
+        // Place a valid emoji surrogate pair across the 8 KiB BufferedWriter
+        // flush boundary alongside unpaired high and low surrogates.
+        val padding = "a".repeat(8 * 1024 - 10)
+        val full = SessionExportResponse.parse(
+            """
+                {
+                  "schemaVersion": 2,
+                  "exportedAt": 1700000000123,
+                  "session": {
+                    "id": "abcdefgh1234",
+                    "namespace": "test",
+                    "seq": 1,
+                    "createdAt": 1700000000000,
+                    "updatedAt": 1700000000000,
+                    "active": false,
+                    "metadataVersion": 1,
+                    "agentStateVersion": 1,
+                    "thinking": false,
+                    "thinkingAt": 0,
+                    "metadata": { "path": "/p", "host": "h", "name": "Surrogate Stream" }
+                  },
+                  "messages": [
+                    { "id": "m1", "createdAt": 1700000000000, "content": { "role": "user", "content": { "type": "text", "text": "${padding}😀-hi:\ud83d-lo:\ude00-rev:\ude00\ud83d-end😀" } } }
+                  ],
+                  "scratchlist": []
+                }
+            """.trimIndent(),
+        ) as SessionExportResponse.Full
+
+        val out = ByteArrayOutputStream()
+        val written = assertIs<SessionExportWriteResult.Written>(
+            writeSessionExportArtifact(full.export, full.raw, SessionExportFormat.JSON, out),
+        )
+        val bytes = out.toByteArray()
+        assertEquals(bytes.size.toLong(), written.info.byteCount)
+
+        val exported = bytes.toString(Charsets.UTF_8)
+        assertTrue("""😀-hi:\ud83d-lo:\ude00-rev:\ude00\ud83d-end😀""" in exported)
+        assertFalse("?" in exported, "lone surrogate corrupted to '?' in streamed UTF-8")
+        assertFalse("\uFFFD" in exported, "surrogate pair corrupted to U+FFFD across buffer boundary")
+
+        val decoded = HapiJson.parseToJsonElement(exported.trimEnd('\n'))
+            .jsonObject["messages"]!!.jsonArray[0].jsonObject["content"]!!
+            .jsonObject["content"]!!.jsonObject["text"]!!.jsonPrimitive.content
+        assertEquals("${padding}😀-hi:\ud83d-lo:\ude00-rev:\ude00\ud83d-end😀", decoded)
+    }
+
+    @Test
+    fun `streaming writer enforces byte cap without writing past limit to sink`() {
+        val full = export()
+        for (format in SessionExportFormat.entries) {
+            val uncapped = ByteArrayOutputStream()
+            val fullInfo = assertIs<SessionExportWriteResult.Written>(
+                writeSessionExportArtifact(full.export, full.raw, format, uncapped),
+            ).info
+
+            val capped = ByteArrayOutputStream()
+            val result = writeSessionExportArtifact(full.export, full.raw, format, capped, maxBytes = 32)
+            val tooLarge = assertIs<SessionExportWriteResult.TooLarge>(result)
+
+            assertEquals(1, tooLarge.count)
+            assertEquals(32L, tooLarge.maxBytes)
+            assertEquals(fullInfo.byteCount, tooLarge.estimatedBytes)
+            assertTrue(capped.size() <= 32, "sink received ${capped.size()} bytes past cap of 32")
+        }
+    }
+
+    @Test
+    fun `utf8ByteLength matches utf8 byte array size across unicode planes and mobile cap is bounded`() {
+        val samples = listOf("", "ascii", "café", "привет", "项目中文", "emoji 😀🚀", "mix: aé中😀!")
+        for (sample in samples) {
+            assertEquals(sample.toByteArray(Charsets.UTF_8).size.toLong(), utf8ByteLength(sample), "mismatch for $sample")
+        }
+        assertEquals(16L * 1024 * 1024, SESSION_EXPORT_MOBILE_MAX_BYTES)
     }
 }
