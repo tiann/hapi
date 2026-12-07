@@ -108,6 +108,7 @@ describe('agy quota subprocess arguments', () => {
     it('reads quotas from an agy whose usage and credits each take more than 5s', async () => {
         // Timings measured with agy 1.5.25: models ~4s, /usage ~6.2s, /credits ~5.2s.
         vi.useFakeTimers()
+        killMock.mockResolvedValue(false)
         const delays: Record<string, number> = { models: 4_000, '/usage': 6_500, '/credits': 5_500 }
         spawnMock.mockImplementation((_command: string, args: string[]) => {
             const child = Object.assign(new EventEmitter(), {
@@ -132,6 +133,7 @@ describe('agy quota subprocess arguments', () => {
             expect(result.creditsLabel).toBe('10 G1 credits')
         } finally {
             vi.useRealTimers()
+            killMock.mockReset()
         }
     })
 
