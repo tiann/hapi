@@ -9,6 +9,7 @@ import app.hapi.data.sse.SseTransport
 import app.hapi.data.sse.TransportEvent
 import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.protocol.window.MessageViewMode
+import app.hapi.companion.Routes
 import app.hapi.data.store.LastSeenStore
 import app.hapi.data.store.MachineListStore
 import app.hapi.data.store.MessageWindowStores
@@ -198,6 +199,8 @@ internal open class FakeMessagesApi : ChatSessionApi {
 
     override suspend fun resumeSession(sessionId: String, permissionMode: String?): ResumeSessionResponse =
         ResumeSessionResponse(sessionId = sessionId)
+    override suspend fun getCursorChatStoreStatus(sessionId: String): app.hapi.protocol.wire.CursorChatStoreStatus =
+        error("cursor chat-store probe not scripted")
 
     override suspend fun forkConversation(
         sessionId: String,
@@ -208,7 +211,6 @@ internal open class FakeMessagesApi : ChatSessionApi {
         sessionId: String,
         messageLocalId: String,
     ): app.hapi.protocol.wire.RewindConversationResponse = error("Unexpected rewind")
-
     override suspend fun approvePermission(sessionId: String, requestId: String, options: ApprovePermissionRequest) {}
     override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?) {}
     override suspend fun setPermissionMode(sessionId: String, mode: String) {}
@@ -730,6 +732,56 @@ class ChatViewModelTest {
         harness.viewModel.markDisplayed(rendered.readThroughRevision, rendered.renderedReadState)
         harness.lastSeenStore.state.first { it.lastSeen[SESSION_ID] == 3L }
         assertTrue(LastSeenStore.isUnread(harness.sessionStore.summaries.value.single(), harness.lastSeenStore.state.value))
+        harness.viewModel.stop()
+    }
+
+    /**
+     * Review: "Preserve transcript visibility for self-citations" / "Suspend
+     * source-chat read tracking while another chat is visible".
+     *
+     * ChatHost pauses reading before a citation pushes another chat over this
+     * one (`beginInspection`), and must NOT pause for a citation to this very
+     * session — nothing re-composes the screen then, so a pause would stick.
+     * Both halves are decided by [Routes.isSelfCitation]; this pins the VM
+     * consequence of each.
+     */
+    @Test
+    fun `a paused transcript stays paused until explicitly resumed and a self citation does not pause it`() = runTest {
+        val harness = Harness(this, ScriptedTransport(listOf("ok")))
+        harness.sessionStore.summaries.value = listOf(summary(updatedAt = 500).copy(contentRevision = 4))
+        harness.api.tailResponses.add(MessagesResponse(
+            messages = listOf(agentMessage("a", 1, 100, "answer")),
+            page = page("latest", hasMore = false).copy(readThroughRevision = 3),
+        ))
+        harness.viewModel.start()
+        val rendered = harness.viewModel.uiState.first { !it.isSyncingTail && it.readThroughRevision == 3L }
+
+        // Self-citation: ChatHost takes no pause branch at all, so the
+        // rendered tail is still acknowledged (the hub's content revision
+        // settles on the rendered one, i.e. nothing newer is pending).
+        assertTrue(Routes.isSelfCitation(SESSION_ID, SESSION_ID))
+        harness.sessionStore.summaries.value = listOf(summary(updatedAt = 500).copy(contentRevision = 3))
+        harness.viewModel.markDisplayed(rendered.readThroughRevision, rendered.renderedReadState)
+        harness.lastSeenStore.state.first { it.lastSeen[SESSION_ID] == 3L }
+        assertTrue(!LastSeenStore.isUnread(harness.sessionStore.summaries.value.single(), harness.lastSeenStore.state.value))
+
+        // Another session: ChatHost pauses first (the cited chat covers this
+        // one). New activity arriving meanwhile must stay UNREAD — which is
+        // the review's "activity in A remains unread after following a
+        // citation to B".
+        assertTrue(!Routes.isSelfCitation(SESSION_ID, "session-b"))
+        harness.sessionStore.summaries.value = listOf(summary(updatedAt = 600).copy(contentRevision = 7))
+        harness.viewModel.beginInspection()
+        harness.viewModel.markDisplayed(7L, rendered.renderedReadState)
+        assertEquals(3L, harness.lastSeenStore.lastSeenAt(SESSION_ID))
+        assertTrue(LastSeenStore.isUnread(harness.sessionStore.summaries.value.single(), harness.lastSeenStore.state.value))
+
+        // Back: the screen recomposes, visibility and tail-follow resume, and
+        // the watermark catches up.
+        harness.viewModel.setTranscriptVisible(true)
+        harness.viewModel.readingViewportChanged(followsTail = true, needsOlder = false)
+        harness.viewModel.markDisplayed(7L, rendered.renderedReadState)
+        harness.lastSeenStore.state.first { it.lastSeen[SESSION_ID] == 7L }
         harness.viewModel.stop()
     }
 
