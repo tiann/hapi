@@ -34,6 +34,7 @@ describe('installCursorMcpOverlay', () => {
     /** Unit tests must not shell out to a real Cursor `agent` binary. */
     const noopEnable = () => ({ status: 0 });
     const previousMcpConfigDir = process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+    const previousCursorConfigDir = process.env.CURSOR_CONFIG_DIR;
 
     afterEach(() => {
         for (const root of roots.splice(0)) {
@@ -43,6 +44,11 @@ describe('installCursorMcpOverlay', () => {
             delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
         } else {
             process.env.HAPI_CURSOR_MCP_CONFIG_DIR = previousMcpConfigDir;
+        }
+        if (previousCursorConfigDir === undefined) {
+            delete process.env.CURSOR_CONFIG_DIR;
+        } else {
+            process.env.CURSOR_CONFIG_DIR = previousCursorConfigDir;
         }
     });
 
@@ -59,18 +65,51 @@ describe('installCursorMcpOverlay', () => {
 
     it('defaults MCP config dir to ~/.cursor (following a relocated home symlink)', () => {
         delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+        delete process.env.CURSOR_CONFIG_DIR;
         const homeCursor = join(homedir(), '.cursor');
         const expected = existsSync(homeCursor) ? realpathSync(homeCursor) : homeCursor;
         expect(resolveCursorMcpConfigDir()).toBe(expected);
         expect(resolveCursorMcpConfigDir(' /tmp/custom-cursor ')).toBe('/tmp/custom-cursor');
     });
 
-    it('honors HAPI_CURSOR_MCP_CONFIG_DIR when no override is passed', () => {
+    it('honors CURSOR_CONFIG_DIR over the legacy HAPI alias', () => {
+        const cursorNative = join(tmpdir(), `hapi-cursor-native-${randomUUID()}`);
+        const hapiAlias = join(tmpdir(), `hapi-cursor-alias-${randomUUID()}`);
+        mkdirSync(cursorNative, { recursive: true });
+        mkdirSync(hapiAlias, { recursive: true });
+        roots.push(cursorNative, hapiAlias);
+        process.env.CURSOR_CONFIG_DIR = cursorNative;
+        process.env.HAPI_CURSOR_MCP_CONFIG_DIR = hapiAlias;
+        expect(resolveCursorMcpConfigDir()).toBe(cursorNative);
+    });
+
+    it('honors HAPI_CURSOR_MCP_CONFIG_DIR when CURSOR_CONFIG_DIR is unset', () => {
         const custom = join(tmpdir(), `hapi-cursor-mcp-env-${randomUUID()}`);
         mkdirSync(custom, { recursive: true });
         roots.push(custom);
+        delete process.env.CURSOR_CONFIG_DIR;
         process.env.HAPI_CURSOR_MCP_CONFIG_DIR = custom;
         expect(resolveCursorMcpConfigDir()).toBe(custom);
+    });
+
+    it('syncs CURSOR_CONFIG_DIR when installing so agent mcp enable reads the same tree', () => {
+        const custom = join(tmpdir(), `hapi-cursor-sync-${randomUUID()}`);
+        mkdirSync(custom, { recursive: true });
+        roots.push(custom);
+        delete process.env.CURSOR_CONFIG_DIR;
+        process.env.HAPI_CURSOR_MCP_CONFIG_DIR = custom;
+        const cwd = makeProjectDir();
+        let enableEnv: NodeJS.ProcessEnv | undefined;
+        installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
+            serverId: 'hapi-sync-test',
+            mcpConfigDir: custom,
+            enableCursorMcp: () => {
+                enableEnv = { ...process.env };
+                return { status: 0 };
+            },
+        });
+        expect(process.env.CURSOR_CONFIG_DIR).toBe(custom);
+        expect(enableEnv?.CURSOR_CONFIG_DIR).toBe(custom);
     });
 
     it('writes per-session bridge into .cursor/mcp.json and removes only that id on cleanup', () => {

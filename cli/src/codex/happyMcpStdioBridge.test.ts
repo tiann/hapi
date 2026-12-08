@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type ToolHandler = (args: Record<string, unknown>) => Promise<unknown>
 
@@ -58,10 +58,24 @@ import { runHappyMcpStdioBridge } from './happyMcpStdioBridge'
 import { DISPLAY_LINKS_MCP_AUTH_ARG } from '@/claude/utils/displayLinksAuth'
 
 describe('runHappyMcpStdioBridge tool forwarding', () => {
+    const previousOrigin = process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+    const previousSession = process.env.HAPI_SESSION_ID
+
     beforeEach(() => {
         harness.tools.clear()
         harness.configs.clear()
         harness.callTool.mockClear()
+        // Isolate from the wrapping HAPI chat identity so overlay-target tests
+        // are not skipped by an originating-session mismatch.
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        delete process.env.HAPI_SESSION_ID
+    })
+
+    afterEach(() => {
+        if (previousOrigin === undefined) delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        else process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = previousOrigin
+        if (previousSession === undefined) delete process.env.HAPI_SESSION_ID
+        else process.env.HAPI_SESSION_ID = previousSession
     })
 
     it('describes display_image as user output rather than image input', async () => {
@@ -139,6 +153,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
     it('forwards per-session display_links and injects the local auth token', async () => {
         const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = sessionId
         await runHappyMcpStdioBridge([
             '--url',
             'http://127.0.0.1:43006',
@@ -171,6 +186,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         const bound = '2acd2599-525c-4774-825f-09ce7802549d'
         const boundTool = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
         const siblingTool = 'hapi_aaaaaaaa_bbbb_cccc_dddd_eeeeeeeeeeee_display_links'
+        process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = bound
         await runHappyMcpStdioBridge([
             '--url',
             'http://127.0.0.1:43006',
@@ -190,6 +206,24 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             urls: [{ href }],
             sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
         })).resolves.toMatchObject({ isError: true })
+        expect(harness.callTool).not.toHaveBeenCalled()
+    })
+
+    it('does not advertise display_links when originating Cursor session differs from overlay target', async () => {
+        const origin = '2acd2599-525c-4774-825f-09ce7802549d'
+        const sibling = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        const siblingTool = 'hapi_aaaaaaaa_bbbb_cccc_dddd_eeeeeeeeeeee_display_links'
+        process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = origin
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            siblingTool,
+            '--hapi-session-id',
+            sibling,
+        ])
+        expect(harness.tools.has(siblingTool)).toBe(false)
+        expect([...harness.tools.keys()].some((name) => name.endsWith('_display_links'))).toBe(false)
         expect(harness.callTool).not.toHaveBeenCalled()
     })
 

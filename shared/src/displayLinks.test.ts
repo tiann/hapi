@@ -42,6 +42,11 @@ describe('isDisplayableHttpHref', () => {
         '/relative/path',
         'not a url',
         '',
+        // Same-scheme relatives: WHATWG parses without a host; browsers resolve
+        // under the HAPI origin and 404 instead of opening the intended site.
+        'https:example.com/report',
+        'http:example.com/path',
+        'https:/example.com/report',
     ])('rejects %s', (href) => {
         expect(isDisplayableHttpHref(href)).toBe(false)
     })

@@ -44,13 +44,19 @@ export function cursorHapiMcpServerId(sessionId: string): string {
 /**
  * Resolve the Cursor MCP config directory.
  *
- * Precedence: explicit `override` → `HAPI_CURSOR_MCP_CONFIG_DIR` → `~/.cursor`.
+ * Precedence: explicit `override` → `CURSOR_CONFIG_DIR` (Cursor CLI) →
+ * `HAPI_CURSOR_MCP_CONFIG_DIR` (legacy alias) → `~/.cursor`.
  * Relocated homes (e.g. `~/.cursor` → `/var/lib/hapi/cursor`) are followed to a
  * real directory so the overlay can write `mcp.json` on the target filesystem.
  * Symlinked `mcp.json` files are still refused at write time.
+ *
+ * Write / `agent mcp enable` / ACP child must agree: callers that honor a
+ * non-default dir should also export `CURSOR_CONFIG_DIR` (see
+ * {@link syncCursorConfigDirEnv}).
  */
 export function resolveCursorMcpConfigDir(override?: string): string {
-    const fromEnv = process.env.HAPI_CURSOR_MCP_CONFIG_DIR?.trim();
+    const fromEnv = process.env.CURSOR_CONFIG_DIR?.trim()
+        || process.env.HAPI_CURSOR_MCP_CONFIG_DIR?.trim();
     const trimmed = override?.trim() || fromEnv || '';
     const candidate = trimmed.length > 0 ? trimmed : join(homedir(), '.cursor');
     const entry = lstatSync(candidate, { throwIfNoEntry: false });
@@ -76,6 +82,12 @@ export function resolveCursorMcpConfigDir(override?: string): string {
         throw new Error(`Cursor config path is not a directory: ${candidate}`);
     }
     return candidate;
+}
+
+/** Export Cursor's native config-dir env so enable + ACP child read the same tree we write. */
+export function syncCursorConfigDirEnv(dir: string = resolveCursorMcpConfigDir()): string {
+    process.env.CURSOR_CONFIG_DIR = dir;
+    return dir;
 }
 
 type McpServerEntry = {
@@ -112,10 +124,15 @@ const LOCK_RETRY_INTERVAL_MS = 50;
 const MAX_LOCK_ATTEMPTS = 100;
 
 function defaultEnableCursorMcp(cwd: string, id: string): EnableCursorMcpResult {
+    const cursorDir = syncCursorConfigDirEnv();
     return spawnSync('agent', ['mcp', 'enable', id], {
         cwd,
         encoding: 'utf-8',
         timeout: 30_000,
+        env: {
+            ...process.env,
+            CURSOR_CONFIG_DIR: cursorDir,
+        },
     });
 }
 
@@ -324,11 +341,13 @@ export function installCursorMcpOverlay(
     }
 
     // resolveCursorMcpConfigDir follows a relocated ~/.cursor symlink to a real dir.
-    const cursorDir = resolveCursorMcpConfigDir(options.mcpConfigDir);
+    const cursorDir = syncCursorConfigDirEnv(resolveCursorMcpConfigDir(options.mcpConfigDir));
     const mcpJsonPath = join(cursorDir, 'mcp.json');
     const lockPath = `${mcpJsonPath}.hapi.lock`;
     mkdirSync(cursorDir, { recursive: true });
 
+    // Do not stamp HAPI_SESSION_ID / ORIGIN into mcp.json — those must come from
+    // the Cursor agent env so a sibling overlay sees the *calling* chat identity.
     const installedHapi: McpServerEntry = {
         command: bridge.command,
         args: [...bridge.args],

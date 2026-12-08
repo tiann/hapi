@@ -53,13 +53,19 @@ export function displayLinkScheme(href: string): string | null {
 export function isDisplayableHttpHref(href: string): boolean {
     if (typeof href !== 'string') return false
     if (href.length === 0 || href.length > MAX_DISPLAY_LINK_HREF_LENGTH) return false
-    const scheme = displayLinkScheme(href)
+    const trimmed = href.trim()
+    // Require an explicit http(s) authority (`https://host/...`). Same-scheme
+    // relatives like `https:example.com/report` parse in WHATWG without a host
+    // and the browser resolves them under the HAPI origin (404).
+    if (!/^https?:\/\//i.test(trimmed)) return false
+    const scheme = displayLinkScheme(trimmed)
     if (scheme === null) return false
     if (DENY_SCHEMES.has(scheme)) return false
     if (scheme !== 'http' && scheme !== 'https') return false
     try {
-        const parsed = new URL(href.trim())
-        return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+        const parsed = new URL(trimmed)
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+        return parsed.hostname.trim().length > 0
     } catch {
         return false
     }

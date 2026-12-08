@@ -8,6 +8,15 @@ import { configuration } from '@/configuration';
 export const HAPI_SESSION_ID_ENV = 'HAPI_SESSION_ID';
 
 /**
+ * Cursor ACP originating-session stamp. Concurrent `hapi-*` overlays share one
+ * user mcp.json; the stdio bridge compares this with `--hapi-session-id` so a
+ * sibling overlay selected from another chat cannot publish with that sibling's
+ * credential. Distinct from {@link HAPI_SESSION_ID_ENV} so mcp.json target stamps
+ * cannot overwrite the launcher identity.
+ */
+export const HAPI_CURSOR_ORIGIN_SESSION_ID_ENV = 'HAPI_CURSOR_ORIGIN_SESSION_ID';
+
+/**
  * Publish the hub session id into `process.env` so every downstream agent spawn
  * inherits it. HAPI runs one hub session per CLI process (the runner forks a
  * fresh `hapi` child per session, and local invocations are 1:1), and every
@@ -31,6 +40,9 @@ export function exportHapiSessionEnv(sessionId: string): void {
         return;
     }
     process.env[HAPI_SESSION_ID_ENV] = sessionId;
+    // Cursor MCP children typically inherit the agent env; stamp origin so the
+    // display_links bridge can refuse a sibling overlay selected from this chat.
+    process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = sessionId;
 }
 
 /**

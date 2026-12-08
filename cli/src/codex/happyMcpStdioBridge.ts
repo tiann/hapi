@@ -97,7 +97,15 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
   try {
     // Resolve target HTTP MCP URL
     const { url: urlFromArgs, toolNames, sessionId: sessionIdFromArgs } = parseArgs(argv);
-    const bridgeSessionId = (sessionIdFromArgs || process.env.HAPI_SESSION_ID || '').trim() || null;
+    // Overlay target comes from launcher args (mcp.json). Do not fall back to
+    // HAPI_SESSION_ID here — that env is the *originating* Cursor chat and may
+    // differ when a sibling overlay is selected.
+    const bridgeSessionId = (sessionIdFromArgs || '').trim() || null;
+    const originSessionId = (
+      process.env.HAPI_CURSOR_ORIGIN_SESSION_ID?.trim()
+      || process.env.HAPI_SESSION_ID?.trim()
+      || ''
+    ) || null;
     const displayLinksAuthToken = bridgeSessionId ? readDisplayLinksToken(bridgeSessionId) : null;
 
     // HAPI_DISABLE_PEER_TOOLS=1: drop peer tools even when explicitly listed,
@@ -339,12 +347,16 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
 
     // Cursor keeps every session's hapi-* overlay enabled in one user MCP
     // config. Only advertise THIS bridge's bound session tool name, and refuse
-    // calls whose sessionId does not match — a sibling overlay's tool must not
-    // publish through this process's credential/URL.
+    // when the originating Cursor chat (env) differs from the overlay target
+    // (args) — selecting a sibling overlay must not load that sibling's token.
     if (toolNames.has('display_links') || [...toolNames].some((name) => isDisplayLinksToolName(name))) {
       if (!bridgeSessionId) {
         process.stderr.write(
-          '[hapi-mcp] display_links requires --hapi-session-id (or HAPI_SESSION_ID) so the tool binds to one session\n'
+          '[hapi-mcp] display_links requires --hapi-session-id so the tool binds to one session\n'
+        );
+      } else if (originSessionId && originSessionId !== bridgeSessionId) {
+        process.stderr.write(
+          '[hapi-mcp] display_links skipped: originating Cursor session does not match overlay target\n'
         );
       } else {
         let displayLinksToolName: string;
@@ -366,6 +378,11 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
             },
             async (args: Record<string, unknown>) => {
               try {
+                if (originSessionId && originSessionId !== bridgeSessionId) {
+                  throw new Error(
+                    'display_links refused: originating Cursor session does not match overlay target'
+                  );
+                }
                 assertBoundDisplayLinksSession(bridgeSessionId, args.sessionId);
                 if (!displayLinksAuthToken) {
                   return {
