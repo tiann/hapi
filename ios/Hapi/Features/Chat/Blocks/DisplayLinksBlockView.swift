@@ -2,6 +2,22 @@ import HapiProtocol
 import HapiUI
 import SwiftUI
 
+/// Open path shared by the card Button and unit tests (avoids UIControl hunting).
+func openDisplayLinksHref(_ href: String, using open: (URL) -> Void) {
+    guard let link = displayableHttpURL(from: href) else { return }
+    open(link)
+}
+
+/// Shared validator first; then Foundation URL for open (escape spaces for URL(string:)).
+func displayableHttpURL(from href: String) -> URL? {
+    guard isDisplayableHttpHref(href) else { return nil }
+    let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let url = URL(string: trimmed) {
+        return url
+    }
+    return URL(string: trimmed.replacingOccurrences(of: " ", with: "%20"))
+}
+
 /// Port of web `DisplayLinksCard`: tappable http(s) URL rows with Copy.
 struct DisplayLinksBlockView: View {
     let block: DisplayLinksBlock
@@ -16,10 +32,12 @@ struct DisplayLinksBlockView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ForEach(Array(block.urls.enumerated()), id: \.offset) { index, url in
-                if let link = displayableHttpURL(from: url.href) {
+                if displayableHttpURL(from: url.href) != nil {
                     HStack(alignment: .center, spacing: 8) {
                         Button {
-                            hapiOpenURL(link)
+                            openDisplayLinksHref(url.href) { link in
+                                hapiOpenURL(link)
+                            }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(url.title?.isEmpty == false ? url.title! : url.href)
@@ -66,15 +84,5 @@ struct DisplayLinksBlockView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(Color.secondary.opacity(0.25))
         )
-    }
-
-    /// Shared validator first; then Foundation URL for open (escape spaces for URL(string:)).
-    private func displayableHttpURL(from href: String) -> URL? {
-        guard isDisplayableHttpHref(href) else { return nil }
-        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: trimmed) {
-            return url
-        }
-        return URL(string: trimmed.replacingOccurrences(of: " ", with: "%20"))
     }
 }

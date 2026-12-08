@@ -228,9 +228,12 @@ describe('redactDisplayLinksToolInput', () => {
         expect(isHapiDisplayLinksToolName('display_links')).toBe(false)
         expect(isHapiDisplayLinksToolName('other_server_display_links')).toBe(false)
         expect(isHapiDisplayLinksToolName('mcp__hapi__display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('hapi_docs_display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('hapi_abc_display_links')).toBe(false)
         expect(shouldRedactDisplayLinksToolInput('display_links')).toBe(false)
         expect(shouldRedactDisplayLinksToolInput('Display Links')).toBe(false)
-        expect(shouldRedactDisplayLinksToolInput('hapi_abc_display_links')).toBe(true)
+        expect(shouldRedactDisplayLinksToolInput('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')).toBe(true)
+        expect(shouldRedactDisplayLinksToolInput('hapi_docs_display_links')).toBe(false)
         expect(shouldRedactDisplayLinksToolInput('other_server_display_links')).toBe(false)
     })
 

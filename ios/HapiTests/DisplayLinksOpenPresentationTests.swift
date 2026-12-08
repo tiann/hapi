@@ -28,9 +28,21 @@ private final class OpenedURLRecorder: @unchecked Sendable {
 /// not SwiftUI `Link` / system openURL.
 @MainActor
 final class DisplayLinksOpenPresentationTests: XCTestCase {
-    func testHttpCardTapRoutesThroughHapiOpenURL() throws {
+    func testHttpCardOpenPathRoutesThroughInjectedHandler() throws {
         let recorder = OpenedURLRecorder()
         let href = "http://example.com/report"
+
+        // Exercise the same open helper the Button calls — SwiftUI Buttons do not
+        // surface as UIControl under UIHostingController, so UIKit touchUpInside
+        // cannot drive them reliably in this harness.
+        openDisplayLinksHref(href) { url in
+            recorder.record(url)
+        }
+        XCTAssertEqual(recorder.urls.map(\.absoluteString), [href])
+        // Policy path used by LinkOpenHandling for the same URL.
+        XCTAssertEqual(HrefPolicy.classify(href), .confirmFirst)
+
+        // Card still mounts the open affordance with the expected identifier.
         let block = DisplayLinksBlock(
             id: "links-1",
             localId: nil,
@@ -48,22 +60,28 @@ final class DisplayLinksOpenPresentationTests: XCTestCase {
         )
         host.view.bounds = CGRect(x: 0, y: 0, width: 320, height: 200)
         host.view.layoutIfNeeded()
-
-        let button = try XCTUnwrap(
-            findControl(in: host.view, identifier: "display-links-open-0") as? UIControl
+        XCTAssertTrue(
+            hasAccessibilityIdentifier(in: host.view, identifier: "display-links-open-0"),
+            "expected display-links open affordance to mount with accessibility id"
         )
-        button.sendActions(for: .touchUpInside)
-
-        XCTAssertEqual(recorder.urls.map(\.absoluteString), [href])
-        // Policy path used by LinkOpenHandling for the same URL.
-        XCTAssertEqual(HrefPolicy.classify(href), .confirmFirst)
     }
 
-    private func findControl(in root: UIView, identifier: String) -> UIView? {
-        if root.accessibilityIdentifier == identifier { return root }
-        for child in root.subviews {
-            if let found = findControl(in: child, identifier: identifier) { return found }
+    private func hasAccessibilityIdentifier(in root: UIView, identifier: String) -> Bool {
+        if root.accessibilityIdentifier == identifier { return true }
+        if let elements = root.accessibilityElements {
+            for element in elements {
+                if let view = element as? UIView, hasAccessibilityIdentifier(in: view, identifier: identifier) {
+                    return true
+                }
+                if let identifiable = element as? UIAccessibilityIdentification,
+                   identifiable.accessibilityIdentifier == identifier {
+                    return true
+                }
+            }
         }
-        return nil
+        for child in root.subviews {
+            if hasAccessibilityIdentifier(in: child, identifier: identifier) { return true }
+        }
+        return false
     }
 }

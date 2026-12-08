@@ -222,13 +222,16 @@ export function isDisplayLinksToolName(name: unknown): boolean {
 }
 
 /**
- * True only for HAPI's per-session Cursor tool (`hapi_<sessionId>_display_links`).
- * Use for ACP auto-approval so a third-party `*_display_links` still prompts.
+ * True only for HAPI's per-session Cursor tool (`hapi_<uuid>_display_links`).
+ * Session id is UUID-shaped (hyphens → underscores). Rejects lookalikes such as
+ * `hapi_docs_display_links` so ACP redaction / auto-approval stay publisher-scoped.
  */
 export function isHapiDisplayLinksToolName(name: unknown): boolean {
     if (typeof name !== 'string') return false
     const normalized = name.trim().toLowerCase().replace(/[\s-]+/g, '_')
-    return /^hapi_[a-z0-9]+(?:_[a-z0-9]+)*_display_links$/.test(normalized)
+    return /^hapi_[0-9a-f]{8}_[0-9a-f]{4}_[0-9a-f]{4}_[0-9a-f]{4}_[0-9a-f]{12}_display_links$/.test(
+        normalized,
+    )
 }
 
 /**
