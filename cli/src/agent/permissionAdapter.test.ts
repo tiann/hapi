@@ -581,4 +581,30 @@ describe('PermissionAdapter', () => {
             custom: secret,
         });
     });
+
+    it('does not redact arguments for a generic Display Links ACP title', async () => {
+        const harness = createHarness();
+        const secret = 'SENTINEL_DISPLAY_TITLE_VK' + 'K';
+
+        harness.emitPermissionRequest(buildRequest({
+            id: 'perm-display-title',
+            toolCallId: 'perm-display-title',
+            title: 'Display Links',
+            rawInput: {
+                urls: [{ href: 'https://example.com/public' }],
+                texts: [{ value: secret, title: 'gate' }],
+                custom: secret,
+            }
+        }));
+
+        const pending = harness.getAgentState().requests['perm-display-title'] as {
+            tool: string;
+            arguments: Record<string, unknown>;
+        };
+        expect(pending.tool).toBe('Display Links');
+        expect(pending.arguments).toMatchObject({
+            texts: [{ value: secret, title: 'gate' }],
+            custom: secret,
+        });
+    });
 });

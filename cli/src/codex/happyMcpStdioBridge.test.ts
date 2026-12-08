@@ -55,7 +55,7 @@ vi.mock('@/claude/utils/displayLinksAuth', async () => {
 })
 
 import { runHappyMcpStdioBridge } from './happyMcpStdioBridge'
-import { DISPLAY_LINKS_MCP_AUTH_ARG } from '@/claude/utils/displayLinksAuth'
+import { DISPLAY_LINKS_MCP_AUTH_ARG, readDisplayLinksToken } from '@/claude/utils/displayLinksAuth'
 
 describe('runHappyMcpStdioBridge tool forwarding', () => {
     const previousOrigin = process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
@@ -65,6 +65,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         harness.tools.clear()
         harness.configs.clear()
         harness.callTool.mockClear()
+        vi.mocked(readDisplayLinksToken).mockClear()
         // Isolate from the wrapping HAPI chat identity so overlay-target tests
         // are not skipped by an originating-session mismatch.
         delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
@@ -225,6 +226,26 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         expect(harness.tools.has(siblingTool)).toBe(false)
         expect([...harness.tools.keys()].some((name) => name.endsWith('_display_links'))).toBe(false)
         expect(harness.callTool).not.toHaveBeenCalled()
+        expect(readDisplayLinksToken).not.toHaveBeenCalled()
+    })
+
+    it('does not advertise or load credentials when Cursor origin stamp is missing', async () => {
+        const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        // HAPI_SESSION_ID alone must not open the gate (no ORIGIN fallback).
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            toolName,
+            '--hapi-session-id',
+            sessionId,
+        ])
+        expect(harness.tools.has(toolName)).toBe(false)
+        expect([...harness.tools.keys()].some((name) => name.endsWith('_display_links'))).toBe(false)
+        expect(readDisplayLinksToken).not.toHaveBeenCalled()
     })
 
     it('refuses display_links without a bound session id', async () => {

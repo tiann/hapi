@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { configuration } from '@/configuration'
 import {
+    HAPI_CURSOR_ORIGIN_SESSION_ID_ENV,
     HAPI_SESSION_ID_ENV,
+    exportCursorOriginSessionEnv,
     exportHapiHubAuthEnv,
     exportHapiSessionEnv
 } from './hapiSessionEnv'
@@ -9,6 +11,7 @@ import {
 describe('exportHapiSessionEnv', () => {
     afterEach(() => {
         delete process.env[HAPI_SESSION_ID_ENV]
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
     })
 
     it('publishes HAPI_SESSION_ID for child agent shells', () => {
@@ -16,10 +19,31 @@ describe('exportHapiSessionEnv', () => {
         expect(process.env[HAPI_SESSION_ID_ENV]).toBe('session-abc')
     })
 
+    it('does not stamp Cursor-only ORIGIN into shared bootstrap env', () => {
+        exportHapiSessionEnv('session-abc')
+        expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBeUndefined()
+    })
+
     it('ignores empty session ids', () => {
         delete process.env[HAPI_SESSION_ID_ENV]
         exportHapiSessionEnv('')
         expect(process.env[HAPI_SESSION_ID_ENV]).toBeUndefined()
+    })
+})
+
+describe('exportCursorOriginSessionEnv', () => {
+    afterEach(() => {
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+    })
+
+    it('stamps ORIGIN for Cursor ACP display_links binding', () => {
+        exportCursorOriginSessionEnv('session-cursor')
+        expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBe('session-cursor')
+    })
+
+    it('ignores empty session ids', () => {
+        exportCursorOriginSessionEnv('')
+        expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBeUndefined()
     })
 })
 

@@ -40,8 +40,17 @@ export function exportHapiSessionEnv(sessionId: string): void {
         return;
     }
     process.env[HAPI_SESSION_ID_ENV] = sessionId;
-    // Cursor MCP children typically inherit the agent env; stamp origin so the
-    // display_links bridge can refuse a sibling overlay selected from this chat.
+}
+
+/**
+ * Stamp Cursor ACP's originating chat id for display_links overlay binding.
+ * Call only from Cursor ACP launch paths — never from shared session bootstrap
+ * (wrapper-parity captures Claude/Codex/Gemini child env snapshots).
+ */
+export function exportCursorOriginSessionEnv(sessionId: string): void {
+    if (!sessionId) {
+        return;
+    }
     process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = sessionId;
 }
 

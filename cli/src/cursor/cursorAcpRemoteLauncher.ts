@@ -5,6 +5,7 @@ import { basename } from 'node:path';
 import { logger } from '@/ui/logger';
 import { AsyncLock } from '@/utils/lock';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
+import { exportCursorOriginSessionEnv } from '@/agent/hapiSessionEnv';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { PermissionAdapter } from '@/agent/permissionAdapter';
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
@@ -256,6 +257,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         session.client.updateAgentState?.((state) => ({ ...state, steeringActive: false }));
 
         const titleSync = this.titleSync;
+        // Stamp origin before MCP children inherit env; bridge refuses display_links
+        // without a matching HAPI_CURSOR_ORIGIN_SESSION_ID.
+        exportCursorOriginSessionEnv(session.client.sessionId);
         const { server: happyServer, mcpServers } = await buildHapiMcpBridge(session.client, {
             onChangeTitle: () => titleSync.markManualTitle(),
             enableDisplayLinks: true,
