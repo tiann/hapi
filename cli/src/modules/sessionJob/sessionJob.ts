@@ -5,8 +5,8 @@
 
 import axios, { type AxiosInstance } from 'axios'
 import type { AttachedJob, AttachedJobPatch, AttachedJobUpsert } from '@hapi/protocol'
-import { configuration } from '@/configuration'
 import { getAuthToken } from '@/api/auth'
+import { getActiveHubBaseUrl } from '@/api/hubEntryManager'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 
 export type SessionJobErrorCode =
@@ -89,7 +89,7 @@ const AUTH_RECOVERY_HINT =
     'or run `hapi auth login`. Prefer `hapi job` over raw JWT+curl.'
 
 function resolveApiUrl(apiUrl?: string): string {
-    const raw = (apiUrl ?? configuration.apiUrl).trim().replace(/\/+$/, '')
+    const raw = getActiveHubBaseUrl(apiUrl)
     if (!raw) {
         throw new SessionJobError('bad_args', `HAPI API URL is empty. ${AUTH_RECOVERY_HINT}`)
     }

@@ -33,9 +33,9 @@ import {
     ensureParentStamp,
     type PeerParentIdentity,
 } from '@hapi/protocol/peerParentStamp'
-import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
+import { getActiveHubBaseUrl } from '@/api/hubEntryManager'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
 import {
@@ -162,7 +162,7 @@ export function parentIdentityFromEnv(
 }
 
 function resolveApiUrl(apiUrl?: string): string {
-    const raw = (apiUrl ?? configuration.apiUrl).trim().replace(/\/+$/, '')
+    const raw = getActiveHubBaseUrl(apiUrl)
     if (!raw) {
         throw new SpawnPeerError(
             'bad_args',

@@ -2,7 +2,13 @@ import { describe, expect, it } from 'bun:test'
 import type { Server, Socket } from 'socket.io'
 import { getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { RpcRegistry } from '../socket/rpcRegistry'
-import { PermissionRequestNotFoundError, RpcGateway, RpcTargetMissingError } from './rpcGateway'
+import {
+    PermissionRequestNotFoundError,
+    RpcCancelledError,
+    RpcGateway,
+    RpcTargetMissingError,
+    RpcTimeoutError
+} from './rpcGateway'
 
 function createGateway() {
     const timeouts: number[] = []
@@ -344,5 +350,174 @@ describe('RpcGateway preview boundary error surfacing', () => {
         const { gateway } = createGateway()
         await expect(gateway.previewForkBoundary('session-1', { mode: 'current' }))
             .resolves.toEqual({ nativeTurnId: 'turn-2', cutBeforeLocalId: 'u2' })
+    })
+})
+
+describe('RpcGateway lightweight ping watchdog, cancellation propagation & timeout tiers', () => {
+    it('tiers timeouts across control ops (10s), large transfers (60s), and model list discovery (60s)', async () => {
+        const { gateway, timeouts } = createGateway()
+        await gateway.approvePermission('session-1', 'req-1')
+        await gateway.denyPermission('session-1', 'req-2')
+        await gateway.abortSession('session-1')
+        await gateway.switchSession('session-1', 'remote')
+        await gateway.readGeneratedImage('session-1', 'img-1')
+        await gateway.uploadFile('session-1', 'a.png', 'base64', 'image/png')
+        await gateway.listOpencodeModelsForSession('session-1')
+        await gateway.listGrokModelsForSession('session-1')
+
+        expect(timeouts).toEqual([10_000, 10_000, 10_000, 10_000, 60_000, 60_000, 60_000, 60_000])
+    })
+
+    it('probes session and machine sockets with lightweight :ping first and disconnects wedged session sockets', async () => {
+        const probedMethods: string[] = []
+        let disconnected = 0
+        const socket = {
+            id: 'session-socket',
+            connected: true,
+            disconnect(close?: boolean) {
+                if (close) disconnected += 1
+            },
+            timeout(timeoutMs: number) {
+                return {
+                    async emitWithAck(_event: string, payload: { method: string; params: string }) {
+                        probedMethods.push(payload.method)
+                        if (payload.method.endsWith(':ping')) {
+                            await new Promise((resolve) => setTimeout(resolve, timeoutMs + 20))
+                            throw new Error('operation has timed out')
+                        }
+                        throw new Error('operation has timed out')
+                    }
+                }
+            }
+        }
+        const registry = new RpcRegistry()
+        registry.register(socket as unknown as Socket, `session-1:${RPC_METHODS.Ping}`)
+        registry.register(socket as unknown as Socket, `session-1:${RPC_METHODS.ReadGeneratedImage}`)
+        const io = { of: () => ({ sockets: new Map([['session-socket', socket]]) }) } as unknown as Server
+        const gateway = new RpcGateway(io, registry, { probeTimeoutMs: 30, probeCooldownMs: 0 })
+
+        await expect(gateway.readGeneratedImage('session-1', 'img-1')).rejects.toBeInstanceOf(RpcTimeoutError)
+        await new Promise((resolve) => setTimeout(resolve, 80))
+
+        expect(probedMethods).toEqual(['session-1:readGeneratedImage', 'session-1:ping'])
+        expect(disconnected).toBe(1)
+    })
+
+    it('prefers :ping over :agent-availability on machine sockets and falls back to :agent-availability for legacy runners', async () => {
+        const makeWatchdogTest = (registerPing: boolean) => {
+            const probed: string[] = []
+            const socket = {
+                id: 'runner-socket',
+                connected: true,
+                disconnect() {},
+                timeout() {
+                    return {
+                        async emitWithAck(_event: string, payload: { method: string }) {
+                            probed.push(payload.method)
+                            if (payload.method.endsWith(':ping') || payload.method.endsWith(':agent-availability')) {
+                                return JSON.stringify({ ok: true })
+                            }
+                            throw new Error('operation has timed out')
+                        }
+                    }
+                }
+            }
+            const registry = new RpcRegistry()
+            if (registerPing) registry.register(socket as unknown as Socket, `machine-1:${RPC_METHODS.Ping}`)
+            registry.register(socket as unknown as Socket, `machine-1:${RPC_METHODS.AgentAvailability}`)
+            registry.register(socket as unknown as Socket, `machine-1:${RPC_METHODS.ListMachineDirectory}`)
+            const io = { of: () => ({ sockets: new Map([['runner-socket', socket]]) }) } as unknown as Server
+            return { gateway: new RpcGateway(io, registry, { probeTimeoutMs: 50, probeCooldownMs: 0 }), probed }
+        }
+
+        const modern = makeWatchdogTest(true)
+        await expect(modern.gateway.listMachineDirectory('machine-1', '/tmp')).rejects.toBeInstanceOf(RpcTimeoutError)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(modern.probed).toEqual(['machine-1:list-directory', 'machine-1:ping'])
+
+        const legacy = makeWatchdogTest(false)
+        await expect(legacy.gateway.listMachineDirectory('machine-1', '/tmp')).rejects.toBeInstanceOf(RpcTimeoutError)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(legacy.probed).toEqual(['machine-1:list-directory', 'machine-1:agent-availability'])
+    })
+
+    it('respects probe cooldown and enabled=false option', async () => {
+        const probed: string[] = []
+        let disconnects = 0
+        const socket = {
+            id: 'runner-socket',
+            connected: true,
+            disconnect(close?: boolean) {
+                if (close) disconnects += 1
+            },
+            timeout(timeoutMs: number) {
+                return {
+                    async emitWithAck(_event: string, payload: { method: string }) {
+                        probed.push(payload.method)
+                        if (payload.method.endsWith(':ping')) {
+                            await new Promise((resolve) => setTimeout(resolve, timeoutMs + 15))
+                        }
+                        throw new Error('operation has timed out')
+                    }
+                }
+            }
+        }
+        const registry = new RpcRegistry()
+        registry.register(socket as unknown as Socket, `machine-1:${RPC_METHODS.Ping}`)
+        registry.register(socket as unknown as Socket, `machine-1:${RPC_METHODS.ListMachineDirectory}`)
+        const io = { of: () => ({ sockets: new Map([['runner-socket', socket]]) }) } as unknown as Server
+
+        const cooled = new RpcGateway(io, registry, { probeTimeoutMs: 20, probeCooldownMs: 60_000 })
+        await expect(cooled.listMachineDirectory('machine-1', '/a')).rejects.toBeInstanceOf(RpcTimeoutError)
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        await expect(cooled.listMachineDirectory('machine-1', '/b')).rejects.toBeInstanceOf(RpcTimeoutError)
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        expect(probed.filter((m) => m.endsWith(':ping'))).toHaveLength(1)
+        expect(disconnects).toBe(1)
+
+        probed.length = 0
+        disconnects = 0
+        const disabled = new RpcGateway(io, registry, { probeTimeoutMs: 20, enabled: false })
+        await expect(disabled.listMachineDirectory('machine-1', '/c')).rejects.toBeInstanceOf(RpcTimeoutError)
+        await new Promise((resolve) => setTimeout(resolve, 40))
+        expect(probed.filter((m) => m.endsWith(':ping'))).toHaveLength(0)
+        expect(disconnects).toBe(0)
+    })
+
+    it('propagates AbortSignal cancellation by rejecting early and emitting rpc-cancel with callId', async () => {
+        const emitted: Array<{ event: string; payload: unknown }> = []
+        let capturedCallId: string | undefined
+        const socket = {
+            id: 'session-socket',
+            emit(event: string, payload: unknown) {
+                emitted.push({ event, payload })
+            },
+            timeout() {
+                return {
+                    emitWithAck(_event: string, payload: { method: string; params: string; callId?: string }) {
+                        capturedCallId = payload.callId
+                        return new Promise(() => {})
+                    }
+                }
+            }
+        }
+        const registry = new RpcRegistry()
+        registry.register(socket as unknown as Socket, `session-1:${RPC_METHODS.ReadGeneratedImage}`)
+        const io = { of: () => ({ sockets: new Map([['session-socket', socket]]) }) } as unknown as Server
+        const gateway = new RpcGateway(io, registry)
+
+        const ac = new AbortController()
+        const pending = gateway.readGeneratedImage('session-1', 'img-1', { signal: ac.signal })
+        ac.abort()
+        await expect(pending).rejects.toBeInstanceOf(RpcCancelledError)
+        expect(typeof capturedCallId).toBe('string')
+        expect(emitted).toEqual([{ event: 'rpc-cancel', payload: { callId: capturedCallId } }])
+
+        // Pre-aborted signal fails immediately without touching the socket.
+        const preAborted = new AbortController()
+        preAborted.abort()
+        emitted.length = 0
+        await expect(gateway.readGeneratedImage('session-1', 'img-2', { signal: preAborted.signal })).rejects.toBeInstanceOf(RpcCancelledError)
+        expect(emitted).toEqual([])
     })
 })

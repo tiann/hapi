@@ -412,7 +412,7 @@ describe('SyncEngine wake requeue on machine-updated (#1489)', () => {
             // refreshMachine activeAt merge matches reconnect.
             const cached = machines.getMachine(machine.id)!
             cached.active = true
-            cached.activeAt = Date.now() - 60_000
+            cached.activeAt = Date.now() - 61_000
             machines.expireInactive(Date.now())
             expect(machines.getMachine(machine.id)?.active).toBe(false)
 

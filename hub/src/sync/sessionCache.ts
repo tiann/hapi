@@ -1196,7 +1196,7 @@ export class SessionCache {
     }
 
     expireInactive(now: number = Date.now()): string[] {
-        const sessionTimeoutMs = 30_000
+        const sessionTimeoutMs = 45_000
         // Thinking sessions get a longer offline grace: turns routinely outlive brief
         // transport blackouts on the runner host (outbound messages are buffered and
         // flushed on reconnect), so expiring them on the plain keepalive timeout flips

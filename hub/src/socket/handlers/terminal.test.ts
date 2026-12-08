@@ -519,4 +519,41 @@ describe('terminal socket handlers', () => {
             message: 'Too many terminals open (max 1).'
         })
     })
+
+    it('unicasts hub replay directly to a second agent-terminal viewer without triggering CLI room-wide repaint', () => {
+        clearAgentTerminalBuffer('session-multi')
+        appendAgentTerminalOutput('session-multi', 'cached-screen-content')
+        const io = new FakeServer()
+        const cliNamespace = io.of('/cli')
+        const cliSocket = new FakeSocket('cli-1')
+        connectCliSocket(cliNamespace, cliSocket, 'session-multi')
+        const terminalRegistry = new TerminalRegistry({ idleTimeoutMs: 0 })
+
+        const existingViewer = new FakeSocket('viewer-1')
+        const newViewer = new FakeSocket('viewer-2')
+        const sharedNsp = { adapter: { rooms: new Map<string, Set<string>>([['agent-session:session-multi', new Set(['viewer-1'])]]) } }
+        ;(existingViewer as unknown as { nsp: typeof sharedNsp }).nsp = sharedNsp
+        ;(newViewer as unknown as { nsp: typeof sharedNsp }).nsp = sharedNsp
+        newViewer.data.namespace = 'default'
+
+        registerTerminalHandlers(newViewer as unknown as SocketWithData, {
+            io: io as unknown as SocketServer,
+            getSession: () => ({ active: true, namespace: 'default' }),
+            terminalRegistry,
+            maxTerminalsPerSocket: 4,
+            maxTerminalsPerSession: 4
+        })
+
+        newViewer.trigger('agent-terminal:subscribe', { sessionId: 'session-multi' })
+
+        // Unicast directly to the new viewer; no refresh to CLI and no duplicate to existingViewer.
+        expect(lastEmit(newViewer, 'agent-terminal:output')?.data).toEqual({
+            sessionId: 'session-multi',
+            terminalId: 'agent',
+            data: 'cached-screen-content'
+        })
+        expect(lastEmit(cliSocket, 'agent-terminal:refresh')).toBeUndefined()
+        expect(existingViewer.emitted).toEqual([])
+        clearAgentTerminalBuffer('session-multi')
+    })
 })

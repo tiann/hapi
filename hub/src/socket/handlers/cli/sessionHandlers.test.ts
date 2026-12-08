@@ -3,6 +3,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store, type StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import type { CliSocketWithData } from '../../socketTypes'
+import { appendAgentTerminalOutput, getAgentTerminalReplay } from '../../agentTerminalBuffer'
 import { registerSessionHandlers } from './sessionHandlers'
 
 class FakeSocket {
@@ -927,5 +928,88 @@ describe('updates sent without an acknowledgement', () => {
         })).not.toThrow()
 
         expect(store.sessions.getSession(session.id)?.agentState).toBeNull()
+    })
+})
+
+describe('messages-consumed optional receipt callback and session-end cleanup', () => {
+    it('answers { ok: true } after stamping invoked_at, and stays silent when no callback is passed', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('consumed-receipt-ok', {}, null, 'default')
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hi' } }, 'lid-1')
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event)
+        })
+
+        // Legacy fire-and-forget caller (no callback): still stamps and broadcasts without throwing.
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['lid-1'] })
+        expect(store.messages.getAllMessages(session.id)[0]?.invokedAt).not.toBeNull()
+
+        // Receipt-requesting caller: receives { ok: true } after stamping.
+        const receipt = mock()
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['lid-1'] }, receipt)
+        expect(receipt).toHaveBeenCalledTimes(1)
+        expect(receipt).toHaveBeenCalledWith({ ok: true })
+        expect(events.filter(event => event.type === 'messages-consumed')).toHaveLength(2)
+
+        // Empty localIds: nothing to stamp, answers { ok: true } so caller does not retry.
+        const emptyReceipt = mock()
+        socket.trigger('messages-consumed', { sid: session.id, localIds: [] }, emptyReceipt)
+        expect(emptyReceipt).toHaveBeenCalledWith({ ok: true })
+        store.close()
+    })
+
+    it('answers { ok: false } when payload is malformed, access is denied, or DB write throws', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('consumed-receipt-err', {}, null, 'default')
+        const socket = new FakeSocket()
+        let allow = true
+        const accessErrors: string[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => allow ? { ok: true, value: session } : { ok: false, reason: 'access-denied' },
+            emitAccessError: (_scope, _id, reason) => accessErrors.push(reason)
+        })
+
+        const badPayload = mock()
+        socket.trigger('messages-consumed', { sid: 123, localIds: ['a'] }, badPayload)
+        expect(badPayload).toHaveBeenCalledWith({ ok: false })
+
+        allow = false
+        const denied = mock()
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['a'] }, denied)
+        expect(denied).toHaveBeenCalledWith({ ok: false })
+        expect(accessErrors).toEqual(['access-denied'])
+
+        allow = true
+        const original = store.recordMessagesConsumed.bind(store)
+        store.recordMessagesConsumed = () => { throw new Error('sqlite busy') }
+        const failed = mock()
+        try {
+            socket.trigger('messages-consumed', { sid: session.id, localIds: ['a'] }, failed)
+            expect(failed).toHaveBeenCalledWith({ ok: false })
+        } finally {
+            store.recordMessagesConsumed = original
+            store.close()
+        }
+    })
+
+    it('clears agentTerminalBuffer on session-end to prevent memory leaks', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('agent-buf-cleanup', { path: '/tmp' }, null, 'default')
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session }),
+            emitAccessError: () => {}
+        })
+        appendAgentTerminalOutput(session.id, 'agent-screen-output')
+        expect(getAgentTerminalReplay(session.id)).toBe('agent-screen-output')
+
+        socket.trigger('session-end', { sid: session.id, time: Date.now() })
+        expect(getAgentTerminalReplay(session.id)).toBe('')
+        store.close()
     })
 })

@@ -83,8 +83,8 @@ describe('expireInactive thinking grace', () => {
             const cache = new SessionCache(store, createPublisher(events))
             const sessionId = createActiveSession(cache, 'session-idle-timeout', false)
 
-            expect(cache.expireInactive(baseTime + 29_999)).toEqual([])
-            expect(cache.expireInactive(baseTime + 30_001)).toEqual([sessionId])
+            expect(cache.expireInactive(baseTime + 44_999)).toEqual([])
+            expect(cache.expireInactive(baseTime + 45_001)).toEqual([sessionId])
             expect(cache.getSession(sessionId)?.active).toBe(false)
         })
     })
@@ -102,7 +102,7 @@ describe('expireInactive thinking grace', () => {
                 thinking: false
             })
 
-            expect(cache.expireInactive(baseTime + 150_001)).toEqual([sessionId])
+            expect(cache.expireInactive(baseTime + 165_001)).toEqual([sessionId])
             expect(cache.getSession(sessionId)?.active).toBe(false)
         })
     })

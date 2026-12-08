@@ -20,9 +20,9 @@ import {
     type MessageDeliveryMode,
 } from '@hapi/protocol'
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
-import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
+import { getActiveHubBaseUrl } from '@/api/hubEntryManager'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { PeerDeliveryModeSchema, type PeerDeliveryMode } from './deliveryMode'
 
@@ -170,7 +170,7 @@ const AUTH_RECOVERY_HINT =
     '`list_peers` / `ping_peer` / `inspect_peer`, which use the session CLI credentials.'
 
 export function resolveApiUrl(apiUrl?: string): string {
-    const raw = (apiUrl ?? configuration.apiUrl).trim().replace(/\/+$/, '')
+    const raw = getActiveHubBaseUrl(apiUrl)
     if (!raw) {
         throw new PingPeerError(
             'bad_args',

@@ -1,7 +1,7 @@
 import axios from 'axios'
-import { configuration } from '@/configuration'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
+import { getSharedHubEntryManager } from '@/api/hubEntryManager'
 
 /**
  * Hub-global githubPrAwareness flag (default off). Used to gate MCP `link_pr`.
@@ -10,15 +10,17 @@ import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 export async function fetchGithubPrAwarenessEnabled(): Promise<boolean> {
     try {
         const token = getAuthToken()
-        const response = await axios.get(
-            `${configuration.apiUrl}/cli/features`,
-            {
-                headers: buildHubRequestHeaders({
-                    Authorization: `Bearer ${token}`
-                }),
-                timeout: 5_000,
-                validateStatus: () => true
-            }
+        const response = await getSharedHubEntryManager().executeRestWithFailover((baseUrl) =>
+            axios.get(
+                `${baseUrl}/cli/features`,
+                {
+                    headers: buildHubRequestHeaders({
+                        Authorization: `Bearer ${token}`
+                    }),
+                    timeout: 5_000,
+                    validateStatus: () => true
+                }
+            )
         )
         if (response.status < 200 || response.status >= 300) {
             return false

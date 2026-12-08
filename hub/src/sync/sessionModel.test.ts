@@ -4821,8 +4821,8 @@ describe('session model', () => {
             expect(cache.getSession(s1.id)).toBeDefined()
             expect(cache.getSession(s2.id)).toBeDefined()
 
-            // Simulate only s1 passing beyond the 30s timeout.
-            cache.getSession(s1.id)!.activeAt = now - 31_000
+            // Simulate only s1 passing beyond the 45s timeout.
+            cache.getSession(s1.id)!.activeAt = now - 46_000
             const expired = cache.expireInactive(now)
             expect(expired).toContain(s1.id)
             expect(expired).not.toContain(s2.id)

@@ -1,5 +1,15 @@
+import { randomUUID } from 'node:crypto'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
-import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
+import {
+    CONTROL_RPC_TIMEOUT_MS,
+    DEFAULT_RPC_TIMEOUT_MS,
+    getSessionStopPreparationMethod,
+    LARGE_TRANSFER_RPC_TIMEOUT_MS,
+    LIST_RPC_TIMEOUT_MS,
+    PERMISSION_REQUEST_NOT_FOUND_MESSAGE,
+    RPC_METHODS,
+    type SessionStopPreparationLease
+} from '@hapi/protocol/rpcMethods'
 import {
     UsageQueryResultSchema,
     UsageQuerySettingsResponseSchema,
@@ -119,6 +129,37 @@ export class PermissionRequestNotFoundError extends Error {
     }
 }
 
+/**
+ * The target socket accepted the RPC frame but never acknowledged it within
+ * the deadline — most often a CLI whose socket is still registered and
+ * transport-alive but no longer processing events (e.g. a wedged event loop).
+ * Distinct from {@link RpcTargetMissingError}: there the hub knows up front
+ * that nobody can answer, here the hub can only learn it by waiting out the
+ * deadline. Callers can narrow on this to respond with honest semantics
+ * (e.g. HTTP 504) instead of a generic 500.
+ */
+export class RpcTimeoutError extends Error {
+    readonly method: string
+    readonly timeoutMs: number
+
+    constructor(method: string, timeoutMs: number) {
+        super(`RPC timed out after ${Math.round(timeoutMs / 1000)}s without an ack: ${method}`)
+        this.name = 'RpcTimeoutError'
+        this.method = method
+        this.timeoutMs = timeoutMs
+    }
+}
+
+export class RpcCancelledError extends Error {
+    readonly method: string
+
+    constructor(method: string) {
+        super(`RPC cancelled: ${method}`)
+        this.name = 'RpcCancelledError'
+        this.method = method
+    }
+}
+
 export class PermissionResponseRejectedError extends Error {}
 
 function assertPermissionResponseAccepted(response: unknown, requestId: string): void {
@@ -165,10 +206,28 @@ export type RpcListClaudeModelsResponse = ClaudeModelsResponse
 export type RpcUsageQuerySettingsResponse = UsageQuerySettingsResponse
 export type RpcUsageQueryResult = UsageQueryResult
 
+/**
+ * Tuning knobs for the RPC stall watchdog.
+ */
+export interface RpcStallWatchdogOptions {
+    /** Ack timeout for the liveness probe RPC (default 10s). */
+    probeTimeoutMs?: number
+    /** Minimum spacing between probes on the same socket (default 30s). */
+    probeCooldownMs?: number
+    /** Escape hatch for tests and operators (default enabled). */
+    enabled?: boolean
+    /** Clock for cooldown bookkeeping (default Date.now). */
+    now?: () => number
+}
+
 export class RpcGateway {
+    private readonly probeLastRanAt = new Map<string, number>()
+    private readonly probesInFlight = new Set<string>()
+
     constructor(
         private readonly io: Server,
-        private readonly rpcRegistry: RpcRegistry
+        private readonly rpcRegistry: RpcRegistry,
+        private readonly stallWatchdog: RpcStallWatchdogOptions = {}
     ) {
     }
 
@@ -187,7 +246,7 @@ export class RpcGateway {
             allowTools,
             decision,
             answers
-        })
+        }, CONTROL_RPC_TIMEOUT_MS)
         assertPermissionResponseAccepted(response, requestId)
     }
 
@@ -200,16 +259,17 @@ export class RpcGateway {
             id: requestId,
             approved: false,
             decision
-        })
+        }, CONTROL_RPC_TIMEOUT_MS)
         assertPermissionResponseAccepted(response, requestId)
     }
 
-    async abortSession(sessionId: string): Promise<void> {
-        await this.sessionRpc(sessionId, RPC_METHODS.Abort, { reason: 'User aborted via Telegram Bot' })
+    /** `timeoutMs` bounds the wait for the CLI's acknowledgement; control ops default to 10s. */
+    async abortSession(sessionId: string, timeoutMs: number = CONTROL_RPC_TIMEOUT_MS): Promise<void> {
+        await this.sessionRpc(sessionId, RPC_METHODS.Abort, { reason: 'User aborted via Telegram Bot' }, timeoutMs)
     }
 
     async switchSession(sessionId: string, to: 'remote' | 'local'): Promise<void> {
-        await this.sessionRpc(sessionId, RPC_METHODS.Switch, { to })
+        await this.sessionRpc(sessionId, RPC_METHODS.Switch, { to }, CONTROL_RPC_TIMEOUT_MS)
     }
 
     async requestSessionConfig(
@@ -533,8 +593,18 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.ReadFile, { path, ...options }) as RpcReadFileResponse
     }
 
-    async readGeneratedImage(sessionId: string, imageId: string): Promise<RpcGeneratedImageResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ReadGeneratedImage, { id: imageId }) as RpcGeneratedImageResponse
+    async readGeneratedImage(
+        sessionId: string,
+        imageId: string,
+        options?: { signal?: AbortSignal }
+    ): Promise<RpcGeneratedImageResponse> {
+        return await this.sessionRpc(
+            sessionId,
+            RPC_METHODS.ReadGeneratedImage,
+            { id: imageId },
+            LARGE_TRANSFER_RPC_TIMEOUT_MS,
+            options?.signal
+        ) as RpcGeneratedImageResponse
     }
 
     async listDirectory(sessionId: string, path: string): Promise<RpcListDirectoryResponse> {
@@ -546,7 +616,12 @@ export class RpcGateway {
     }
 
     async uploadFile(sessionId: string, filename: string, content: string, mimeType: string): Promise<RpcUploadFileResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.UploadFile, { sessionId, filename, content, mimeType }) as RpcUploadFileResponse
+        return await this.sessionRpc(
+            sessionId,
+            RPC_METHODS.UploadFile,
+            { sessionId, filename, content, mimeType },
+            LARGE_TRANSFER_RPC_TIMEOUT_MS
+        ) as RpcUploadFileResponse
     }
 
     async initChunkedUpload(sessionId: string, request: InitChunkedUploadRequest): Promise<InitChunkedUploadResponse> {
@@ -702,19 +777,19 @@ export class RpcGateway {
     }
 
     async listOpencodeModelsForSession(sessionId: string): Promise<RpcListOpencodeModelsResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ListOpencodeModels, {}) as RpcListOpencodeModelsResponse
+        return await this.sessionRpc(sessionId, RPC_METHODS.ListOpencodeModels, {}, LIST_RPC_TIMEOUT_MS) as RpcListOpencodeModelsResponse
     }
 
     async listOpencodeModelsForCwd(machineId: string, cwd: string): Promise<RpcListOpencodeModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListOpencodeModelsForCwd, { cwd }) as RpcListOpencodeModelsResponse
+        return await this.machineRpc(machineId, RPC_METHODS.ListOpencodeModelsForCwd, { cwd }, LIST_RPC_TIMEOUT_MS) as RpcListOpencodeModelsResponse
     }
 
     async listGrokModelsForCwd(machineId: string, cwd: string): Promise<RpcListGrokModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListGrokModelsForCwd, { cwd }) as RpcListGrokModelsResponse
+        return await this.machineRpc(machineId, RPC_METHODS.ListGrokModelsForCwd, { cwd }, LIST_RPC_TIMEOUT_MS) as RpcListGrokModelsResponse
     }
 
     async listGrokModelsForSession(sessionId: string): Promise<RpcListGrokModelsResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ListGrokModels, {}) as RpcListGrokModelsResponse
+        return await this.sessionRpc(sessionId, RPC_METHODS.ListGrokModels, {}, LIST_RPC_TIMEOUT_MS) as RpcListGrokModelsResponse
     }
 
     async listDshModelsForMachine(machineId: string): Promise<RpcListDshModelsResponse> {
@@ -881,21 +956,32 @@ export class RpcGateway {
         sessionId: string,
         method: string,
         params: unknown,
-        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall(`${sessionId}:${method}`, params, timeoutMs)
+        return await this.rpcCall(`${sessionId}:${method}`, params, timeoutMs, signal)
     }
 
     private async machineRpc(
         machineId: string,
         method: string,
         params: unknown,
-        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs)
+        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs, signal)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS): Promise<unknown> {
+    private async rpcCall(
+        method: string,
+        params: unknown,
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        signal?: AbortSignal
+    ): Promise<unknown> {
+        if (signal?.aborted) {
+            throw new RpcCancelledError(method)
+        }
+
         const socketId = this.rpcRegistry.getSocketIdForMethod(method)
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
@@ -906,10 +992,54 @@ export class RpcGateway {
             throw new RpcTargetMissingError(method, 'socket-disconnected')
         }
 
-        const response = await socket.timeout(timeoutMs).emitWithAck('rpc-request', {
-            method,
-            params: JSON.stringify(params)
-        }) as unknown
+        const callId = signal ? randomUUID() : undefined
+        const payload = callId
+            ? { method, params: JSON.stringify(params), callId }
+            : { method, params: JSON.stringify(params) }
+
+        let response: unknown
+        let onAbort: (() => void) | null = null
+        try {
+            const rpcPromise = socket.timeout(timeoutMs).emitWithAck('rpc-request', payload) as Promise<unknown>
+            if (signal && callId) {
+                // Prevent unhandled rejection if the underlying emitWithAck rejects after abort.
+                rpcPromise.catch(() => undefined)
+                response = await new Promise<unknown>((resolve, reject) => {
+                    onAbort = () => {
+                        if (typeof socket.emit === 'function') {
+                            try { socket.emit('rpc-cancel', { callId }) } catch { /* socket closing */ }
+                        }
+                        reject(new RpcCancelledError(method))
+                    }
+                    if (signal.aborted) {
+                        onAbort()
+                        return
+                    }
+                    signal.addEventListener('abort', onAbort, { once: true })
+                    rpcPromise.then(resolve, reject)
+                })
+            } else {
+                response = await rpcPromise
+            }
+        } catch (error) {
+            if (error instanceof RpcCancelledError) {
+                throw error
+            }
+            // socket.io rejects the emitWithAck promise with a plain
+            // `Error('operation has timed out')` when the ack deadline passes
+            // (it exports no typed error for this). Narrow on the message and
+            // rethrow as RpcTimeoutError so HTTP layers can distinguish
+            // "waited out the deadline" from any other transport failure.
+            if (error instanceof Error && error.message.includes('operation has timed out')) {
+                void this.probeSocketForStall(socketId)
+                throw new RpcTimeoutError(method, timeoutMs)
+            }
+            throw error
+        } finally {
+            if (signal && onAbort) {
+                signal.removeEventListener('abort', onAbort)
+            }
+        }
 
         if (typeof response !== 'string') {
             return response
@@ -919,6 +1049,65 @@ export class RpcGateway {
             return JSON.parse(response) as unknown
         } catch {
             return response
+        }
+    }
+
+    /**
+     * A runner or session process can starve its RPC handlers while its
+     * socket.io transport stays healthy — engine.io ping/pong keeps flowing
+     * and heartbeats keep advancing, yet every app-level emitWithAck runs out
+     * its full timeout.
+     *
+     * After an ack timeout, send one pure-memory zero-I/O `:ping` probe
+     * (registered unconditionally by both Machine and Session RpcHandlerManager,
+     * falling back to `:agent-availability` only for legacy runners without `:ping`).
+     * If even that times out while the socket still reads connected, the app layer
+     * is wedged: force a transport reconnect so the CLI rebuilds the channel
+     * instead of leaving every subsequent RPC to time out cold.
+     */
+    private async probeSocketForStall(socketId: string): Promise<void> {
+        const options = this.stallWatchdog
+        if (options.enabled === false) return
+        const now = options.now ?? Date.now
+        const cooldownMs = options.probeCooldownMs ?? 30_000
+        const last = this.probeLastRanAt.get(socketId)
+        if (last !== undefined && now() - last < cooldownMs) return
+        if (this.probesInFlight.has(socketId)) return
+        this.probeLastRanAt.set(socketId, now())
+        this.probesInFlight.add(socketId)
+        try {
+            const socket = this.io.of('/cli').sockets.get(socketId)
+            if (!socket) {
+                this.probeLastRanAt.delete(socketId)
+                return
+            }
+            const methods = this.rpcRegistry.getMethodsForSocket(socketId)
+            const probeMethod = methods.find((registered) => registered.endsWith(`:${RPC_METHODS.Ping}`))
+                ?? methods.find((registered) => registered.endsWith(`:${RPC_METHODS.AgentAvailability}`))
+            if (!probeMethod) return
+            const probeTimeoutMs = options.probeTimeoutMs ?? 10_000
+            const started = performance.now()
+            try {
+                await socket.timeout(probeTimeoutMs).emitWithAck('rpc-request', {
+                    method: probeMethod,
+                    params: JSON.stringify({})
+                })
+            } catch {
+                if (performance.now() - started < probeTimeoutMs) {
+                    // The handler answered with an error quickly — the app
+                    // layer is alive; this was not a stall.
+                    return
+                }
+                if (socket.connected) {
+                    console.warn(
+                        `[RPC] Stall watchdog: '${probeMethod}' probe timed out on a connected socket; forcing CLI reconnect`,
+                        { socketId }
+                    )
+                    socket.disconnect(true)
+                }
+            }
+        } finally {
+            this.probesInFlight.delete(socketId)
         }
     }
 }

@@ -76,6 +76,8 @@ export type HapiMcpToolName =
     | 'session_waiting'
     | 'skill_lookup';
 
+export const DEFAULT_AWARENESS_POLL_MS = 5 * 60_000;
+
 type StartHappyServerOptions = {
     /**
      * When true (default), change_title writes metadata.name (web rename
@@ -88,12 +90,13 @@ type StartHappyServerOptions = {
     /**
      * How often to re-read hub githubPrAwareness and sync RegisteredTool
      * visibility for idle HTTP MCP clients (Claude). `0` disables polling.
-     * Default 15s. Tests may pass a shorter interval.
+     * Default 5 minutes. Tests may pass a shorter interval.
      */
     awarenessPollMs?: number;
     /**
-     * When true (default), each HTTP MCP request re-syncs link_pr visibility
-     * before handling. Tests can disable this to prove poll-only updates.
+     * When true (default), each HTTP MCP request applies cached link_pr
+     * visibility and triggers a non-blocking background refresh if stale.
+     * Tests can disable this to prove poll-only updates.
      */
     syncLinkPrOnRequest?: boolean;
     onChangeTitle?: (title: string) => void;
@@ -907,12 +910,48 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
 
-    const syncLinkPrVisibility = async (): Promise<void> => {
-        if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
-        const enabled = await fetchGithubPrAwarenessEnabled();
+    const awarenessPollMs = options.awarenessPollMs ?? DEFAULT_AWARENESS_POLL_MS;
+    const awarenessCacheTtlMs = awarenessPollMs > 0 ? awarenessPollMs : DEFAULT_AWARENESS_POLL_MS;
+    let cachedLinkPrEnabled: boolean | undefined;
+    let lastLinkPrFetchedAt = 0;
+    let linkPrRefreshInFlight: Promise<void> | null = null;
+    let stopped = false;
+
+    const applyLinkPrVisibility = (enabled: boolean): void => {
         for (const sync of linkPrVisibilitySyncers) {
             sync(enabled);
         }
+    };
+
+    const syncLinkPrVisibility = (force = false): Promise<void> => {
+        if (linkPrMode !== 'dynamic' || !enabledTools.has('link_pr') || stopped) {
+            return Promise.resolve();
+        }
+        const now = Date.now();
+        if (!force && cachedLinkPrEnabled !== undefined && now - lastLinkPrFetchedAt < awarenessCacheTtlMs) {
+            applyLinkPrVisibility(cachedLinkPrEnabled);
+            return Promise.resolve();
+        }
+        if (linkPrRefreshInFlight) {
+            return linkPrRefreshInFlight;
+        }
+        const task = fetchGithubPrAwarenessEnabled()
+            .then((enabled) => {
+                if (stopped) return;
+                cachedLinkPrEnabled = enabled;
+                lastLinkPrFetchedAt = Date.now();
+                applyLinkPrVisibility(enabled);
+            })
+            .catch((error) => {
+                logger.debug('[hapiMCP] Failed to refresh githubPrAwareness:', error);
+            })
+            .finally(() => {
+                if (linkPrRefreshInFlight === task) {
+                    linkPrRefreshInFlight = null;
+                }
+            });
+        linkPrRefreshInFlight = task;
+        return task;
     };
 
     const createMcpTransport = () => {
@@ -928,6 +967,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         );
         if (setLinkPrVisible) {
             linkPrVisibilitySyncers.add(setLinkPrVisible);
+            if (cachedLinkPrEnabled !== undefined) {
+                setLinkPrVisible(cachedLinkPrEnabled);
+            }
         }
         const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
@@ -955,10 +997,14 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             const transport = sessionId
                 ? transports.get(sessionId)
                 : createMcpTransport();
-            // New sessions always seed visibility once. Existing sessions re-sync
-            // on each request unless tests disable syncLinkPrOnRequest (poll-only).
+            // New sessions seed visibility from cache and trigger a non-blocking
+            // background refresh if unpopulated or stale. Existing sessions also
+            // refresh lazily in the background unless syncLinkPrOnRequest is false.
             if (isNewSession || options.syncLinkPrOnRequest !== false) {
-                await syncLinkPrVisibility();
+                if (cachedLinkPrEnabled !== undefined) {
+                    applyLinkPrVisibility(cachedLinkPrEnabled);
+                }
+                void syncLinkPrVisibility(false);
             }
 
             if (!transport) {
@@ -990,22 +1036,25 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         hapiMcpUrl: mcpUrl,
     }));
 
-    // Idle HTTP clients (Claude) may never send another HAPI request after the
-    // initial catalog. Poll hub awareness so enable/disable + list_changed still
-    // fire when Settings flips while the session is quiet.
-    const awarenessPollMs = options.awarenessPollMs ?? 15_000;
+    // Seed awareness asynchronously at startup without blocking startHappyServer,
+    // and re-poll periodically (default 5 min) so idle HTTP clients still observe
+    // Settings flips without hammering GET /cli/features.
     let awarenessPollTimer: ReturnType<typeof setInterval> | undefined;
-    if (linkPrMode === 'dynamic' && enabledTools.has('link_pr') && awarenessPollMs > 0) {
-        awarenessPollTimer = setInterval(() => {
-            void syncLinkPrVisibility();
-        }, awarenessPollMs);
-        awarenessPollTimer.unref?.();
+    if (linkPrMode === 'dynamic' && enabledTools.has('link_pr')) {
+        void syncLinkPrVisibility(true);
+        if (awarenessPollMs > 0) {
+            awarenessPollTimer = setInterval(() => {
+                void syncLinkPrVisibility(true);
+            }, awarenessPollMs);
+            awarenessPollTimer.unref?.();
+        }
     }
     return {
         url: mcpUrl,
         toolNames,
         stop: () => {
             logger.debug('[hapiMCP] Stopping server');
+            stopped = true;
             if (awarenessPollTimer) {
                 clearInterval(awarenessPollTimer);
                 awarenessPollTimer = undefined;

@@ -4,6 +4,14 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'os';
 
 import { ApiClient } from '@/api/api';
+import {
+    HUB_ENTRY_ENV_VAR,
+    HubEntryManager,
+    activeHubEntryFilePath,
+    normalizeHubEntryUrl,
+    resolveFailoverThreshold,
+    setSharedHubEntryManager,
+} from '@/api/hubEntryManager';
 import { TrackedSession } from './types';
 import { RunnerState, Metadata } from '@/api/types';
 import { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/rpcTypes';
@@ -53,6 +61,32 @@ import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewar
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
 import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
+
+/**
+ * Build hub-entry environment overrides for a newly spawned session child so it
+ * immediately connects to the runner's currently active hub entry while keeping
+ * the full fallback ring intact for future failover / primary failback.
+ */
+export function buildSpawnHubEntryEnv(
+  activeHubEntry: string | undefined,
+  hubEntryManager?: HubEntryManager | null,
+  baseEnv: NodeJS.ProcessEnv = process.env
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  const resolvedActive = activeHubEntry
+    ? normalizeHubEntryUrl(activeHubEntry)
+    : hubEntryManager?.getActiveBaseUrl();
+  if (resolvedActive) {
+    env[HUB_ENTRY_ENV_VAR] = resolvedActive;
+  }
+  const fallbacks = hubEntryManager?.getFallbackUrls() ?? [];
+  if (fallbacks.length > 0) {
+    env.HAPI_API_FALLBACK_URLS = fallbacks.join(',');
+  } else if (typeof baseEnv.HAPI_API_FALLBACK_URLS === 'string' && baseEnv.HAPI_API_FALLBACK_URLS.trim()) {
+    env.HAPI_API_FALLBACK_URLS = baseEnv.HAPI_API_FALLBACK_URLS;
+  }
+  return env;
+}
 
 /**
  * Deduplicates a preallocated HAPI-row spawn only while its child is alive.
@@ -653,6 +687,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     };
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
+    let runnerHubEntryManager: HubEntryManager | null = null;
     let spawnSession!: SpawnDeduplicator;
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[RUNNER RUN] Spawning session', options);
@@ -853,6 +888,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             HAPI_WORKTREE_NAME: worktreeInfo.name,
             HAPI_WORKTREE_PATH: worktreeInfo.worktreePath,
             HAPI_WORKTREE_CREATED_AT: String(worktreeInfo.createdAt)
+          };
+        }
+
+        const spawnHubEnv = buildSpawnHubEntryEnv(options.hubEntry, runnerHubEntryManager);
+        if (Object.keys(spawnHubEnv).length > 0) {
+          extraEnv = {
+            ...extraEnv,
+            ...spawnHubEnv,
           };
         }
 
@@ -1893,8 +1936,21 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       capabilities: { ...RUNNER_CAPABILITIES }
     };
 
-    // Create API client
-    const api = await ApiClient.create();
+    // Shared HubEntryManager for runner REST registration, machine socket,
+    // and active-entry synchronization to live and newly-spawned sessions.
+    runnerHubEntryManager = new HubEntryManager({
+      primaryUrl: configuration.apiUrl,
+      fallbackUrlsEnv: process.env.HAPI_API_FALLBACK_URLS,
+      failoverAfter: resolveFailoverThreshold(process.env.HAPI_API_FAILOVER_AFTER),
+      enablePrimaryProbe: true,
+      stateFilePath: activeHubEntryFilePath(),
+      persistState: true,
+    });
+    setSharedHubEntryManager(runnerHubEntryManager);
+
+    // Create API client bound to runner's HubEntryManager so startup registration
+    // automatically fails over across HAPI_API_FALLBACK_URLS when primary is down.
+    const api = await ApiClient.create({ hubEntryManager: runnerHubEntryManager });
 
     const workspaceRoots = resolveWorkspaceRoots(options.workspaceRoots);
     logger.debug(`[RUNNER RUN] Workspace roots: ${workspaceRoots?.join(', ') ?? '(not set)'}`);
@@ -1922,6 +1978,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     );
     logger.debug(`[RUNNER RUN] Machine registered: ${machine.id}`);
+    // Persist the active hub entry (primary or fallback succeeded during registration)
+    // so live sessions and new spawns immediately converge on the working entry.
+    runnerHubEntryManager.persistCurrentEntry();
+
+    const unsubscribeHubEntryChange = runnerHubEntryManager.onChange((nextEntry, reason, previousEntry) => {
+      logger.debug(`[RUNNER RUN] Hub entry changed ${previousEntry} -> ${nextEntry} (reason=${reason}); persisted for active sessions`);
+    });
 
     // Create realtime machine session
     const apiMachine = api.machineSyncClient(machine, { workspaceRoots });
@@ -1944,7 +2007,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     console.log('');
     console.log('Hapi runner started.');
     console.log(`  Workspace roots: ${workspaceRoots?.join(', ') ?? '(not set — browsing and spawning are unrestricted)'}`);
-    console.log(`  Hub URL:        ${configuration.apiUrl}`);
+    console.log(`  Hub URL:        ${runnerHubEntryManager.getActiveBaseUrl()}${runnerHubEntryManager.isOnFallback() ? ` (fallback; primary: ${runnerHubEntryManager.getPrimaryBaseUrl()})` : ''}`);
     console.log(`  Machine ID:     ${machine.id}`);
     console.log(`  Control port:   ${controlPort}`);
     console.log('Waiting for sessions. Press Ctrl+C to stop.');
@@ -2205,18 +2268,25 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         logger.debug('[RUNNER RUN] Health check interval cleared');
       }
 
-      // Update runner state before shutting down
-      await apiMachine.updateRunnerState((state: RunnerState | null) => ({
-        ...state,
-        status: 'shutting-down',
-        shutdownRequestedAt: Date.now(),
-        shutdownSource: source
-      }));
+      // Update runner state before shutting down (bounded to 3s so half-open sockets cannot hang exit)
+      try {
+        await apiMachine.updateRunnerState((state: RunnerState | null) => ({
+          ...state,
+          status: 'shutting-down',
+          shutdownRequestedAt: Date.now(),
+          shutdownSource: source
+        }), { timeoutMs: 3_000 });
+      } catch (error) {
+        logger.debug('[RUNNER RUN] Failed to update shutting-down runner state before exit', error);
+      }
 
       // Give time for metadata update to send
       await new Promise(resolve => setTimeout(resolve, 100));
 
+      unsubscribeHubEntryChange();
       apiMachine.shutdown();
+      runnerHubEntryManager.dispose();
+      setSharedHubEntryManager(null);
       await stopControlServer();
       await cleanupRunnerState();
       await releaseRunnerLock(runnerLockHandle);

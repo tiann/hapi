@@ -10,7 +10,7 @@ import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
 import * as peerMessages from '@/modules/pingPeer/pingPeer'
 import * as peerSpawn from '@/modules/spawnPeer/spawnPeer'
-import { startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
+import { DEFAULT_AWARENESS_POLL_MS, startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
 
 vi.mock('@/api/upsertSessionExternalRef', () => ({
     upsertSessionExternalRef: vi.fn()
@@ -774,11 +774,47 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         } as unknown as ApiSessionClient
     }
 
+    it('defaults awareness polling interval to 5 minutes', () => {
+        expect(DEFAULT_AWARENESS_POLL_MS).toBe(5 * 60_000)
+    })
+
+    it('never blocks MCP requests while /cli/features fetch is slow, and applies visibility once it resolves', async () => {
+        let resolveFetch!: (enabled: boolean) => void
+        mockFetchGithubPrAwarenessEnabled.mockImplementationOnce(
+            () => new Promise<boolean>((resolve) => { resolveFetch = resolve })
+        )
+
+        const server = await startHappyServer(sessionClient(), {
+            enableChangeTitle: false,
+            awarenessPollMs: 60_000
+        })
+        stopServer = server.stop
+        expect(mockFetchGithubPrAwarenessEnabled).toHaveBeenCalledTimes(1)
+
+        mcp = new Client({ name: 'hapi-awareness-nonblocking', version: '1.0.0' })
+        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        const before = await mcp.listTools()
+        expect(before.tools.map((t) => t.name)).not.toContain('link_pr')
+        // In-flight fetch is deduplicated; no duplicate /cli/features call on request.
+        expect(mockFetchGithubPrAwarenessEnabled).toHaveBeenCalledTimes(1)
+
+        resolveFetch(true)
+        await vi.waitFor(async () => {
+            const after = await mcp!.listTools()
+            expect(after.tools.map((t) => t.name)).toContain('link_pr')
+        })
+
+        // Subsequent MCP requests within the cache TTL hit the cache without refetching.
+        await mcp.listTools()
+        await mcp.listTools()
+        expect(mockFetchGithubPrAwarenessEnabled).toHaveBeenCalledTimes(1)
+    })
+
     it('toggles link_pr list visibility without dropping the MCP session', async () => {
         mockFetchGithubPrAwarenessEnabled.mockResolvedValue(false)
         const server = await startHappyServer(sessionClient(), {
             enableChangeTitle: false,
-            awarenessPollMs: 0,
+            awarenessPollMs: 30,
         })
         stopServer = server.stop
         expect(server.toolNames).toContain('link_pr')
@@ -790,9 +826,10 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         expect(offTools.tools.map((tool) => tool.name)).not.toContain('link_pr')
 
         mockFetchGithubPrAwarenessEnabled.mockResolvedValue(true)
-        // Any request re-syncs visibility; listTools is enough.
-        const onTools = await mcp.listTools()
-        expect(onTools.tools.map((tool) => tool.name)).toContain('link_pr')
+        await vi.waitFor(async () => {
+            const onTools = await mcp!.listTools()
+            expect(onTools.tools.map((tool) => tool.name)).toContain('link_pr')
+        }, { timeout: 2000, interval: 20 })
 
         mockUpsertSessionExternalRef.mockResolvedValue({
             ok: true,
@@ -814,10 +851,13 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         expect(linked.isError).toBeFalsy()
 
         mockFetchGithubPrAwarenessEnabled.mockResolvedValue(false)
-        const offAgain = await mcp.listTools()
-        expect(offAgain.tools.map((tool) => tool.name)).not.toContain('link_pr')
+        await vi.waitFor(async () => {
+            const offAgain = await mcp!.listTools()
+            expect(offAgain.tools.map((tool) => tool.name)).not.toContain('link_pr')
+        }, { timeout: 2000, interval: 20 })
 
         // Unrelated tools remain available on the same connection.
+        const offAgain = await mcp.listTools()
         expect(offAgain.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
             'display_image',
             'display_video',
@@ -832,7 +872,7 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         mockFetchGithubPrAwarenessEnabled.mockResolvedValue(false)
         const server = await startHappyServer(sessionClient(), {
             enableChangeTitle: false,
-            awarenessPollMs: 0,
+            awarenessPollMs: 30,
         })
         stopServer = server.stop
 
@@ -850,8 +890,9 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         expect(listChanged).toBe(0)
 
         mockFetchGithubPrAwarenessEnabled.mockResolvedValue(true)
-        await mcp.listTools()
-        expect(listChanged).toBe(1)
+        await vi.waitFor(() => {
+            expect(listChanged).toBe(1)
+        }, { timeout: 2000, interval: 20 })
 
         await mcp.listTools()
         await mcp.listTools()

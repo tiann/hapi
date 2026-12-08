@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { StoredSession } from '../../../store'
 import type { CliSocketWithData } from '../../socketTypes'
 import { TerminalRegistry } from '../../terminalRegistry'
-import { registerTerminalHandlers } from './terminalHandlers'
+import { cleanupTerminalHandlers, registerTerminalHandlers } from './terminalHandlers'
 import { clearUserTerminalBuffer, getUserTerminalBuffer } from '../../userTerminalBuffer'
 import { appendAgentTerminalOutput, clearAgentTerminalBuffer, getAgentTerminalReplay } from '../../agentTerminalBuffer'
 
@@ -254,5 +254,86 @@ describe('cli terminal handlers', () => {
             terminalId: 'terminal-1',
             message: 'Remote terminal is not supported on Windows yet.'
         })
+    })
+
+    it('detaches on CLI disconnect and reattaches surviving terminals via terminal:reattach', () => {
+        const cliOld = new FakeSocket('cli-old')
+        const cliNew = new FakeSocket('cli-new')
+        cliNew.rooms.add('session:session-1')
+        const terminalSocket = new FakeSocket('terminal-socket')
+        const terminalNamespace = new FakeNamespace()
+        terminalNamespace.sockets.set(terminalSocket.id, terminalSocket)
+        const terminalRegistry = new TerminalRegistry({ idleTimeoutMs: 0, cliGraceTimeoutMs: 60_000 })
+
+        terminalRegistry.register('term-alive', 'session-1', terminalSocket.id, cliOld.id)
+        terminalRegistry.register('term-dead', 'session-1', terminalSocket.id, cliOld.id)
+
+        cleanupTerminalHandlers(cliOld as unknown as CliSocketWithData, {
+            terminalRegistry,
+            terminalNamespace: terminalNamespace as never
+        })
+
+        // Transient disconnect must NOT immediately error out the web terminal.
+        expect(terminalSocket.emitted).toEqual([])
+        expect(terminalRegistry.get('term-alive')?.cliDetached).toBe(true)
+
+        registerTerminalHandlers(cliNew as unknown as CliSocketWithData, {
+            terminalRegistry,
+            terminalNamespace: terminalNamespace as never,
+            resolveSessionAccess: () => ({ ok: true, value: {} as StoredSession }),
+            emitAccessError: () => { throw new Error('Unexpected access error') }
+        })
+
+        cliNew.trigger('terminal:reattach', {
+            sessionId: 'session-1',
+            terminalIds: ['term-alive']
+        })
+
+        expect(terminalRegistry.get('term-alive')?.cliSocketId).toBe(cliNew.id)
+        expect(terminalRegistry.get('term-alive')?.cliDetached).toBe(false)
+        expect(terminalRegistry.get('term-dead')).toBeNull()
+        expect(terminalSocket.emitted).toContainEqual({
+            event: 'terminal:ready',
+            data: { sessionId: 'session-1', terminalId: 'term-alive' }
+        })
+        expect(terminalSocket.emitted).toContainEqual({
+            event: 'terminal:error',
+            data: { terminalId: 'term-dead', message: 'CLI disconnected.' }
+        })
+        terminalRegistry.remove('term-alive')
+    })
+
+    it('unicasts agent-terminal:output replay when targetSocketId is present instead of room broadcast', () => {
+        const cliSocket = new FakeSocket('cli-socket')
+        cliSocket.rooms.add('session:session-unicast')
+        const viewerNew = new FakeSocket('viewer-new')
+        const viewerExisting = new FakeSocket('viewer-existing')
+        const terminalNamespace = new FakeNamespace()
+        terminalNamespace.sockets.set(viewerNew.id, viewerNew)
+        terminalNamespace.sockets.set(viewerExisting.id, viewerExisting)
+        const terminalRegistry = new TerminalRegistry({ idleTimeoutMs: 0 })
+        clearAgentTerminalBuffer('session-unicast')
+
+        registerTerminalHandlers(cliSocket as unknown as CliSocketWithData, {
+            terminalRegistry,
+            terminalNamespace: terminalNamespace as never,
+            resolveSessionAccess: () => ({ ok: true, value: {} as StoredSession }),
+            emitAccessError: () => { throw new Error('Unexpected access error') }
+        })
+
+        cliSocket.trigger('agent-terminal:output', {
+            sessionId: 'session-unicast',
+            terminalId: 'agent',
+            data: '256KiB-replay',
+            targetSocketId: viewerNew.id
+        })
+
+        expect(terminalNamespace.roomEmits).toEqual([])
+        expect(viewerExisting.emitted).toEqual([])
+        expect(viewerNew.emitted).toEqual([{
+            event: 'agent-terminal:output',
+            data: { sessionId: 'session-unicast', terminalId: 'agent', data: '256KiB-replay' }
+        }])
+        clearAgentTerminalBuffer('session-unicast')
     })
 })

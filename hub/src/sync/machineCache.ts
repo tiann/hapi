@@ -227,7 +227,7 @@ export class MachineCache {
     }
 
     expireInactive(now: number = Date.now()): void {
-        const machineTimeoutMs = 45_000
+        const machineTimeoutMs = 60_000
 
         for (const machine of this.machines.values()) {
             if (!machine.active) continue
