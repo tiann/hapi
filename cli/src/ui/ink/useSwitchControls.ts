@@ -78,7 +78,11 @@ export function useSwitchControls(opts: {
                 resetConfirmation();
                 setActionInProgress('exiting');
                 await new Promise(resolve => setTimeout(resolve, 100));
-                onExit();
+                try {
+                    await onExit();
+                } catch {
+                    setActionInProgress(null);
+                }
             } else {
                 setConfirmationWithTimeout('exit');
             }
@@ -104,7 +108,11 @@ export function useSwitchControls(opts: {
                 resetConfirmation();
                 setActionInProgress('switching');
                 await new Promise(resolve => setTimeout(resolve, 100));
-                onSwitch?.();
+                try {
+                    await onSwitch?.();
+                } catch {
+                    setActionInProgress(null);
+                }
             } else {
                 setConfirmationWithTimeout('switch');
             }

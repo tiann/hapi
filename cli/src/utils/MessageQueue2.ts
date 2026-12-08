@@ -646,6 +646,24 @@ export class MessageQueue2<T> {
     }
 
     /**
+     * Remove and return pending items matching the predicate without touching
+     * held steer reservations.
+     */
+    drainItemsMatching(predicate: (item: QueueItem<T>) => boolean): QueueItem<T>[] {
+        const kept: QueueItem<T>[] = [];
+        const removed: QueueItem<T>[] = [];
+        for (const item of this.queue) {
+            if (predicate(item)) {
+                removed.push(item);
+            } else {
+                kept.push(item);
+            }
+        }
+        this.queue = kept;
+        return removed;
+    }
+
+    /**
      * Drop pending items matching the predicate (e.g. reconcile an internal
      * slash that a fresh spawn already satisfies). Does not hub-ack.
      */

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import {
     acquireAgentCliSpawnLease,
     releaseAgentCliSpawnLeaseFromAcpRegisterSync
@@ -29,6 +30,10 @@ export function isAcpIndeterminateError(error: unknown): boolean {
     return typeof error === 'object' && error !== null
         && (error as Record<symbol, unknown>)[ACP_INDETERMINATE_SYMBOL] === true;
 }
+
+export type AcpExitDetails = { childProcessExited: boolean };
+export type AcpUnexpectedExitHandler = (error: Error, details: AcpExitDetails) => void;
+export type ChildExitFence = { readonly complete: boolean; refresh(): void; verify(): Promise<boolean> };
 
 interface JsonRpcRequest {
     jsonrpc: '2.0';
@@ -88,6 +93,9 @@ export class AcpStdioTransport {
     private readonly requestHandlers = new Map<string, RequestHandler>();
     private notificationHandler: ((method: string, params: unknown) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
+    private unexpectedExitHandler: AcpUnexpectedExitHandler | null = null;
+    private closeRequested = false;
+    private reportedChildExit: boolean | null = null;
     private buffer = '';
     private recentStderr = '';
     private stderrParseBuffer = '';
@@ -101,19 +109,25 @@ export class AcpStdioTransport {
     /** True after process 'exit'; blocks new writes until 'close' drains stderr. */
     private exited = false;
     private exitError: Error | null = null;
+    /** True once the exit handler started the stdout drain for pending replies. */
+    private exitDrainStarted = false;
+    private exitDrainTimer: ReturnType<typeof setTimeout> | null = null;
     /** ACP child PID when known (for lock attribution / exit logs). */
-    private childPid: number | null = null;
+    private readonly childPid: number | null;
 
     /** Rolling join window for stderr before close-time classification. */
     private static readonly RECENT_STDERR_WINDOW = 8_000;
     /** Max stderr attached to the close Error (prefer model-rejection head). */
     private static readonly CLOSE_STDERR_CAP = 4_000;
+    /** How long a reply the dying child already wrote may settle after its exit. */
+    static readonly EXIT_DRAIN_DEADLINE_MS = 500;
 
     static async create(options: {
         command: string;
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
+        captureChildExitFence?: (pid: number) => ChildExitFence;
     }): Promise<AcpStdioTransport> {
         const shouldGuardAgentCli = options.command === 'agent';
         if (shouldGuardAgentCli) {
@@ -126,7 +140,7 @@ export class AcpStdioTransport {
                         options.args ?? [],
                         buildAcpStdioSpawnOptions(options.env, options.cwd)
                     ) as ChildProcessWithoutNullStreams;
-                    return new AcpStdioTransport(process, true, options.command);
+                    return new AcpStdioTransport(process, true, options.command, options.captureChildExitFence);
                 } catch (error) {
                     unregisterActiveAcpTransport();
                     throw error;
@@ -141,17 +155,18 @@ export class AcpStdioTransport {
             options.args ?? [],
             buildAcpStdioSpawnOptions(options.env, options.cwd)
         ) as ChildProcessWithoutNullStreams;
-        return new AcpStdioTransport(process, false, options.command);
+        return new AcpStdioTransport(process, false, options.command, options.captureChildExitFence);
     }
 
-    private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string) {
+    private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string,
+        private readonly captureFence?: (pid: number) => ChildExitFence) {
         this.shouldGuardAgentCli = shouldGuardAgentCli;
         this.command = command;
         this.process = process;
 
+        const childPid = typeof this.process.pid === 'number' ? this.process.pid : null;
+        this.childPid = childPid;
         if (this.shouldGuardAgentCli) {
-            const childPid = typeof this.process.pid === 'number' ? this.process.pid : null;
-            this.childPid = childPid;
             if (childPid !== null) {
                 recordActiveAcpChildPid(childPid);
             }
@@ -215,6 +230,13 @@ export class AcpStdioTransport {
             } else {
                 this.exitError = new Error(`ACP process exited (${attribution})`);
             }
+            if (this.closed) this.closeError = this.exitError;
+            this.reportGenerationLoss(this.exitError, guardState.childAlive !== true);
+            // A descendant can keep stdio open after the owned child exited.
+            // Recovery clients must be able to settle the active turn in that
+            // gap, but a reply the child already wrote must settle first: Node
+            // can hand over the last stdout chunk after the exit.
+            if (this.unexpectedExitHandler && !this.closeRequested) this.rejectPendingAfterStdoutDrain();
         });
 
         // Use 'close' (not only 'exit') so final stderr chunks are drained before we
@@ -228,7 +250,7 @@ export class AcpStdioTransport {
             let message = guardState.childAlive === true
                 ? `ACP transport closed (${attribution}) but OS PID ${this.childPid} is still alive ` +
                   `(lock=${getAgentAcpLockDir()})`
-                : `ACP process exited (${attribution})`;
+                : `${this.reportedChildExit === true ? 'ACP process exited' : 'ACP transport closed'} (${attribution})`;
             if (stderr) {
                 message = `${message}. stderr: ${stderr}`;
             }
@@ -237,7 +259,7 @@ export class AcpStdioTransport {
             if (stderr) {
                 (error as Error & { stderr?: string }).stderr = stderr;
             }
-            this.markClosed(error);
+            this.markClosed(error, this.reportedChildExit === true);
         });
 
         this.process.on('error', (error) => {
@@ -268,6 +290,11 @@ export class AcpStdioTransport {
         this.stderrErrorHandler = handler;
     }
 
+    /** Reports the first loss of this generation, then a confirmed child death if one arrives. */
+    onUnexpectedExit(handler: AcpUnexpectedExitHandler | null): void {
+        this.unexpectedExitHandler = handler;
+    }
+
     registerRequestHandler(method: string, handler: RequestHandler): void {
         this.requestHandlers.set(method, handler);
     }
@@ -296,6 +323,7 @@ export class AcpStdioTransport {
             return { dispatched: Promise.reject(error), completed: Promise.reject(error) };
         }
 
+        if (method === 'session/prompt') this.ownedServers?.refresh();
         const id = this.nextId++;
         const payload: JsonRpcRequest = {
             jsonrpc: '2.0',
@@ -421,10 +449,59 @@ export class AcpStdioTransport {
         this.writePayload(payload);
     }
 
+    private ownedServers?: ChildExitFence;
+
+    captureWriterFence(): void {
+        if (this.captureFence && this.childPid !== null && this.isAlive() && !this.ownedServers) {
+            this.ownedServers = this.captureFence(this.childPid);
+        }
+    }
+
+    get hasCompleteWriterCapture(): boolean {
+        return this.ownedServers?.complete === true;
+    }
+
+    /** Passive recheck of the previously captured writer identities. */
+    async verifyWriterStopped(): Promise<boolean> {
+        if (this.childPid === null) return true;
+        if (!this.exited && this.process.exitCode === null && this.process.signalCode == null) return false;
+        return (await this.ownedServers?.verify()) === true;
+    }
+
+    private waitForOwnedChild(signal: NodeJS.Signals): Promise<boolean> {
+        if (this.exited || this.process.exitCode !== null || this.process.signalCode != null) return Promise.resolve(true);
+        return new Promise(resolve => {
+            const finish = (stopped: boolean) => {
+                clearTimeout(timer);
+                this.process.off('exit', onExit);
+                resolve(stopped);
+            };
+            const onExit = () => finish(true);
+            const timer = setTimeout(() => finish(false), 2_000);
+            this.process.once('exit', onExit);
+            try {
+                this.process.kill(signal);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ESRCH') finish(true);
+                else finish(false);
+            }
+        });
+    }
+
+    private async terminateForRecovery(): Promise<boolean> {
+        if (this.childPid === null) return true;
+        if (!this.captureFence) return await killProcessByChildProcess(this.process);
+        const stopped = await this.waitForOwnedChild('SIGTERM') || await this.waitForOwnedChild('SIGKILL');
+        return stopped && await this.verifyWriterStopped();
+    }
+
     /** Ends the agent process; resolves true once its whole process tree is confirmed gone. */
-    async close(): Promise<boolean> {
+    async close(options?: { recovery?: boolean }): Promise<boolean> {
+        this.closeRequested = true;
         this.process.stdin.end();
-        const treeGone = await killProcessByChildProcess(this.process);
+        // A failed spawn has no child to terminate even though pid arrives late.
+        const treeGone = options?.recovery && this.childPid === null
+            || await (options?.recovery ? this.terminateForRecovery() : killProcessByChildProcess(this.process));
         this.releaseAgentCliGuard();
         this.markClosed(new Error('ACP transport closed'));
         return treeGone;
@@ -493,7 +570,11 @@ export class AcpStdioTransport {
             logger.debug('[ACP] Failed to parse JSON-RPC line', { line, error });
             this.markClosed(protocolError);
             this.process.stdin.end();
-            void killProcessByChildProcess(this.process);
+            if (this.captureFence) {
+                if (!this.exited) this.process.kill('SIGTERM');
+            } else {
+                void killProcessByChildProcess(this.process);
+            }
             return;
         }
 
@@ -585,14 +666,28 @@ export class AcpStdioTransport {
         }
     }
 
-    private markClosed(error: Error): void {
-        if (this.closed) {
-            return;
+    private reportGenerationLoss(error: Error, childProcessExited: boolean): void {
+        // A deliberate teardown owns the exit it causes: this process kills the
+        // child, so that exit is no evidence that the generation died on its
+        // own and must never make it recoverable.
+        if (this.closeRequested) return;
+        if (this.reportedChildExit === true
+            || this.reportedChildExit === childProcessExited) return;
+        this.reportedChildExit = childProcessExited;
+        try {
+            this.unexpectedExitHandler?.(error, { childProcessExited });
+        } catch (listenerError) {
+            logger.warn('[ACP] Transport loss listener failed', listenerError);
         }
+    }
 
+    private markClosed(error: Error, childProcessExited?: boolean): void {
+        const alreadyClosed = this.closed;
         this.closed = true;
-        this.closeError = error;
-        this.rejectAllPending(error);
+        if (childProcessExited !== undefined) this.closeError = error;
+        else if (!alreadyClosed) this.closeError = this.exitError ?? error;
+        this.reportGenerationLoss(this.closeError!, childProcessExited ?? false);
+        if (!alreadyClosed) this.rejectAllPending(this.closeError!);
     }
 
     private rejectAllPending(error: Error): void {
@@ -602,6 +697,35 @@ export class AcpStdioTransport {
             reject(indeterminate);
         }
         this.pending.clear();
+    }
+
+    /**
+     * Rejects the pending requests once stdout stopped delivering replies.
+     * A child can write its last reply and exit before Node hands over the
+     * final stdout chunk, so the exit alone must not discard that reply. The
+     * deadline keeps inherited stdio from stalling the recovery.
+     */
+    private rejectPendingAfterStdoutDrain(): void {
+        if (this.exitDrainStarted) return;
+        this.exitDrainStarted = true;
+        let drained = false;
+        const rejectPending = () => {
+            if (drained) return;
+            drained = true;
+            if (this.exitDrainTimer) {
+                clearTimeout(this.exitDrainTimer);
+                this.exitDrainTimer = null;
+            }
+            if (this.pending.size === 0) return;
+            this.rejectAllPending(this.exitError ?? new Error('ACP process exited'));
+        };
+        if (this.process.stdout.readableEnded) {
+            rejectPending();
+            return;
+        }
+        this.process.stdout.once('end', rejectPending);
+        this.exitDrainTimer = setTimeout(rejectPending, AcpStdioTransport.EXIT_DRAIN_DEADLINE_MS);
+        this.exitDrainTimer.unref();
     }
 
     /**

@@ -38,6 +38,8 @@ const harness = vi.hoisted(() => ({
     killLifecycle: undefined as Record<string, unknown> | undefined,
     triggerClear: false,
     triggerCleanupFailure: false,
+    triggerFence: null as string | null,
+    triggerTerminalExitUnverifiedWriter: null as string | null,
     clearOpenCodeSession: vi.fn(async () => 'fresh-session'),
     reserveOpenCodeClearSession: vi.fn(async () => 'fresh-session'),
     confirmOpenCodeClearCleanup: vi.fn(async () => 'fresh-session'),
@@ -108,6 +110,16 @@ vi.mock('./loop', () => ({
             await (options.onClearCleanupFailed as (() => Promise<void>))();
             throw new Error('disconnect failed');
         }
+        if (harness.triggerFence) {
+            const recoveryGate = options.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+            recoveryGate.markFenced(harness.triggerFence);
+        }
+        if (harness.triggerTerminalExitUnverifiedWriter) {
+            const recoveryGate = options.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+            recoveryGate.recordExitIntent();
+            recoveryGate.markTerminalExitArchiveReason(harness.triggerTerminalExitUnverifiedWriter);
+            recoveryGate.markFenced('The previous OpenCode process could not be confirmed stopped, so resuming this session may meet a writer that is still running.');
+        }
     })
 }));
 
@@ -174,6 +186,8 @@ describe('runOpencode set-session-config handler', () => {
         mockOpencodeSession.kill.mockClear();
         harness.triggerClear = false;
         harness.triggerCleanupFailure = false;
+        harness.triggerFence = null;
+        harness.triggerTerminalExitUnverifiedWriter = null;
         harness.clearOpenCodeSession.mockReset();
         harness.clearOpenCodeSession.mockResolvedValue('fresh-session');
         harness.reserveOpenCodeClearSession.mockReset();
@@ -679,6 +693,210 @@ describe('runOpencode set-session-config handler', () => {
         expect(harness.session.emitMessagesConsumed).not.toHaveBeenCalled();
     });
 
+    it('refuses /clear with a reason while recovery is pending', async () => {
+        await runOpencode({ startedBy: 'runner' });
+        const gate = harness.opencodeLoopArgs[0]?.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+        gate.setRecoveryPending(true);
+        const messageQueue = harness.opencodeLoopArgs[0]?.messageQueue as { queue: unknown[] };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void) | undefined;
+
+        userMessageHandler!({ content: { text: '/clear' } }, 'local-clear');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(messageQueue.queue).toEqual([]);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(['local-clear'], { clearQueuedThinkingGrace: true });
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: expect.stringContaining('OpenCode is recovering')
+        }));
+    });
+
+    it('refuses a /clear waiting for replacement startup when the session becomes fenced', async () => {
+        await runOpencode({ startedBy: 'runner' });
+        const gate = harness.opencodeLoopArgs[0]?.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+        const messageQueue = harness.opencodeLoopArgs[0]?.messageQueue as { queue: unknown[] };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void) | undefined;
+        gate.acquireEntryFence();
+
+        userMessageHandler!({ content: { text: '/clear' } }, 'clear-during-replacement');
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(harness.session.emitMessagesConsumed).not.toHaveBeenCalled();
+
+        const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
+        gate.markFenced(reason);
+
+        await vi.waitFor(() => expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: reason
+        })), { timeout: 250 });
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['clear-during-replacement'],
+            { clearQueuedThinkingGrace: true }
+        );
+        expect(messageQueue.queue).toEqual([]);
+    });
+
+    it('refuses an admitted prompt when the session becomes fenced during slash command lookup', async () => {
+        let resolveCommands!: (commands: unknown[]) => void;
+        harness.listSlashCommands.mockImplementationOnce(() => new Promise((resolve) => {
+            resolveCommands = resolve;
+        }));
+        await runOpencode({ startedBy: 'runner' });
+        const gate = harness.opencodeLoopArgs[0]?.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+        const messageQueue = harness.opencodeLoopArgs[0]?.messageQueue as { queue: unknown[] };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string } }, localId: string) => void);
+        expect(gate.isBlocked()).toBe(false);
+
+        userMessageHandler({ content: { text: 'hello' } }, 'prompt-during-lookup');
+        await vi.waitFor(() => expect(resolveCommands).toBeTypeOf('function'));
+        const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
+        gate.markFenced(reason);
+        resolveCommands([]);
+
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(messageQueue.queue).toEqual([]);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['prompt-during-lookup'],
+            { clearQueuedThinkingGrace: true }
+        );
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ message: reason }));
+    });
+
+    it('settles prompts already queued when recovery fences while preserving indeterminate steer reservations', async () => {
+        const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
+        const { opencodeLoop } = await import('./loop');
+        let finishLoop!: () => void;
+        let capturedGate!: import('./rewind').OpenCodeRuntimeGate;
+        let capturedQueue!: MessageQueue2<OpencodeMode>;
+        vi.mocked(opencodeLoop).mockImplementationOnce(async (options) => {
+            harness.opencodeLoopArgs.push(options as unknown as Record<string, unknown>);
+            capturedGate = options.runtimeGate!;
+            capturedQueue = options.messageQueue;
+            const token = capturedGate.takeInitialEntryFence();
+            if (token) capturedGate.releaseEntryFence(token);
+            options.onSessionReady?.(mockOpencodeSession as never);
+            await new Promise<void>(resolve => { finishLoop = resolve; });
+        });
+
+        const running = runOpencode({ startedBy: 'runner' });
+        await vi.waitFor(() => expect(finishLoop).toBeTypeOf('function'));
+
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string } }, localId: string) => void);
+        const cancelHandler = harness.session.onCancelQueuedMessage.mock.calls[0]?.[0] as
+            ((localId: string) => boolean | string);
+
+        // Create an indeterminate steer reservation that must keep its separate handling.
+        capturedQueue.push('steer in flight', { permissionMode: 'default' }, 'uncertain-steer');
+        const reservation = capturedQueue.takeByLocalId('uncertain-steer');
+        expect(reservation).not.toBeNull();
+        expect(capturedQueue.beginReservationDispatch(reservation!)).toBe(true);
+        expect(capturedQueue.markReservationIndeterminate(reservation!)).toBe(true);
+
+        // Prompt enters the FIFO before recovery starts.
+        userMessageHandler({ content: { text: 'prompt queued before loss' } }, 'queued-before-loss');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(capturedQueue.queue.map(item => item.localId)).toEqual(['queued-before-loss']);
+
+        // Writer verification starts and then fails, fencing the session.
+        capturedGate.setRecoveryPending(true);
+        capturedGate.markFenced(reason);
+        finishLoop();
+
+        await vi.waitFor(() => expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['queued-before-loss'],
+            { clearQueuedThinkingGrace: true }
+        ));
+        expect(capturedQueue.queue).toEqual([]);
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ message: reason }));
+        expect(harness.session.emitMessagesConsumed).not.toHaveBeenCalledWith(
+            expect.arrayContaining(['uncertain-steer']),
+            expect.anything()
+        );
+        expect(cancelHandler('uncertain-steer')).toBe(true);
+
+        capturedGate.requestSessionExit();
+        await running;
+    });
+
+    it('settles queued /clear and prompts held behind the clear latch when the session becomes fenced', async () => {
+        const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
+        await runOpencode({ startedBy: 'runner' });
+        const { messageQueue, runtimeGate } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<OpencodeMode>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string } }, localId: string) => void);
+
+        userMessageHandler({ content: { text: '/clear' } }, 'queued-clear');
+        userMessageHandler({ content: { text: 'held prompt behind clear' } }, 'held-behind-clear');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(messageQueue.queue.map(item => item.localId)).toEqual(['queued-clear']);
+
+        runtimeGate.markFenced(reason);
+
+        expect(messageQueue.queue).toEqual([]);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['queued-clear', 'held-behind-clear'],
+            { clearQueuedThinkingGrace: true }
+        );
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ message: reason }));
+    });
+
+    it('does not archive a fenced session and refuses later prompts with the failure reason', async () => {
+        const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
+        harness.triggerFence = reason;
+        const running = runOpencode({ startedBy: 'runner' });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(lifecycleMock.cleanupAndExit).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(harness.session.rpcHandlerManager.registerHandler)
+            .toHaveBeenCalledWith(RPC_METHODS.Switch, expect.any(Function)));
+
+        expect(lifecycleMock.cleanupAndExit).not.toHaveBeenCalled();
+        expect(lifecycleMock.setSessionEndReason).not.toHaveBeenCalled();
+
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void) | undefined;
+        userMessageHandler!({ content: { text: 'hello' } }, 'fenced-prompt');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ message: reason }));
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(['fenced-prompt'], { clearQueuedThinkingGrace: true });
+
+        const switchCall = harness.session.rpcHandlerManager.registerHandler.mock.calls
+            .find((call: unknown[]) => call[0] === RPC_METHODS.Switch);
+        expect(switchCall).toBeDefined();
+        await expect((switchCall![1] as () => Promise<unknown>)()).rejects.toThrow(reason);
+
+        const gate = harness.opencodeLoopArgs[0]?.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+        gate.requestSessionExit();
+        await running;
+        expect(lifecycleMock.cleanupAndExit).toHaveBeenCalledOnce();
+    });
+
+    it('ends with a notice and archive reason when terminal Exit meets an unverified writer', async () => {
+        harness.triggerTerminalExitUnverifiedWriter = 'OpenCode recovery could not verify the previous writer';
+        await runOpencode({ startedBy: 'runner' });
+
+        expect(harness.session.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'message',
+            message: 'The previous OpenCode process could not be confirmed stopped, so resuming this session may meet a writer that is still running.'
+        });
+        expect(lifecycleMock.setArchiveReason).toHaveBeenCalledWith('OpenCode recovery could not verify the previous writer');
+        expect(lifecycleMock.setSessionEndReason).toHaveBeenCalledWith('completed');
+        expect(lifecycleMock.cleanupAndExit).toHaveBeenCalledOnce();
+    });
+
     it('leaves a prompt uninvoked when it arrives during the clear latch so scheduled rows can transfer', async () => {
         let resolveCommands: ((commands: Array<unknown>) => void) | undefined;
         harness.listSlashCommands.mockImplementationOnce(() => new Promise((resolve) => {
@@ -742,6 +960,131 @@ describe('runOpencode set-session-config handler', () => {
         expect(isLocalIdCancelled('local-compact')).toBe(true);
     });
 
+    it('refuses /clear whose slash lookup starts before recovery and finishes after the replacement is ready', async () => {
+        let resolveCommands!: (commands: Array<unknown>) => void;
+        harness.listSlashCommands.mockImplementationOnce(() => new Promise((resolve) => { resolveCommands = resolve; }));
+        await runOpencode({ startedBy: 'runner' });
+        const { messageQueue, runtimeGate } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<OpencodeMode>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void);
+
+        expect(runtimeGate.recoveryPending).toBe(false);
+        userMessageHandler({ content: { text: '/clear' } }, 'clear-spanning-recovery');
+        await vi.waitFor(() => expect(resolveCommands).toBeTypeOf('function'));
+
+        // Child dies and replacement finishes recovery while lookup is still in flight.
+        runtimeGate.setRecoveryPending(true);
+        runtimeGate.setRecoveryPending(false);
+        resolveCommands([]);
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(messageQueue.queue).toEqual([]);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['clear-spanning-recovery'],
+            { clearQueuedThinkingGrace: true }
+        );
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: 'OpenCode is recovering; send it again in a moment.'
+        }));
+
+        // Clear latch must remain open so normal prompts still reach the replacement.
+        userMessageHandler({ content: { text: 'continue after recovery' } }, 'follow-up');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(messageQueue.queue.map(item => item.localId)).toEqual(['follow-up']);
+    });
+
+    it('refuses inputs whose slash lookup was already in flight when recovery started while keeping already-resolved project prompts', async () => {
+        let resolveCompact!: (commands: Array<unknown>) => void;
+        let resolveInFlightPrompt!: (commands: Array<unknown>) => void;
+        harness.listSlashCommands
+            .mockResolvedValueOnce([
+                { name: 'compact', source: 'project', content: 'Already resolved summary.', description: 'Project compact' }
+            ])
+            .mockImplementationOnce(() => new Promise((resolve) => { resolveCompact = resolve; }))
+            .mockImplementationOnce(() => new Promise((resolve) => { resolveInFlightPrompt = resolve; }));
+        await runOpencode({ startedBy: 'runner' });
+        const { messageQueue, runtimeGate, onCompactAvailabilityChange } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<OpencodeMode>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+            onCompactAvailabilityChange: (available: boolean) => void;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0][0];
+        onCompactAvailabilityChange(true);
+
+        // Project command already resolved before recovery starts stays in the FIFO.
+        userMessageHandler({ content: { text: '/compact' } }, 'already-resolved-project');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(messageQueue.queue.map(item => ({ localId: item.localId, message: item.message }))).toEqual([
+            { localId: 'already-resolved-project', message: 'Already resolved summary.' }
+        ]);
+
+        // Inputs whose lookup spans recovery are refused when lookup finishes.
+        userMessageHandler({ content: { text: '/compact' } }, 'compact-spanning-recovery');
+        await vi.waitFor(() => expect(resolveCompact).toBeTypeOf('function'));
+        runtimeGate.setRecoveryPending(true);
+        runtimeGate.setRecoveryPending(false);
+        resolveCompact([]);
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['compact-spanning-recovery'],
+            { clearQueuedThinkingGrace: true }
+        );
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: 'OpenCode is recovering; send it again in a moment.'
+        }));
+
+        userMessageHandler({ content: { text: 'prompt in flight' } }, 'prompt-spanning-recovery');
+        await vi.waitFor(() => expect(resolveInFlightPrompt).toBeTypeOf('function'));
+        runtimeGate.setRecoveryPending(true);
+        runtimeGate.setRecoveryPending(false);
+        resolveInFlightPrompt([]);
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['prompt-spanning-recovery'],
+            { clearQueuedThinkingGrace: true }
+        );
+        expect(messageQueue.queue.map(item => item.localId)).toEqual(['already-resolved-project']);
+    });
+
+    it('refuses /compact immediately while recovery is pending, even if the old launcher advertised it', async () => {
+        await runOpencode({ startedBy: 'runner' });
+        const { messageQueue, runtimeGate, onCompactAvailabilityChange } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<unknown>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+            onCompactAvailabilityChange: (available: boolean) => void;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0][0];
+        onCompactAvailabilityChange(true);
+        harness.listSlashCommands.mockClear();
+        runtimeGate.setRecoveryPending(true);
+
+        userMessageHandler({ content: { text: '/compact' } }, 'compact-during-recovery');
+
+        expect(messageQueue.size()).toBe(0);
+        expect(harness.listSlashCommands).not.toHaveBeenCalled();
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['compact-during-recovery'], { clearQueuedThinkingGrace: true }
+        );
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: 'OpenCode is recovering; send it again in a moment.'
+        }));
+    });
+
     it('releases the clear transition latch when the queued /clear is cancelled', async () => {
         await runOpencode({ startedBy: 'runner' });
 
@@ -772,6 +1115,136 @@ describe('runOpencode set-session-config handler', () => {
             expect.objectContaining({ message: 'continue in the source session', localId: 'after-cancel' })
         ]);
         expect(harness.session.sendAgentMessage).not.toHaveBeenCalled();
+    });
+
+    it('releases the clear latch on recovery start in one pass, returning held ordinary prompts and refusing held slash commands', async () => {
+        await runOpencode({ startedBy: 'runner' });
+
+        const { messageQueue, runtimeGate, onRecoveryClearLatchRelease } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<OpencodeMode>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+            onRecoveryClearLatchRelease?: () => void;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void);
+
+        userMessageHandler({ content: { text: '/clear' } }, 'queued-clear');
+        userMessageHandler({ content: { text: 'held ordinary prompt' } }, 'held-prompt');
+        userMessageHandler({ content: { text: '/compact' } }, 'held-compact');
+        userMessageHandler({ content: { text: '/review' } }, 'held-project');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(messageQueue.queue.map(item => item.localId)).toEqual(['queued-clear']);
+
+        harness.listSlashCommands.mockClear();
+        runtimeGate.setRecoveryPending(true);
+        messageQueue.removeItemsMatching(item => item.mode.operation !== undefined);
+        expect(onRecoveryClearLatchRelease).toBeTypeOf('function');
+        onRecoveryClearLatchRelease!();
+
+        expect(harness.listSlashCommands).not.toHaveBeenCalled();
+        expect(messageQueue.queue.map(item => ({ localId: item.localId, message: item.message }))).toEqual([
+            { localId: 'held-prompt', message: 'held ordinary prompt' }
+        ]);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['held-compact', 'held-project'],
+            { clearQueuedThinkingGrace: true }
+        );
+
+        // Once recovery finishes, the released clear latch accepts new prompts.
+        runtimeGate.setRecoveryPending(false);
+        userMessageHandler({ content: { text: 'after recovery' } }, 'after-recovery');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(messageQueue.queue.map(item => item.localId)).toEqual(['held-prompt', 'after-recovery']);
+    });
+
+    it('refuses every new incoming input during recovery without runtime admission or catalog lookup', async () => {
+        harness.listSlashCommands.mockResolvedValue([
+            { name: 'review', source: 'project', content: 'Review the diff.', description: 'Project review' }
+        ]);
+        await runOpencode({ startedBy: 'runner' });
+        const { messageQueue, runtimeGate, onCompactAvailabilityChange } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<OpencodeMode>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+            onCompactAvailabilityChange: (available: boolean) => void;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void);
+        onCompactAvailabilityChange(true);
+        harness.listSlashCommands.mockClear();
+
+        runtimeGate.setRecoveryPending(true);
+        userMessageHandler({ content: { text: 'hello during recovery' } }, 'prompt-rec');
+        userMessageHandler({ content: { text: '/review' } }, 'project-rec');
+        userMessageHandler({ content: { text: '/clear' } }, 'clear-rec');
+        userMessageHandler({ content: { text: '/compact' } }, 'compact-rec');
+
+        expect(messageQueue.queue).toEqual([]);
+        expect(harness.listSlashCommands).not.toHaveBeenCalled();
+        expect(runtimeGate.isRuntimeActive()).toBe(false);
+        for (const id of ['prompt-rec', 'project-rec', 'clear-rec', 'compact-rec']) {
+            expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+                [id],
+                { clearQueuedThinkingGrace: true }
+            );
+        }
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: 'OpenCode is recovering; send it again in a moment.'
+        }));
+    });
+
+    it('does not deadlock replacement entry reconciliation when slash commands were held behind /clear and a settled rewind is in metadata', async () => {
+        let resolveHeldLookup: ((commands: Array<unknown>) => void) | undefined;
+        await runOpencode({ startedBy: 'runner' });
+        const { messageQueue, runtimeGate, onRecoveryClearLatchRelease } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<OpencodeMode>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+            onRecoveryClearLatchRelease?: () => void;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void);
+
+        userMessageHandler({ content: { text: '/clear' } }, 'queued-clear');
+        userMessageHandler({ content: { text: 'held ordinary prompt' } }, 'held-plain');
+        userMessageHandler({ content: { text: '/cmd-one' } }, 'held-slash-1');
+        userMessageHandler({ content: { text: '/cmd-two' } }, 'held-slash-2');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        // If recovery erroneously starts catalog lookup for held slashes, stall it.
+        harness.listSlashCommands.mockImplementationOnce(() => new Promise((resolve) => {
+            resolveHeldLookup = resolve;
+        }));
+        runtimeGate.setRecoveryPending(true);
+        messageQueue.drainItemsMatching(item => item.mode.operation !== undefined);
+        onRecoveryClearLatchRelease?.();
+        // Later arrival during writer verification must not acquire a runtime lease.
+        userMessageHandler({ content: { text: 'arrived during verify' } }, 'later-during-verify');
+
+        // Replacement acquires the entry fence and reconciles a settled rewind, which waits for idle runtime leases.
+        const entryToken = runtimeGate.acquireEntryFence();
+        expect(runtimeGate.isRuntimeActive()).toBe(false);
+        expect(resolveHeldLookup).toBeUndefined();
+        await Promise.race([
+            runtimeGate.waitUntilIdle(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('entry reconciliation deadlocked')), 100))
+        ]);
+        runtimeGate.releaseEntryFence(entryToken);
+        runtimeGate.setRecoveryPending(false);
+
+        expect(messageQueue.queue.map(item => item.localId)).toEqual(['held-plain']);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['held-slash-1', 'held-slash-2'],
+            { clearQueuedThinkingGrace: true }
+        );
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['later-during-verify'],
+            { clearQueuedThinkingGrace: true }
+        );
     });
 
     it('kills the session before draining the local transcript', async () => {

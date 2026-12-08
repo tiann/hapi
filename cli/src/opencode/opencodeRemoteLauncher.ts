@@ -11,7 +11,7 @@ import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { isAcpStallStderrError } from '@/agent/backends/acp/acpStderrErrors';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
-import { RemoteLauncherBase, type RemoteLauncherDisplayContext, type RemoteLauncherExitReason } from '@/modules/common/remote/RemoteLauncherBase';
+import { RemoteLauncherBase, type RemoteLauncherDisplayContext, type RemoteLauncherExitReason, type RemoteLauncherTerminalHandlers } from '@/modules/common/remote/RemoteLauncherBase';
 import type { OpencodeSession } from './session';
 import type { OpencodeMode, PermissionMode } from './types';
 import type { CollectedQueueItem, QueueReservation } from '@/utils/MessageQueue2';
@@ -20,14 +20,17 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { captureOpencodeRoundSnapshot, fetchOpencodeRoundSummary, type OpencodeRoundSnapshot } from './utils/opencodeRoundSummary';
 import {
     allocateFreePort,
+    canRecoverOpencodeChildExit,
     createOpencodeBackend,
-    detectOpencodeFlavorVersion,
+    detectOpencodeVersion,
     discoverOpencodeV2RestPort,
     findOpencodeServePid,
     listChildPids,
     listLoopbackListeners,
+    parseOpencodeVersion,
     shouldDiscoverOpencodeV2Rest,
-    type OpencodeFlavorVersion
+    type OpencodeFlavorVersion,
+    type OpencodeVersion
 } from './utils/opencodeBackend';
 import {
     captureCompactionIdsV2,
@@ -56,14 +59,15 @@ import { presentQuestionToolCall } from './utils/opencodeQuestion';
 import { getOpencodeNativeToolInstruction, PLAN_MODE_INSTRUCTION } from './utils/systemPrompt';
 import { resolveThoughtLevelEffort } from './thoughtLevelEffort';
 import { OpencodeConversationHistory } from './conversationHistory';
-import { OpenCodeRewind, OpenCodeRewindSupersededError, OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate, readOpenCodeRewindIntent, sameOperation } from './rewind';
+import { OPENCODE_RECOVERY_INPUT_REFUSAL, OpenCodeRewind, OpenCodeRewindSupersededError, OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate, readOpenCodeRewindIntent, refuseReservedOpenCodeRewind, sameOperation } from './rewind';
 import { OpenCodeRewindSchema } from '@hapi/protocol/schemas';
 import { configuration } from '@/configuration';
 import { join } from 'node:path';
 import { getProcessStartMarker } from '@/utils/process';
 import { fetchOpencodeUserMessages } from './utils/opencodeInputReceipt';
+import { AcpDelivery, AcpRecoveryAttempt, AcpRecoveryFencedError, NativeIdMismatch, runWithAcpChildRecovery, UnverifiedAcpWriter, type AcpRecoveryHooks } from '@/modules/common/remote/acpChildRecovery';
 
-type OpencodeRemoteLauncherOptions = {
+type OpencodeRemoteLauncherOptions = Partial<AcpRecoveryHooks> & {
     onSteerCancelHandlerChange?: (handler: OpencodeSteerCancelHandler | null) => void;
     onModelRollback?: (model: string | null) => void;
     onReasoningEffortRollback?: (effort: string | null) => void;
@@ -86,6 +90,9 @@ type OpencodeRemoteLauncherOptions = {
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
     onClearCleanupFailed?: () => Promise<void>;
+    /** Releases any clear latch in the host loop when recovery refuses queued controls. */
+    onRecoveryClearLatchRelease?: () => void;
+    detectedVersion?: OpencodeVersion;
 };
 
 export type AbortStatusDecision = {
@@ -196,6 +203,20 @@ function isDefiniteAcpError(error: unknown): boolean {
 class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private readonly session: OpencodeSession;
     private backend: ReturnType<typeof createOpencodeBackend> | null = null;
+    private readonly recoveryAttempt: AcpRecoveryAttempt;
+    private recoverChildExit = false;
+    private recoveryStarted = false;
+    private recoverySetupComplete = false;
+    private recoveryReadyPublished = false;
+    /** True once a teardown verified that the recorded writer identities are gone. */
+    private writerTeardownVerified: boolean | null = null;
+    /**
+     * True while this generation may have opened the native conversation,
+     * independent of whether the load completed. A replacement that dies
+     * during `session/load` can still leave a writer behind, so its teardown
+     * has to prove that the writer is gone.
+     */
+    private nativeConversationPossiblyOpen = false;
     /** Loopback base URL of the OpenCode ACP subprocess's internal HTTP API, set once the backend is spawned with an explicit --port/--hostname. */
     private baseUrl: string | null = null;
     private permissionHandler: OpencodePermissionHandler | null = null;
@@ -303,6 +324,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private readonly runtimeGate: OpenCodeRuntimeGate;
     private nativeProcess: { pid: number; startMarker: string } | undefined;
     private rewind: OpenCodeRewind | null = null;
+    private rewindHandlerRegistered = false;
     private rewindInFlight = false;
     private rewindReconnect: (() => void) | null = null;
     private rewindConnectionStart: (() => void) | null = null;
@@ -327,6 +349,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         private readonly options: OpencodeRemoteLauncherOptions = {}
     ) {
         super(process.env.DEBUG ? session.logPath : undefined);
+        this.recoveryAttempt = new AcpRecoveryAttempt(options.recoverySignal);
         this.session = session;
         this.runtimeGate = session.runtimeGate ?? new OpenCodeRuntimeGate();
         this.workerId = this.runtimeGate.workerId;
@@ -353,6 +376,33 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         };
         session.client.on('connection-start', this.rewindConnectionStart);
         session.client.on('connected', this.rewindReconnect);
+    }
+
+    /** Rewind may be advertised to Hub only while no recovery is in flight,
+     *  no writer fence is set, the rewind lane is open and this launcher is
+     *  still the live native writer with its RPC handler installed. */
+    private canAdvertiseRewind(): boolean {
+        return !this.runtimeGate.isBlocked()
+            && !this.runtimeGate.recoveryPending
+            && !this.runtimeGate.fenced
+            && !this.rewindStopped
+            && this.rewindHandlerRegistered
+            && !this.conversationHistory.isDisabled();
+    }
+
+    /** Withdraw rewind availability immediately; Hub refuses new reservations. */
+    withdrawRewindAvailability(): void {
+        this.conversationHistory.setRewindReady(false);
+        void this.conversationHistory.publish().catch(error =>
+            logger.warn('[opencode-rewind] Failed to withdraw rewind availability', error));
+    }
+
+    /** Recovery must not expose reservations until the replacement owns the RPC handler. */
+    restoreRewindAvailability(): void {
+        if (!this.canAdvertiseRewind()) return;
+        this.conversationHistory.setRewindReady(true);
+        void this.conversationHistory.publish().catch(error =>
+            logger.warn('[opencode-rewind] Failed to restore rewind availability', error));
     }
 
     private noteSupersededRewind(error: unknown): void {
@@ -418,6 +468,131 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
+
+
+    public get shouldRecoverUnexpectedChildExit(): boolean {
+        return this.recoverChildExit && this.recoveryStarted
+            && this.recoveryAttempt.canResume
+            // A replacement may only start once the recorded writer
+            // identities were verified stopped. That verification is also the
+            // proof that the old child is gone, so it stands in for the
+            // confirmed exit: the transport drops an exit that arrives after
+            // the teardown has taken the child over.
+            && this.writerTeardownVerified === true;
+    }
+
+    private requiresWriterVerification(): boolean {
+        return this.recoverChildExit && (this.recoveryStarted || this.nativeConversationPossiblyOpen);
+    }
+
+    private handleUnexpectedChildExit(error: Error, details: { childProcessExited: boolean }): void {
+        if (!this.recoverChildExit) return;
+        // A Switch, Exit or Clear already in flight keeps its own outcome.
+        if (this.exitReason) return;
+        const first = this.recoveryAttempt.observeLoss(error, details.childProcessExited);
+        if (!first) return;
+        if (!this.activeAcpSessionId || !this.recoveryAttempt.canResume) {
+            // A child that dies before loading a native id would only produce a
+            // blank replacement session, so this is a startup failure.
+            this.abortController.abort();
+            this.shouldExit = true;
+            this.exitReason = 'exit';
+            return;
+        }
+        if (!this.runtimeGate.hasRestartAllowance) {
+            // The native id may have an active writer; keep the handoff gate
+            // closed and force verification without starting another recovery.
+            this.nativeConversationPossiblyOpen = true;
+            this.runtimeGate.setRecoveryPending(true);
+            this.withdrawRewindAvailability();
+            const refuse = async () => this.runtimeGate.assertHandoffAllowed();
+            this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {});
+            this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Switch, refuse);
+            this.roundSummaryAbortController?.abort();
+            this.compactAbortController?.abort();
+            this.abortController.abort();
+            this.shouldExit = true;
+            this.exitReason = 'exit';
+            return;
+        }
+        this.recoveryStarted = true;
+        this.runtimeGate.setRecoveryPending(true);
+        this.withdrawRewindAvailability();
+        this.settleQueueForRecovery();
+        this.options.onRecoveryStart?.();
+        this.roundSummaryAbortController?.abort();
+        this.compactAbortController?.abort();
+        this.messageBuffer.addMessage('Agent connection lost. Recovering the session…', 'status');
+        this.abortController.abort();
+        this.shouldExit = true;
+        this.exitReason = 'exit';
+    }
+
+    private settleQueueForRecovery(): void {
+        // Recovery preserves ordinary prompts for the replacement, while
+        // built-in controls (/clear, /compact) are refused before restart.
+        const removed = this.session.queue.drainItemsMatching(item => item.mode.operation !== undefined);
+        if (removed.length > 0) {
+            const localIds = removed
+                .map(item => item.localId)
+                .filter((id): id is string => typeof id === 'string');
+            if (localIds.length > 0) {
+                this.session.client.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true });
+            }
+            this.session.sendAgentMessage({
+                type: 'message',
+                message: OPENCODE_RECOVERY_INPUT_REFUSAL,
+                id: randomUUID()
+            });
+            this.session.onThinkingChange(false);
+        }
+        this.options.onRecoveryClearLatchRelease?.();
+    }
+
+    private refuseRecoveredControlBatch(
+        batch: { items: CollectedQueueItem[] },
+        delivery: AcpDelivery
+    ): void {
+        delivery.finish(false);
+        const localIds = batch.items
+            .map(item => item.localId)
+            .filter((id): id is string => typeof id === 'string');
+        if (localIds.length > 0) {
+            this.session.client.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true });
+        }
+        this.session.sendAgentMessage({
+            type: 'message',
+            message: OPENCODE_RECOVERY_INPUT_REFUSAL,
+            id: randomUUID()
+        });
+        this.session.onThinkingChange(false);
+        this.options.onRecoveryClearLatchRelease?.();
+    }
+
+    private installLiveAbortHandlers(): void {
+        this.setupAbortHandlers(this.session.client.rpcHandlerManager, {
+            // Explicit `false`: plain Stop stays in this remote session, so
+            // an in-flight compact must not be aborted client-side (see
+            // handleAbort's `leavingRemote` doc comment).
+            onAbort: () => this.handleAbort(false),
+            onSwitch: () => this.handleSwitchRequest()
+        });
+    }
+
+    /** Publish recovery readiness only once setup is complete and entry reconciliation released the fence. */
+    private publishRecoveryReadyIfReady(): void {
+        if (!this.options.isRecoveryAttempt || this.recoveryReadyPublished || !this.recoverySetupComplete) return;
+        if (this.rewindStopped || this.shouldExit || this.exitReason || this.recoveryAttempt.loss) return;
+        if (this.entryFence || this.runtimeGate.isBlocked()) return;
+        this.recoveryReadyPublished = true;
+        this.installLiveAbortHandlers();
+        this.options.onRecoveryReady?.();
+    }
+
+    private throwIfRecoveryLost(): void {
+        if (this.recoveryAttempt.loss) throw this.recoveryAttempt.loss;
+    }
+
     protected async createDisplay(context: RemoteLauncherDisplayContext): Promise<React.ReactElement> {
         const [{ default: React }, { OpencodeDisplay }] = await Promise.all([
             import('react'), import('@/ui/ink/OpencodeDisplay')
@@ -444,7 +619,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // nowhere (verified 2026-10-15), so the spawn strategy and the
         // baseUrl discovery differ per major version. Detected once per
         // session; any detection failure falls back to the v1 path.
-        this.majorVersion = await detectOpencodeFlavorVersion();
+        const detected = this.options.isRecoveryAttempt
+            ? await this.recoveryAttempt.startup(() => detectOpencodeVersion())
+            : (this.options.detectedVersion ?? await this.recoveryAttempt.startup(() => detectOpencodeVersion()));
+        this.majorVersion = detected.major;
+        this.recoverChildExit = canRecoverOpencodeChildExit(detected);
+        if (this.options.isRecoveryAttempt && !this.recoverChildExit) {
+            throw new UnverifiedAcpWriter('OpenCode release is no longer eligible for verified recovery');
+        }
+        this.throwIfRecoveryLost();
         const isV2 = this.majorVersion === 'v2';
         this.useV2AcpUpdates = isV2 && !shouldDiscoverOpencodeV2Rest();
         if (!isV2) {
@@ -475,6 +658,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             ? createOpencodeBackend({
                 cwd: session.path,
                 majorVersion: 'v2' as OpencodeFlavorVersion,
+                ...(this.recoverChildExit ? { recoverChildExit: true } : {}),
                 ...(this.useV2AcpUpdates ? {
                     onSessionUpdate: (sessionId: string, update: unknown) => this.handleV2AcpUpdate(sessionId, update)
                 } : {})
@@ -490,8 +674,30 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         backend.onStderrError((error) => {
             this.handleAcpStderrError(error);
         });
+        if (this.recoverChildExit) backend.setUnexpectedExitListener((error, details) => this.handleUnexpectedChildExit(error, details));
 
-        await backend.initialize();
+        await this.recoveryAttempt.startup(() => backend.initialize(), () => { void backend.disconnect().catch(error => logger.warn('[opencode-remote] late recovery backend cleanup failed', error)); });
+        this.throwIfRecoveryLost();
+        // Validate the launched ACP process itself, not just the earlier version probe.
+        if (this.recoverChildExit && !canRecoverOpencodeChildExit(parseOpencodeVersion(backend.getAgentVersion?.()))) {
+            if (this.options.isRecoveryAttempt) {
+                this.nativeConversationPossiblyOpen = true;
+                this.backend = null;
+                await this.disconnectBackend(backend);
+                throw new UnverifiedAcpWriter('OpenCode release is no longer eligible for verified recovery');
+            }
+            this.recoverChildExit = false;
+        }
+        // An incomplete capture cannot prove the old writer stopped.
+        if (this.recoverChildExit && !backend.hasWriterCapture) {
+            if (this.options.isRecoveryAttempt) {
+                this.nativeConversationPossiblyOpen = true;
+                this.backend = null;
+                await this.disconnectBackend(backend);
+                throw new UnverifiedAcpWriter('OpenCode recovery replacement did not capture a writer');
+            }
+            this.recoverChildExit = false;
+        }
 
         // Read the REST value itself before using cached metadata to select a
         // native resume or publish a session binding. A failed read remains
@@ -511,6 +717,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
 
         const resumeSessionId = session.sessionId;
+        if (this.options.isRecoveryAttempt && !resumeSessionId) {
+            throw new Error('OpenCode recovery requires an existing native session id');
+        }
         // A fork child's transcript already lives on the hub; silently
         // falling back to a blank native session would show inherited
         // messages the model cannot actually see (same fence as grok).
@@ -527,16 +736,21 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // native turns. History stays disabled for such sessions.
         let startedFreshAfterResumeFailure = false;
         const mcpServerList = toAcpMcpServers(mcpServers);
+        // A replacement opens the native conversation even when its load never
+        // completes, so the writer identities have to be verified before the
+        // teardown may end the session.
+        this.nativeConversationPossiblyOpen = this.options.isRecoveryAttempt === true;
         let acpSessionId: string;
         if (resumeSessionId) {
             try {
-                acpSessionId = await backend.loadSession({
+                acpSessionId = await this.recoveryAttempt.startup(() => backend.loadSession({
                     sessionId: resumeSessionId,
                     cwd: session.path,
                     mcpServers: mcpServerList
-                });
+                }));
+                this.throwIfRecoveryLost();
             } catch (error) {
-                if (strictForkResume) {
+                if (strictForkResume || this.options.isRecoveryAttempt) {
                     throw error;
                 }
                 logger.warn('[opencode-remote] resume failed, starting new session', error);
@@ -545,27 +759,29 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     type: 'message',
                     message: 'OpenCode resume failed; starting a new session.'
                 });
-                acpSessionId = await backend.newSession({
+                acpSessionId = await this.recoveryAttempt.startup(() => backend.newSession({
                     cwd: session.path,
                     mcpServers: mcpServerList
-                });
+                }));
             }
         } else {
-            acpSessionId = await backend.newSession({
+            acpSessionId = await this.recoveryAttempt.startup(() => backend.newSession({
                 cwd: session.path,
                 mcpServers: mcpServerList
-            });
+            }));
+            this.throwIfRecoveryLost();
         }
 
         // Fire the validated session-ready fence only now (after the actual
         // load/new below): loop.ts seeds onSessionFound with the resume id
         // before ACP initialize, so the hub's exact-binding wait must not
         // succeed until this point (same fence as Pi).
-        if (strictForkResume && resumeSessionId && acpSessionId !== resumeSessionId) {
-            // OpenCode replaced the forked native id — binding readiness to a
-            // different session would report a successful fork for context
-            // the child never loaded.
-            throw new Error('OpenCode fork loaded a different native session');
+        if ((strictForkResume || this.options.isRecoveryAttempt) && resumeSessionId && acpSessionId !== resumeSessionId) {
+            // A different id would send the requeued turn into a conversation
+            // the new child never loaded.
+            throw this.options.isRecoveryAttempt
+                ? new NativeIdMismatch('OpenCode recovery loaded a different native session')
+                : new Error('OpenCode fork loaded a different native session');
         }
         let nativeBindingPublished = false;
         if (initialSnapshot && !initialSnapshot.metadata.opencodeRewind
@@ -576,6 +792,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             session.sessionId = acpSessionId;
         }
         this.activeAcpSessionId = acpSessionId;
+        // A native id established by session/new or session/load can be
+        // resumed if the child dies before setup ends.
+        if (this.recoverChildExit) {
+            this.recoveryAttempt.markSessionLoaded();
+        }
 
         // Keep the existing REST bridge on platforms with discovery support.
         // On Windows, ACP owns the current v2 session. OpenCode chooses its
@@ -602,8 +823,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     : undefined;
             const discoveredPort = await discoverOpencodeV2RestPort({
                 beforeSnapshot: beforeSnapshot ?? new Set(),
-                ownerPids
+                ownerPids,
+                signal: this.abortController.signal
             });
+            if (this.shouldExit || this.recoveryAttempt.loss) return;
             const password = acpPid !== null ? await readOpencodeV2ServerPassword(acpPid) : null;
             if (discoveredPort !== null && password) {
                 this.v2RestInfo = { baseUrl: `http://127.0.0.1:${discoveredPort}`, password };
@@ -700,6 +923,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                     const diverged = Boolean(metadata.conversationHistoryDiverged || this.conversationHistory.isDiverged());
                     if (diverged || this.runtimeGate.isBlocked()) delete capabilities.conversationHistory;
+                    // No rewind reservation may be created while a recovery is
+                    // in flight, while a writer fence is set or while this
+                    // launcher is not the ready native writer.
+                    if (!this.canAdvertiseRewind() && capabilities.conversationHistory) delete capabilities.conversationHistory.rewindToMessage;
                     const publishSnapshot = !this.conversationHistory.isDisabled() && !this.runtimeGate.isBlocked();
                     // An uninitialized in-memory checkpoint (the entry read
                     // failed before the first restore) must not publish an
@@ -948,6 +1175,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (ownsEntry()) {
                 this.entryFence = undefined;
                 this.runtimeGate.releaseEntryFence(token);
+                this.publishRecoveryReadyIfReady();
             }
         };
         this.drainReconnect = () => {
@@ -959,7 +1187,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             void reconcileEntry().then(async () => {
                 if (this.rewindStopped) return;
                 this.entryRetryAttempt = 0;
-                this.conversationHistory.setRewindReady(!this.runtimeGate.isBlocked());
+                this.conversationHistory.setRewindReady(this.canAdvertiseRewind());
                 if (!this.runtimeGate.isBlocked() && this.rewind && this.nativeProcess && workerStartMarker) {
                     session.client.updateMetadata(metadata => metadata.opencodeRewind && !this.runtimeGate.hasReconciled(metadata.opencodeRewind.operationId)
                         ? metadata : ({ ...metadata, opencodeWorkerId: this.workerId,
@@ -969,24 +1197,32 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     if (await session.client.flushMetadata()) historyMetadataDurable = true;
                 }
                 if (this.rewindStopped) return;
-                await this.conversationHistory.publish();
                 await registerRewindHandler();
+                await this.conversationHistory.publish();
             }).catch(error => {
                 this.noteSupersededRewind(error);
                 if (this.entryFailureRetriable(error)) this.scheduleEntryRetry();
                 logger.warn('[opencode-rewind] Reconnect recovery remains blocked', error);
             }).finally(() => { this.rewindInFlight = false; this.drainReconnect?.(); });
         };
-        let rewindHandlerRegistered = false;
         const registerRewindHandler = async () => {
-            if (rewindHandlerRegistered || this.rewindStopped) return;
+            if (this.rewindHandlerRegistered || this.rewindStopped) return;
             if (!this.rewind || !this.nativeProcess || !workerStartMarker || this.conversationHistory.isDisabled()) return;
             if (!this.runtimeGate.isBlocked()) session.client.updateMetadata(metadata => metadata.opencodeRewind && !this.runtimeGate.hasReconciled(metadata.opencodeRewind.operationId)
                 ? metadata : ({ ...metadata, opencodeWorkerId: this.workerId,
                     opencodeWorkerProcess: { workerId: this.workerId, pid: process.pid, startMarker: workerStartMarker } }));
-            if (!await session.client.flushMetadata()) return;
+            if (!await session.client.flushMetadata()) {
+                if (!this.rewindStopped) this.scheduleEntryRetry();
+                return;
+            }
+            if (this.rewindStopped) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
+                if (this.runtimeGate.fenced) {
+                    await refuseReservedOpenCodeRewind(session.client, this.runtimeGate.sessionExit);
+                }
+                // Leave any reservation to normal rewind reconciliation on remote entry.
+                this.runtimeGate.assertHandoffAllowed();
                 const operation = OpenCodeRewindSchema.parse(input?.opencodeRewind);
                 if (input.messageLocalId !== operation.requestedLocalId) throw new Error('Rewind boundary mismatch');
                 if (this.rewindInFlight) throw new Error('OpenCode rewind is busy');
@@ -1007,7 +1243,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         this.conversationHistory.restoreCheckpoint(snapshot.metadata.opencodeHistoryCheckpoint);
                         this.conversationHistory.restorePromptIndexes(snapshot.metadata.conversationHistoryIndexes);
                     }
-                    this.conversationHistory.setRewindReady(!this.runtimeGate.isBlocked());
+                    this.conversationHistory.setRewindReady(this.canAdvertiseRewind());
                     await this.conversationHistory.publish();
                     return result;
                 } catch (error) {
@@ -1015,8 +1251,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     throw error;
                 } finally { this.rewindInFlight = false; this.drainReconnect?.(); }
             });
-            rewindHandlerRegistered = true;
-            this.conversationHistory.setRewindReady(!this.runtimeGate.isBlocked());
+            this.rewindHandlerRegistered = true;
+            this.conversationHistory.setRewindReady(this.canAdvertiseRewind());
             this.drainReconnect?.();
         };
         this.rewindInFlight = true;
@@ -1054,6 +1290,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
         }
         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async (payload: unknown) => {
+            // Fork requires an available native writer.
+            this.runtimeGate.assertHandoffAllowed();
             const release = this.runtimeGate.enterRuntime();
             try {
             const messageLocalId = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
@@ -1065,9 +1303,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             } finally { release(); }
         });
         await registerRewindHandler();
+        this.restoreRewindAvailability();
         if (isV2 && !historyDiverged) {
             void this.conversationHistory.probeCapabilities(this.historyProbeAbortController.signal).catch(() => {});
         }
+        if (this.shouldExit || this.recoveryAttempt.loss) return;
         if ((resumeSessionId || strictForkResume) && typeof session.client.emitSessionReady === 'function') {
             session.client.emitSessionReady();
         }
@@ -1112,6 +1352,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             } finally { release(); }
         }
 
+        if (this.shouldExit || this.recoveryAttempt.loss) return;
         // Let the caller (runOpencode.ts) know native /compact can actually
         // run now that its ACP or HTTP path is ready. The
         // dequeue loop below (not an externally-invoked trigger) is what
@@ -1127,7 +1368,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.v2CompactCommandCatalog = AbortSignal.any([catalog.signal, AbortSignal.timeout(V2_COMMAND_CATALOG_WAIT_MS)]);
             const publishCompactAvailability = () => {
                 // The caller treats false as a remote teardown notification.
-                if (!this.rewindStopped && !this.shouldExit && backend.hasAvailableCommand(acpSessionId, 'compact')) {
+                if (!this.rewindStopped && !this.shouldExit && !this.recoveryAttempt.loss && backend.hasAvailableCommand(acpSessionId, 'compact')) {
                     this.options.onCompactAvailabilityChange?.(true);
                 }
             };
@@ -1194,17 +1435,21 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         session.setKillHandler(() => this.permissionHandler?.cancelAll('Session terminated'));
         this.applyDisplayMode(session.getPermissionMode() as PermissionMode);
 
-        this.setupAbortHandlers(session.client.rpcHandlerManager, {
-            // Explicit `false`: plain Stop stays in this remote session, so
-            // an in-flight compact must not be aborted client-side — see
-            // handleAbort's `leavingRemote` doc comment.
-            onAbort: () => this.handleAbort(false),
-            onSwitch: () => this.handleSwitchRequest()
-        });
+        if (this.shouldExit || this.recoveryAttempt.loss) return;
+        if (!this.options.isRecoveryAttempt) {
+            this.installLiveAbortHandlers();
+        }
 
         this.installSteerHandler(session, acpSessionId);
         if (isV2 && this.v2RestInfo) {
             this.options.onSteerCancelHandlerChange?.(localId => this.v2Steers.get(localId)?.cancel('explicit'));
+        }
+
+        // A replacement becomes ready only after both setup and entry
+        // reconciliation finish so Switch cannot interrupt across a held fence.
+        if (this.options.isRecoveryAttempt) {
+            this.recoverySetupComplete = true;
+            this.publishRecoveryReadyIfReady();
         }
 
         const sendReady = () => {
@@ -1241,12 +1486,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 break;
             }
 
-            let batchSettled = false;
-            const requeue = () => {
-                if (this.requeueUndeliveredBatch(session, batch)) {
-                    batchSettled = true;
-                }
-            };
+            const delivery = new AcpDelivery({
+                commit: () => session.queue.commitBatch(batch),
+                requeue: () => this.requeueUndeliveredBatch(session, batch),
+                release: () => session.queue.releaseBatch(batch)
+            });
+            const requeue = () => delivery.requeue();
+            const isCompactBatch = batch.mode.operation === 'compact';
 
             // Hold the fork busy guard across the whole dequeued batch — the
             // row is removed from the CLI queue before dispatch, so the hub can
@@ -1256,10 +1502,19 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             const releaseRuntime = session.takeDequeuedRuntimeRelease?.() ?? this.runtimeGate.enterRuntime();
             try {
                 if (this.shouldExit) {
+                    if (this.recoveryStarted && batch.mode.operation !== undefined) {
+                        // A built-in control dequeued just as recovery started
+                        // never began reserving or compacting; refuse and settle it.
+                        this.refuseRecoveredControlBatch(batch, delivery);
+                    }
                     // Terminal teardown flipped while this batch sat in the wait:
                     // drop it un-ACKed and end instead of running setup against
                     // a closing backend.
                     break;
+                }
+                // Acknowledge /compact at dequeue so a dead writer cannot cause it to replay.
+                if (isCompactBatch) {
+                    delivery.commit();
                 }
 
                 this.settleBackendSoftSteers(backend, null, 'dequeue');
@@ -1270,9 +1525,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // through handleAbort(true): that method exists to interrupt an
                 // in-flight compact, while clear can only run after one finishes.
                 if (batch.mode.operation === 'clear') {
+                    this.runtimeGate.assertHandoffAllowed();
+                    // Clear owns the terminal transition before it awaits the
+                    // hub reservation: a child exit during that wait must not
+                    // start a recovery that reopens the old native session.
+                    this.exitReason = 'exit';
+                    this.shouldExit = true;
                     await this.options.onClearRequested?.();
-                    batchSettled = true;
-                    session.queue.commitBatch(batch);
+                    delivery.commit();
                     this.clearRequested = true;
                     await this.requestExit('exit', async () => {})
                     break;
@@ -1280,14 +1540,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
                 // Install the controller before async model/effort changes so
                 // handleAbort() can cancel this batch even before HTTP work starts.
-                const isCompactBatch = batch.mode.operation === 'compact';
-                if (isCompactBatch) {
-                    // Keep /compact's dequeue-time consumption and cancellation
-                    // semantics separate and unchanged (see runOpencode.ts's
-                    // "No manual emitMessagesConsumed" comment).
-                    batchSettled = true;
-                    session.queue.commitBatch(batch);
-                }
                 const compactAbortController = isCompactBatch ? new AbortController() : null;
                 if (compactAbortController) {
                     this.compactAbortController = compactAbortController;
@@ -1337,6 +1589,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             // than a `null` placeholder.
                             batch.mode.model = requestedModel;
                         } catch (error) {
+                            if (this.recoveryAttempt.loss && !isCompactBatch) {
+                                // The generation was lost while this model RPC
+                                // was in flight, so its outcome is unknown. Return
+                                // the batch to the queue for recovery or fence
+                                // settlement instead of dropping it unacknowledged.
+                                requeue();
+                                break;
+                            }
+                            // A /compact that loses its child applies main's rollback; recovery does not replay control commands.
                             const message = error instanceof Error ? error.message : String(error);
                             const methodNotFound = /method not found/i.test(message);
                             if (methodNotFound && this.setModelSupported === undefined) {
@@ -1387,6 +1648,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     this.rollbackReasoningEffort(batch, resolvedEffort);
                                 }
                             } catch (error) {
+                                if (this.recoveryAttempt.loss && !isCompactBatch) {
+                                    // The generation was lost while this effort
+                                    // RPC was in flight, so its outcome is
+                                    // unknown. Return the batch to the queue for
+                                    // recovery or fence settlement.
+                                    requeue();
+                                    break;
+                                }
+                                // A /compact that loses its child applies main's rollback; recovery does not replay control commands.
                                 const message = error instanceof Error ? error.message : String(error);
                                 const methodNotFound = /method not found/i.test(message);
                                 if (methodNotFound && this.setEffortSupported === undefined) {
@@ -1619,22 +1889,25 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // Dispatch commit point: every pre-dispatch bail-out above
                     // requeued or released the never-ACKed batch, so the hub
                     // ACK and user echo only fire once the turn is really going out.
-                    messageBuffer.addMessage(batch.message, 'user');
                     if (nativeUserCount === null) {
                         logger.warn('[opencode-remote] Native history unavailable; skipping fork point');
                     }
                     logger.debug(`[opencode-remote] history point: localId=${batch.items[0]?.localId} index=${nativeUserCount} items=${batch.items.length}`);
-                    // Publish a locator only after completion and verification;
-                    // failed/cancelled requests may leave partial native history.
-                    this.nativeHistoryUnverified = true;
-                    this.nativeInputWriters.add(nativeInput);
-                    promptDispatched = true;
-                    if (attachInstructions) this.instructionsSent = true;
-                    batchSettled = true;
-                    session.queue.commitBatch(batch);
+                    let sent = false;
                     try {
-                        await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
+                        sent = await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                             this.handleAgentMessage(message);
+                        }, {
+                            shouldSend: () => {
+                                if (this.shouldExit || this.recoveryStarted) return false;
+                                messageBuffer.addMessage(batch.message, 'user');
+                                this.nativeHistoryUnverified = true;
+                                this.nativeInputWriters.add(nativeInput);
+                                promptDispatched = true;
+                                if (attachInstructions) this.instructionsSent = true;
+                                delivery.commit();
+                                return true;
+                            }
                         });
                     } catch (error) {
                         if (isDefiniteAcpError(error)) {
@@ -1644,6 +1917,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     } finally {
                         promptDurationMs = performance.now() - promptStartedAt;
                         this.roundSummaryPhase = 'settle';
+                    }
+                    if (!sent) {
+                        if (this.recoveryAttempt.loss) requeue();
+                        this.promptInFlight = false;
+                        this.activePromptModeHash = null;
+                        this.setSteeringActive(false);
+                        continue;
                     }
                     this.completeNativeInput(nativeInput);
                     // The foreground response does not fence concurrent inbox or
@@ -1734,9 +2014,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             } finally {
-                if (!batchSettled) {
-                    session.queue.releaseBatch(batch);
-                }
+                // Only ordinary prompts return to the queue on unexpected child
+                // loss so either the replacement answers them or fencing settles them.
+                delivery.finish(this.recoveryAttempt.loss !== null && batch.mode.operation === undefined);
                 this.conversationHistory.setBusy(false);
                 releaseRuntime();
             }
@@ -1831,6 +2111,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     return { steered: false, error: 'Steer state is indeterminate' };
                 }
 
+                // Release a steer through the normal teardown path if its writer has gone away.
                 const restoreQueuedReservation = async (shouldRestore: () => boolean = () => !this.shouldExit): Promise<'restored' | 'dropped' | 'indeterminate'> => {
                     // Includes pre-admission and stall restores, whose native
                     // entry may not yet exist or predate the active Stop. A
@@ -2176,7 +2457,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         return removed;
                     }
                     if (purpose === 'stop' && !taken.originIndeterminate) {
-                        const restored = await restore(() => purpose === 'stop' && !abandoned);
+                        // A Stop racing writer loss cannot put a steer into the replacement's queue.
+                        const restored = await restore(() => purpose === 'stop' && !abandoned && !this.recoveryStarted);
                         // Explicit resolution can arrive during the durable
                         // queued-state await. Remove the actual reservation or
                         // restored FIFO item before acknowledging removal.
@@ -2468,6 +2750,25 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             : this.conversationHistory.disableFork()).catch(() => {});
     }
 
+    private async disconnectBackend(backend: ReturnType<typeof createOpencodeBackend>): Promise<void> {
+        if (!this.recoverChildExit || (!this.recoveryStarted && !this.nativeConversationPossiblyOpen)) {
+            await backend.disconnect();
+            return;
+        }
+        // The confirmed child exit can land while this teardown runs, so the
+        // writer identities must be verified even when the replacement is not
+        // decided yet.
+        let stopped: boolean;
+        try {
+            stopped = await backend.disconnect({ verifyTermination: true, waitForTransport: true });
+        } catch (error) {
+            if (error instanceof UnverifiedAcpWriter) throw error;
+            throw new UnverifiedAcpWriter(error instanceof Error ? error.message : String(error));
+        }
+        this.writerTeardownVerified = stopped;
+        if (!stopped) throw new UnverifiedAcpWriter();
+    }
+
     protected async cleanup(): Promise<void> {
         this.rewindStopped = true;
         this.detachRewindEntry();
@@ -2489,7 +2790,22 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.nativeTranscript = null;
         this.eventStream?.close();
         this.eventStream = null;
-        this.clearAbortHandlers(this.session.client.rpcHandlerManager);
+        // Fork and rewind are unavailable while the native writer is being torn down.
+        const refuseRecovery = async () => {
+            this.runtimeGate.assertHandoffAllowed();
+            throw new Error('OpenCode handler is unavailable during teardown');
+        };
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, refuseRecovery);
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async () => {
+            if (this.runtimeGate.fenced) {
+                await refuseReservedOpenCodeRewind(this.session.client, this.runtimeGate.sessionExit);
+            }
+            this.runtimeGate.assertHandoffAllowed();
+            throw new Error('OpenCode handler is unavailable during teardown');
+        });
+        if (!this.runtimeGate.recoveryPending && !this.runtimeGate.fenced && !this.requiresWriterVerification()) {
+            this.clearAbortHandlers(this.session.client.rpcHandlerManager);
+        }
         const failures: unknown[] = [];
         if (this.permissionHandler) {
             try {
@@ -2501,8 +2817,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
         }
         if (this.backend) {
+            const backend = this.backend;
             try {
-                await this.backend.disconnect();
+                await this.disconnectBackend(backend);
             } catch (error) {
                 failures.push(error);
             } finally {
@@ -2520,6 +2837,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
         if (failures.length > 0) {
             if (this.clearRequested) await this.options.onClearCleanupFailed?.();
+            const unverified = failures.find(error => error instanceof UnverifiedAcpWriter);
+            if (unverified) throw unverified;
             throw failures.length === 1 ? failures[0] : new AggregateError(failures, 'OpenCode cleanup failed');
         }
         if (this.clearRequested) await this.options.onClearCleanupComplete?.();
@@ -3357,17 +3676,28 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleExitFromUi(): Promise<void> {
-        if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
-            await this.requestExit('exit', () => this.handleAbort(true));
-            return;
-        }
-        const release = this.runtimeGate.enterRuntime();
+        // A Switch keeps the session alive, so its launcher cannot commit a session exit.
+        if (this.exitReason === 'switch') return;
+        const release = this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()
+            ? undefined
+            : this.runtimeGate.enterRuntime();
         try {
-        await this.requestExit('exit', () => this.handleAbort(true));
-        } finally { release(); }
+            this.runtimeGate.recordExitIntent();
+            // The shared reason lets every launcher treat a deliberate Exit as a clean shutdown.
+            this.recoveryAttempt.abortStartup(this.runtimeGate.sessionExit.reason);
+            await this.requestExit('exit', () => this.handleAbort(true));
+        } finally {
+            release?.();
+        }
     }
 
     private async handleSwitchFromUi(): Promise<void> {
+        try {
+            this.runtimeGate.assertHandoffAllowed();
+        } catch (error) {
+            this.messageBuffer.addMessage(error instanceof Error ? error.message : String(error), 'status');
+            throw error;
+        }
         if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
             await this.requestExit('switch', () => this.handleAbort(true));
             return;
@@ -3379,6 +3709,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleSwitchRequest(): Promise<void> {
+        this.runtimeGate.assertHandoffAllowed();
         if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
             await this.requestExit('switch', () => this.handleAbort(true));
             return;
@@ -3388,6 +3719,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         await this.requestExit('switch', () => this.handleAbort(true));
         } finally { release(); }
     }
+
+
 }
 
 function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
@@ -3403,6 +3736,62 @@ export async function opencodeRemoteLauncher(
     session: OpencodeSession,
     options: OpencodeRemoteLauncherOptions = {}
 ): Promise<'switch' | 'exit'> {
-    const launcher = new OpencodeRemoteLauncher(session, options);
-    return launcher.launch();
+    const detected = await detectOpencodeVersion();
+    if (!canRecoverOpencodeChildExit(detected)) {
+        return new OpencodeRemoteLauncher(session, { ...options, detectedVersion: detected }).launch();
+    }
+    const gate = session.runtimeGate ?? new OpenCodeRuntimeGate();
+    let currentLauncher: OpencodeRemoteLauncher | undefined;
+    return runWithAcpChildRecovery({
+        create: hooks => {
+            currentLauncher = new OpencodeRemoteLauncher(session, {
+                ...options,
+                ...hooks,
+                detectedVersion: hooks.isRecoveryAttempt ? undefined : detected
+            });
+            return currentLauncher;
+        },
+        installRecoveryHandlers: (onStop) => {
+            session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {
+                onStop();
+                session.sendSessionEvent({ type: 'message', message: 'Recovery continues. Your next message is answered in the same conversation.' });
+            });
+            session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Switch, async () => {
+                gate.assertHandoffAllowed();
+            });
+        },
+        onRecoveryReady: () => {
+            gate.setRecoveryPending(false);
+            currentLauncher?.restoreRewindAvailability();
+        },
+        onFailure: async (message, error) => {
+            if (gate.exitIntent && error instanceof UnverifiedAcpWriter) {
+                const notice = 'The previous OpenCode process could not be confirmed stopped, so resuming this session may meet a writer that is still running.';
+                gate.markTerminalExitArchiveReason('OpenCode recovery could not verify the previous writer');
+                gate.markFenced(notice);
+            } else {
+                gate.markFenced(message);
+                // Settle any FIFO rows not already drained by a host onFenced
+                // listener without disturbing held indeterminate steer reservations.
+                const remaining = session.queue.drainItemsMatching(() => true);
+                if (remaining.length > 0) {
+                    const localIds = remaining
+                        .map(item => item.localId)
+                        .filter((id): id is string => typeof id === 'string');
+                    if (localIds.length > 0) {
+                        session.client.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true });
+                    }
+                    session.sendAgentMessage({ type: 'message', message, id: randomUUID() });
+                    session.onThinkingChange(false);
+                }
+                session.sendSessionEvent({ type: 'message', message });
+            }
+            // Fencing keeps rewind availability withdrawn.
+            currentLauncher?.withdrawRewindAvailability();
+            await refuseReservedOpenCodeRewind(session.client, gate.sessionExit);
+        },
+        consumeRestartAllowance: () => gate.consumeRestartAllowance(),
+        hasExitIntent: () => gate.exitIntent,
+        exitIntentSignal: gate.sessionExit
+    }).finally(() => gate.setRecoveryPending(false));
 }
