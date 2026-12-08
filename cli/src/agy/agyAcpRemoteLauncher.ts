@@ -1325,7 +1325,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.cancelAutoReset = () => reject(stopped);
                 timer = setTimeout(() => reject(new Error('no answer')), this.autoResetTimeoutMs);
             });
-            const reset = backend.setMode(acpSessionId, 'default');
+            // Not held back by the answered turn's late-output drain: it must leave `auto` before it.
+            const reset = backend.setMode(acpSessionId, 'default', { whileDraining: true });
             void reset.catch(() => {});
             try {
                 await Promise.race([reset, interrupted]);

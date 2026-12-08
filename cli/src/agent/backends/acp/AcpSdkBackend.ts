@@ -484,12 +484,13 @@ export class AcpSdkBackend implements AgentBackend {
         this.transport.registerRequestHandler(method, handler);
     }
 
-    async setMode(sessionId: string, modeId: string): Promise<void> {
+    /** `whileDraining` sends at once instead of waiting for the answered prompt's late output to drain. */
+    async setMode(sessionId: string, modeId: string, options?: { whileDraining?: boolean }): Promise<void> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
 
-        await this.waitForResponseComplete();
+        if (!options?.whileDraining) await this.waitForResponseComplete();
 
         if (this.setModeSupported !== false) {
             try {
