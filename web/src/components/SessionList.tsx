@@ -571,6 +571,24 @@ export function filterWorkingSessionsOnly(
     )
 }
 
+// "Needs you" view: sessions held up on an approval or a question, wherever
+// they live. The selected session stays visible, same rule as the other
+// ephemeral lenses.
+export function filterNeedsYouSessionsOnly(
+    sessions: SessionSummary[],
+    selectedSessionId?: string | null
+): SessionSummary[] {
+    return sessions.filter(session =>
+        session.id === selectedSessionId
+        || sessionNeedsYou(session)
+    )
+}
+
+/** True while a connected session waits on the operator: a permission or a question. */
+export function sessionNeedsYou(session: SessionSummary): boolean {
+    return session.active && (session.pendingRequestsCount ?? 0) > 0
+}
+
 // Keep the open session visible while filtering so changing the lens never
 // removes the conversation currently shown in the main pane.
 export function filterScratchlistSessionsOnly(
@@ -1404,6 +1422,8 @@ const CollapsiblePanelOpenContext = createContext(true)
 
 type QuickUnpinFocusTarget = { sessionId: string; pending: boolean }
 const QuickUnpinFocusContext = createContext<{ current: QuickUnpinFocusTarget | null } | null>(null)
+const SessionListNeedsYouContext = createContext(false)
+const useSessionListNeedsYou = () => useContext(SessionListNeedsYouContext)
 const QUICK_ACTION_BUTTON_CLASS_NAME = 'flex h-7 w-7 items-center justify-center rounded-md text-[var(--app-hint)] transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:cursor-wait'
 
 // Collapsed rows unmount after the close transition; mounted-but-hidden rows
@@ -1572,6 +1592,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         groupMembers,
         onToggleGroup
     } = props
+    // Under the Needs you lens a waiting row opens at its request wherever it is clicked.
+    const needsYouOpenAtRequest = useSessionListNeedsYou()
     const { haptic } = usePlatform()
     const [menuOpen, setMenuOpen] = useState(false)
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
@@ -1781,7 +1803,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         },
         onClick: () => {
             if (!menuOpen) {
-                const pendingRequestId = pendingRequestPressedRef.current
+                const pendingRequestId = (pendingRequestPressedRef.current || (needsYouOpenAtRequest && !targetMessageId && s.active))
                     ? s.pendingRequests?.[0]?.id
                     : undefined
                 pendingRequestPressedRef.current = false
@@ -2177,13 +2199,14 @@ export function SessionList(props: {
     const listComparator = useMemo(() => createSessionComparator(listView), [listView])
     const lastSeenVersion = useSessionLastSeenVersion()
 
-    // Date, scratchlist, active, and working are transient; unread uses the
+    // Date, scratchlist, active, working, and needs-you are transient; unread uses the
     // upstream view store. showActiveOnly is deliberately independent of
     // the saved Show choice (listView.status) so it can be used for a
     // temporary scan (#2002).
     const [showScratchlistOnly, setShowScratchlistOnly] = useState(false)
     const [showActiveOnly, setShowActiveOnly] = useState(false)
     const [showWorkingOnly, setShowWorkingOnly] = useState(false)
+    const [showNeedsYou, setShowNeedsYou] = useState(false)
     const {
         sessionIds: scratchlistSessionIds,
         isLoading: isScratchlistStatusLoading,
@@ -2362,7 +2385,7 @@ export function SessionList(props: {
     const normalizedQuery = normalizeSearch(searchQuery)
     const timeRange = getSessionTimeRange(customStart, customEnd)
     const isSearchFiltering = normalizedQuery.length > 0 || timeRange !== null
-    const ephemeralFilter = isSearchFiltering || showScratchlistOnly || showActiveOnly || showWorkingOnly
+    const ephemeralFilter = isSearchFiltering || showScratchlistOnly || showActiveOnly || showWorkingOnly || showNeedsYou
     const isFiltering = ephemeralFilter || listView.unreadOnly
 
     const contentSearchActive = searchMode === 'content' && normalizedQuery.length > 0
@@ -2402,6 +2425,10 @@ export function SessionList(props: {
     const unreadSessionCount = useMemo(
         () => getUnreadSessionCount(readableSessions),
         [lastSeenVersion, readableSessions]
+    )
+    const needsYouCount = useMemo(
+        () => allSessions.filter(sessionNeedsYou).length,
+        [allSessions]
     )
     const sessionActivityDates = useMemo(
         () => new Set(allSessions.map(session => formatDateValue(new Date(session.updatedAt)))),
@@ -2542,6 +2569,9 @@ export function SessionList(props: {
         if (showWorkingOnly) {
             filtered = filterWorkingSessionsOnly(filtered, selectedSessionId)
         }
+        if (showNeedsYou) {
+            filtered = filterNeedsYouSessionsOnly(filtered, selectedSessionId)
+        }
         if (showScratchlistOnly) {
             if (isScratchlistStatusLoading || scratchlistStatusError) return []
             filtered = filterScratchlistSessionsOnly(filtered, selectedSessionId, scratchlistSessionIds)
@@ -2562,6 +2592,7 @@ export function SessionList(props: {
         showScratchlistOnly,
         showActiveOnly,
         showWorkingOnly,
+        showNeedsYou,
         listView.unreadOnly,
         timeRange?.start,
         timeRange?.end
@@ -2637,6 +2668,9 @@ export function SessionList(props: {
         if (showWorkingOnly) {
             filtered = filterWorkingSessionsOnly(filtered, selectedSessionId)
         }
+        if (showNeedsYou) {
+            filtered = filterNeedsYouSessionsOnly(filtered, selectedSessionId)
+        }
         if (showScratchlistOnly) {
             if (isScratchlistStatusLoading || scratchlistStatusError) {
                 return []
@@ -2657,6 +2691,7 @@ export function SessionList(props: {
         showScratchlistOnly,
         showActiveOnly,
         showWorkingOnly,
+        showNeedsYou,
         listView.unreadOnly,
         visibleSessions
     ])
@@ -3795,6 +3830,7 @@ export function SessionList(props: {
                                                 setShowScratchlistOnly(false)
                                                 setShowActiveOnly(false)
                                                 setShowWorkingOnly(false)
+                                                setShowNeedsYou(false)
                                                 setCustomStart('')
                                                 setCustomEnd('')
                                                 setMachineFilter(null)
@@ -3805,6 +3841,9 @@ export function SessionList(props: {
                                             onActiveChange={setShowActiveOnly}
                                             workingOnly={showWorkingOnly}
                                             onWorkingChange={setShowWorkingOnly}
+                                            needsYouOnly={showNeedsYou}
+                                            onNeedsYouChange={setShowNeedsYou}
+                                            needsYouCount={needsYouCount}
                                             customStart={customStart}
                                             customEnd={customEnd}
                                             sessionActivityDates={sessionActivityDates}
@@ -3953,6 +3992,7 @@ export function SessionList(props: {
             ) : null}
             <div ref={scrollContainerRef} className="app-scroll-y session-list-scrollbar-left scrollbar-auto-hide min-h-0 flex-1">
             <QuickUnpinFocusContext.Provider value={quickUnpinFocusRef}>
+            <SessionListNeedsYouContext.Provider value={showNeedsYou}>
             <SessionListScrollAnchor sessions={props.sessions} className="mx-auto flex w-full max-w-content flex-col gap-1 pl-1.5 pr-2 pb-2">
                 {props.sessions.length === 0 && !props.isLoading ? (
                     <SessionsEmptyState
@@ -4092,6 +4132,7 @@ export function SessionList(props: {
                 {groups.map(renderDirectoryGroup)}
                 {actionOnlyGroups.map(renderActionOnlyGroupHeader)}
             </SessionListScrollAnchor>
+            </SessionListNeedsYouContext.Provider>
             </QuickUnpinFocusContext.Provider>
             </div>
             </div>

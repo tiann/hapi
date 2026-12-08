@@ -93,6 +93,7 @@ export default {
   'sessions.view.status.active': 'Только активные',
   'sessions.view.status.archived': 'Только архивные',
   'sessions.view.unreadOnly': 'Только непрочитанные',
+  'sessions.view.needsYou': 'Ждут вас',
   'sessions.view.reset': 'Сбросить',
   'sessions.view.fueTitle': 'Новое: сортировка и фильтр',
   'sessions.view.fueBody': 'Здесь можно изменить порядок сортировки, отфильтровать по статусу или показывать активные/непрочитанные сессии в начале списка. Выбор сохраняется.',

@@ -377,6 +377,7 @@ describe('SessionList machine filter', () => {
             'Archivedonly',
             'Unreadonly',
             'Updateddate',
+            'Needsyou',
             'Activenow',
             'Workingonly',
             'Withdraftsonly',
@@ -391,7 +392,7 @@ describe('SessionList machine filter', () => {
 })
 
 describe('SessionList session filter menu', () => {
-    it('lists unread, date, active, working, and scratchlist and closes when clicking outside', () => {
+    it('lists unread, date, needs-you, active, working, and scratchlist and closes when clicking outside', () => {
         renderSessionList([
             makeSession({ id: 'session-1', metadata: { path: '/work/hapi', name: 'Session one' } })
         ])
@@ -408,6 +409,7 @@ describe('SessionList session filter menu', () => {
             'Archived only',
             'Unread only',
             'Updated date',
+            'Needs you',
             'Active now',
             'Working only',
             'With drafts only'
