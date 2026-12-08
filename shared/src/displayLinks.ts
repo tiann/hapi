@@ -16,13 +16,13 @@ export const MAX_DISPLAY_LINK_TITLE_LENGTH = 255
 
 /**
  * Loopback POST /display-links body cap. Sized for the shared validator ceiling
- * under UTF-8 (CJK hrefs are up to 3 bytes/code unit) plus titles and JSON
- * framing so a valid MCP batch is not rejected before parse.
+ * under worst-case JSON escaping (`\uXXXX` = 6 ASCII bytes per BMP code unit)
+ * plus titles and framing so a valid MCP batch is not rejected before parse.
  */
 export const MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES =
     MAX_DISPLAY_LINKS * (
-        MAX_DISPLAY_LINK_HREF_LENGTH * 3
-        + MAX_DISPLAY_LINK_TITLE_LENGTH * 3
+        MAX_DISPLAY_LINK_HREF_LENGTH * 6
+        + MAX_DISPLAY_LINK_TITLE_LENGTH * 6
         + 64
     ) + 4096
 
@@ -87,13 +87,29 @@ export function isDisplayableHttpHref(href: string): boolean {
     }
 }
 
+/**
+ * Truncate to at most `maxUtf16Units` UTF-16 code units without splitting a
+ * surrogate pair (iOS Foundation rejects unpaired surrogates in JSON history).
+ */
+export function truncateDisplayLinkTitle(value: string, maxUtf16Units = MAX_DISPLAY_LINK_TITLE_LENGTH): string {
+    if (value.length <= maxUtf16Units) return value
+    let units = 0
+    let end = 0
+    for (const ch of value) {
+        const chUnits = ch.length
+        if (units + chUnits > maxUtf16Units) break
+        units += chUnits
+        end += chUnits
+    }
+    return value.slice(0, end)
+}
+
 function normalizeTitle(title: unknown): string | undefined {
     if (typeof title !== 'string') return undefined
     const trimmed = title.trim()
     if (!trimmed) return undefined
-    return trimmed.length > MAX_DISPLAY_LINK_TITLE_LENGTH
-        ? trimmed.slice(0, MAX_DISPLAY_LINK_TITLE_LENGTH)
-        : trimmed
+    const truncated = truncateDisplayLinkTitle(trimmed)
+    return truncated || undefined
 }
 
 export function parseDisplayLink(input: unknown): DisplayLink | null {

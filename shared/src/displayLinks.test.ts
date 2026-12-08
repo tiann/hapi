@@ -13,7 +13,10 @@ import {
     safeParseDisplayLinksInput,
     MAX_DISPLAY_LINKS,
     MAX_DISPLAY_LINK_HREF_LENGTH,
+    MAX_DISPLAY_LINK_TITLE_LENGTH,
     MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES,
+    parseDisplayLink,
+    truncateDisplayLinkTitle,
 } from './displayLinks'
 
 describe('isDisplayableHttpHref', () => {
@@ -205,10 +208,26 @@ describe('redactDisplayLinksToolInput', () => {
             .toBe('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')
     })
 
-    it('sizes the loopback body cap above a max UTF-8 href batch', () => {
-        // 20 × 2048 CJK code units ≈ 120 KiB UTF-8 href payload alone.
-        const maxHrefUtf8 = MAX_DISPLAY_LINKS * MAX_DISPLAY_LINK_HREF_LENGTH * 3
-        expect(MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES).toBeGreaterThan(maxHrefUtf8)
+    it('sizes the loopback body cap above a max JSON-escaped href batch', () => {
+        // `\uXXXX` escape = 6 ASCII bytes per BMP code unit (Python default JSON).
+        const maxEscapedHref = MAX_DISPLAY_LINKS * MAX_DISPLAY_LINK_HREF_LENGTH * 6
+        expect(MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES).toBeGreaterThan(maxEscapedHref)
         expect(MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES).toBeGreaterThan(64 * 1024)
+    })
+})
+
+describe('truncateDisplayLinkTitle', () => {
+    it('does not split a trailing emoji across the UTF-16 limit', () => {
+        const emoji = '😀' // two UTF-16 units
+        const title = 'a'.repeat(MAX_DISPLAY_LINK_TITLE_LENGTH - 1) + emoji
+        expect(title.length).toBe(MAX_DISPLAY_LINK_TITLE_LENGTH + 1)
+        const truncated = truncateDisplayLinkTitle(title)
+        expect(truncated.length).toBeLessThanOrEqual(MAX_DISPLAY_LINK_TITLE_LENGTH)
+        expect(truncated.endsWith(emoji)).toBe(false)
+        expect(truncated).toBe('a'.repeat(MAX_DISPLAY_LINK_TITLE_LENGTH - 1))
+        // Published card must stay JSON-decodable (no unpaired surrogate).
+        expect(() => JSON.parse(JSON.stringify({ title: truncated }))).not.toThrow()
+        const parsed = parseDisplayLink({ href: 'https://example.com', title })
+        expect(parsed?.title).toBe(truncated)
     })
 })

@@ -20,7 +20,7 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { logger } from '@/ui/logger';
@@ -58,7 +58,9 @@ export function resolveCursorMcpConfigDir(override?: string): string {
     const fromEnv = process.env.CURSOR_CONFIG_DIR?.trim()
         || process.env.HAPI_CURSOR_MCP_CONFIG_DIR?.trim();
     const trimmed = override?.trim() || fromEnv || '';
-    const candidate = trimmed.length > 0 ? trimmed : join(homedir(), '.cursor');
+    // Always absolute: relative CURSOR_CONFIG_DIR is resolved against HAPI's cwd
+    // at install time so `agent mcp enable` (session cwd) cannot miss the overlay.
+    const candidate = resolvePath(trimmed.length > 0 ? trimmed : join(homedir(), '.cursor'));
     const entry = lstatSync(candidate, { throwIfNoEntry: false });
     if (!entry) {
         return candidate;

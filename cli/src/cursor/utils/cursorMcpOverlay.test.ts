@@ -72,6 +72,27 @@ describe('installCursorMcpOverlay', () => {
         expect(resolveCursorMcpConfigDir(' /tmp/custom-cursor ')).toBe('/tmp/custom-cursor');
     });
 
+    it('resolves a relative CURSOR_CONFIG_DIR against the install cwd', () => {
+        const root = join(tmpdir(), `hapi-cursor-rel-${randomUUID()}`);
+        const configDir = join(root, 'cursor-home');
+        mkdirSync(configDir, { recursive: true });
+        roots.push(root);
+        const previousCwd = process.cwd();
+        try {
+            process.chdir(root);
+            process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+            delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+            expect(resolveCursorMcpConfigDir()).toBe(configDir);
+            const sessionDir = join(root, 'session');
+            mkdirSync(sessionDir, { recursive: true });
+            process.chdir(sessionDir);
+            // Absolute export must still point at the install-time tree.
+            expect(resolveCursorMcpConfigDir(configDir)).toBe(configDir);
+        } finally {
+            process.chdir(previousCwd);
+        }
+    });
+
     it('honors CURSOR_CONFIG_DIR over the legacy HAPI alias', () => {
         const cursorNative = join(tmpdir(), `hapi-cursor-native-${randomUUID()}`);
         const hapiAlias = join(tmpdir(), `hapi-cursor-alias-${randomUUID()}`);
