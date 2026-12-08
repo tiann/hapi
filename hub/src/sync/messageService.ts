@@ -296,7 +296,7 @@ export class MessageService {
      * therefore repeats over the growing slice, within the same fetched
      * window, until the slice stops growing.
      */
-    private rowsBackToPairedToolCalls(
+    private rowsToPrependForPairedToolCalls(
         sessionId: string,
         pageRows: StoredMessageForDelivery[],
         lookBack: number
@@ -308,25 +308,26 @@ export class MessageService {
         let missing = new Set([...pageLinks.results].filter((id) => !pageLinks.calls.has(id)))
         if (missing.size === 0) return []
         const earlier = this.store.messages.getMessagesByPosition(sessionId, lookBack, messagePosition(oldest))
-        const linksOf = (row: StoredMessageForDelivery): ToolCallLinks => {
+        // Every pass below walks these rows, so collect each row's links once.
+        const rowLinks = earlier.map((row) => {
             const links: ToolCallLinks = { calls: new Set(), results: new Set() }
             collectToolCallLinks(row.content, links)
             return links
-        }
+        })
         let start = -1
         for (let index = earlier.length - 1; index >= 0 && missing.size > 0; index -= 1) {
-            for (const id of linksOf(earlier[index]!).calls) {
+            for (const id of rowLinks[index]!.calls) {
                 if (missing.delete(id)) start = index
             }
         }
         while (start !== -1) {
             const resolved = new Set(pageLinks.calls)
             for (let index = earlier.length - 1; index >= start; index -= 1) {
-                for (const id of linksOf(earlier[index]!).calls) resolved.add(id)
+                for (const id of rowLinks[index]!.calls) resolved.add(id)
             }
             let needed: Set<string> | null = null
             for (let index = earlier.length - 1; index >= start; index -= 1) {
-                for (const id of linksOf(earlier[index]!).results) {
+                for (const id of rowLinks[index]!.results) {
                     if (!resolved.has(id)) (needed ??= new Set<string>()).add(id)
                 }
             }
@@ -334,7 +335,7 @@ export class MessageService {
             missing = needed
             let moved = false
             for (let index = start - 1; index >= 0 && missing.size > 0; index -= 1) {
-                for (const id of linksOf(earlier[index]!).calls) {
+                for (const id of rowLinks[index]!.calls) {
                     if (missing.delete(id)) {
                         start = index
                         moved = true
@@ -348,7 +349,7 @@ export class MessageService {
 
     private olderPageRows(sessionId: string, limit: number, before: MessagePosition | undefined): StoredMessageForDelivery[] {
         const rows = this.store.messages.getMessagesByPosition(sessionId, limit, before)
-        return [...this.rowsBackToPairedToolCalls(sessionId, rows, limit), ...rows]
+        return [...this.rowsToPrependForPairedToolCalls(sessionId, rows, limit), ...rows]
     }
 
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {
@@ -383,7 +384,7 @@ export class MessageService {
             snapshotHead ?? undefined
         )
         const before = [
-            ...this.rowsBackToPairedToolCalls(sessionId, [...nearestBefore, target, ...after], MESSAGE_CONTEXT_BEFORE_LIMIT),
+            ...this.rowsToPrependForPairedToolCalls(sessionId, [...nearestBefore, target, ...after], MESSAGE_CONTEXT_BEFORE_LIMIT),
             ...nearestBefore
         ]
         // Keep pending local prompts visible when a cold client opens a
