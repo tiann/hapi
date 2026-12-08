@@ -2206,14 +2206,29 @@ export class SyncEngine {
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
-        if (!this.sessionCache.getSession(sessionId)?.thinking) {
+        // A repeat of a row the agent took already starts no turn either.
+        const sessionMeta = this.sessionCache.getSession(sessionId)?.metadata as {
+            supersededBySessionId?: string
+            opencodeClearOperation?: { replacementSessionId?: string; state?: string }
+        } | null | undefined
+        const lookupSessionId = sessionMeta?.supersededBySessionId
+            ?? (sessionMeta?.opencodeClearOperation?.state !== 'aborted'
+                ? sessionMeta?.opencodeClearOperation?.replacementSessionId
+                : undefined)
+            ?? sessionId
+        const duplicateOfInvoked = Boolean(
+            payload.localId
+            && this.store.messages.lookupQueuedMessage(lookupSessionId, payload.localId).status === 'invoked'
+        )
+        if (!duplicateOfInvoked && !this.sessionCache.getSession(sessionId)?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
-        const steer = await this.followUpSteers(sessionId, payload)
-        const { actualSessionId, createdAt: activeTurnStartedAt, inserted } = await this.messageService.sendMessage(sessionId, {
+        const steer = duplicateOfInvoked ? false : await this.followUpSteers(sessionId, payload)
+        const { actualSessionId, createdAt: activeTurnStartedAt, inserted, alreadyInvoked } = await this.messageService.sendMessage(sessionId, {
             ...payload,
             deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
         })
+        if (alreadyInvoked) return
         // A replayed localId reuses its row, which an earlier steer may already have delivered.
         if (steer && inserted) this.steerFollowUp(actualSessionId, payload.localId!)
         const current = this.store.sessions.getSession(actualSessionId)
