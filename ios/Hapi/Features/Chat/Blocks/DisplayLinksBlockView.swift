@@ -68,19 +68,13 @@ struct DisplayLinksBlockView: View {
         )
     }
 
-    /// Build a tappable URL; escape spaces for Foundation while the card still shows original href bytes.
+    /// Shared validator first; then Foundation URL for open (escape spaces for URL(string:)).
     private func displayableHttpURL(from href: String) -> URL? {
+        guard isDisplayableHttpHref(href) else { return nil }
         let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: trimmed),
-           let scheme = url.scheme?.lowercased(),
-           scheme == "http" || scheme == "https" {
+        if let url = URL(string: trimmed) {
             return url
         }
-        guard let url = URL(string: trimmed.replacingOccurrences(of: " ", with: "%20")),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
-            return nil
-        }
-        return url
+        return URL(string: trimmed.replacingOccurrences(of: " ", with: "%20"))
     }
 }

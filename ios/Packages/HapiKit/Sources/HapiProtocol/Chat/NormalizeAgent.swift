@@ -21,7 +21,7 @@ func parseAgentTimestampMs(_ value: JSONValue?) -> Int? {
 }
 
 /// Port of shared `isDisplayableHttpHref` (fail-closed; http/https only).
-func isDisplayableHttpHref(_ href: String) -> Bool {
+public func isDisplayableHttpHref(_ href: String) -> Bool {
     // Reject C0+C1 before Foundation trim — U+0085 (NEL) survives JS `trim` but
     // is removed by `whitespacesAndNewlines`, which would desync copy/tap from web.
     if href.unicodeScalars.contains(where: {

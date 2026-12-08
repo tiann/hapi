@@ -37,7 +37,7 @@ private fun normalizeToolResultPermissions(value: JsonElement?): ToolResultPermi
 }
 
 /** Port of shared `isDisplayableHttpHref` (http/https only). */
-internal fun isDisplayableHttpHref(href: String): Boolean {
+fun isDisplayableHttpHref(href: String): Boolean {
     val trimmed = href.trim()
     if (trimmed.isEmpty() || trimmed.length > 2048) return false
     // Match shared: reject C0 + C1 controls so tab-in-port / NEL (U+0085) hrefs
