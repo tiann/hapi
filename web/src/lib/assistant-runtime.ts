@@ -538,26 +538,38 @@ function mergeUniqueMessageIds(target: string[], ids: readonly string[]): void {
 }
 
 /**
- * Returns the previously built array for a response group when its ordered
- * ids are unchanged, keeping one array instance per stable group so
- * per-block wrapper reuse checks can compare by identity instead of
- * rescanning the entries on every block-list rebuild.
+ * Returns the array already held by this response group's wrappers when its
+ * ordered ids are unchanged, keeping one array instance per stable group so
+ * per-block wrapper reuse checks compare by identity. Entries are keyed by
+ * every group member, so a replaced member (a late round summary rewriting
+ * the first block, for example) still finds the array the surviving members'
+ * wrappers hold instead of minting a content-equal duplicate that later
+ * updates would rescan entry by entry.
  */
 function reuseUnchangedGroupSourceIds(
     cache: WeakMap<VisibleChatBlock, string[]> | undefined,
-    groupStart: VisibleChatBlock,
+    group: readonly VisibleChatBlock[],
     mergedIds: string[]
 ): string[] {
     if (!cache) return mergedIds
-    const previous = cache.get(groupStart)
-    if (
-        previous
-        && previous.length === mergedIds.length
-        && previous.every((id, index) => id === mergedIds[index])
-    ) {
-        return previous
+    let compared: string[] | undefined
+    for (const member of group) {
+        const candidate = cache.get(member)
+        if (!candidate || candidate === compared) continue
+        compared = candidate
+        if (
+            candidate.length === mergedIds.length
+            && candidate.every((id, index) => id === mergedIds[index])
+        ) {
+            for (const groupMember of group) {
+                cache.set(groupMember, candidate)
+            }
+            return candidate
+        }
     }
-    cache.set(groupStart, mergedIds)
+    for (const member of group) {
+        cache.set(member, mergedIds)
+    }
     return mergedIds
 }
 
@@ -566,7 +578,8 @@ function reuseUnchangedGroupSourceIds(
  * Preserve the raw ids represented by that whole group on the first card so
  * a search hit can still locate the card after the join. The optional cache
  * keeps one array instance per response group across block-list rebuilds
- * while a group's ordered ids stay the same.
+ * while a group's ordered ids stay the same, regardless of which member
+ * objects the surrounding block list replaces.
  */
 export function buildSourceMessageIdsByBlock(
     blocks: readonly VisibleChatBlock[],
@@ -592,7 +605,7 @@ export function buildSourceMessageIdsByBlock(
         for (const groupBlock of group) {
             mergeUniqueMessageIds(mergedIds, getSourceMessageIdsForBlock(groupBlock))
         }
-        const sourceIds = reuseUnchangedGroupSourceIds(groupSourceIdsCache, block, mergedIds)
+        const sourceIds = reuseUnchangedGroupSourceIds(groupSourceIdsCache, group, mergedIds)
         for (const groupBlock of group) {
             sourceIdsByBlock.set(groupBlock, sourceIds)
         }
