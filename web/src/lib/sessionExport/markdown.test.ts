@@ -212,6 +212,7 @@ describe('serializeSessionMarkdown', () => {
     it('preserves existing percent-escapes and IPv6 brackets in display-links export', () => {
         const encoded = 'https://example.com/report%20Q3.pdf'
         const ipv6 = 'http://[2001:db8::1]:3000/report'
+        const angled = 'https://example.com/report<draft>.pdf'
         const markdown = serializeSessionMarkdown(makeExport([
             {
                 id: 'links-esc',
@@ -230,6 +231,7 @@ describe('serializeSessionMarkdown', () => {
                             urls: [
                                 { href: encoded, title: 'Encoded' },
                                 { href: ipv6, title: 'IPv6' },
+                                { href: angled, title: 'Angled' },
                             ],
                         }
                     }
@@ -240,6 +242,8 @@ describe('serializeSessionMarkdown', () => {
         expect(markdown).not.toContain('%2520')
         expect(markdown).toContain(`[IPv6](<${ipv6}>)`)
         expect(markdown).not.toContain('%5B')
+        expect(markdown).toContain('[Angled](<https://example.com/report%3Cdraft%3E.pdf>)')
+        expect(markdown).not.toContain('reportdraft.pdf')
     })
 
     it('whitelists HAPI per-session display_links tool-call input in export markdown', () => {

@@ -278,11 +278,21 @@ try {
         localToken = readFileSync(tokenPath, 'utf8').trim()
     }
     if (!localToken) {
-        // Match CLI ensureDisplayLinksToken: create when startup could not
-        // (or the file was emptied) so paint recovers without a session restart.
-        localToken = randomBytes(32).toString('hex')
+        // Match CLI ensureDisplayLinksToken: create-if-absent (wx) so concurrent
+        // recoveries share one token without a session restart.
+        const candidate = randomBytes(32).toString('hex')
         mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
-        writeFileSync(tokenPath, `${localToken}\n`, { encoding: 'utf8', mode: 0o600 })
+        try {
+            writeFileSync(tokenPath, `${candidate}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+            localToken = candidate
+        } catch (error) {
+            if (error && typeof error === 'object' && error.code === 'EEXIST') {
+                localToken = readFileSync(tokenPath, 'utf8').trim()
+                if (!localToken) throw new Error('display-links token file exists but is empty')
+            } else {
+                throw error
+            }
+        }
     }
 } catch (error) {
     console.error(`session display-links credential unavailable (${error instanceof Error ? error.message : error})`)

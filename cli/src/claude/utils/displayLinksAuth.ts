@@ -28,8 +28,19 @@ export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapi
     }
     const token = randomBytes(32).toString('hex')
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    writeFileSync(path, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
-    return token
+    // Atomic create-if-absent: concurrent recoveries must share one token.
+    try {
+        writeFileSync(path, `${token}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+        return token
+    } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error
+            ? (error as NodeJS.ErrnoException).code
+            : undefined
+        if (code !== 'EEXIST') throw error
+        const existing = readFileSync(path, 'utf8').trim()
+        if (existing) return existing
+        throw new Error('display-links token file exists but is empty')
+    }
 }
 
 export type DisplayLinksCredential =

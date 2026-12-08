@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -82,5 +82,21 @@ describe('display-links credential home', () => {
         const token = source.getToken()
         expect(token).toMatch(/^[0-9a-f]{64}$/)
         expect(source.getToken()).toBe(token)
+    })
+
+    it('reuses an existing credential and never overwrites via exclusive create', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-race-'))
+        const sessionId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
+        const winner = 'aa'.repeat(32)
+        writeFileSync(path, `${winner}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+        expect(ensureDisplayLinksToken(sessionId, root)).toBe(winner)
+        expect(ensureDisplayLinksToken(sessionId, root)).toBe(winner)
+        expect(readFileSync(path, 'utf8').trim()).toBe(winner)
+        // Empty placeholder still hits exclusive create; EEXIST must not clobber.
+        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+        expect(() => ensureDisplayLinksToken(sessionId, root)).toThrow(/empty/i)
+        expect(readFileSync(path, 'utf8').trim()).toBe('')
     })
 })

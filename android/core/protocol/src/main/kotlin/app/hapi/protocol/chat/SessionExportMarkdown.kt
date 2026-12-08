@@ -31,8 +31,9 @@ internal fun formatDisplayLinkMarkdown(href: String, title: String?): String {
         .replace("\\", "\\\\")
         .replace("[", "\\[")
         .replace("]", "\\]")
-    // Angle brackets keep raw spaces, existing %escapes, and IPv6 host brackets.
-    val destination = href.replace("<", "").replace(">", "")
+    // Keep raw spaces, existing %escapes, and IPv6 host brackets; percent-encode
+    // literal <> so export matches card navigation (web twin).
+    val destination = href.replace("<", "%3C").replace(">", "%3E")
     return "[$label](<$destination>)"
 }
 
