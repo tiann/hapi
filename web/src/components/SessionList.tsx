@@ -441,13 +441,15 @@ export function getSessionDedupKey(session: SessionSummary): string | null {
     // These native ids live in one machine's local store, and the hub keeps
     // sessions recorded on different machines apart: hiding one behind the
     // other would make an imported session look deleted.
+    // The hub never merges rows bound to different runtimes (an attached
+    // projection is not the owned thread), so the binding is part of the key.
     // Serialized as a tuple: machine and native ids may contain any delimiter.
     if (isMachineScopedNativeIdField(identity.field)) {
         return identity.machineId !== null
-            ? JSON.stringify([flavor, identity.machineId, agentId])
+            ? JSON.stringify([flavor, identity.machineId, agentId, identity.bindingId])
             : null
     }
-    return JSON.stringify([flavor, agentId])
+    return JSON.stringify([flavor, agentId, identity.bindingId])
 }
 
 export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selectedSessionId?: string | null): SessionSummary[] {

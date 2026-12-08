@@ -403,6 +403,25 @@ describe('deduplicateSessionsByAgentId', () => {
         expect(prepareSidebarSessions(sessions).map((session) => session.id).sort()).toEqual(['runner', 'west'])
     })
 
+    it('keeps a Codex row bound to a runtime apart from the owned row of the same thread', () => {
+        const metadata = (bindingId?: string) => toSessionSummaryMetadata({
+            path: '/p',
+            host: 'localhost',
+            machineId: 'm1',
+            flavor: 'codex',
+            codexSessionId: 'thread-1',
+            ...(bindingId ? { codexRuntime: { kind: 'attached', bindingId, state: 'attached' } } : {})
+        })
+        const bindingId = '00000000-0000-4000-8000-000000000001'
+        const sessions = [
+            makeSession({ id: 'owned', metadata: metadata(), updatedAt: 100 }),
+            makeSession({ id: 'attached', metadata: metadata(bindingId), updatedAt: 200 }),
+            makeSession({ id: 'attached-again', metadata: metadata(bindingId), updatedAt: 300 })
+        ]
+
+        expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id).sort()).toEqual(['attached-again', 'owned'])
+    })
+
     it('does not collapse a machine-scoped row without a machine id into a scoped row', () => {
         const sessions = [
             makeSession({ id: 'scoped', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'native-1', flavor: 'codex' }), updatedAt: 100 }),
