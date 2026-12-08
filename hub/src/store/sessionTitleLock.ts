@@ -3,6 +3,11 @@ type TitleWriteOptions = {
     titleLocked?: boolean
     /** Override process-wide name-once policy for tests. */
     nameOnce?: boolean
+    /**
+     * Hub resume/dedup title carry-forward: do not consume the name_once shot,
+     * but still honor an active title lock's protected fields (#2831).
+     */
+    hubTitleTransfer?: boolean
 }
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -101,7 +106,9 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
     } else if (nameOnce) {
         // Explicit unlock (titleLocked:false) leaves the padlock open until the next
         // intentional title write — not the next ordinary agent metadata heartbeat (#372).
-        if (options?.allowTitleUpdate) {
+        if (options?.hubTitleTransfer) {
+            // Resume/dedup: keep lock state from titleOwner; never stamp a new shot.
+        } else if (options?.allowTitleUpdate) {
             // Rename dialog always sends an explicit titleLocked boolean. Omitted
             // titleLocked is the spawnPeer PATCH { name } path — provisional label,
             // must not consume the agent's content-based naming shot (#372 live-verify).

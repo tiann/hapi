@@ -574,9 +574,10 @@ export function updateSessionMetadata(
             const titleOwner = isPlainObject(prior) && prior.titleLocked === true ? prior
                 : isPlainObject(sourceTitle) && sourceTitle.titleLocked === true ? sourceTitle : prior
             // Hub title carry-forward on resume/dedup must not look like an agent
-            // rename under name_once (would consume the naming shot) (#2831).
+            // rename under name_once (would consume the naming shot), while still
+            // protecting a locked source/destination title (#2831).
             const titleOptions = options?.inheritTitleLockFrom
-                ? { ...options, allowTitleUpdate: true }
+                ? { ...options, hubTitleTransfer: true }
                 : options
             let merged = preserveSessionTitle(titleOwner, mergeSessionMetadata(prior, metadata), titleOptions)
 

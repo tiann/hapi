@@ -222,15 +222,34 @@ describe('name_once agent title policy', () => {
         })
     })
 
-    it('does not consume the naming shot on hub title carry-forward (omit lock + allowTitleUpdate)', () => {
-        // Resume/dedup mergeSessionData passes allowTitleUpdate when inheriting.
+    it('does not consume the naming shot on hub title carry-forward', () => {
         setNameOnceTitlePolicyEnabled(true)
         const next = preserveSessionTitle(
             { path: '/p', host: 'h' },
             { path: '/p', host: 'h', name: 'Carried from prior row' },
-            { allowTitleUpdate: true }
+            { hubTitleTransfer: true }
         )
         expect(next).toMatchObject({ name: 'Carried from prior row' })
         expect(next).not.toHaveProperty('titleLocked', true)
+    })
+
+    it('hub title carry-forward still protects a locked source title', () => {
+        setNameOnceTitlePolicyEnabled(true)
+        const next = preserveSessionTitle(
+            {
+                path: '/p',
+                host: 'h',
+                name: 'Source pinned',
+                titleLocked: true,
+                titleLockSource: 'user'
+            },
+            { path: '/p', host: 'h', name: 'Replacement already named' },
+            { hubTitleTransfer: true }
+        )
+        expect(next).toMatchObject({
+            name: 'Source pinned',
+            titleLocked: true,
+            titleLockSource: 'user'
+        })
     })
 })

@@ -27,6 +27,7 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
     const { isOpen, onClose, currentName, currentTitleLocked = false, sessionId, onRename, onSuggestTitle, onUpdateSummary, isPending } = props
     const [name, setName] = useState(currentName)
     const [titleLocked, setTitleLocked] = useState(currentTitleLocked)
+    const [padlockTouched, setPadlockTouched] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [draftSource, setDraftSource] = useState<'manual' | 'generated'>('manual')
     const [draftEdited, setDraftEdited] = useState(false)
@@ -59,12 +60,17 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
             sessionRef.current = sessionId
             setName(currentName)
             setTitleLocked(currentTitleLocked)
+            setPadlockTouched(false)
             setError(null)
             setDraftSource('manual')
             setDraftEdited(false)
             setIsGenerating(false)
+        } else if (!padlockTouched) {
+            // Keep the padlock draft aligned with hub locks when the user has not
+            // toggled it (avoids submitting titleLocked:false over a new name_once stamp).
+            setTitleLocked(currentTitleLocked)
         }
-    }, [isOpen, currentName, currentTitleLocked, sessionId])
+    }, [isOpen, currentName, currentTitleLocked, sessionId, padlockTouched])
 
     const handleGenerate = async () => {
         if (!onSuggestTitle) return
@@ -93,7 +99,7 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
         e.preventDefault()
         if (busy) return
         const trimmed = name.trim()
-        const lockChanged = titleLocked !== currentTitleLocked
+        const lockChanged = padlockTouched
         const untouchedTitle = !draftEdited && draftSource === 'manual'
         if (!trimmed || (untouchedTitle && !lockChanged)) {
             handleClose()
@@ -103,8 +109,8 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
         setIsSaving(true)
         const saveGeneration = generationRef.current
         try {
-            // Omit titleLocked when the padlock is untouched so the hub keeps
-            // titleLockSource (name_once vs user) instead of reclassifying (#2831).
+            // Only send titleLocked after an explicit padlock click so an incoming
+            // name_once stamp cannot be overwritten by a stale unlocked draft (#2831).
             const lockArg = lockChanged ? titleLocked : undefined
             if (untouchedTitle && lockChanged) {
                 // Preserve summary/name ownership when only the lock changes.
@@ -160,6 +166,7 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
                             title={t(titleLocked ? 'dialog.rename.unlockTitle' : 'dialog.rename.lockTitle')}
                             onClick={() => {
                                 titleLockFue.engage()
+                                setPadlockTouched(true)
                                 setTitleLocked(!titleLocked)
                             }}
                             disabled={busy}

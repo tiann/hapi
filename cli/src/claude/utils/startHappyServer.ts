@@ -22,6 +22,7 @@ import {
 import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
+import { isNameOnceAgentTitlePolicy } from "@/modules/common/agentTitlePolicy";
 import { resolveSkill } from "@/modules/common/skills";
 import { SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
@@ -52,6 +53,13 @@ type TitleLockMeta = {
     titleLockSource?: string
     name?: string
 } | null | undefined
+
+function isTitleEffectivelyLocked(meta: TitleLockMeta): boolean {
+    if (!meta?.titleLocked) return false
+    // name_once stamps only block while the hub policy is still name_once (#2831).
+    if (meta.titleLockSource === 'name_once' && !isNameOnceAgentTitlePolicy()) return false
+    return true
+}
 
 function describeTitleLockRefusal(meta: TitleLockMeta): string {
     // Only an explicit name_once stamp uses the policy copy. Missing source on
@@ -208,7 +216,7 @@ function createHapiMcpServer(
                 return { success: false, error: 'Could not read the current title lock from the Hub.' };
             }
             const preMeta = client.getMetadata() as TitleLockMeta;
-            if (preMeta?.titleLocked) {
+            if (isTitleEffectivelyLocked(preMeta)) {
                 return { success: false, error: describeTitleLockRefusal(preMeta) };
             }
             if (!emitTitleSummary) {
@@ -225,7 +233,7 @@ function createHapiMcpServer(
             // name_once auto-locks after a successful rename — that is success, not a
             // refusal. Only fail when the hub rejected the write (name did not stick).
             const afterWrite = client.getMetadata() as TitleLockMeta;
-            if (afterWrite?.titleLocked && !sessionTitleMatches(afterWrite, normalized)) {
+            if (isTitleEffectivelyLocked(afterWrite) && !sessionTitleMatches(afterWrite, normalized)) {
                 return { success: false, error: describeTitleLockRefusal(afterWrite) };
             }
             if (onChangeTitle) {
@@ -234,7 +242,7 @@ function createHapiMcpServer(
                     return { success: false, error: 'Title update could not be confirmed by the Hub.' };
                 }
                 const afterPrecedence = client.getMetadata() as TitleLockMeta;
-                if (afterPrecedence?.titleLocked && !sessionTitleMatches(afterPrecedence, normalized)) {
+                if (isTitleEffectivelyLocked(afterPrecedence) && !sessionTitleMatches(afterPrecedence, normalized)) {
                     return { success: false, error: describeTitleLockRefusal(afterPrecedence) };
                 }
             }

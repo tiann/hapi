@@ -102,7 +102,9 @@ export function createHubSettingsRoutes(
                 await writeAutoBridgeTransientModelErrorsEnabled(dataDir, enabled)
             }
         }
-        const response = await updateSettings(getSettingsFile(dataDir), (current) => {
+        const settingsFile = getSettingsFile(dataDir)
+        const priorPolicy = agentTitlePolicyFromSettings(await readSettingsOrThrowCached(settingsFile))
+        const response = await updateSettings(settingsFile, (current) => {
             const settings: Settings = { ...current }
             if (parsed.data.sessionSummaryContract !== undefined) {
                 settings.sessionSummaryContract = parsed.data.sessionSummaryContract
@@ -133,6 +135,22 @@ export function createHubSettingsRoutes(
                 afterCommit: () => applyAgentTitlePolicyRuntime(result.agentTitlePolicy)
             }
         })
+        // Drop stale name_once padlocks so idle sessions and the web dialog match
+        // the write-guard / change_title effective lock (#2831).
+        if (priorPolicy === 'name_once' && response.agentTitlePolicy === 'allow_rename') {
+            const engine = getSyncEngine?.() ?? null
+            if (engine) {
+                for (const session of engine.getSessions()) {
+                    const meta = session.metadata as {
+                        titleLocked?: boolean
+                        titleLockSource?: string
+                    } | null | undefined
+                    if (meta?.titleLocked === true && meta.titleLockSource === 'name_once') {
+                        await engine.renameSession(session.id, undefined, false)
+                    }
+                }
+            }
+        }
         c.header('Cache-Control', 'no-store')
         return c.json(response)
     })
