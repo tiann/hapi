@@ -339,7 +339,14 @@ export class ApiClient {
     async listCliSessionMessages(
         sessionId: string,
         opts: { afterSeq: number; limit?: number; signal?: AbortSignal }
-    ): Promise<Array<{ id: string; seq: number; createdAt: number; content: unknown; localId?: string | null }>> {
+    ): Promise<Array<{
+        id: string
+        seq: number
+        createdAt: number
+        content: unknown
+        localId?: string | null
+        invokedAt?: number | null
+    }>> {
         const response = await axios.get(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/messages`,
             {

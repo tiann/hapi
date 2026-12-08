@@ -29,7 +29,10 @@ export function resolveColdResumeAgentSessionId(
     return null
 }
 
-function summarizeColdResumeError(error: unknown): string | { message: string; code?: string; status?: number } {
+/** Drop Axios request config/headers so bearer tokens never reach logs or CLI output. */
+export function summarizeColdResumeError(
+    error: unknown
+): string | { message: string; code?: string; status?: number } {
     if (axios.isAxiosError(error)) {
         return {
             message: error.message,
@@ -40,9 +43,23 @@ function summarizeColdResumeError(error: unknown): string | { message: string; c
     return error instanceof Error ? error.message : 'unknown error'
 }
 
+async function loadPromptIdsByLocalId(
+    api: Pick<ApiClient, 'getSession'>,
+    hapiSessionId: string
+): Promise<Readonly<Record<string, string>> | undefined> {
+    try {
+        const session = await api.getSession(hapiSessionId)
+        const ids = session.metadata?.conversationHistoryEntryIds
+        if (!ids || Object.keys(ids).length === 0) return undefined
+        return ids
+    } catch {
+        return undefined
+    }
+}
+
 /** Reconstitute a missing Claude transcript from hub messages via the CLI API. */
 export async function ensureClaudeColdResumeFromApi(
-    api: Pick<ApiClient, 'listCliSessionMessages'>,
+    api: Pick<ApiClient, 'listCliSessionMessages' | 'getSession'>,
     opts: {
         hapiSessionId: string
         agentSessionId: string
@@ -50,10 +67,12 @@ export async function ensureClaudeColdResumeFromApi(
         signal?: AbortSignal
     }
 ): Promise<EnsureClaudeColdResumeResult> {
+    const promptIdsByLocalId = await loadPromptIdsByLocalId(api, opts.hapiSessionId)
     return ensureClaudeTranscriptFromHub({
         agentSessionId: opts.agentSessionId,
         workingDirectory: opts.workingDirectory,
         signal: opts.signal,
+        promptIdsByLocalId,
         fetchMessages: async (afterSeq, limit) => {
             const page = await api.listCliSessionMessages(opts.hapiSessionId, {
                 afterSeq,
@@ -63,6 +82,8 @@ export async function ensureClaudeColdResumeFromApi(
             return page.map((message) => ({
                 seq: message.seq,
                 createdAt: message.createdAt,
+                invokedAt: message.invokedAt,
+                localId: message.localId,
                 content: message.content
             }))
         }
@@ -105,7 +126,7 @@ function rejectWhenAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise
  * that a later launch attempt already reconstituted and Claude is appending to.
  */
 export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
-    api: Pick<ApiClient, 'listCliSessionMessages'>
+    api: Pick<ApiClient, 'listCliSessionMessages' | 'getSession'>
     hapiSessionId: string
     agentSessionId: string | null
     workingDirectory: string

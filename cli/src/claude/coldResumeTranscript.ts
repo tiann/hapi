@@ -1,6 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs'
-import { resolve } from 'node:path'
+import {
+    closeSync,
+    existsSync,
+    linkSync,
+    mkdirSync,
+    openSync,
+    readFileSync,
+    renameSync,
+    unlinkSync,
+    writeSync
+} from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import type { RawJSONLines } from './types'
 import { claudeCheckSession } from './utils/claudeCheckSession'
 import { getProjectPath } from './utils/path'
@@ -12,17 +22,34 @@ import { formatMessageWithAttachments } from '@/utils/attachmentFormatter'
 export type HubMessageForColdResume = {
     seq: number
     createdAt?: number
+    invokedAt?: number | null
+    localId?: string | null
     content: unknown
 }
 
 export type ColdResumeBuildOptions = {
     sessionId: string
     cwd: string
+    /** Hub localId → native Claude user uuid (fork/rewind controls). */
+    promptIdsByLocalId?: Readonly<Record<string, string>>
 }
 
+type PendingHubUser = { text: string; createdAt?: number; localId?: string | null }
+
 type ClassifiedHubRow =
-    | { kind: 'hub-user'; text: string; createdAt?: number }
-    | { kind: 'raw'; data: Record<string, unknown> & { uuid?: string; parentUuid?: string | null; type?: string; timestamp?: string; isSidechain?: boolean } }
+    | { kind: 'hub-user'; text: string; createdAt?: number; localId?: string | null }
+    | {
+        kind: 'raw'
+        data: Record<string, unknown> & {
+            uuid?: string
+            parentUuid?: string | null
+            type?: string
+            timestamp?: string
+            isSidechain?: boolean
+            sessionId?: string
+        }
+        originalSessionId: string | null
+    }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -51,7 +78,10 @@ function attachmentPaths(body: Record<string, unknown>): AttachmentMetadata[] {
     })
 }
 
-function classifyHubMessage(content: unknown): ClassifiedHubRow | null {
+function classifyHubMessage(
+    content: unknown,
+    extras: { createdAt?: number; localId?: string | null; invokedAt?: number | null }
+): ClassifiedHubRow | null {
     if (!isRecord(content)) return null
     const role = content.role
     const body = content.content
@@ -60,13 +90,33 @@ function classifyHubMessage(content: unknown): ClassifiedHubRow | null {
     if (role === 'user' && isRecord(body) && body.type === 'text' && typeof body.text === 'string') {
         if (meta?.isTranscriptEcho === true) return null
         if (isLocalOnlyHubUserText(body.text)) return null
+        // localId rows stay uninvoked until the runner consumes them — skip so we
+        // do not attach prompts that never reached Claude.
+        if (extras.localId && extras.invokedAt == null) return null
         const text = formatMessageWithAttachments(body.text, attachmentPaths(body))
         if (!text) return null
-        return { kind: 'hub-user', text, createdAt: undefined }
+        return {
+            kind: 'hub-user',
+            text,
+            createdAt: extras.createdAt,
+            localId: extras.localId
+        }
     }
 
     if (role === 'agent' && isRecord(body) && body.type === 'output' && isRecord(body.data)) {
-        return { kind: 'raw', data: body.data as ClassifiedHubRow extends { kind: 'raw'; data: infer D } ? D : never }
+        const data = body.data as Record<string, unknown> & {
+            uuid?: string
+            parentUuid?: string | null
+            type?: string
+            timestamp?: string
+            isSidechain?: boolean
+            sessionId?: string
+        }
+        return {
+            kind: 'raw',
+            data,
+            originalSessionId: typeof data.sessionId === 'string' ? data.sessionId : null
+        }
     }
 
     return null
@@ -140,6 +190,167 @@ function synthesizeUser(opts: {
     }
 }
 
+function orderKey(message: HubMessageForColdResume): [number, number] {
+    return [message.invokedAt ?? message.createdAt ?? 0, message.seq]
+}
+
+/** Drop pre-clear foreign-session rows; keep fork inheritance when the first
+ *  current-session turn still parents into the inherited uuid set. */
+function clearBoundaryStartIndex(
+    classified: Array<ClassifiedHubRow | null>,
+    resumeSessionId: string
+): number {
+    const foreignUuids = new Set<string>()
+    let firstCurrent = -1
+    let hasForeign = false
+
+    for (let i = 0; i < classified.length; i++) {
+        const row = classified[i]
+        if (!row || row.kind !== 'raw') continue
+        if (row.originalSessionId === resumeSessionId) {
+            firstCurrent = i
+            break
+        }
+        if (row.originalSessionId && row.originalSessionId !== resumeSessionId) {
+            hasForeign = true
+            const uuid = leafUuid(row.data)
+            if (uuid) foreignUuids.add(uuid)
+        }
+    }
+
+    if (!hasForeign || firstCurrent <= 0) return 0
+
+    for (let i = firstCurrent; i < classified.length; i++) {
+        const row = classified[i]
+        if (!row || row.kind !== 'raw') continue
+        if (row.originalSessionId !== resumeSessionId) continue
+        const data = row.data
+        const isMainChainTurn =
+            (data.type === 'user' || data.type === 'assistant')
+            && data.isSidechain !== true
+        if (!isMainChainTurn) continue
+        const parentUuid = typeof data.parentUuid === 'string' ? data.parentUuid : null
+        if (parentUuid && foreignUuids.has(parentUuid)) {
+            return 0
+        }
+        // Drop foreign raw rows (and their prompts) but keep hub-users that
+        // arrived after the last foreign raw — those belong to the new id.
+        let lastForeignRaw = -1
+        for (let j = 0; j < firstCurrent; j++) {
+            const prior = classified[j]
+            if (
+                prior?.kind === 'raw'
+                && prior.originalSessionId
+                && prior.originalSessionId !== resumeSessionId
+            ) {
+                lastForeignRaw = j
+            }
+        }
+        return lastForeignRaw + 1
+    }
+
+    return 0
+}
+
+/** How many pending-consuming slots remain until the next hub-user row. */
+function countPendingSlotsAhead(
+    classified: Array<ClassifiedHubRow | null>,
+    startIndex: number,
+    knownUuids: Set<string>
+): number {
+    let slots = 0
+    const known = new Set(knownUuids)
+    for (let i = startIndex; i < classified.length; i++) {
+        const row = classified[i]
+        if (!row) continue
+        if (row.kind === 'hub-user') break
+
+        const data = row.data
+        const isMainChainTurn =
+            (data.type === 'user' || data.type === 'assistant')
+            && data.isSidechain !== true
+        if (!isMainChainTurn) {
+            const uuid = leafUuid(data)
+            if (uuid) known.add(uuid)
+            continue
+        }
+
+        const parentUuid = typeof data.parentUuid === 'string' ? data.parentUuid : null
+        if (parentUuid && !known.has(parentUuid)) {
+            slots += 1
+            known.add(parentUuid)
+        } else if (data.type === 'assistant') {
+            slots += 1
+        }
+
+        const uuid = leafUuid(data)
+        if (uuid) known.add(uuid)
+    }
+    return Math.max(1, slots)
+}
+
+function takePendingUsers(
+    pendingUsers: PendingHubUser[],
+    opts: {
+        promptUuid: string | null
+        slotsAhead: number
+        promptIdsByLocalId?: Readonly<Record<string, string>>
+    }
+): { text: string; createdAt?: number; uuid: string } {
+    const { promptUuid, slotsAhead, promptIdsByLocalId } = opts
+
+    if (promptUuid && promptIdsByLocalId) {
+        const batchIndexes: number[] = []
+        for (let i = 0; i < pendingUsers.length; i++) {
+            const localId = pendingUsers[i]?.localId
+            if (localId && promptIdsByLocalId[localId] === promptUuid) {
+                batchIndexes.push(i)
+            }
+        }
+        if (batchIndexes.length > 0) {
+            const batch = batchIndexes.map((index) => pendingUsers[index]!)
+            for (const index of [...batchIndexes].sort((a, b) => b - a)) {
+                pendingUsers.splice(index, 1)
+            }
+            return {
+                text: batch.map((item) => item.text).join('\n'),
+                createdAt: batch[0]?.createdAt,
+                uuid: promptUuid
+            }
+        }
+    }
+
+    if (!promptUuid && promptIdsByLocalId && pendingUsers[0]?.localId) {
+        const mapped = promptIdsByLocalId[pendingUsers[0].localId]
+        if (mapped) {
+            const batch: PendingHubUser[] = []
+            while (
+                pendingUsers.length > 0
+                && pendingUsers[0]?.localId
+                && promptIdsByLocalId[pendingUsers[0].localId] === mapped
+            ) {
+                batch.push(pendingUsers.shift()!)
+            }
+            return {
+                text: batch.map((item) => item.text).join('\n'),
+                createdAt: batch[0]?.createdAt,
+                uuid: mapped
+            }
+        }
+    }
+
+    const take = Math.max(1, Math.min(pendingUsers.length, pendingUsers.length - slotsAhead + 1))
+    const batch = pendingUsers.splice(0, take)
+    if (batch.length === 0) {
+        return { text: PLACEHOLDER_TEXT, uuid: promptUuid ?? randomUUID() }
+    }
+    return {
+        text: batch.map((item) => item.text).join('\n'),
+        createdAt: batch[0]?.createdAt,
+        uuid: promptUuid ?? randomUUID()
+    }
+}
+
 /**
  * Build Claude Code JSONL entries from hub-stored messages.
  *
@@ -150,39 +361,50 @@ function synthesizeUser(opts: {
  * Queued web prompts can land as several hub-user rows before any assistant
  * raw appears. Bind those texts FIFO to the next unclaimed `parentUuid`s on
  * raw user/assistant entries; only invent a placeholder when the hub never
- * stored matching prompt text.
+ * stored matching prompt text. Same-mode MessageQueue2 batches are joined when
+ * `conversationHistoryEntryIds` maps them to one native uuid, or when lookahead
+ * shows a single consume slot for multiple pending prompts.
  */
 export function buildClaudeTranscriptLinesFromHubMessages(
     messages: readonly HubMessageForColdResume[],
     opts: ColdResumeBuildOptions
 ): RawJSONLines[] {
-    const classified = messages.map((message) => {
-        const row = classifyHubMessage(message.content)
-        if (!row) return null
-        if (row.kind === 'hub-user') {
-            return { ...row, createdAt: message.createdAt }
-        }
-        return row
+    const ordered = [...messages].sort((left, right) => {
+        const [leftAt, leftSeq] = orderKey(left)
+        const [rightAt, rightSeq] = orderKey(right)
+        return leftAt - rightAt || leftSeq - rightSeq
     })
 
+    const classified = ordered.map((message) => classifyHubMessage(message.content, {
+        createdAt: message.createdAt,
+        localId: message.localId,
+        invokedAt: message.invokedAt
+    }))
+
+    const dropBefore = clearBoundaryStartIndex(classified, opts.sessionId)
     const lines: RawJSONLines[] = []
     const knownUuids = new Set<string>()
     let lastLeaf: string | null = null
-    const pendingUsers: Array<{ text: string; createdAt?: number }> = []
+    const pendingUsers: PendingHubUser[] = []
 
-    for (const row of classified) {
+    for (let index = dropBefore; index < classified.length; index++) {
+        const row = classified[index]
         if (!row) continue
 
         if (row.kind === 'hub-user') {
-            pendingUsers.push({ text: row.text, createdAt: row.createdAt })
+            pendingUsers.push({
+                text: row.text,
+                createdAt: row.createdAt,
+                localId: row.localId
+            })
             continue
         }
 
         let data = { ...row.data }
         // Forked HAPI sessions copy the parent's raw transcript rows into the
         // child hub history, still carrying the source Claude sessionId. Keep
-        // those inherited turns and rewrite them onto the resume id. Partitioning
-        // /clear boundaries still needs lineage metadata (deferred).
+        // those inherited turns (when clearBoundaryStartIndex retained them)
+        // and rewrite them onto the resume id.
         if (typeof data.sessionId !== 'string' || data.sessionId !== opts.sessionId) {
             data.sessionId = opts.sessionId
         }
@@ -194,21 +416,25 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             (data.type === 'user' || data.type === 'assistant')
             && data.isSidechain !== true
         const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
+        const slotsAhead = countPendingSlotsAhead(classified, index, knownUuids)
 
         if (isMainChainTurn && parentUuid && !knownUuids.has(parentUuid)) {
-            // Local / first-turn remote: recover the missing user uuid from parentUuid.
-            const pending = pendingUsers.shift()
+            const pending = takePendingUsers(pendingUsers, {
+                promptUuid: parentUuid,
+                slotsAhead,
+                promptIdsByLocalId: opts.promptIdsByLocalId
+            })
             lines.push(synthesizeUser({
-                uuid: parentUuid,
+                uuid: pending.uuid,
                 parentUuid: lastLeaf,
-                text: pending?.text ?? PLACEHOLDER_TEXT,
+                text: pending.text,
                 sessionId: opts.sessionId,
                 cwd: opts.cwd,
-                createdAt: pending?.createdAt,
+                createdAt: pending.createdAt,
                 timestampHint
             }))
-            knownUuids.add(parentUuid)
-            lastLeaf = parentUuid
+            knownUuids.add(pending.uuid)
+            lastLeaf = pending.uuid
         } else if (
             data.type === 'assistant'
             && data.isSidechain !== true
@@ -217,10 +443,13 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             // Later remote turns: converter parents assistants onto the previous
             // assistant (parent already known), so dangling-parent recovery never
             // fires. Bridge each pending hub prompt and reparent this assistant.
-            const pending = pendingUsers.shift()!
-            const userUuid = randomUUID()
+            const pending = takePendingUsers(pendingUsers, {
+                promptUuid: null,
+                slotsAhead,
+                promptIdsByLocalId: opts.promptIdsByLocalId
+            })
             lines.push(synthesizeUser({
-                uuid: userUuid,
+                uuid: pending.uuid,
                 parentUuid: lastLeaf,
                 text: pending.text,
                 sessionId: opts.sessionId,
@@ -228,9 +457,9 @@ export function buildClaudeTranscriptLinesFromHubMessages(
                 createdAt: pending.createdAt,
                 timestampHint
             }))
-            knownUuids.add(userUuid)
-            lastLeaf = userUuid
-            data.parentUuid = userUuid
+            knownUuids.add(pending.uuid)
+            lastLeaf = pending.uuid
+            data.parentUuid = pending.uuid
         }
 
         lines.push(data as RawJSONLines)
@@ -294,19 +523,56 @@ export function isClaudeSessionId(value: string): boolean {
     return CLAUDE_SESSION_ID_RE.test(value)
 }
 
-/** Create the transcript only if absent so a late writer cannot truncate a live file. */
+/**
+ * Publish only after the full body is on disk. Temp file + hardlink (EEXIST =
+ * someone else won) avoids a partial wx target; rename is the Windows fallback
+ * when hardlink is unavailable, still refusing to replace an existing target.
+ */
 function publishTranscriptAtomically(targetPath: string, body: string): 'wrote' | 'exists' {
+    const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
+    let fd: number | undefined
     try {
-        const fd = openSync(targetPath, 'wx')
+        fd = openSync(temporaryPath, 'wx')
+        writeSync(fd, body)
+        closeSync(fd)
+        fd = undefined
         try {
-            writeSync(fd, body)
+            linkSync(temporaryPath, targetPath)
             return 'wrote'
-        } finally {
-            closeSync(fd)
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException)?.code
+            if (code === 'EEXIST') return 'exists'
+            // Some platforms reject file hardlinks; publish only if absent.
+            if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'EXDEV') {
+                if (existsSync(targetPath)) return 'exists'
+                renameSync(temporaryPath, targetPath)
+                return 'wrote'
+            }
+            throw error
         }
     } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return 'exists'
         throw error
+    } finally {
+        if (fd !== undefined) {
+            try { closeSync(fd) } catch { /* ignore */ }
+        }
+        try { unlinkSync(temporaryPath) } catch { /* ignore */ }
+    }
+}
+
+function transcriptPathHasUuid(targetPath: string): boolean {
+    try {
+        if (!existsSync(targetPath)) return false
+        return readFileSync(targetPath, 'utf8').split('\n').some((line) => {
+            try {
+                return typeof JSON.parse(line).uuid === 'string'
+            } catch {
+                return false
+            }
+        })
+    } catch {
+        return false
     }
 }
 
@@ -315,6 +581,7 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     workingDirectory: string
     fetchMessages: FetchCliMessagesPage
     signal?: AbortSignal
+    promptIdsByLocalId?: Readonly<Record<string, string>>
 }): Promise<EnsureClaudeColdResumeResult> {
     if (!isClaudeSessionId(opts.agentSessionId)) {
         return {
@@ -336,7 +603,8 @@ export async function ensureClaudeTranscriptFromHub(opts: {
 
     const lines = buildClaudeTranscriptLinesFromHubMessages(messages, {
         sessionId: opts.agentSessionId,
-        cwd: opts.workingDirectory
+        cwd: opts.workingDirectory,
+        promptIdsByLocalId: opts.promptIdsByLocalId
     })
 
     if (lines.length === 0) {
@@ -365,7 +633,7 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     const projectDir = resolve(getProjectPath(opts.workingDirectory))
     mkdirSync(projectDir, { recursive: true })
     const targetPath = resolve(projectDir, `${opts.agentSessionId}.jsonl`)
-    if (!targetPath.startsWith(projectDir + '/') ) {
+    if (dirname(targetPath) !== projectDir) {
         return {
             status: 'unavailable',
             reason: 'resolved transcript path escaped the Claude project directory'
@@ -374,7 +642,17 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     const body = lines.map((line) => JSON.stringify(line)).join('\n') + '\n'
     const published = publishTranscriptAtomically(targetPath, body)
     if (published === 'exists') {
-        return { status: 'present' }
+        if (
+            claudeCheckSession(opts.agentSessionId, opts.workingDirectory)
+            || transcriptPathHasUuid(targetPath)
+        ) {
+            return { status: 'present' }
+        }
+        return {
+            status: 'unavailable',
+            reason: 'transcript path exists but is not a usable Claude session file',
+            hubMessageCount: messages.length
+        }
     }
 
     if (!claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {

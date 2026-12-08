@@ -11,10 +11,16 @@ import {
 const SESSION_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const CWD = '/tmp/project'
 
-function hubUser(text: string, createdAt = 1_000) {
+function hubUser(
+    text: string,
+    createdAt = 1_000,
+    extras: { localId?: string | null; invokedAt?: number | null } = {}
+) {
     return {
         seq: 0,
         createdAt,
+        localId: extras.localId,
+        invokedAt: extras.invokedAt,
         content: {
             role: 'user' as const,
             content: { type: 'text' as const, text },
@@ -399,7 +405,6 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         const sourceSession = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
         const oldUser = '11111111-1111-1111-1111-111111111111'
         const oldAsst = '22222222-2222-2222-2222-222222222222'
-        const newUser = '33333333-3333-3333-3333-333333333333'
         const newAsst = '44444444-4444-4444-4444-444444444444'
         const lines = buildClaudeTranscriptLinesFromHubMessages([
             { ...hubUser('inherited', 1), seq: 1 },
@@ -413,6 +418,40 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
             { ...hubUser('child turn', 3), seq: 3 },
             {
                 ...hubRaw({
+                    // Child continues from the inherited leaf — that is the fork signal.
+                    type: 'assistant', uuid: newAsst, parentUuid: oldAsst, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'new' }] }
+                }, 4),
+                seq: 4
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines).toHaveLength(4)
+        expect(lines[0]).toMatchObject({ type: 'user', message: { content: 'inherited' }, sessionId: SESSION_ID })
+        expect(lines[1]).toMatchObject({ type: 'assistant', uuid: oldAsst, sessionId: SESSION_ID })
+        expect(lines[2]).toMatchObject({ type: 'user', message: { content: 'child turn' } })
+        const bridgedUser = lines[2] as { uuid: string }
+        expect(lines[3]).toMatchObject({ type: 'assistant', uuid: newAsst, parentUuid: bridgedUser.uuid })
+    })
+
+    it('drops pre-clear foreign-session context that does not parent into the resume id', () => {
+        const oldSession = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        const oldUser = '11111111-1111-1111-1111-111111111111'
+        const oldAsst = '22222222-2222-2222-2222-222222222222'
+        const newUser = '33333333-3333-3333-3333-333333333333'
+        const newAsst = '44444444-4444-4444-4444-444444444444'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('before clear', 1), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: oldAsst, parentUuid: oldUser, sessionId: oldSession,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'old' }] }
+                }, 2),
+                seq: 2
+            },
+            { ...hubUser('after clear', 3), seq: 3 },
+            {
+                ...hubRaw({
                     type: 'assistant', uuid: newAsst, parentUuid: newUser, sessionId: SESSION_ID,
                     message: { role: 'assistant', content: [{ type: 'text', text: 'new' }] }
                 }, 4),
@@ -420,10 +459,82 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
             }
         ], { sessionId: SESSION_ID, cwd: CWD })
 
-        expect(lines.map((line) => ('uuid' in line ? line.uuid : null))).toEqual([oldUser, oldAsst, newUser, newAsst])
-        expect(lines[0]).toMatchObject({ type: 'user', message: { content: 'inherited' }, sessionId: SESSION_ID })
-        expect(lines[1]).toMatchObject({ type: 'assistant', sessionId: SESSION_ID })
-        expect(lines[2]).toMatchObject({ type: 'user', message: { content: 'child turn' } })
+        expect(lines.map((line) => ('uuid' in line ? line.uuid : null))).toEqual([newUser, newAsst])
+        expect(lines[0]).toMatchObject({ type: 'user', message: { content: 'after clear' } })
+    })
+
+    it('joins MessageQueue2-batched hub prompts onto one native parentUuid', () => {
+        const batchedUser = '11111111-1111-1111-1111-111111111111'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('alpha', 1_000, { localId: 'l1', invokedAt: 1_000 }), seq: 1 },
+            { ...hubUser('beta', 1_001, { localId: 'l2', invokedAt: 1_001 }), seq: 2 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: assistantUuid, parentUuid: batchedUser, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
+                }, 1_002),
+                seq: 3
+            }
+        ], {
+            sessionId: SESSION_ID,
+            cwd: CWD,
+            promptIdsByLocalId: { l1: batchedUser, l2: batchedUser }
+        })
+
+        expect(lines).toHaveLength(2)
+        expect(lines[0]).toMatchObject({
+            type: 'user',
+            uuid: batchedUser,
+            message: { content: 'alpha\nbeta' }
+        })
+    })
+
+    it('orders hub prompts by invokedAt when schedule insertion order differs', () => {
+        const u1 = '11111111-1111-1111-1111-111111111111'
+        const u2 = '22222222-2222-2222-2222-222222222222'
+        const a1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        const a2 = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            // Inserted first, but invoked after the immediate prompt.
+            { ...hubUser('scheduled-first', 1_000, { localId: 'sched', invokedAt: 2_000 }), seq: 1 },
+            { ...hubUser('immediate', 1_100, { localId: 'imm', invokedAt: 1_500 }), seq: 2 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: a1, parentUuid: u1, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'one' }] }
+                }, 1_600),
+                seq: 3
+            },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: a2, parentUuid: u2, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'two' }] }
+                }, 2_100),
+                seq: 4
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines[0]).toMatchObject({ uuid: u1, message: { content: 'immediate' } })
+        expect(lines[2]).toMatchObject({ uuid: u2, message: { content: 'scheduled-first' } })
+    })
+
+    it('skips uninvoked hub prompts that still have a localId', () => {
+        const userUuid = '11111111-1111-1111-1111-111111111111'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('never delivered', 1_000, { localId: 'pending', invokedAt: null }), seq: 1 },
+            { ...hubUser('delivered', 1_001, { localId: 'done', invokedAt: 1_001 }), seq: 2 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: assistantUuid, parentUuid: userUuid, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
+                }, 1_002),
+                seq: 3
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines[0]).toMatchObject({ message: { content: 'delivered' } })
     })
 
     it('replaces stripped base64 image blocks with a textual placeholder', () => {
@@ -511,5 +622,43 @@ describe('ensureClaudeTranscriptFromHub', () => {
         const lines = readFileSync(result.path, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
         expect(lines[0].uuid).toBe(userUuid)
         expect(lines[1].parentUuid).toBe(userUuid)
+    })
+
+    it('refuses to replace an existing transcript and leaves no partial publish', async () => {
+        const configDir = mkdtempSync(join(tmpdir(), 'hapi-cold-resume-'))
+        dirs.push(configDir)
+        process.env.CLAUDE_CONFIG_DIR = configDir
+        const cwd = join(configDir, 'project')
+        const userUuid = '11111111-1111-1111-1111-111111111111'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        const fetchMessages = async () => [
+            { ...hubUser('hello', 1_000), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'assistant',
+                    uuid: assistantUuid,
+                    parentUuid: userUuid,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] }
+                }, 2_000),
+                seq: 2
+            }
+        ]
+
+        const first = await ensureClaudeTranscriptFromHub({
+            agentSessionId: SESSION_ID,
+            workingDirectory: cwd,
+            fetchMessages
+        })
+        expect(first.status).toBe('reconstituted')
+        if (first.status !== 'reconstituted') return
+        const before = readFileSync(first.path, 'utf8')
+
+        const second = await ensureClaudeTranscriptFromHub({
+            agentSessionId: SESSION_ID,
+            workingDirectory: cwd,
+            fetchMessages
+        })
+        expect(second).toEqual({ status: 'present' })
+        expect(readFileSync(first.path, 'utf8')).toBe(before)
     })
 })

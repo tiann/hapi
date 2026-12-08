@@ -13,7 +13,8 @@ const {
     getLocalResumeTargetMock,
     handoffSessionToLocalMock,
     prepareSessionForLocalResumeMock,
-    listCliSessionMessagesMock
+    listCliSessionMessagesMock,
+    getSessionMock
 } = vi.hoisted(() => ({
     initializeTokenMock: vi.fn(async () => {}),
     maybeAutoStartServerMock: vi.fn(async () => {}),
@@ -30,7 +31,9 @@ const {
         createdAt: number
         content: unknown
         localId?: string | null
-    }>> => [])
+        invokedAt?: number | null
+    }>> => []),
+    getSessionMock: vi.fn(async () => ({ metadata: null }))
 }))
 
 vi.mock('@/api/api', () => ({
@@ -41,7 +44,8 @@ vi.mock('@/api/api', () => ({
             getLocalResumeTarget: getLocalResumeTargetMock,
             handoffSessionToLocal: handoffSessionToLocalMock,
             prepareSessionForLocalResume: prepareSessionForLocalResumeMock,
-            listCliSessionMessages: listCliSessionMessagesMock
+            listCliSessionMessages: listCliSessionMessagesMock,
+            getSession: getSessionMock
         })
     }
 }))

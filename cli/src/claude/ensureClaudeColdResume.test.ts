@@ -25,6 +25,7 @@ describe('maybeReconstituteClaudeTranscriptBeforeLaunch', () => {
     it('times out a hanging hub call, aborts the request, and continues without throwing', async () => {
         let seenSignal: AbortSignal | undefined
         const api = {
+            getSession: vi.fn(async () => ({ metadata: null })),
             listCliSessionMessages: vi.fn((_sessionId: string, opts: { signal?: AbortSignal }) => {
                 seenSignal = opts.signal
                 return new Promise<never>(() => {})
@@ -32,7 +33,7 @@ describe('maybeReconstituteClaudeTranscriptBeforeLaunch', () => {
         }
         const started = Date.now()
         const result = await maybeReconstituteClaudeTranscriptBeforeLaunch({
-            api,
+            api: api as never,
             hapiSessionId: 'hapi-1',
             agentSessionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
             workingDirectory: '/tmp/project',
@@ -48,12 +49,13 @@ describe('maybeReconstituteClaudeTranscriptBeforeLaunch', () => {
 
     it('swallows hub errors instead of blocking launch', async () => {
         const api = {
+            getSession: vi.fn(async () => ({ metadata: null })),
             listCliSessionMessages: vi.fn(async () => {
                 throw new Error('hub down')
             })
         }
         await expect(maybeReconstituteClaudeTranscriptBeforeLaunch({
-            api,
+            api: api as never,
             hapiSessionId: 'hapi-1',
             agentSessionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
             workingDirectory: '/tmp/project',
@@ -66,12 +68,13 @@ describe('maybeReconstituteClaudeTranscriptBeforeLaunch', () => {
 
     it('uses a UUID --resume arg when session.sessionId is still null', async () => {
         const api = {
+            getSession: vi.fn(async () => ({ metadata: null })),
             listCliSessionMessages: vi.fn(async () => {
                 throw new Error('hub down')
             })
         }
         await expect(maybeReconstituteClaudeTranscriptBeforeLaunch({
-            api,
+            api: api as never,
             hapiSessionId: 'hapi-1',
             agentSessionId: null,
             claudeArgs: ['--resume', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'],
