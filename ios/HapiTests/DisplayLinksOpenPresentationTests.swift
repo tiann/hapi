@@ -1,3 +1,4 @@
+import Foundation
 import HapiProtocol
 import HapiUI
 import SwiftUI
@@ -5,12 +6,30 @@ import UIKit
 import XCTest
 @testable import Hapi
 
+/// Thread-safe capture for `@Sendable` `HapiOpenURLAction` handlers (Swift 6).
+private final class OpenedURLRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _urls: [URL] = []
+
+    func record(_ url: URL) {
+        lock.lock()
+        _urls.append(url)
+        lock.unlock()
+    }
+
+    var urls: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _urls
+    }
+}
+
 /// Card taps must use `\.hapiOpenURL` (HTTP confirmation + in-app HTTPS),
 /// not SwiftUI `Link` / system openURL.
 @MainActor
 final class DisplayLinksOpenPresentationTests: XCTestCase {
     func testHttpCardTapRoutesThroughHapiOpenURL() throws {
-        var opened: [URL] = []
+        let recorder = OpenedURLRecorder()
         let href = "http://example.com/report"
         let block = DisplayLinksBlock(
             id: "links-1",
@@ -23,7 +42,7 @@ final class DisplayLinksOpenPresentationTests: XCTestCase {
         let host = UIHostingController(
             rootView: DisplayLinksBlockView(block: block)
                 .environment(\.hapiOpenURL, HapiOpenURLAction { url in
-                    opened.append(url)
+                    recorder.record(url)
                 })
                 .frame(width: 320, height: 200)
         )
@@ -35,7 +54,7 @@ final class DisplayLinksOpenPresentationTests: XCTestCase {
         )
         button.sendActions(for: .touchUpInside)
 
-        XCTAssertEqual(opened.map(\.absoluteString), [href])
+        XCTAssertEqual(recorder.urls.map(\.absoluteString), [href])
         // Policy path used by LinkOpenHandling for the same URL.
         XCTAssertEqual(HrefPolicy.classify(href), .confirmFirst)
     }

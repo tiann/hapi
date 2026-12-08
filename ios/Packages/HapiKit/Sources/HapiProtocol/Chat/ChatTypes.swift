@@ -903,6 +903,22 @@ public struct DisplayLinksBlock: Equatable, Sendable {
     public var invokedAt: Int?
     public var urls: [DisplayLinkItem]
     public var meta: JSONValue?
+
+    public init(
+        id: String,
+        localId: String? = nil,
+        createdAt: Int,
+        invokedAt: Int? = nil,
+        urls: [DisplayLinkItem],
+        meta: JSONValue? = nil
+    ) {
+        self.id = id
+        self.localId = localId
+        self.createdAt = createdAt
+        self.invokedAt = invokedAt
+        self.urls = urls
+        self.meta = meta
+    }
 }
 
 public struct AgentEventBlock: Equatable, Sendable {
