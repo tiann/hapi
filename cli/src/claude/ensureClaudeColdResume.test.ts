@@ -11,7 +11,7 @@ vi.mock('./utils/claudeCheckSession', () => ({
 describe('maybeReconstituteClaudeTranscriptBeforeLaunch', () => {
     it('times out a hanging hub call and continues without throwing', async () => {
         const api = {
-            listCliSessionMessages: vi.fn(() => new Promise(() => {}))
+            listCliSessionMessages: vi.fn(() => new Promise<never>(() => {}))
         }
         const started = Date.now()
         const result = await maybeReconstituteClaudeTranscriptBeforeLaunch({
