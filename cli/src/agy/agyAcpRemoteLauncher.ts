@@ -32,7 +32,7 @@ import {
 import type { SessionEffort, SessionModel } from '@/api/types';
 import type { AgySession } from './session';
 import { parseToolCallLifetimeId } from '@/agent/backends/acp/toolCallLifetimes';
-import { AGY_BACKGROUND_COMMAND_RESULT, mapAgyToolCall, mapAgyToolResult } from './agyToolCards';
+import { AGY_BACKGROUND_COMMAND_RESULT, mapAgyToolCall, mapAgyToolResult, parseAgyToolArgumentsRecord } from './agyToolCards';
 import { formatAgySwarmBoard, parseAgySwarmBoardCommand } from './agySwarmBoard';
 import {
     AGY_WAKEUP_CONTINUE_PROMPT,
@@ -199,7 +199,7 @@ function isSafeAgyHapiMcpTool(toolName: string): boolean {
 function extractVerifiedAgyHapiMcpCall(
     request: PermissionRequest,
     nativeName?: string
-): { toolName: string; args: Record<string, unknown> } | null {
+): { toolName: string; args: Record<string, unknown> | null } | null {
     if (request.kind === 'execute') return null;
     const rawInput = request.rawInput && typeof request.rawInput === 'object' && !Array.isArray(request.rawInput)
         ? (request.rawInput as Record<string, unknown>)
@@ -218,9 +218,9 @@ function extractVerifiedAgyHapiMcpCall(
         const server = rawInput.ServerName.trim().toLowerCase();
         const tool = rawInput.ToolName.trim().toLowerCase();
         if (server !== 'hapi' || !tool) return null;
-        const args = rawInput.Arguments && typeof rawInput.Arguments === 'object' && !Array.isArray(rawInput.Arguments)
-            ? (rawInput.Arguments as Record<string, unknown>)
-            : {};
+        const args = rawInput.Arguments === undefined
+            ? {}
+            : parseAgyToolArgumentsRecord(rawInput.Arguments);
         return { toolName: tool, args };
     }
 
@@ -857,10 +857,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (decision !== 'approved' && decision !== 'approved_for_session') return;
         const verified = extractVerifiedAgyHapiMcpCall(request, this.nativeToolNames.get(request.toolCallId));
         if (!verified || isSafeAgyHapiMcpTool(verified.toolName)) return;
-        this.acpApprovedMcpGrants.push({
-            toolName: verified.toolName,
-            argsHash: hashHapiMcpArgs(verified.toolName, verified.args)
-        });
+        if (verified.args !== null) {
+            this.acpApprovedMcpGrants.push({
+                toolName: verified.toolName,
+                argsHash: hashHapiMcpArgs(verified.toolName, verified.args)
+            });
+        }
         if (decision === 'approved_for_session') {
             const mode = this.effectivePermissionMode();
             this.sessionApprovedBridgeTools.add(`${mode}:${verified.toolName}`);
@@ -878,17 +880,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private effectivePermissionMode(): PermissionMode {
-        return this.turnPermissionMode
-            ?? (this.session.getPermissionMode() as PermissionMode | undefined)
-            ?? 'request-review';
+        return this.turnPermissionMode ?? this.currentWakeupMode().permissionMode;
     }
 
     private async cancelPromptForBridgeAbort(): Promise<void> {
+        if (this.turn || this.reactiveWakeupAbort) {
+            await this.cancelActiveTurn();
+            return;
+        }
+        this.acpApprovedMcpGrants.length = 0;
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
         if (backend && acpSessionId && backend.isTransportAlive()) {
             await backend.cancelPrompt(acpSessionId);
         }
+        await this.permissionHandler?.cancelAll('User aborted');
     }
 
     /**

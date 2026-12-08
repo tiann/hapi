@@ -38,15 +38,20 @@ function compactKeepingEmpty(input: Record<string, unknown>, keep: string[]): Re
     ));
 }
 
-function parseArguments(value: unknown): Record<string, unknown> {
+/** Decodes agy's `Arguments` field when supplied as either an object or JSON-encoded object string. */
+export function parseAgyToolArgumentsRecord(value: unknown): Record<string, unknown> | null {
     if (typeof value === 'string') {
         try {
-            return asRecord(JSON.parse(value)) ?? {};
+            return asRecord(JSON.parse(value));
         } catch {
-            return {};
+            return null;
         }
     }
-    return asRecord(value) ?? {};
+    return asRecord(value);
+}
+
+function parseArguments(value: unknown): Record<string, unknown> {
+    return parseAgyToolArgumentsRecord(value) ?? {};
 }
 
 /** An artifact write (plan, task list) lives in agy's private brain directory. */
