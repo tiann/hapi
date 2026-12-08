@@ -59,6 +59,10 @@ vi.mock('node:fs', async (load) => {
     const fs = await load<typeof import('node:fs')>();
     return { ...fs, watch: vi.fn(fs.watch) };
 });
+vi.mock('@/modules/common/agyModels', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/modules/common/agyModels')>();
+    return { ...actual, probeAgySignIn: vi.fn(async () => 'inconclusive' as const) };
+});
 vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }));
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 
@@ -4844,7 +4848,11 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             h.notify(bgCall('call-w-1', 'sleep 9'));
             h.append(bgRows(2, 'sleep 9', `${acp}/task-7`));
             await vi.waitFor(() => expect(h.bgEntries()).toHaveLength(1));
-            expect(h.bgEntries()).toEqual([{ callId: expect.stringMatching(/^call-w-1#/), commandLine: 'sleep 9' }]);
+            expect(h.bgEntries()).toEqual([expect.objectContaining({
+                callId: expect.stringMatching(/^call-w-1#/),
+                commandLine: 'sleep 9',
+                taskId: `${acp}/task-7`
+            })]);
             await h.finish();
         });
 
@@ -5682,7 +5690,58 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             h.notify(bgCall('call-w-3', 'sleep 9'));
             h.append(bgRows(10, 'sleep 9', `${acp}/task-9`));
             await vi.waitFor(() => expect(h.bgEntries().some((e) => e.callId.startsWith('call-w-3#'))).toBe(true));
-            expect(h.bgEntries().find((e) => e.callId.startsWith('call-w-3#'))?.taskId).toBeUndefined();
+            expect(h.bgEntries().find((e) => e.callId.startsWith('call-w-3#'))?.taskId).toBe(`${acp}/task-9`);
+            await h.finish();
+        });
+
+        it('forwards stopped result on original ACP callId and clears indicator when a later live wakeup kills a command started during an earlier idle wakeup', async () => {
+            const acp = 'conv-live-kill-idle-card';
+            const h = startLive(acp, () => { turnRows(acp); });
+            h.queue.push('start', { permissionMode: 'always-proceed' }, 'msg-1');
+            await h.ready();
+            h.client.sendAgentMessage.mockClear();
+            h.client.sendClaudeSessionMessage.mockClear();
+            h.client.sendSessionEvent.mockClear();
+
+            // Earlier live idle wakeup starts a background command without a user prompt.
+            h.notify(bgCall('call-idle-bg', 'sleep 30'));
+            h.append(bgRows(2, 'sleep 30', `${acp}/task-7`));
+            await h.ready();
+            await vi.waitFor(() => expect(h.bgEntries()).toHaveLength(1));
+            const bgEntry = h.bgEntries()[0]!;
+            expect(bgEntry.callId.startsWith('call-idle-bg#')).toBe(true);
+            expect(bgEntry.taskId).toBe(`${acp}/task-7`);
+            const lastSnapshotBeforeKill = h.client.sendClaudeSessionMessage.mock.calls
+                .map(([m]) => m as { subtype?: string; tasks?: Array<{ task_id: string }> })
+                .filter((m) => m.subtype === 'background_tasks_changed')
+                .at(-1);
+            expect(lastSnapshotBeforeKill?.tasks).toHaveLength(1);
+
+            h.client.sendAgentMessage.mockClear();
+            h.client.sendClaudeSessionMessage.mockClear();
+            h.client.sendSessionEvent.mockClear();
+
+            // Later live wakeup kills task-7 via manage_task without emitting an ACP terminal update for call-idle-bg.
+            h.notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Stopped idle task.' } });
+            h.append([
+                { step_index: 6, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '<SYSTEM_MESSAGE>Timer</SYSTEM_MESSAGE>' },
+                { step_index: 7, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'manage_task', args: { Action: '"kill"', TaskId: '"task-7"' } }] },
+                { step_index: 8, source: 'MODEL', type: 'MANAGE_TASK', status: 'DONE', content: `Stopped task ${acp}/task-7` },
+                { step_index: 9, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Stopped idle task.' }
+            ]);
+            await h.ready();
+            await vi.waitFor(() => expect(h.bgEntries()).toHaveLength(0));
+
+            const sent = h.client.sendAgentMessage.mock.calls.map(([m]) => m as { type?: string; callId?: string; output?: unknown });
+            expect(sent).toContainEqual(expect.objectContaining({
+                type: 'tool-call-result',
+                callId: bgEntry.callId,
+                output: { stdout: 'Background task stopped.' }
+            }));
+            const snapshots = h.client.sendClaudeSessionMessage.mock.calls
+                .map(([m]) => m as { subtype?: string; tasks?: unknown[] })
+                .filter((m) => m.subtype === 'background_tasks_changed');
+            expect(snapshots.at(-1)?.tasks).toEqual([]);
             await h.finish();
         });
 
@@ -6370,6 +6429,35 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             .map(([msg]) => msg as { subtype?: string; tasks?: unknown[] })
             .filter((msg) => msg.subtype === 'background_tasks_changed' && (msg.tasks?.length ?? 0) > 0);
         expect(nonEmptySnapshots).toEqual([]);
+
+        // A later result-only ACP update naming the same task ID must be suppressed instead of opening a duplicate card.
+        client.sendAgentMessage.mockClear();
+        client.sendSessionEvent.mockClear();
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({
+                type: 'tool_result',
+                id: 'task-3',
+                status: 'completed',
+                output: { output: 'Command exited with code 0.\n\nCommand output:\nSAME_TURN_FAST', exit_code: 0 }
+            });
+            onUpdate({ type: 'text', text: 'Follow-up done.' });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            const { compactPath } = agyTranscriptPaths(tempBrainDir, backend.sessionIdToCreate)!;
+            appendFileSync(
+                compactPath,
+                [
+                    JSON.stringify({ step_index: 5, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'follow up' }),
+                    JSON.stringify({ step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Follow-up done.' })
+                ].join('\n') + '\n',
+                'utf8'
+            );
+        });
+        queue.push('follow up', { permissionMode: 'always-proceed' }, 'msg-2');
+        await vi.waitFor(() => {
+            expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
+        });
+        const turn2Messages = client.sendAgentMessage.mock.calls.map(([msg]) => msg as { type?: string; callId?: string });
+        expect(turn2Messages.filter((msg) => msg.type === 'tool-call-result' && msg.callId === 'task-3')).toHaveLength(0);
 
         queue.close();
         await runPromise;
@@ -8947,7 +9035,10 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                         source: 'MODEL',
                         type: 'PLANNER_RESPONSE',
                         status: 'DONE',
-                        tool_calls: [{ name: 'run_command', args: { CommandLine: '"sleep 5 && echo SYNTH_TIMEOUT_OK"' } }]
+                        tool_calls: [
+                            { name: 'run_command', args: { CommandLine: '"sleep 5 && echo SYNTH_TIMEOUT_OK"' } },
+                            { name: 'run_command', args: { CommandLine: '"sleep 5 && echo SYNTH_TIMEOUT_OK"' } }
+                        ]
                     }),
                     JSON.stringify({
                         step_index: 9,
@@ -8958,13 +9049,20 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                     }),
                     JSON.stringify({
                         step_index: 10,
+                        source: 'MODEL',
+                        type: 'RUN_COMMAND',
+                        status: 'RUNNING',
+                        content: `Tool is running as a background task with task id: ${acp}/task-3`
+                    }),
+                    JSON.stringify({
+                        step_index: 11,
                         source: 'SYSTEM',
                         type: 'SYSTEM_MESSAGE',
                         status: 'DONE',
                         content: `<SYSTEM_MESSAGE>\nTask id "${acp}/task-2" finished with result:\nCommand exited with code 0.\n\nCommand output:\nSYNTH_TIMEOUT_OK\n</SYSTEM_MESSAGE>`
                     }),
                     JSON.stringify({
-                        step_index: 11,
+                        step_index: 12,
                         source: 'MODEL',
                         type: 'PLANNER_RESPONSE',
                         status: 'DONE',
@@ -8976,6 +9074,16 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             onUpdate({
                 type: 'tool_call',
                 id: 'call-opaque-fresh-bg',
+                name: 'Bash',
+                title: 'sleep 5 && echo SYNTH_TIMEOUT_OK',
+                status: 'in_progress',
+                input: {},
+                nativeName: 'run_command',
+                nativeArgs: { CommandLine: 'sleep 5 && echo SYNTH_TIMEOUT_OK' }
+            });
+            onUpdate({
+                type: 'tool_call',
+                id: 'call-opaque-still-running',
                 name: 'Bash',
                 title: 'sleep 5 && echo SYNTH_TIMEOUT_OK',
                 status: 'in_progress',

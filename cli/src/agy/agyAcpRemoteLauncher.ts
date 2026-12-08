@@ -1018,7 +1018,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     const live = this.usesLiveWakeupRendering();
                     // The live stream already rendered this wakeup: settle it before the
                     // transcript conversion would mirror its commands as synthetic ones.
-                    if (live) await this.settleLiveWakeup();
+                    if (live) await this.settleLiveWakeup(inspection.steps);
                     resolveAgyBackgroundTaskIds(
                         this.brainDir,
                         acpSessionId,
@@ -1730,25 +1730,49 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * would spin, so it shows the command as running in the background; the
      * real result replaces this one when it comes.
      */
-    private closeBackgroundCommands(turn: AgyTurn, turnStartStepIndex: number, idle = false, internal = false): void {
+    private closeBackgroundCommands(
+        turn: AgyTurn,
+        turnStartStepIndex: number,
+        idle = false,
+        internal = false,
+        idleWakeupSteps?: AgyTranscriptStep[]
+    ): void {
         if (this.backendLost || (!idle && (turn.aborted || turn.stopReason !== 'end_turn'))) return;
         const openIds = [...turn.openCommands].sort((a, b) => {
             const ordA = turn.commandCallIds.indexOf(a);
             const ordB = turn.commandCallIds.indexOf(b);
             return (ordA >= 0 ? ordA : Number.MAX_SAFE_INTEGER) - (ordB >= 0 ? ordB : Number.MAX_SAFE_INTEGER);
         });
-        // Live agy completes a wakeup's commands by call id, so only a prompt turn's
-        // own commands are matched to task ids, and only to rows after its USER_INPUT
-        // (not yet flushed: left unmatched). The transcript window is never a timing guess.
+        // Live agy normally completes a wakeup's commands by call id, so preempted
+        // and reattached wakeups stay unmatched rather than guessing a timing window.
+        // A completed idle wakeup has an explicit transcript slice (`idleWakeupSteps`),
+        // so its commands can bind unambiguously to task ids for later transcript-only
+        // kills or completions. A prompt turn's own commands bind only to rows after
+        // its USER_INPUT (not yet flushed: left unmatched).
         const live = this.usesLiveWakeupRendering();
-        let bindFrom: number | null = idle || (live && internal) ? null : turnStartStepIndex;
-        let turnSteps = bindFrom !== null && openIds.length > 0 && this.acpSessionId
-            ? readAgyTranscriptStepsAfter(this.brainDir, this.acpSessionId, turnStartStepIndex)
-            : [];
-        if (live && bindFrom !== null) {
-            const own = turnSteps.findIndex((step) => step.source === 'USER_EXPLICIT' && step.type === 'USER_INPUT');
-            turnSteps = own >= 0 ? turnSteps.slice(own) : [];
-            bindFrom = own >= 0 ? turnSteps[0]!.step_index : null;
+        let bindFrom: number | null;
+        let turnSteps: AgyTranscriptStep[];
+        if (idle) {
+            if (idleWakeupSteps && idleWakeupSteps.length > 0 && openIds.length > 0) {
+                bindFrom = idleWakeupSteps[0]!.step_index - 1;
+                turnSteps = idleWakeupSteps;
+            } else {
+                bindFrom = null;
+                turnSteps = [];
+            }
+        } else if (live && internal) {
+            bindFrom = null;
+            turnSteps = [];
+        } else {
+            bindFrom = turnStartStepIndex;
+            turnSteps = openIds.length > 0 && this.acpSessionId
+                ? readAgyTranscriptStepsAfter(this.brainDir, this.acpSessionId, turnStartStepIndex)
+                : [];
+            if (live) {
+                const own = turnSteps.findIndex((step) => step.source === 'USER_EXPLICIT' && step.type === 'USER_INPUT');
+                turnSteps = own >= 0 ? turnSteps.slice(own) : [];
+                bindFrom = own >= 0 ? turnSteps[0]!.step_index : null;
+            }
         }
         const records = extractAgyBackgroundCommandRecords(turnSteps);
         if (bindFrom !== null && openIds.length > 0 && this.acpSessionId && this.backgroundCommands.some((entry) => !entry.taskId)) {
@@ -1790,22 +1814,34 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const commandLine = turn.bgCommandLines.get(id);
             let taskId = existing?.taskId;
             if (bindFrom !== null && !isPriorCall) {
-                const reservedOrdinals = new Set<number>(finishedOrdinals);
-                for (let otherIdx = 0; otherIdx < openIds.length; otherIdx += 1) {
-                    if (otherIdx === idx) continue;
-                    const otherId = openIds[otherIdx]!;
-                    if (
-                        turn.priorBackgroundCallIds.has(otherId)
-                        || this.backgroundCommands.some((entry) => entry.callId === otherId)
-                    ) {
-                        continue;
+                const idleCountsMatch = !idle || turn.commandCallIds.length === records.length;
+                if (idleCountsMatch) {
+                    const reservedOrdinals = new Set<number>(finishedOrdinals);
+                    for (let otherIdx = 0; otherIdx < openIds.length; otherIdx += 1) {
+                        if (otherIdx === idx) continue;
+                        const otherId = openIds[otherIdx]!;
+                        if (
+                            turn.priorBackgroundCallIds.has(otherId)
+                            || this.backgroundCommands.some((entry) => entry.callId === otherId)
+                        ) {
+                            continue;
+                        }
+                        const otherOrdinal = turn.commandCallIds.indexOf(otherId);
+                        if (otherOrdinal >= 0) {
+                            reservedOrdinals.add(otherOrdinal);
+                        }
                     }
-                    const otherOrdinal = turn.commandCallIds.indexOf(otherId);
-                    if (otherOrdinal >= 0) {
-                        reservedOrdinals.add(otherOrdinal);
+                    taskId = matchAgyBackgroundTaskId(records, ordinalInTurn, commandLine, claimedTaskIds, reservedOrdinals);
+                } else if (commandLine !== undefined) {
+                    const sameCmdOpenCount = openIds.filter((otherId) =>
+                        !turn.priorBackgroundCallIds.has(otherId)
+                        && !this.backgroundCommands.some((entry) => entry.callId === otherId)
+                        && turn.bgCommandLines.get(otherId) === commandLine
+                    ).length;
+                    if (sameCmdOpenCount === 1) {
+                        taskId = matchAgyBackgroundTaskId(records, undefined, commandLine, claimedTaskIds);
                     }
                 }
-                taskId = matchAgyBackgroundTaskId(records, ordinalInTurn, commandLine, claimedTaskIds, reservedOrdinals);
                 if (taskId) claimedTaskIds.add(taskId);
             }
 
@@ -1819,6 +1855,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const bgIdx = this.backgroundCommands.findIndex((entry) => entry.callId === id);
                 if (bgIdx >= 0) this.backgroundCommands.splice(bgIdx, 1);
                 if (this.activeBgTasks.delete(id)) retiredAny = true;
+                this.noteSettledFromTranscript(taskId);
                 if (!this.nativeToolNames.has(id)) {
                     this.nativeToolNames.set(id, 'run_command');
                 }
@@ -1835,19 +1872,26 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
 
             if (!existing) {
-                this.backgroundCommands.push(bindFrom === null
+                this.backgroundCommands.push(bindFrom === null || (idle && !taskId)
                     ? {
                         callId: id,
                         ...(commandLine !== undefined ? { commandLine } : {})
                     }
-                    : {
-                        callId: id,
-                        afterStepIndex: bindFrom,
-                        ...(ordinalInTurn !== undefined ? { ordinalInTurn } : {}),
-                        ...(finishedOrdinals.length > 0 ? { reservedOrdinals: [...finishedOrdinals] } : {}),
-                        ...(commandLine !== undefined ? { commandLine } : {}),
-                        ...(taskId ? { taskId } : {})
-                    });
+                    : idle
+                        ? {
+                            callId: id,
+                            afterStepIndex: bindFrom,
+                            ...(commandLine !== undefined ? { commandLine } : {}),
+                            taskId
+                        }
+                        : {
+                            callId: id,
+                            afterStepIndex: bindFrom,
+                            ...(ordinalInTurn !== undefined ? { ordinalInTurn } : {}),
+                            ...(finishedOrdinals.length > 0 ? { reservedOrdinals: [...finishedOrdinals] } : {}),
+                            ...(commandLine !== undefined ? { commandLine } : {}),
+                            ...(taskId ? { taskId } : {})
+                        });
             } else {
                 if (taskId && !existing.taskId) {
                     existing.taskId = taskId;
@@ -1887,14 +1931,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * which belong to the turn that still owns the handler. A call whose start
      * was deferred is emitted as new first. A stopped wakeup is discarded instead.
      */
-    private async settleLiveWakeup(): Promise<void> {
+    private async settleLiveWakeup(wakeupSteps?: AgyTranscriptStep[]): Promise<void> {
         if (this.discardingStoppedStarts) return this.discardStoppedWakeup();
         await this.backend?.flushPendingMessageBuffers();
         const turn = this.handlerOwnerTurn;
         this.handlerOwnerTurn = null;
         if (!turn) return;
         this.flushDeferredLiveCommandCalls(turn);
-        this.closeBackgroundCommands(turn, 0, true);
+        const wakeupAfterStep = wakeupSteps && wakeupSteps.length > 0 ? wakeupSteps[0]!.step_index - 1 : 0;
+        this.closeBackgroundCommands(turn, wakeupAfterStep, true, false, wakeupSteps);
         turn.deferredLiveCommandCalls.clear();
         turn.openCommands.clear();
     }

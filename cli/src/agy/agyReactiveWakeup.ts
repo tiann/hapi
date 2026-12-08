@@ -1139,13 +1139,7 @@ export function inspectSyntheticBackgroundCommandMatch(
     };
 
     const freshCompletions = freshActions.map(resolveFreshActionCompletion);
-
-    // A different persisted output distinguishes an older replay even when
-    // both commands have identical arguments. Until the result arrives, defer.
-    if (filteredByResult.length > 0 && freshCompletions.some((completion) => completion === null)) {
-        return { kind: 'ambiguous' };
-    }
-    if (freshActions.length && (filteredByResult.length === 0 || freshCompletions.some((fresh) => {
+    const hasCorroboratedFreshCompletion = freshCompletions.some((fresh) => {
         if (!fresh) return false;
         const statusCompatible = lookup.resultStatus === 'failed'
             ? fresh.isError || (fresh.exitCode !== undefined && fresh.exitCode !== 0)
@@ -1158,8 +1152,15 @@ export function inspectSyntheticBackgroundCommandMatch(
                 && (liveResult.exitCode === undefined || fresh.exitCode === undefined || fresh.exitCode === liveResult.exitCode);
         }
         return lookup.resultStatus === 'failed' && fresh.isError;
-    }))) {
+    });
+
+    if (freshActions.length > 0 && (filteredByResult.length === 0 || hasCorroboratedFreshCompletion)) {
         return { kind: 'none' };
+    }
+    // A different persisted output distinguishes an older replay even when
+    // both commands have identical arguments. Until the result arrives, defer.
+    if (filteredByResult.length > 0 && freshCompletions.some((completion) => completion === null)) {
+        return { kind: 'ambiguous' };
     }
 
     // Argument compatibility alone never establishes a synthetic alias:
