@@ -1551,6 +1551,29 @@ describe('AgyAcpRemoteLauncher Stop', () => {
         expect(backend.cancelCalls).toHaveLength(2);
     });
 
+    it('does not enter auto for a prompt Stopped before its mode switch', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.preSendDelayMs = 150;
+        let release!: () => void;
+        backend.promptScripts.push(async () => {
+            await new Promise<void>((resolve) => { release = resolve; });
+        });
+        backend.onCancel = () => { if (backend.promptInFlight) release(); };
+        queue.push('long task', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.waitingToSend).toBe(true));
+
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await run;
+
+        expect(backend.setModeCalls).toEqual(['default']);
+        expect(backend.prompts).toHaveLength(1);
+        expect(backend.cancelCalls).toHaveLength(2);
+    });
+
     it('restarts agy when it ignores the cancel', async () => {
         const { session, queue, client } = makeSession();
         const first = new FakeAgyBackend();
