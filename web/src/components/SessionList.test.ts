@@ -18,6 +18,7 @@ import {
     getPullRefreshIndicatorRotation,
     getPreviousSessionVisibleCount,
     getPullToRefreshState,
+    getSessionDedupKey,
     getWorktreeSessionLabel,
     getVisibleSessionPreview,
     isSidebarEmptySessionStub,
@@ -284,6 +285,16 @@ describe('deduplicateSessionsByAgentId', () => {
         ]
         const result = deduplicateSessionsByAgentId(sessions)
         expect(result.map((s) => s.id)).toEqual(['terminal', 'runner'])
+    })
+
+    it('keeps a live flavorless Claude row visible beside a live labeled duplicate', () => {
+        const flavorless = toSessionSummaryMetadata({ host: 'localhost', path: '/p', machineId: 'm1', claudeSessionId: 'claude-1' })
+        const sessions = [
+            makeSession({ id: 'legacy', active: true, metadata: flavorless, updatedAt: 100 }),
+            makeSession({ id: 'labeled', active: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'claude-1', flavor: 'claude' }), updatedAt: 200 })
+        ]
+        expect(getSessionDedupKey(sessions[0]!)).toBe(getSessionDedupKey(sessions[1]!))
+        expect(deduplicateSessionsByAgentId(sessions).map((s) => s.id)).toEqual(['labeled', 'legacy'])
     })
 
     it('still collapses live Codex duplicates', () => {

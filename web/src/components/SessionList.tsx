@@ -154,6 +154,7 @@ import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { SessionRowSummary } from '@/components/SessionRowSummary'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
+    getNativeSessionIdField,
     getPrimaryGithubPrRef,
     isMachineScopedNativeIdField,
     resolveGithubPrChipDisplay
@@ -480,9 +481,11 @@ export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selecte
         // Hub skips merge when two rows stay active — keep job-bearing losers so the
         // outliving meter is not hidden behind a jobless duplicate winner.
         // A second live Claude row is a real process the hub will not merge;
-        // hiding it would leave no way to reach (or stop) it.
+        // hiding it would leave no way to reach (or stop) it. Read the field
+        // the hub resolved, not the flavor: a flavorless row with a Claude id
+        // shares the group with a labeled one.
         for (const duplicate of group.slice(1)) {
-            if (hasRunningAttachedJob(duplicate) || (duplicate.active && duplicate.metadata?.flavor === 'claude')) {
+            if (hasRunningAttachedJob(duplicate) || (duplicate.active && duplicate.metadata?.nativeIdDedup?.field === getNativeSessionIdField('claude'))) {
                 result.push(duplicate)
             }
         }
