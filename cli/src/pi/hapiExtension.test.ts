@@ -129,6 +129,11 @@ describe('pi peer MCP integration', () => {
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__list_peers' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__search_peers' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__spawn_peer' }));
+        // Parity with MCP zod .max(256) so Pi advertises the limit before the forward.
+        expect(harness.registeredTools.get('mcp__hapi__search_peers')?.parameters?.query).toMatchObject({
+            minLength: 1,
+            maxLength: 256,
+        });
         expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);
         expect(harness.prompt().length).toBeLessThanOrEqual(800);

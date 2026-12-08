@@ -279,7 +279,11 @@ export default function hapiPiExtension(pi) {
             label: 'Search Peer Sessions',
             description: SEARCH_PEERS_TOOL_DESCRIPTION,
             parameters: Type.Object({
-                query: Type.String({ minLength: 1, description: 'Keyword to match against session name, summary/displayed title, path, agentSessionId, or id.' }),
+                query: Type.String({
+                    minLength: 1,
+                    maxLength: 256,
+                    description: 'Keyword to match against session name, summary/displayed title, path, agentSessionId, or id (max 256 characters; matches MCP search_peers).'
+                }),
                 limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: 'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.' }))
             }),
             async execute(_toolCallId, params, third, _fourth, fifth) {
