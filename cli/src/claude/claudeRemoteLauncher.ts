@@ -624,6 +624,13 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     return true;
                 };
                 try {
+                    const { maybeReconstituteClaudeTranscriptBeforeLaunch } = await import('./ensureClaudeColdResume');
+                    await maybeReconstituteClaudeTranscriptBeforeLaunch({
+                        api: session.api,
+                        hapiSessionId: session.client.sessionId,
+                        agentSessionId: session.sessionId,
+                        workingDirectory: session.path
+                    });
                     await claudeRemote({
                         sessionId: session.sessionId,
                         path: session.path,

@@ -1,0 +1,233 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { RawJSONLines } from './types'
+import { claudeCheckSession } from './utils/claudeCheckSession'
+import { getProjectPath } from './utils/path'
+import { logger } from '@/ui/logger'
+
+export type HubMessageForColdResume = {
+    seq: number
+    createdAt?: number
+    content: unknown
+}
+
+export type ColdResumeBuildOptions = {
+    sessionId: string
+    cwd: string
+}
+
+type ClassifiedHubRow =
+    | { kind: 'hub-user'; text: string; createdAt?: number }
+    | { kind: 'raw'; data: Record<string, unknown> & { uuid?: string; parentUuid?: string | null; type?: string; timestamp?: string } }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function classifyHubMessage(content: unknown): ClassifiedHubRow | null {
+    if (!isRecord(content)) return null
+    const role = content.role
+    const body = content.content
+    const meta = isRecord(content.meta) ? content.meta : null
+
+    if (role === 'user' && isRecord(body) && body.type === 'text' && typeof body.text === 'string') {
+        if (meta?.isTranscriptEcho === true) return null
+        return { kind: 'hub-user', text: body.text, createdAt: undefined }
+    }
+
+    if (role === 'agent' && isRecord(body) && body.type === 'output' && isRecord(body.data)) {
+        return { kind: 'raw', data: body.data as ClassifiedHubRow extends { kind: 'raw'; data: infer D } ? D : never }
+    }
+
+    return null
+}
+
+function leafUuid(entry: Record<string, unknown>): string | null {
+    return typeof entry.uuid === 'string' ? entry.uuid : null
+}
+
+const PLACEHOLDER_TEXT =
+    '[hapi: reconstituted placeholder — original user turn was not stored in the hub]'
+
+function synthesizeUser(opts: {
+    uuid: string
+    parentUuid: string | null
+    text: string
+    sessionId: string
+    cwd: string
+    createdAt?: number
+    timestampHint?: string
+}): RawJSONLines {
+    const timestamp = opts.createdAt !== undefined
+        ? new Date(opts.createdAt).toISOString()
+        : opts.timestampHint
+    return {
+        type: 'user',
+        uuid: opts.uuid,
+        parentUuid: opts.parentUuid,
+        isSidechain: false,
+        userType: 'external',
+        cwd: opts.cwd,
+        sessionId: opts.sessionId,
+        message: { role: 'user', content: opts.text },
+        ...(timestamp ? { timestamp } : {})
+    }
+}
+
+/**
+ * Build Claude Code JSONL entries from hub-stored messages.
+ *
+ * External user prompts are projected to HAPI `{role:'user', content:{type:'text'}}`
+ * rows (uuid/parentUuid dropped). Agent rows keep the raw JSONL in
+ * `{role:'agent', content:{type:'output', data}}`.
+ *
+ * Queued web prompts can land as several hub-user rows before any assistant
+ * raw appears. Bind those texts FIFO to the next unclaimed `parentUuid`s on
+ * raw user/assistant entries; only invent a placeholder when the hub never
+ * stored matching prompt text.
+ */
+export function buildClaudeTranscriptLinesFromHubMessages(
+    messages: readonly HubMessageForColdResume[],
+    opts: ColdResumeBuildOptions
+): RawJSONLines[] {
+    const classified = messages.map((message) => {
+        const row = classifyHubMessage(message.content)
+        if (!row) return null
+        if (row.kind === 'hub-user') {
+            return { ...row, createdAt: message.createdAt }
+        }
+        return row
+    })
+
+    const lines: RawJSONLines[] = []
+    const knownUuids = new Set<string>()
+    let lastLeaf: string | null = null
+    const pendingUsers: Array<{ text: string; createdAt?: number }> = []
+
+    for (const row of classified) {
+        if (!row) continue
+
+        if (row.kind === 'hub-user') {
+            pendingUsers.push({ text: row.text, createdAt: row.createdAt })
+            continue
+        }
+
+        const data = { ...row.data }
+        if (typeof data.sessionId !== 'string') data.sessionId = opts.sessionId
+        if (typeof data.cwd !== 'string') data.cwd = opts.cwd
+
+        const parentUuid = typeof data.parentUuid === 'string' ? data.parentUuid : null
+        if (
+            parentUuid
+            && !knownUuids.has(parentUuid)
+            && (data.type === 'user' || data.type === 'assistant')
+        ) {
+            const pending = pendingUsers.shift()
+            const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
+            lines.push(synthesizeUser({
+                uuid: parentUuid,
+                parentUuid: lastLeaf,
+                text: pending?.text ?? PLACEHOLDER_TEXT,
+                sessionId: opts.sessionId,
+                cwd: opts.cwd,
+                createdAt: pending?.createdAt,
+                timestampHint
+            }))
+            knownUuids.add(parentUuid)
+            lastLeaf = parentUuid
+        }
+
+        lines.push(data as RawJSONLines)
+        const uuid = leafUuid(data)
+        if (uuid) {
+            knownUuids.add(uuid)
+            if (data.type === 'user' || data.type === 'assistant') {
+                lastLeaf = uuid
+            }
+        }
+    }
+
+    // Trailing unanswered hub prompts have no native parentUuid to recover.
+    // Emitting random uuids would not attach to Claude's chain, so leave them
+    // out rather than invent a dead branch.
+
+    return lines
+}
+
+export type FetchCliMessagesPage = (afterSeq: number, limit: number) => Promise<HubMessageForColdResume[]>
+
+export async function fetchAllHubMessagesForColdResume(
+    fetchPage: FetchCliMessagesPage,
+    pageSize = 200
+): Promise<HubMessageForColdResume[]> {
+    const all: HubMessageForColdResume[] = []
+    let afterSeq = 0
+    while (true) {
+        const page = await fetchPage(afterSeq, pageSize)
+        if (page.length === 0) break
+        all.push(...page)
+        afterSeq = page[page.length - 1]!.seq
+        if (page.length < pageSize) break
+    }
+    return all
+}
+
+export type EnsureClaudeColdResumeResult =
+    | { status: 'present' }
+    | { status: 'reconstituted'; path: string; lineCount: number }
+    | { status: 'unavailable'; reason: string; hubMessageCount?: number }
+
+/**
+ * When the local Claude transcript is missing, rebuild it from hub messages at
+ * the path Claude Code's `--resume <id>` expects, then leave the existing
+ * resume path untouched.
+ */
+export async function ensureClaudeTranscriptFromHub(opts: {
+    agentSessionId: string
+    workingDirectory: string
+    fetchMessages: FetchCliMessagesPage
+}): Promise<EnsureClaudeColdResumeResult> {
+    if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
+        return { status: 'present' }
+    }
+
+    const messages = await fetchAllHubMessagesForColdResume(opts.fetchMessages)
+    const lines = buildClaudeTranscriptLinesFromHubMessages(messages, {
+        sessionId: opts.agentSessionId,
+        cwd: opts.workingDirectory
+    })
+
+    if (lines.length === 0) {
+        return {
+            status: 'unavailable',
+            reason: 'hub has no reconstitutable Claude transcript rows for this session',
+            hubMessageCount: messages.length
+        }
+    }
+
+    const hasUuid = lines.some((line) => typeof (line as { uuid?: unknown }).uuid === 'string')
+    if (!hasUuid) {
+        return {
+            status: 'unavailable',
+            reason: 'reconstituted transcript has no uuid-bearing rows',
+            hubMessageCount: messages.length
+        }
+    }
+
+    const projectDir = getProjectPath(opts.workingDirectory)
+    mkdirSync(projectDir, { recursive: true })
+    const targetPath = join(projectDir, `${opts.agentSessionId}.jsonl`)
+    const body = lines.map((line) => JSON.stringify(line)).join('\n') + '\n'
+    writeFileSync(targetPath, body, 'utf8')
+
+    if (!claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
+        return {
+            status: 'unavailable',
+            reason: 'wrote transcript but Claude session check still fails',
+            hubMessageCount: messages.length
+        }
+    }
+
+    logger.debug(`[cold-resume] reconstituted ${lines.length} lines at ${targetPath}`)
+    return { status: 'reconstituted', path: targetPath, lineCount: lines.length }
+}

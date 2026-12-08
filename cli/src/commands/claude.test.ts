@@ -12,7 +12,8 @@ const {
     listResumableSessionsMock,
     getLocalResumeTargetMock,
     handoffSessionToLocalMock,
-    prepareSessionForLocalResumeMock
+    prepareSessionForLocalResumeMock,
+    listCliSessionMessagesMock
 } = vi.hoisted(() => ({
     initializeTokenMock: vi.fn(async () => {}),
     maybeAutoStartServerMock: vi.fn(async () => {}),
@@ -22,7 +23,14 @@ const {
     listResumableSessionsMock: vi.fn(async () => []),
     getLocalResumeTargetMock: vi.fn(),
     handoffSessionToLocalMock: vi.fn(async () => {}),
-    prepareSessionForLocalResumeMock: vi.fn(async () => {})
+    prepareSessionForLocalResumeMock: vi.fn(async () => {}),
+    listCliSessionMessagesMock: vi.fn(async (): Promise<Array<{
+        id: string
+        seq: number
+        createdAt: number
+        content: unknown
+        localId?: string | null
+    }>> => [])
 }))
 
 vi.mock('@/api/api', () => ({
@@ -32,7 +40,8 @@ vi.mock('@/api/api', () => ({
             listResumableSessions: listResumableSessionsMock,
             getLocalResumeTarget: getLocalResumeTargetMock,
             handoffSessionToLocal: handoffSessionToLocalMock,
-            prepareSessionForLocalResume: prepareSessionForLocalResumeMock
+            prepareSessionForLocalResume: prepareSessionForLocalResumeMock,
+            listCliSessionMessages: listCliSessionMessagesMock
         })
     }
 }))
@@ -176,6 +185,8 @@ describe('claudeCommand resume identity', () => {
         getLocalResumeTargetByAgentSessionIdMock.mockReset()
         handoffSessionToLocalMock.mockClear()
         prepareSessionForLocalResumeMock.mockClear()
+        listCliSessionMessagesMock.mockReset()
+        listCliSessionMessagesMock.mockResolvedValue([])
         delete process.env.HAPI_INVOKED_CWD
         claudeConfigDir = mkdtempSync(join(tmpdir(), 'hapi-claude-resume-'))
         process.env.CLAUDE_CONFIG_DIR = claudeConfigDir
@@ -192,16 +203,18 @@ describe('claudeCommand resume identity', () => {
         rmSync(claudeConfigDir, { recursive: true, force: true })
     })
 
-    it('refuses an explicit resume whose transcript is gone instead of starting a fresh conversation', async () => {
+    it('refuses an explicit resume whose transcript is gone and the hub cannot reconstitute it', async () => {
         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
             throw new Error(`process.exit:${code ?? 'undefined'}`)
         }) as never)
         rmSync(join(getProjectPath(directory), `${claudeId}.jsonl`))
+        listCliSessionMessagesMock.mockResolvedValue([])
         getLocalResumeTargetByAgentSessionIdMock.mockResolvedValue({ target: owner({ active: true }), historical: false })
         try {
             await expect(claudeCommand.run(createCommandContext(['--resume', claudeId]))).rejects.toThrow('process.exit:1')
             expect(errorSpy).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('has no transcript'))
+            expect(listCliSessionMessagesMock).toHaveBeenCalled()
             expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
             expect(prepareSessionForLocalResumeMock).not.toHaveBeenCalled()
             expect(runClaudeMock).not.toHaveBeenCalled()
@@ -209,6 +222,62 @@ describe('claudeCommand resume identity', () => {
             errorSpy.mockRestore()
             exitSpy.mockRestore()
         }
+    })
+
+    it('reconstitutes a missing transcript from hub messages then resumes', async () => {
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+        rmSync(join(getProjectPath(directory), `${claudeId}.jsonl`))
+        const userUuid = '11111111-1111-1111-1111-111111111111'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        listCliSessionMessagesMock.mockResolvedValue([
+            {
+                id: 'm1',
+                seq: 1,
+                createdAt: 1_000,
+                content: {
+                    role: 'user',
+                    content: { type: 'text', text: 'say lol' },
+                    meta: { sentFrom: 'cli' }
+                }
+            },
+            {
+                id: 'm2',
+                seq: 2,
+                createdAt: 2_000,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'assistant',
+                            uuid: assistantUuid,
+                            parentUuid: userUuid,
+                            sessionId: claudeId,
+                            message: { role: 'assistant', content: [{ type: 'text', text: 'lol' }] }
+                        }
+                    },
+                    meta: { sentFrom: 'cli' }
+                }
+            }
+        ])
+        getLocalResumeTargetByAgentSessionIdMock.mockResolvedValue({ target: owner(), historical: false })
+        try {
+            await claudeCommand.run(createCommandContext(['--resume', claudeId]))
+        } finally {
+            logSpy.mockRestore()
+        }
+
+        expect(listCliSessionMessagesMock).toHaveBeenCalled()
+        expect(prepareSessionForLocalResumeMock).toHaveBeenCalledWith('hapi-owner')
+        expect(runClaudeMock).toHaveBeenCalledWith(expect.objectContaining({
+            existingSessionId: 'hapi-owner',
+            resumeSessionId: claudeId
+        }))
+        const written = join(getProjectPath(directory), `${claudeId}.jsonl`)
+        const { readFileSync } = await import('node:fs')
+        const lines = readFileSync(written, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+        expect(lines[0]).toMatchObject({ type: 'user', uuid: userUuid, message: { content: 'say lol' } })
+        expect(lines[1]).toMatchObject({ type: 'assistant', uuid: assistantUuid, parentUuid: userUuid })
     })
 
     it('reopens the owning HAPI session instead of creating a new one', async () => {

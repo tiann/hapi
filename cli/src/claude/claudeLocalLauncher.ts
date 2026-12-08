@@ -107,6 +107,13 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
                 args: session.claudeArgs
             });
             try {
+                const { maybeReconstituteClaudeTranscriptBeforeLaunch } = await import('./ensureClaudeColdResume');
+                await maybeReconstituteClaudeTranscriptBeforeLaunch({
+                    api: session.api,
+                    hapiSessionId: session.client.sessionId,
+                    agentSessionId: session.sessionId,
+                    workingDirectory: session.path
+                });
                 await claudeLocal({
                     path: session.path,
                     sessionId: session.sessionId,
