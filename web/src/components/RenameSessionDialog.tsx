@@ -103,13 +103,16 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
         setIsSaving(true)
         const saveGeneration = generationRef.current
         try {
+            // Omit titleLocked when the padlock is untouched so the hub keeps
+            // titleLockSource (name_once vs user) instead of reclassifying (#2831).
+            const lockArg = lockChanged ? titleLocked : undefined
             if (untouchedTitle && lockChanged) {
                 // Preserve summary/name ownership when only the lock changes.
                 await onRename(undefined, titleLocked)
             } else if (draftSource === 'generated' && onUpdateSummary) {
-                await onUpdateSummary(trimmed, titleLocked)
+                await onUpdateSummary(trimmed, lockArg)
             } else {
-                await onRename(trimmed, titleLocked)
+                await onRename(trimmed, lockArg)
             }
             if (saveGeneration === generationRef.current) handleClose()
         } catch {

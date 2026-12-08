@@ -9,6 +9,7 @@ import { createHubSettingsRoutes } from './hubSettings'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { writeSessionSummaryContractEnabled } from '../../config/sessionSummaryContract'
 import { writeSessionSummaryInChatEnabled } from '../../config/sessionSummaryInChat'
+import { isNameOnceTitlePolicyEnabled, setNameOnceTitlePolicyEnabled } from '../../store/sessionTitleLock'
 
 const directories: string[] = []
 const stockPeerSpawnDefaults = {
@@ -17,6 +18,7 @@ const stockPeerSpawnDefaults = {
 }
 
 afterEach(async () => {
+    setNameOnceTitlePolicyEnabled(false)
     await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
@@ -132,6 +134,7 @@ describe('GET/PUT /api/hub-settings', () => {
 
     it('persists agentTitlePolicy name_once for owner', async () => {
         const { app } = await createApp()
+        expect(isNameOnceTitlePolicyEnabled()).toBe(false)
         const put = await app.request('/api/hub-settings', {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
@@ -147,6 +150,8 @@ describe('GET/PUT /api/hub-settings', () => {
             agentTitlePolicy: 'name_once',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
+        // Runtime flag applies only after a successful settings commit (#2831).
+        expect(isNameOnceTitlePolicyEnabled()).toBe(true)
         const get = await app.request('/api/hub-settings')
         expect(await get.json()).toMatchObject({ agentTitlePolicy: 'name_once' })
     })

@@ -573,7 +573,12 @@ export function updateSessionMetadata(
                 ? getSessionByNamespace(db, options.inheritTitleLockFrom, namespace)?.metadata : null
             const titleOwner = isPlainObject(prior) && prior.titleLocked === true ? prior
                 : isPlainObject(sourceTitle) && sourceTitle.titleLocked === true ? sourceTitle : prior
-            let merged = preserveSessionTitle(titleOwner, mergeSessionMetadata(prior, metadata), options)
+            // Hub title carry-forward on resume/dedup must not look like an agent
+            // rename under name_once (would consume the naming shot) (#2831).
+            const titleOptions = options?.inheritTitleLockFrom
+                ? { ...options, allowTitleUpdate: true }
+                : options
+            let merged = preserveSessionTitle(titleOwner, mergeSessionMetadata(prior, metadata), titleOptions)
 
             // #1911 M1: unauthorized un-archive of hub-archived rows.
             // Return success + merge-preserved archive fields — NOT version-mismatch

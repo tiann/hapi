@@ -50,12 +50,26 @@ function stampLock(
     result.titleLockSource = source
 }
 
+/**
+ * name_once policy stamps only enforce while the policy is on. Explicit user /
+ * legacy padlocks (missing source) always enforce. Switching to allow_rename
+ * must not leave owners unlocking every auto-locked row by hand (#2831).
+ */
+function priorLockIsActive(
+    previous: Record<string, unknown> | null,
+    nameOnce: boolean
+): boolean {
+    if (previous?.titleLocked !== true) return false
+    if (previous.titleLockSource === 'name_once' && !nameOnce) return false
+    return true
+}
+
 /** Only a user title save may change the lock; enforce against the raw persisted row. */
 export function preserveSessionTitle(prior: unknown, incoming: unknown, options?: TitleWriteOptions): unknown {
     const previous = record(prior)
     const nameOnce = options?.nameOnce ?? nameOnceEnabled
-    const locked = options?.titleLocked ?? (previous?.titleLocked === true)
-    const protectTitle = previous?.titleLocked === true && !options?.allowTitleUpdate
+    const locked = options?.titleLocked ?? priorLockIsActive(previous, nameOnce)
+    const protectTitle = priorLockIsActive(previous, nameOnce) && !options?.allowTitleUpdate
     const next = record(incoming)
     if (!next && !locked && !protectTitle && !nameOnce) return incoming
     const result = { ...(next ?? previous ?? {}) }
@@ -71,9 +85,14 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
         // Preserve an existing stamp. Legacy rows without titleLockSource are
         // upstream #2072 user padlocks — do not rewrite them to name_once just
         // because the live policy flipped on (#372 cold review).
+        // Re-sending titleLocked:true on an already-locked name_once row (title-only
+        // rename dialog save) must not reclassify the source as user (#2831).
         const priorSource = previous?.titleLockSource
+        const lockingNow = options?.allowTitleUpdate
+            && options?.titleLocked === true
+            && previous?.titleLocked !== true
         const source: 'user' | 'name_once' =
-            options?.allowTitleUpdate && options?.titleLocked === true
+            lockingNow
                 ? 'user'
                 : priorSource === 'name_once'
                     ? 'name_once'

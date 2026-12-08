@@ -19,18 +19,24 @@ import type { WebAppEnv } from '../middleware/auth'
 
 const OWNER_ONLY_ERROR = 'Hub settings are only available to the hub owner'
 
-function toHubSettings(settings: Settings): HubSettingsResponse {
-    const agentTitlePolicy = agentTitlePolicyFromSettings(settings)
-    applyAgentTitlePolicyRuntime(agentTitlePolicy)
+/** Pure serializer — no runtime mutations (PUT must not apply policy pre-commit). */
+function serializeHubSettings(settings: Settings): HubSettingsResponse {
     return {
         sessionSummaryContract: settings.sessionSummaryContract === true,
         sessionSummaryInChat: settings.sessionSummaryInChat === true,
         autoBridgeTransientModelErrors: settings.autoBridgeTransientModelErrors === true,
         translateInputByDefault: settings.translateInputByDefault === true,
         followUpDefault: settings.followUpDefault === 'queue' ? 'queue' : 'steer',
-        agentTitlePolicy,
+        agentTitlePolicy: agentTitlePolicyFromSettings(settings),
         peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
     }
+}
+
+/** Read path: sync the process-wide flag from committed settings. */
+function toHubSettings(settings: Settings): HubSettingsResponse {
+    const response = serializeHubSettings(settings)
+    applyAgentTitlePolicyRuntime(response.agentTitlePolicy)
+    return response
 }
 
 export function createHubSettingsRoutes(
@@ -119,9 +125,12 @@ export function createHubSettingsRoutes(
                     parsed.data.peerSpawnDefaults
                 )
             }
+            const result = serializeHubSettings(settings)
             return {
                 settings,
-                result: toHubSettings(settings)
+                result,
+                // Apply only after the settings file write succeeds (#2831).
+                afterCommit: () => applyAgentTitlePolicyRuntime(result.agentTitlePolicy)
             }
         })
         c.header('Cache-Control', 'no-store')
