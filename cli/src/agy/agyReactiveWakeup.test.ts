@@ -4729,6 +4729,111 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         }
     });
 
+    it('leaves auto while late output drains when agy only offers the mode as a config option', async () => {
+        const acpSessionId = 'conv-live-agy-auto-drain-cfg';
+        const backend = new AcpSdkBackend({
+            command: 'agy',
+            args: ['acp'],
+            flavor: 'agy',
+            textChunkMode: 'delta',
+            toolCallLifetimeStore: null
+        });
+        const internal = backend as unknown as {
+            transport: unknown;
+            initializeResult: unknown;
+            handleNotification: (method: string, params: unknown) => void;
+        };
+        const ctor = AcpSdkBackend as unknown as Record<string, number>;
+        const savedTimings = {
+            UPDATE_QUIET_PERIOD_MS: ctor.UPDATE_QUIET_PERIOD_MS,
+            UPDATE_DRAIN_TIMEOUT_MS: ctor.UPDATE_DRAIN_TIMEOUT_MS,
+            LATE_FLUSH_INTERVAL_MS: ctor.LATE_FLUSH_INTERVAL_MS,
+            LATE_FLUSH_QUIET_PERIOD_MS: ctor.LATE_FLUSH_QUIET_PERIOD_MS,
+            LATE_FLUSH_WINDOW_MS: ctor.LATE_FLUSH_WINDOW_MS
+        };
+        ctor.UPDATE_QUIET_PERIOD_MS = 10;
+        ctor.UPDATE_DRAIN_TIMEOUT_MS = 40;
+        ctor.LATE_FLUSH_INTERVAL_MS = 10;
+        ctor.LATE_FLUSH_QUIET_PERIOD_MS = 30;
+        ctor.LATE_FLUSH_WINDOW_MS = 1000;
+
+        try {
+            let alive = true;
+            let setDefaultAt = 0;
+            let lastChunkAt = 0;
+            const notify = (update: Record<string, unknown>) => {
+                internal.handleNotification('session/update', { sessionId: acpSessionId, update });
+            };
+            internal.transport = {
+                sendRequest: vi.fn(async (method: string, params: Record<string, unknown>) => {
+                    if (method === 'session/new') {
+                        return {
+                            sessionId: acpSessionId,
+                            models: { availableModels: [], currentModelId: 'gemini-3.8-flash-low' },
+                            configOptions: [{
+                                id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+                                options: [{ value: 'default', name: 'Default' }, { value: 'auto', name: 'Auto' }]
+                            }]
+                        };
+                    }
+                    if (method === 'session/set_mode') throw new Error('Method not found');
+                    if (method === 'session/set_config_option') {
+                        if (params.configId === 'mode' && params.value === 'default') setDefaultAt = Date.now();
+                        return {};
+                    }
+                    if (method === 'session/set_model') return {};
+                    if (method === 'session/list') return { sessions: [] };
+                    if (method === 'session/prompt') {
+                        // Late output keeps arriving for longer than the reset timeout after the answer.
+                        let ticks = 0;
+                        const timer = setInterval(() => {
+                            notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '.' } });
+                            lastChunkAt = Date.now();
+                            if (++ticks >= 14) clearInterval(timer);
+                        }, 20);
+                        return { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 5 } };
+                    }
+                    return {};
+                }),
+                sendNotification: vi.fn(),
+                onNotification: () => {},
+                onStderrError: () => {},
+                registerRequestHandler: () => {},
+                isAlive: () => alive,
+                getProcessPid: () => 4242,
+                close: async () => { alive = false; return true; }
+            };
+            internal.initializeResult = {
+                protocolVersion: 1,
+                agentVersion: '1.5.21',
+                agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } }
+            };
+
+            const { session, queue, client } = makeHarness('always-proceed');
+            const launcher = new AgyAcpRemoteLauncher(session, {
+                createBackend: () => backend,
+                brainDir: tempBrainDir,
+                reactivePollMs: 15,
+                reactiveSettleMs: 25,
+                autoResetTimeoutMs: 120
+            });
+            const runPromise = launcher.launch();
+            queue.push('go', { permissionMode: 'always-proceed' }, 'msg-1');
+            await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+
+            // Sent before the late output ended, and agy was not retired for the long drain.
+            expect(setDefaultAt).toBeGreaterThan(0);
+            expect(setDefaultAt).toBeLessThan(lastChunkAt);
+            expect(alive).toBe(true);
+            expect(client.sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+
+            queue.close();
+            await runPromise;
+        } finally {
+            Object.assign(ctor, savedTimings);
+        }
+    });
+
     it('closes and registers a background run_command started inside a live agy >= 1.5.10 wakeup under its live ACP callId', async () => {
         const acpSessionId = 'conv-live-agy-wakeup-bg-cmd';
         const backend = new AcpSdkBackend({

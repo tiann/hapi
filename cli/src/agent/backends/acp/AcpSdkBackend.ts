@@ -513,7 +513,7 @@ export class AcpSdkBackend implements AgentBackend {
             throw new Error('ACP agent does not support session/set_mode and no mode config option is available');
         }
 
-        await this.setConfigOption(sessionId, modeOption.id, modeId);
+        await this.setConfigOption(sessionId, modeOption.id, modeId, options);
     }
 
     async newSession(
@@ -716,13 +716,14 @@ export class AcpSdkBackend implements AgentBackend {
     async setConfigOption(
         sessionId: string,
         configId: string,
-        value: string
+        value: string,
+        options?: { whileDraining?: boolean }
     ): Promise<void> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
 
-        await this.waitForResponseComplete();
+        if (!options?.whileDraining) await this.waitForResponseComplete();
 
         const response = await this.transport.sendRequest('session/set_config_option', {
             sessionId,
