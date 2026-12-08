@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { stripTerminalControls } from '@hapi/protocol/peerDisplayTitle'
 import { HAPI_SESSION_ID_ENV } from '@/agent/hapiSessionEnv'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { initializeToken } from '@/ui/tokenInit'
@@ -11,6 +12,11 @@ import {
     searchPeerSessions
 } from '@/modules/pingPeer/pingPeer'
 import type { CommandDefinition } from './types'
+
+/** stderr leave-site for search-peers — strip VT/C0 so any Error.message is safe. */
+export function sanitizeSearchPeersStderr(message: string): string {
+    return stripTerminalControls(message).trimEnd()
+}
 
 type ParsedSearchPeersArgs = {
     help: boolean
@@ -147,12 +153,12 @@ export const searchPeersCommand: CommandDefinition = {
             await handleSearchPeersCommand(commandArgs)
         } catch (error) {
             if (error instanceof PingPeerError) {
-                console.error(chalk.red('hapi search-peers:'), error.message)
+                console.error(chalk.red('hapi search-peers:'), sanitizeSearchPeersStderr(error.message))
                 process.exit(exitCodeForPingPeerError(error))
             }
             console.error(
                 chalk.red('hapi search-peers:'),
-                error instanceof Error ? error.message : 'Unknown error'
+                sanitizeSearchPeersStderr(error instanceof Error ? error.message : 'Unknown error')
             )
             process.exit(1)
         }

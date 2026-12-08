@@ -21,7 +21,7 @@ vi.mock('@/modules/pingPeer/pingPeer', async (importOriginal) => {
     }
 })
 
-import { handleSearchPeersCommand, parseSearchPeersArgs } from './searchPeers'
+import { handleSearchPeersCommand, parseSearchPeersArgs, sanitizeSearchPeersStderr } from './searchPeers'
 
 describe('parseSearchPeersArgs', () => {
     it('parses query and limit', () => {
@@ -69,7 +69,15 @@ describe('parseSearchPeersArgs', () => {
             expect((error as PingPeerError).message).not.toMatch(/\u001b|\u0007/)
             expect((error as PingPeerError).message).not.toContain(dirty)
             expect((error as PingPeerError).message).toMatch(/unexpected flag before --/)
+            // stderr leave-site also strips if a future throw embeds raw argv.
+            expect(sanitizeSearchPeersStderr((error as PingPeerError).message)).not.toMatch(/\u001b|\u0007/)
         }
+    })
+
+    it('sanitizes stderr messages at the print boundary', () => {
+        const dirty = 'boom\u001b[31m\u0007'
+        expect(sanitizeSearchPeersStderr(dirty)).not.toMatch(/\u001b|\u0007/)
+        expect(sanitizeSearchPeersStderr(dirty)).toContain('boom')
     })
 })
 
