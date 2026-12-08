@@ -114,8 +114,22 @@ export function usePwaUpdate() {
     const registrationStateRef = useRef<'idle' | 'pending' | 'registered' | 'failed'>('idle')
     const startRegistrationRef = useRef<(() => void) | null>(null)
     const cleanupRef = useRef<(() => void) | null>(null)
+    const mountedRef = useRef(false)
+
+    const runUpdateCheck = useCallback(async (registration: ServiceWorkerRegistration): Promise<boolean> => {
+        try {
+            return await checkWorkerInstallation(registration)
+        } catch {
+            return false
+        } finally {
+            if (mountedRef.current && registration.active && registration.waiting) {
+                setNeedRefresh(true)
+            }
+        }
+    }, [])
 
     useEffect(() => {
+        mountedRef.current = true
         if (typeof window !== 'undefined') {
             const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0'
             let scope: string | undefined
@@ -158,12 +172,9 @@ export function usePwaUpdate() {
                     }
 
                     if (resolvers.length > 0) {
-                        void checkWorkerInstallation(registration)
+                        void runUpdateCheck(registration)
                             .then((installed) => {
                                 for (const resolve of resolvers) resolve(installed)
-                            })
-                            .catch(() => {
-                                for (const resolve of resolvers) resolve(false)
                             })
                     }
 
@@ -185,6 +196,7 @@ export function usePwaUpdate() {
         startRegistration()
 
         return () => {
+            mountedRef.current = false
             cleanupRef.current?.()
             cleanupRef.current = null
             registrationRef.current = null
@@ -195,7 +207,7 @@ export function usePwaUpdate() {
             }
             updateSWRef.current = null
         }
-    }, [])
+    }, [runUpdateCheck])
 
     const reload = useCallback(() => {
         void requestPwaUpdateReload(updateSWRef.current)
@@ -208,11 +220,7 @@ export function usePwaUpdate() {
 
         const registration = registrationRef.current
         if (registration) {
-            try {
-                return await checkWorkerInstallation(registration)
-            } catch {
-                return false
-            }
+            return await runUpdateCheck(registration)
         }
 
         const shouldRetryRegistration = registrationStateRef.current === 'failed'
@@ -225,7 +233,7 @@ export function usePwaUpdate() {
                     registrationRef.current = resolved
                     registrationStateRef.current = 'registered'
                     cleanupRef.current ??= setupRegistrationUpdateChecks(resolved)
-                    return await checkWorkerInstallation(resolved)
+                    return await runUpdateCheck(resolved)
                 }
             } catch {
                 return false
@@ -233,21 +241,13 @@ export function usePwaUpdate() {
         }
 
         if (registrationRef.current) {
-            try {
-                return await checkWorkerInstallation(registrationRef.current)
-            } catch {
-                return false
-            }
+            return await runUpdateCheck(registrationRef.current)
         }
 
         if (shouldRetryRegistration && registrationStateRef.current === 'failed') {
             startRegistrationRef.current?.()
             if (registrationRef.current) {
-                try {
-                    return await checkWorkerInstallation(registrationRef.current)
-                } catch {
-                    return false
-                }
+                return await runUpdateCheck(registrationRef.current)
             }
         }
 
@@ -258,7 +258,7 @@ export function usePwaUpdate() {
         return await new Promise<boolean>((resolve) => {
             pendingUpdateResolversRef.current.push(resolve)
         })
-    }, [])
+    }, [runUpdateCheck])
 
     return { needRefresh, reload, checkForUpdates }
 }

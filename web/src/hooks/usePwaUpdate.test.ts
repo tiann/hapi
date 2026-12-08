@@ -310,6 +310,114 @@ describe('usePwaUpdate', () => {
         await expect(check).resolves.toBe(expected)
     })
 
+    it('shows the refresh banner after a failed worker install is retried and leaves activation to reload', async () => {
+        const activeWorker = { state: 'activated' } as ServiceWorker
+        const failedWorker = Object.assign(new EventTarget(), { state: 'installing' })
+        const retriedWorker = Object.assign(new EventTarget(), { state: 'installing' })
+        let updateCount = 0
+        const registration = Object.assign(new EventTarget(), {
+            active: activeWorker,
+            installing: null as (EventTarget & { state: string }) | null,
+            waiting: null as (EventTarget & { state: string }) | null,
+            update: vi.fn(async () => {
+                updateCount += 1
+                registration.installing = updateCount === 1 ? failedWorker : retriedWorker
+                registration.dispatchEvent(new Event('updatefound'))
+            }),
+        })
+
+        const { result } = renderHook(() => usePwaUpdate())
+        act(() => {
+            capturedOptions.onRegistered?.(registration as unknown as ServiceWorkerRegistration)
+        })
+
+        const firstCheck = result.current.checkForUpdates()
+        await Promise.resolve()
+        registration.installing = null
+        failedWorker.state = 'redundant'
+        failedWorker.dispatchEvent(new Event('statechange'))
+        await act(async () => {
+            await expect(firstCheck).resolves.toBe(false)
+        })
+        expect(result.current.needRefresh).toBe(false)
+        expect(updateSW).not.toHaveBeenCalled()
+
+        const retryCheck = result.current.checkForUpdates()
+        await Promise.resolve()
+        registration.installing = null
+        registration.waiting = retriedWorker
+        retriedWorker.state = 'installed'
+        retriedWorker.dispatchEvent(new Event('statechange'))
+        await act(async () => {
+            await expect(retryCheck).resolves.toBe(true)
+        })
+        expect(result.current.needRefresh).toBe(true)
+        expect(updateSW).not.toHaveBeenCalled()
+
+        act(() => {
+            result.current.reload()
+        })
+        expect(updateSW).toHaveBeenCalledWith(true)
+    })
+
+    it('shows the refresh banner when a queued check during registration finishes with an active and waiting worker', async () => {
+        const activeWorker = { state: 'activated' } as ServiceWorker
+        const replacementWorker = Object.assign(new EventTarget(), { state: 'installing' })
+        const registration = Object.assign(new EventTarget(), {
+            active: activeWorker,
+            installing: null as (EventTarget & { state: string }) | null,
+            waiting: null as (EventTarget & { state: string }) | null,
+            update: vi.fn(async () => {
+                registration.installing = replacementWorker
+                registration.dispatchEvent(new Event('updatefound'))
+            }),
+        })
+
+        const { result } = renderHook(() => usePwaUpdate())
+
+        let queuedCheck!: Promise<boolean>
+        await act(async () => {
+            queuedCheck = result.current.checkForUpdates()
+            await Promise.resolve()
+        })
+        expect(result.current.needRefresh).toBe(false)
+
+        act(() => {
+            capturedOptions.onRegistered?.(registration as unknown as ServiceWorkerRegistration)
+        })
+        await Promise.resolve()
+        registration.installing = null
+        registration.waiting = replacementWorker
+        replacementWorker.state = 'installed'
+        replacementWorker.dispatchEvent(new Event('statechange'))
+
+        await act(async () => {
+            await expect(queuedCheck).resolves.toBe(true)
+        })
+        expect(result.current.needRefresh).toBe(true)
+        expect(updateSW).not.toHaveBeenCalled()
+    })
+
+    it('does not show the refresh banner when a waiting worker has no active worker to replace', async () => {
+        const replacementWorker = Object.assign(new EventTarget(), { state: 'installed' })
+        const registration = {
+            active: null,
+            installing: null,
+            waiting: replacementWorker,
+            update: vi.fn().mockResolvedValue(undefined),
+        } as unknown as ServiceWorkerRegistration
+
+        const { result } = renderHook(() => usePwaUpdate())
+        act(() => {
+            capturedOptions.onRegistered?.(registration)
+        })
+
+        await act(async () => {
+            await expect(result.current.checkForUpdates()).resolves.toBe(true)
+        })
+        expect(result.current.needRefresh).toBe(false)
+    })
+
     it('returns false from checkForUpdates when registration.update rejects', async () => {
         const registration = {
             update: vi.fn().mockRejectedValue(new Error('503')),
