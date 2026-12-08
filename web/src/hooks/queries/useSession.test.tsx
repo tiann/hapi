@@ -79,6 +79,63 @@ it.each(['snapshot', 'patch'])('fills missing issuance IDs from an equal-version
     expect(read()).toEqual(expected)
 })
 
+it('takes a redirected survivor detail as is instead of merging the deleted session state', async () => {
+    const client = createQueryClient()
+    const key = queryKeys.session('session-a')
+    // A higher-value deleted session cached under this key.
+    client.setQueryData(key, {
+        session: {
+            id: 'session-a', metadataVersion: 5, metadata: { title: 'A' },
+            contentRevision: 9, readState: { readRevision: 7, manualUnread: true, version: 3 }
+        } as SessionResponse['session']
+    })
+    // The detail GET redirects to the survivor, whose response carries a
+    // different id and its own lower values.
+    const getSession = vi.fn().mockResolvedValue({
+        session: {
+            id: 'session-b', metadataVersion: 1, metadata: { title: 'B' },
+            contentRevision: 2, readState: { readRevision: 1, manualUnread: false, version: 1 }
+        }
+    } as SessionResponse)
+    const { result } = renderHook(() => useSession({ getSession } as unknown as ApiClient, 'session-a'), {
+        wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    })
+    // The cached snapshot is fresh, so drive the redirected fetch explicitly.
+    await act(async () => { await result.current.refetch() })
+    await waitFor(() => expect(result.current.session?.id).toBe('session-b'))
+    expect(result.current.session).toMatchObject({
+        id: 'session-b', metadataVersion: 1, metadata: { title: 'B' },
+        contentRevision: 2, readState: { readRevision: 1, manualUnread: false, version: 1 }
+    })
+})
+
+it('still merges newer cached metadata and revisions for the same session id', async () => {
+    const client = createQueryClient()
+    const key = queryKeys.session('session-a')
+    client.setQueryData(key, {
+        session: {
+            id: 'session-a', metadataVersion: 5, metadata: { title: 'A' },
+            contentRevision: 9, readState: { readRevision: 7, manualUnread: true, version: 3 }
+        } as SessionResponse['session']
+    })
+    // A stale same-id snapshot must not overwrite the newer cached values.
+    const getSession = vi.fn().mockResolvedValue({
+        session: {
+            id: 'session-a', metadataVersion: 1, metadata: { title: 'stale' },
+            contentRevision: 2, readState: { readRevision: 4, manualUnread: false, version: 1 }
+        }
+    } as SessionResponse)
+    const { result } = renderHook(() => useSession({ getSession } as unknown as ApiClient, 'session-a'), {
+        wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    })
+    await act(async () => { await result.current.refetch() })
+    await waitFor(() => expect(result.current.session?.contentRevision).toBe(9))
+    expect(result.current.session).toMatchObject({
+        id: 'session-a', metadataVersion: 5, metadata: { title: 'A' }, contentRevision: 9,
+        readState: { readRevision: 7, manualUnread: true, version: 3 }
+    })
+})
+
 it('replaces legacy agent state when both detail snapshots omit the version', () => {
     const id = 'session'
     const key = queryKeys.session(id)

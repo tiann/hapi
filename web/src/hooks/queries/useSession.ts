@@ -39,11 +39,16 @@ export function useSession(api: ApiClient | null, sessionId: string | null): {
             }
             const response = await readSessionWithLiveUpdates(queryClient, sessionId, () => api.getSession(sessionId))
             const current = queryClient.getQueryData<{ session: Session }>(queryKeys.session(sessionId))?.session
+            // A redirected detail GET (FOLLOW_SESSION_REDIRECTS_HEADER) lands
+            // under the requested key but carries the survivor's id. Never
+            // merge the deleted session's metadata, content revision or read
+            // state into the survivor snapshot; take the response as is.
+            if (!current || current.id !== response.session.id) return response
             return { ...response, session: { ...response.session,
-                ...(current && current.metadataVersion > response.session.metadataVersion
+                ...(current.metadataVersion > response.session.metadataVersion
                     ? { metadata: current.metadata, metadataVersion: current.metadataVersion } : {}),
-                contentRevision: Math.max(current?.contentRevision ?? 0, response.session.contentRevision ?? 0),
-                readState: mergeReadState(current?.readState, response.session.readState)
+                contentRevision: Math.max(current.contentRevision ?? 0, response.session.contentRevision ?? 0),
+                readState: mergeReadState(current.readState, response.session.readState)
             } }
         },
         enabled: Boolean(api && sessionId),
