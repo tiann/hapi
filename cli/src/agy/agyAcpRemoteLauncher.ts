@@ -422,6 +422,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     // names the same task is dropped instead of becoming a second card. Bounded; identity only.
     private readonly settledFromTranscript: string[] = [];
     private backendLost = false;
+    // The only loss is a failed reset out of auto after every reply was in: the turn itself ended cleanly.
+    private autoResetLost = false;
     private readonly backendDisconnects = new WeakMap<AcpSdkBackend, Promise<void>>();
     private startBackendAbort: AbortController | null = null;
     private startBackendPromise: Promise<void> | null = null;
@@ -1107,6 +1109,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const backend = this.createBackend();
         this.backend = backend;
         this.backendLost = false;
+        this.autoResetLost = false;
         try {
             const titleSync = this.titleSync ?? createAcpSessionTitleSync(session.client);
             this.titleSync = titleSync;
@@ -1343,6 +1346,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (!this.backendLost && error !== stopped) {
                 this.reportTurnError(`Failed to take Antigravity out of auto mode; stopping it: ${errorMessage(error)}`);
             }
+            if (!this.backendLost && error !== stopped) this.autoResetLost = true;
             this.backendLost = true;
             this.reactiveWakeupAbort?.abort();
             await this.retireBackend(backend);
@@ -1631,7 +1635,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // during this wait extend it.
             await this.waitForSteers(turn);
             this.flushDeferredLiveCommandCalls(turn);
-            if (!turn.aborted && !this.backendLost) {
+            if (!turn.aborted && (!this.backendLost || this.autoResetLost)) {
                 this.syncTurnTranscriptCursor(turn, turnStartStepIndex, internalWakeup ? commandWindowAfterStepIndex : undefined);
             }
             this.closeBackgroundCommands(turn, commandWindowAfterStepIndex, false, internalWakeup);
@@ -1644,7 +1648,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.questionLabels.clear();
             // After a Stop or a lost agy process, agy may have dropped a steer
             // it had not echoed yet.
-            const endedCleanly = !turn.aborted && !this.backendLost;
+            const endedCleanly = !turn.aborted && (!this.backendLost || this.autoResetLost);
             for (const steer of turn.answeredSteers) {
                 if (endedCleanly) steer.accept();
                 else steer.hold();

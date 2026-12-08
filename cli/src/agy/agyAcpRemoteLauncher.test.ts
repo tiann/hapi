@@ -2352,6 +2352,27 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         expect(backend.setModeCalls).toEqual(['auto', 'default', 'auto', 'default']);
     });
 
+    it('keeps an answered steer when only the reset out of auto fails', async () => {
+        const backend = new FakeAgyBackend();
+        backend.setModeFailures = ['default'];
+        const { queue, client, run, release } = await heldTurn(backend, { permissionMode: 'always-proceed' });
+        queue.push('also lint', { permissionMode: 'always-proceed' }, 'steer-1');
+        expect(await steerRpc(client)({ localId: 'steer-1' })).toEqual({ steered: true });
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        // Both replies are in, and agy never echoed the steer: the reset fails while it drains.
+        backend.steerCompletions[0]!.answer();
+        await vi.waitFor(() => expect(backend.disconnected).toBe(true));
+        backend.steerCompletions[0]!.resolve('end_turn');
+
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true });
+        expect(client.emitSteerIndeterminate).not.toHaveBeenCalled();
+        queue.close();
+        await run;
+    });
+
     it('holds a steer when agy dies after the interrupted request returned', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, release } = await heldTurn(backend);
