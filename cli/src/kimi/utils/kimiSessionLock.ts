@@ -11,13 +11,14 @@ export type KimiSessionLock = {
 /**
  * Mirrors kimi-code's cross-process session occupancy lock
  * (kimi-code `packages/agent-core-v2/src/persistence/backends/node-fs/sessionLockService.ts`):
- * the CLI publishes `<KIMI_CODE_HOME>/locks/sessions/<sessionId>.lock` when it
- * creates or opens a session and holds it for the process lifetime. The holder
- * record names the owning process id and the wall-clock time the lock was
- * taken. kimi-code removes the file when its process exits gracefully; a
- * crashed process leaves the file behind with the identity of the dead holder.
- * The lock exists since kimi-code 2.3.0 and is skipped entirely when
- * KIMI_CODE_SESSION_LOCK=false, so a missing file proves nothing on its own.
+ * kimi-code claims `<KIMI_CODE_HOME>/locks/sessions/<sessionId>.lock` while the
+ * session is active and releases it shortly after the session goes idle, so a
+ * live process may have no lock file at a given moment. The holder record
+ * names the owning process id and the wall-clock time the lock was claimed; a
+ * dead holder's lock is reclaimed and restamped when the session becomes
+ * active again. The lock exists since kimi-code 2.3.0, and later versions can
+ * skip it entirely with KIMI_CODE_SESSION_LOCK=false, so a missing file proves
+ * nothing on its own.
  */
 export function getKimiSessionLockPath(sessionId: string): string {
     return join(getKimiCodeHome(), 'locks', 'sessions', `${sessionId}.lock`);
