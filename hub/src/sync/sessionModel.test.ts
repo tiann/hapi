@@ -4509,6 +4509,31 @@ describe('session model', () => {
             })
         }
 
+        it('runs a dedup pass whose machine and native id would join into an in-flight key', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const create = (tag: string, machineId: string, nativeId: string) => cache.getOrCreateSession(
+                tag,
+                { path: '/tmp/project', host: 'localhost', machineId, flavor: 'cursor', cursorSessionId: nativeId },
+                null,
+                'default'
+            )
+            const west1 = create('west-1', 'runner:west', 'thread')
+            const west2 = create('west-2', 'runner:west', 'thread')
+            const runner1 = create('runner-1', 'runner', 'west:thread')
+            const runner2 = create('runner-2', 'runner', 'west:thread')
+
+            // The first pass is still merging when the second trigger arrives;
+            // the second pair must get a pass of its own.
+            const first = cache.deduplicateByAgentSessionId(west2.id)
+            const second = cache.deduplicateByAgentSessionId(runner2.id)
+            await Promise.all([first, second])
+
+            expect([west1, west2].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+            expect([runner1, runner2].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+            store.close()
+        })
+
         it('uses a known flavor\'s declared id field even when the row carries a stale id from another flavor', async () => {
             const store = new Store(':memory:')
             const cache = new SessionCache(store, createPublisher([]))
@@ -5544,6 +5569,28 @@ describe('DSH native-id deduplication', () => {
 
         expect(cache.getSession(a.id)).toBeDefined()
         expect(cache.getSession(b.id)).toBeDefined()
+    })
+
+    it('runs a confirmed DSH pass whose key shape matches an in-flight Gemini pass', async () => {
+        const { store, cache } = createCache()
+        const gemini = (tag: string) => cache.getOrCreateSession(
+            tag,
+            { path: '/tmp/project', host: 'localhost', machineId: 'm1', flavor: 'gemini', geminiSessionId: 'thread' },
+            null,
+            'default'
+        )
+        const gemini1 = gemini('gemini-1')
+        const gemini2 = gemini('gemini-2')
+        const dsh1 = cache.getOrCreateSession('dsh-1', confirmedMetadata('geminiSessionId', 'thread'), null, 'default')
+        const dsh2 = cache.getOrCreateSession('dsh-2', confirmedMetadata('geminiSessionId', 'thread'), null, 'default')
+
+        const first = cache.deduplicateByAgentSessionId(gemini2.id)
+        const second = cache.deduplicateByAgentSessionId(dsh2.id)
+        await Promise.all([first, second])
+
+        expect([gemini1, gemini2].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+        expect([dsh1, dsh2].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+        store.close()
     })
 
     it('keeps colliding machine/session tuples separate', async () => {

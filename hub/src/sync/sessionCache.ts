@@ -203,6 +203,15 @@ function isDistinctNativeIdentity(
     return machineA !== machineB
 }
 
+/**
+ * Coalescing key for one dedup identity. Every policy uses the same tagged
+ * tuple, field first, so keys of different fields or policies never collide;
+ * machine and native ids may contain any delimiter.
+ */
+function nativeIdDedupKey(field: NativeSessionIdField, machineId: string | null, value: string): string {
+    return JSON.stringify([field, machineId, value])
+}
+
 export class SessionCache {
     private readonly sessions: Map<string, Session> = new Map()
     private readonly lastBroadcastAtBySessionId: Map<string, number> = new Map()
@@ -3038,7 +3047,7 @@ export class SessionCache {
             return {
                 field,
                 value,
-                dedupeKey: machineScoped ? `${field}:${metadata.machineId ?? 'unscoped'}:${value}` : `${field}:${value}`,
+                dedupeKey: nativeIdDedupKey(field, machineScoped ? metadata.machineId ?? null : null, value),
                 ...(machineScoped && metadata.machineId ? { machineId: metadata.machineId } : {})
             }
         }
@@ -3051,7 +3060,7 @@ export class SessionCache {
             return {
                 field: getNativeSessionIdField('dsh'),
                 value: identity.sessionId,
-                dedupeKey: JSON.stringify([identity.machineId, identity.sessionId]),
+                dedupeKey: nativeIdDedupKey(getNativeSessionIdField('dsh'), identity.machineId, identity.sessionId),
                 machineId: identity.machineId
             }
         }
