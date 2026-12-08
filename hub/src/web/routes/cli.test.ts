@@ -359,6 +359,44 @@ describe('cli lazy session creation', () => {
         )
     })
 
+    it('strips lifecycleState=archived from POST /cli/sessions create (#2839)', async () => {
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getOrCreateSession,
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'archive-smuggle',
+                metadata: {
+                    path: '/tmp/project',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'smuggled',
+                    lifecycleStateSince: 1,
+                },
+            }),
+        })
+
+        expect(response.status).toBe(200)
+        expect(getOrCreateSession).toHaveBeenCalledWith(
+            'archive-smuggle',
+            { path: '/tmp/project' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            sessionId,
+        )
+    })
+
     it('rejects session create with invalid metadata.externalRefs when awareness is enabled', async () => {
         const getOrCreateSession = mock(() => ({ id: sessionId }))
         const app = createApp({

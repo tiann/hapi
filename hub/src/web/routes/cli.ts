@@ -9,7 +9,8 @@ import {
     PROTOCOL_VERSION,
     SetExternalRefsRequestSchema,
     UpsertExternalRefRequestSchema,
-    upsertGithubPrIntoExternalRefs
+    upsertGithubPrIntoExternalRefs,
+    withoutArchivedLifecycleFields,
 } from '@hapi/protocol'
 import { getConfiguration, type ConfigSource } from '../../configuration'
 import { readAgentTitlePolicy } from '../../config/agentTitlePolicy'
@@ -155,14 +156,18 @@ export function createCliRoutes(
         }
 
         try {
-            const metadata = stripExternalRefsWhenAwarenessDisabled(
+            let metadata = stripExternalRefsWhenAwarenessDisabled(
                 parsed.data.metadata,
                 readConfiguration().githubPrAwareness
             )
             // The hub alone decides group membership (machine spawn). Dropping
             // the key lets the store carry the stub's own value forward.
-            if (metadata && typeof metadata === 'object') {
-                delete (metadata as Record<string, unknown>).groupLeaderId
+            // #2839: CLI cannot introduce lifecycleState=archived on create/adopt
+            // — drop here; store adopt also stripIncoming against the stub row.
+            if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+                const record = { ...(metadata as Record<string, unknown>) }
+                delete record.groupLeaderId
+                metadata = withoutArchivedLifecycleFields(record)
             }
             if (!externalRefsInMetadataValid(metadata)) {
                 return c.json({ error: 'Invalid metadata.externalRefs' }, 400)

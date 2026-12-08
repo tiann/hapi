@@ -3,6 +3,7 @@ import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
 import { preserveSessionTitle } from './sessionTitleLock'
+import { stripIncomingArchivedLifecycle } from '@hapi/protocol'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
@@ -498,7 +499,14 @@ export function adoptPreallocatedSession(
         }
 
         const now = Date.now()
-        const metadataJson = JSON.stringify(preserveSessionTitle(existing.metadata, mergeSessionMetadata(existing.metadata, metadata)))
+        // #2839: adopt must not let CLI introduce archived over a live stub.
+        const adoptIncoming = isPlainObject(metadata) ? { ...metadata } : {}
+        const adoptCurrent = isPlainObject(existing.metadata) ? existing.metadata : {}
+        const adoptSanitized = stripIncomingArchivedLifecycle(adoptIncoming, adoptCurrent)
+        const metadataJson = JSON.stringify(preserveSessionTitle(
+            existing.metadata,
+            mergeSessionMetadata(existing.metadata, adoptSanitized),
+        ))
         const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
         const stubTag = machineSpawnPreallocTag(id)
 

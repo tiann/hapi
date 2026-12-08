@@ -360,6 +360,52 @@ describe('getOrCreateSession: requested identity', () => {
         store.close()
     })
 
+    it('strips forged lifecycleState=archived on adopt of a live stub (#2839)', () => {
+        const store = makeStore()
+        const allocatedId = randomUUID()
+        store.sessions.getOrCreateSession(
+            `machine-spawn:${allocatedId}`,
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'claude',
+                machineId: 'm1',
+                startedBy: 'runner',
+                startedFromRunner: true,
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            allocatedId,
+        )
+
+        const adopted = store.sessions.adoptPreallocatedSession(
+            allocatedId,
+            randomUUID(),
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'claude',
+                machineId: 'm1',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                hostPid: 4242,
+                lifecycleState: 'archived',
+                archivedBy: 'cli',
+                archiveReason: 'smuggled',
+                lifecycleStateSince: 1,
+            },
+            null,
+            'default',
+        )
+        expect((adopted.metadata as { lifecycleState?: string } | null)?.lifecycleState)
+            .not.toBe('archived')
+        expect((adopted.metadata as { hostPid?: number } | null)?.hostPid).toBe(4242)
+        store.close()
+    })
+
     it('rejects adopt of an archived preallocated stub', () => {
         const store = makeStore()
         const allocatedId = randomUUID()
