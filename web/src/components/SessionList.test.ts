@@ -594,6 +594,26 @@ describe('prepareSidebarSessions', () => {
         const result = prepareSidebarSessions(sessions)
         expect(result.map(session => session.id)).toEqual(['newer'])
     })
+
+    it('keeps a visible Pi row when the newer duplicate is an empty stub', () => {
+        const sessions = [
+            makeSession({
+                id: 'pi-history',
+                hasConversationContent: true,
+                metadata: toSessionSummaryMetadata({ host: 'localhost', path: '/work/hapi', machineId: 'm1', flavor: 'pi', piSessionId: 'pi-1' }),
+                updatedAt: 100
+            }),
+            makeSession({
+                id: 'flavorless-stub',
+                metadata: toSessionSummaryMetadata({ host: 'localhost', path: '/work/hapi', machineId: 'm1', piSessionId: 'pi-1' }),
+                updatedAt: 200
+            })
+        ]
+        expect(getSessionDedupKey(sessions[0]!)).toBe(getSessionDedupKey(sessions[1]!))
+        expect(isSidebarEmptySessionStub(sessions[1]!)).toBe(true)
+
+        expect(prepareSidebarSessions(sessions).map(session => session.id)).toEqual(['pi-history'])
+    })
 })
 
 describe('shouldShowSessionInSidebar', () => {

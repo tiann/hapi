@@ -476,7 +476,10 @@ export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selecte
             if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
             return b.updatedAt - a.updatedAt
         })
-        const winner = group[0]!
+        // A preferred inactive row the sidebar would hide as an empty stub must
+        // not hide a visible member of its group: the hub keeps both rows, and
+        // the list would otherwise show neither.
+        const winner = group.find(session => shouldShowSessionInSidebar(session, selectedSessionId)) ?? group[0]!
         result.push(winner)
         // Hub skips merge when two rows stay active — keep job-bearing losers so the
         // outliving meter is not hidden behind a jobless duplicate winner.
@@ -484,7 +487,8 @@ export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selecte
         // hiding it would leave no way to reach (or stop) it. Read the field
         // the hub resolved, not the flavor: a flavorless row with a Claude id
         // shares the group with a labeled one.
-        for (const duplicate of group.slice(1)) {
+        for (const duplicate of group) {
+            if (duplicate === winner) continue
             if (hasRunningAttachedJob(duplicate) || (duplicate.active && duplicate.metadata?.nativeIdDedup?.field === getNativeSessionIdField('claude'))) {
                 result.push(duplicate)
             }

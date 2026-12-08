@@ -24,7 +24,8 @@ object SessionListFilters {
     /**
      * Collapse rows that are multiple views of one agent session (resume
      * chains, reopen supersessions). The winner per dedup key: active session
-     * (it is the live connection) → selected one → explicit pin → recency.
+     * (it is the live connection) → selected one → explicit pin → recency,
+     * skipping members the sidebar would hide while a visible one remains.
      * Keyless sessions pass through untouched.
      */
     fun deduplicateSessionsByAgentId(
@@ -41,7 +42,13 @@ object SessionListFilters {
                 byAgentId.getOrPut(key) { mutableListOf() } += session
             }
         }
-        val winners = byAgentId.values.map { group -> group.sortedWith(winnerOrder(selectedSessionId)).first() }
+        // A preferred inactive row the sidebar would hide as an empty stub must
+        // not hide a visible member of its group: the hub keeps both rows, and
+        // the list would otherwise show neither.
+        val winners = byAgentId.values.map { group ->
+            val sorted = group.sortedWith(winnerOrder(selectedSessionId))
+            sorted.firstOrNull { shouldShowSessionInSidebar(it, selectedSessionId) } ?: sorted.first()
+        }
         return passthrough + winners
     }
 

@@ -194,4 +194,32 @@ class SessionListFiltersTest {
         // caller re-applies the canonical sort afterwards.
         assertEquals(listOf("plain", "fresh"), result.map { it.id })
     }
+
+    @Test
+    fun `a newer empty stub does not hide the visible Pi row it shares an identity with`() {
+        fun piRow(id: String, updatedAt: Long, flavor: String?, hasConversationContent: Boolean): SessionSummary {
+            val full = SessionMetadata(path = "/repo/app", host = "h", flavor = flavor, machineId = "m1", piSessionId = "pi-1")
+            return SessionSummary(
+                id = id,
+                active = false,
+                updatedAt = updatedAt,
+                hasConversationContent = hasConversationContent,
+                metadata = SessionSummaryMetadata(
+                    path = "/repo/app",
+                    flavor = flavor,
+                    machineId = "m1",
+                    // The summary shows no id for a flavorless row holding only a Pi id.
+                    agentSessionId = if (flavor == "pi") "pi-1" else null,
+                    nativeIdDedup = NativeIdDedup.resolve(full),
+                ),
+            )
+        }
+        val history = piRow("pi-history", updatedAt = 100, flavor = "pi", hasConversationContent = true)
+        val stub = piRow("flavorless-stub", updatedAt = 200, flavor = null, hasConversationContent = false)
+        assertEquals(SessionListFilters.getSessionDedupKey(history), SessionListFilters.getSessionDedupKey(stub))
+        assertTrue(SessionListFilters.isSidebarEmptySessionStub(stub))
+
+        val result = SessionListFilters.prepareSidebarSessions(listOf(history, stub))
+        assertEquals(listOf("pi-history"), result.map { it.id })
+    }
 }
