@@ -113,6 +113,16 @@ describe('InputTranslationService', () => {
         expect(first).toEqual(second)
         expect(calls).toBe(1)
     })
+
+    it('translates again when the same key carries a different text (a task prompt pulled back and edited keeps its localId)', async () => {
+        const asked: string[] = []
+        const service = new InputTranslationService({
+            translate: async (text) => { asked.push(text); return text === '你好' ? 'Hello' : 'Goodbye' }
+        })
+        expect(await service.translate('你好', 's:l1')).toEqual({ translated: true, text: 'Hello', original: '你好' })
+        expect(await service.translate('再见', 's:l1')).toEqual({ translated: true, text: 'Goodbye', original: '再见' })
+        expect(asked).toEqual(['你好', '再见'])
+    })
 })
 
 // ---------------------------------------------------------------------------

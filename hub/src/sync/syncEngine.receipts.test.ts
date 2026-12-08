@@ -96,8 +96,11 @@ function harness() {
     ;(engine as unknown as Record<string, unknown>).releaseSessionEnumerations = () => undefined
 
     engine.sendMessage = async (id, payload) => {
-        if (store.messages.lookupQueuedMessage(id, String(payload.localId ?? '')).status !== 'absent') return
+        // A receipt that is already in the transcript is left as it is; either way the send counts as made
+        // (this branch's sendMessage answers false only when its sender withdraws the prompt).
+        if (store.messages.lookupQueuedMessage(id, String(payload.localId ?? '')).status !== 'absent') return true
         store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: payload.text } }, payload.localId ?? undefined)
+        return true
     }
     /** Whether `resumeSession` succeeds; false stands for a machine that cannot start the session now. */
     let resumable = true
@@ -371,8 +374,9 @@ function realCacheHarness() {
 
     // The real store path: a message for a session that no longer exists is refused, as in production.
     engine.sendMessage = async (id, payload) => {
-        if (store.messages.lookupQueuedMessage(id, String(payload.localId ?? '')).status !== 'absent') return
+        if (store.messages.lookupQueuedMessage(id, String(payload.localId ?? '')).status !== 'absent') return true
         store.addMessageForCurrentSession(id, { role: 'user', content: { type: 'text', text: payload.text } }, payload.localId ?? undefined)
+        return true
     }
 
     const texts = (sessionId: string) => store.messages
