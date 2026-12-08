@@ -1534,6 +1534,37 @@ describe('compaction delivery confirmation', () => {
         f.root.stopAccepting();
         expect(f.state()).toMatchObject({ codexCompactionPendingMessageIds: [] });
     });
+
+    it('still reports a fresh dequeue as waiting when a lazy reconnect missed the earlier active turn', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('A', 'a-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['a-1']?.state).toBe('queued'));
+        f.native.queue.pop();
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't1', status: 'inProgress' } });
+        await f.drain();
+
+        // t1 completes offline and t2 runs after it; a lazy snapshot reads only t2.
+        const t2 = { id: 't2', status: 'completed', items: [] };
+        f.native.thread.turns = [{ id: 't1', status: 'completed', items: [] }, t2];
+        vi.stubEnv('HAPI_CODEX_LAZY_HISTORY_IDS', 'thread');
+        const request = f.root.client.request.bind(f.root.client);
+        const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/read') return { thread: { id: 'thread', historyMode: 'paginated' } } as never;
+            if (method === 'thread/turns/list') {
+                const page = params as { sortDirection?: string; limit?: number };
+                if (page.sortDirection === 'desc' && page.limit === 1) return { data: [structuredClone(t2)], nextCursor: 'older' } as never;
+                return { data: structuredClone(f.native.thread.turns) } as never;
+            }
+            return request(method, params) as never;
+        });
+        try {
+            await (f.root as unknown as { reconnect(): Promise<void> }).reconnect();
+
+            await startCompaction(f, 'c', 't3');
+            await vi.waitFor(() => expect(f.state()).toMatchObject({ codexCompactionPendingMessageIds: ['c'] }));
+        } finally { spy.mockRestore(); vi.unstubAllEnvs(); }
+    });
 });
 
 async function completePlan(f: Awaited<ReturnType<typeof fixture>>, status = 'completed') {

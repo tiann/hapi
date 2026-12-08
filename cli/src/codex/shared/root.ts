@@ -742,7 +742,9 @@ export class SharedCodexRoot {
         if (this.closed || this.stopping || this.reconnecting || !this.threadId) return;
         this.reconnecting = true;
         this.resetReadyCheck();
-        this.liveDequeues.clear(); this.compactingTurn = undefined;
+        // A lazy snapshot can miss the turn that was active before the drop, so its
+        // id is cleared here, as main cleared its delivery turn.
+        this.liveDequeues.clear(); this.compactingTurn = undefined; this.processedActiveTurn = undefined;
         this.publishSteering(); this.publishPlan(); this.permissions.close();
         try {
             while (!this.closed && !this.stopping) {
