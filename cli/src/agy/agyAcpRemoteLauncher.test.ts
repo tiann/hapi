@@ -2553,6 +2553,48 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
         }
     });
 
+    it('does not place a steer on an interrupted answer without a stop reason', async () => {
+        const { session, queue, client } = makeSession();
+        const agentScript = `
+            const send = (...frames) => process.stdout.write(frames.map(frame =>
+                JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n').join(''));
+            const answer = (id, result = { stopReason: 'end_turn' }) => ({ id, result });
+            let prompts = 0;
+            let interruptedId;
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const request = JSON.parse(line);
+                if (request.id === undefined) return;
+                if (request.method === 'initialize') send(answer(request.id, { protocolVersion: 1 }));
+                else if (request.method === 'session/new') send(answer(request.id, { sessionId: 'agy-conv-1' }));
+                else if (request.method !== 'session/prompt') send(answer(request.id, {}));
+                else if (++prompts === 1) interruptedId = request.id;
+                else send(answer(interruptedId, {}), answer(request.id));
+            });
+        `;
+        const backend = new AcpSdkBackend({
+            command: process.execPath, args: ['-e', agentScript], flavor: 'agy', toolCallLifetimeStore: null
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, { createBackend: () => backend });
+        queue.push('run the tests', REVIEW, 'first');
+        const run = launcher.launch();
+        try {
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
+            queue.push('also lint', REVIEW, 'steer-1');
+            expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+
+            // A `result: {}` answer carries no `end_turn` interruption
+            // evidence: the steer stays unplaced and is confirmed only when
+            // the turn ends cleanly.
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(client.emitAgySteerPlacement).not.toHaveBeenCalled();
+            expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true });
+        } finally {
+            queue.close();
+            await session.kill();
+            await run;
+        }
+    });
+
     const rpc = (client: ReturnType<typeof makeClient>, method: string) =>
         (client.rpcHandlerManager.handlers as Handlers).get(method)!;
     const lost = () => {

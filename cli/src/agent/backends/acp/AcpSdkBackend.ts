@@ -137,7 +137,7 @@ function userMessageChunkText(update: unknown): string | null {
     return null;
 }
 
-type AnswerBoundary = (succeeded: boolean) => ((flush: () => void) => void) | undefined;
+type AnswerBoundary = (succeeded: boolean, stopReason?: string) => ((flush: () => void) => void) | undefined;
 
 export class AcpSdkBackend implements AgentBackend {
     private transport: AcpStdioTransport | null = null;
@@ -1941,10 +1941,10 @@ export class AcpSdkBackend implements AgentBackend {
         return await responsePromise;
     }
 
-    private queueAnswerBoundary(select: AnswerBoundary | undefined): ((succeeded: boolean) => void) | undefined {
+    private queueAnswerBoundary(select: AnswerBoundary | undefined): ((succeeded: boolean, stopReason?: string) => void) | undefined {
         if (!select) return undefined;
-        return (succeeded) => {
-            const mark = select(succeeded);
+        return (succeeded, stopReason) => {
+            const mark = select(succeeded, stopReason);
             if (!mark) return;
             const handler = this.messageHandler;
             this.sessionUpdateQueue = this.sessionUpdateQueue

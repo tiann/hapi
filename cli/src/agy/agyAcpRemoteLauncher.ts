@@ -1512,9 +1512,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             turn.answeredAt = Date.now();
                             turn.answerMain();
                         },
-                        onAnswerBoundary: (succeeded) => {
+                        onAnswerBoundary: (succeeded, stopReason) => {
                             request.answered = true;
-                            return succeeded ? request.interruptedBy?.() : undefined;
+                            // Only the documented `end_turn` answer of the
+                            // interrupted request places a steer: any other
+                            // result proves nothing about the interruption.
+                            return succeeded && stopReason === 'end_turn' ? request.interruptedBy?.() : undefined;
                         }
                     }
                 });
@@ -1838,9 +1841,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         if (this.turn !== turn) return;
                         turn.usage = addAgyUsage(turn.usage, usage);
                     },
-                    onAnswerBoundary: (succeeded) => {
+                    onAnswerBoundary: (succeeded, stopReason) => {
                         request.answered = true;
-                        return succeeded ? request.interruptedBy?.() : undefined;
+                        // Same evidence rule as the main prompt's boundary:
+                        // placement follows only an `end_turn` answer.
+                        return succeeded && stopReason === 'end_turn' ? request.interruptedBy?.() : undefined;
                     }
                 }
             );
