@@ -54,7 +54,9 @@ function resolveHapiHome() {
     return join(homedir(), '.hapi')
 }
 const HAPI_HOME = resolveHapiHome()
-const SETTINGS = process.env.HAPI_SETTINGS ?? join(HAPI_HOME, 'settings.json')
+// Match CLI: settings live under HAPI_HOME — ignore inherited HAPI_SETTINGS so a
+// stale helper-only path cannot send CLI_API_TOKEN to another hub.
+const SETTINGS = join(HAPI_HOME, 'settings.json')
 const DISPLAY_LINKS_LOCAL_PATH = '/display-links'
 const DISPLAY_LINKS_TOKEN_HEADER = 'x-hapi-display-links-token'
 const TOKEN_LOCK_STALE_MS = 10_000
@@ -85,12 +87,29 @@ function releaseDisplayLinksLockDir(lockDir, holderToken) {
     }
 }
 
+function holdsDisplayLinksLock(lockDir, holderToken) {
+    try {
+        return readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8') === holderToken
+    } catch {
+        return false
+    }
+}
+
+function isPermanentLockFsError(error) {
+    const code = error?.code
+    return code === 'EACCES' || code === 'EPERM' || code === 'EROFS' || code === 'EBUSY'
+}
+
+function readPublishedDisplayLinksToken(tokenPath) {
+    if (!existsSync(tokenPath)) return null
+    const existing = readFileSync(tokenPath, 'utf8').trim()
+    return existing || null
+}
+
 /** Match CLI ensureDisplayLinksToken — mkdir lock + rename publish. */
 function ensureDisplayLinksTokenFile(tokenPath) {
-    if (existsSync(tokenPath)) {
-        const existing = readFileSync(tokenPath, 'utf8').trim()
-        if (existing) return existing
-    }
+    const existing = readPublishedDisplayLinksToken(tokenPath)
+    if (existing) return existing
     mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
     const lockDir = `${tokenPath}.lock`
     const deadline = Date.now() + TOKEN_LOCK_WAIT_MS
@@ -100,10 +119,18 @@ function ensureDisplayLinksTokenFile(tokenPath) {
             const holderToken = randomBytes(16).toString('hex')
             writeDisplayLinksLockHolder(lockDir, holderToken)
             try {
-                if (existsSync(tokenPath)) {
-                    const existing = readFileSync(tokenPath, 'utf8').trim()
-                    if (existing) return existing
-                    unlinkSync(tokenPath)
+                const underLock = readPublishedDisplayLinksToken(tokenPath)
+                if (underLock) return underLock
+                if (!holdsDisplayLinksLock(lockDir, holderToken)) {
+                    const peer = readPublishedDisplayLinksToken(tokenPath)
+                    if (peer) return peer
+                    throw new Error('display-links token lock lost before publish')
+                }
+                if (existsSync(tokenPath)) unlinkSync(tokenPath)
+                if (!holdsDisplayLinksLock(lockDir, holderToken)) {
+                    const peer = readPublishedDisplayLinksToken(tokenPath)
+                    if (peer) return peer
+                    throw new Error('display-links token lock lost before publish')
                 }
                 const candidate = randomBytes(32).toString('hex')
                 const tmp = join(
@@ -131,9 +158,8 @@ function ensureDisplayLinksTokenFile(tokenPath) {
                 const observed = statSync(lockDir)
                 const age = Date.now() - observed.mtimeMs
                 if (age > TOKEN_LOCK_STALE_MS) {
-                    // Match CLI reclaimStaleDisplayLinksLockDir — rename then
-                    // verify dev/ino/mtime; on restore EEXIST leave the third
-                    // writer's lock (holder-token unlock won't wipe them).
+                    // Match CLI reclaim — permanent FS errors throw; otherwise
+                    // fall through to deadline + backoff (no spin forever).
                     const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
                     try {
                         renameSync(lockDir, tomb)
@@ -141,36 +167,40 @@ function ensureDisplayLinksTokenFile(tokenPath) {
                         try {
                             moved = statSync(tomb)
                         } catch {
-                            continue
+                            moved = null
                         }
                         if (
-                            moved.dev !== observed.dev
+                            !moved
+                            || moved.dev !== observed.dev
                             || moved.ino !== observed.ino
                             || moved.mtimeMs !== observed.mtimeMs
                         ) {
-                            try {
-                                renameSync(tomb, lockDir)
-                            } catch {
+                            if (moved) {
                                 try {
-                                    rmSync(tomb, { recursive: true, force: true })
+                                    renameSync(tomb, lockDir)
                                 } catch {
-                                    // Best-effort.
+                                    try {
+                                        rmSync(tomb, { recursive: true, force: true })
+                                    } catch {
+                                        // Best-effort.
+                                    }
                                 }
                             }
-                            continue
+                        } else {
+                            try {
+                                rmSync(tomb, { recursive: true, force: true })
+                            } catch {
+                                // Best-effort tomb cleanup.
+                            }
                         }
-                        try {
-                            rmSync(tomb, { recursive: true, force: true })
-                        } catch {
-                            // Best-effort tomb cleanup.
-                        }
-                    } catch {
-                        // Another reclaimer moved it first — retry acquire.
+                    } catch (reclaimError) {
+                        if (isPermanentLockFsError(reclaimError)) throw reclaimError
+                        // Another reclaimer moved it first — backoff below.
                     }
-                    continue
                 }
-            } catch {
-                continue
+            } catch (statError) {
+                if (isPermanentLockFsError(statError)) throw statError
+                // Lock vanished or unreadable — backoff below.
             }
             if (Date.now() >= deadline) {
                 throw new Error('timed out waiting for display-links token lock')

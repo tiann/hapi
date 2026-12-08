@@ -52,4 +52,24 @@ describe('resolveDisplayLinksHubBase', () => {
             rmSync(root, { recursive: true, force: true })
         }
     })
+
+    it('ignores inherited HAPI_SETTINGS and reads hub from HAPI_HOME like the CLI', () => {
+        const home = mkdtempSync(join(tmpdir(), 'hapi-display-links-hub-home-'))
+        try {
+            writeFileSync(join(home, 'settings.json'), JSON.stringify({
+                apiUrl: 'http://127.0.0.1:4300',
+            }))
+            const staleSettings = join(home, 'stale-helper-settings.json')
+            writeFileSync(staleSettings, JSON.stringify({
+                apiUrl: 'http://stale-hub.example:3999',
+            }))
+            expect(resolveDisplayLinksHubBase({
+                HAPI_HOME: home,
+                HAPI_SETTINGS: staleSettings,
+                HAPI_HOST: 'http://also-stale.example:3998',
+            })).toBe('http://127.0.0.1:4300')
+        } finally {
+            rmSync(home, { recursive: true, force: true })
+        }
+    })
 })

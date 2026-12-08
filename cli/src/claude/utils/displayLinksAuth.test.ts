@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
@@ -241,5 +241,62 @@ describe('display-links credential home', () => {
         expect(readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8')).toBe(thirdToken)
         releaseDisplayLinksLockDir(lockDir, thirdToken)
         expect(existsSync(lockDir)).toBe(false)
+    })
+
+    it('fails fast when a stale lock cannot be moved so listener startup can continue', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-immovable-'))
+        const sessionId = 'aaaaaaaa-0000-1111-2222-333344445555'
+        const sessionDir = join(root, 'sessions', sessionId)
+        mkdirSync(sessionDir, { recursive: true, mode: 0o700 })
+        const path = join(sessionDir, 'display-links.token')
+        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+        const lockDir = `${path}.lock`
+        mkdirSync(lockDir)
+        const past = new Date(Date.now() - 60_000)
+        utimesSync(lockDir, past, past)
+        // Parent dir without write → rename of stale lock fails with EACCES.
+        chmodSync(sessionDir, 0o500)
+        try {
+            const started = Date.now()
+            const credential = resolveDisplayLinksCredential(sessionId, root)
+            expect(Date.now() - started).toBeLessThan(1500)
+            expect(credential.ok).toBe(false)
+            if (!credential.ok) {
+                expect(credential.error).toMatch(/credential unavailable/i)
+            }
+        } finally {
+            chmodSync(sessionDir, 0o700)
+        }
+    })
+
+    it('displaced publisher adopts the peer credential instead of overwriting it', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-adopt-'))
+        const sessionId = 'bbbbbbbb-0000-1111-2222-333344445555'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+        const lockDir = `${path}.lock`
+        mkdirSync(lockDir)
+        const past = new Date(Date.now() - 60_000)
+        utimesSync(lockDir, past, past)
+        const staleObserved = statSync(lockDir)
+
+        expect(reclaimStaleDisplayLinksLockDir(lockDir, staleObserved)).toBe(true)
+        mkdirSync(lockDir)
+        writeDisplayLinksLockHolder(lockDir, 'victim-holder')
+        const peerToken = 'cc'.repeat(32)
+
+        expect(reclaimStaleDisplayLinksLockDir(lockDir, staleObserved, {
+            afterMoveBeforeVerify: () => {
+                mkdirSync(lockDir)
+                writeDisplayLinksLockHolder(lockDir, 'third-writer')
+                writeFileSync(path, `${peerToken}\n`, { encoding: 'utf8', mode: 0o600 })
+            },
+        })).toBe(false)
+
+        // Contenders converge on the peer-published credential.
+        expect(ensureDisplayLinksToken(sessionId, root)).toBe(peerToken)
+        expect(ensureDisplayLinksToken(sessionId, root)).toBe(peerToken)
+        expect(readFileSync(path, 'utf8').trim()).toBe(peerToken)
     })
 })

@@ -66,6 +66,21 @@ export function releaseDisplayLinksLockDir(lockDir: string, holderToken: string)
     }
 }
 
+export function holdsDisplayLinksLock(lockDir: string, holderToken: string): boolean {
+    try {
+        return readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8') === holderToken
+    } catch {
+        return false
+    }
+}
+
+function isPermanentLockFsError(error: unknown): boolean {
+    const code = error && typeof error === 'object' && 'code' in error
+        ? (error as NodeJS.ErrnoException).code
+        : undefined
+    return code === 'EACCES' || code === 'EPERM' || code === 'EROFS' || code === 'EBUSY'
+}
+
 export type ReclaimStaleDisplayLinksLockHooks = {
     /** Test hook: runs after rename away, before inode/mtime verify + restore. */
     afterMoveBeforeVerify?: (tomb: string) => void
@@ -76,12 +91,8 @@ export type ReclaimStaleDisplayLinksLockHooks = {
  * directory still matches the stale observation (dev/ino/mtime) — otherwise
  * restores the path (we raced a fresh holder) and returns false.
  *
- * mtime is required because Linux often reuses the same inode for a mkdir that
- * immediately follows rmdir of the prior lock dir.
- *
- * If a third writer acquires the vacant path between move and restore, restore
- * fails with EEXIST: we drop the tomb and leave their lock. Combined with
- * holder-token unlock, the prior holder will not wipe that third writer.
+ * Permanent FS errors (EACCES/EPERM/EROFS/EBUSY) are thrown so callers can
+ * fail fast instead of spinning on an immovable stale lock.
  *
  * Exported for regression tests that simulate a delayed contender.
  */
@@ -93,8 +104,9 @@ export function reclaimStaleDisplayLinksLockDir(
     const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
     try {
         renameSync(lockDir, tomb)
-    } catch {
-        // Another reclaimer moved it first.
+    } catch (error) {
+        if (isPermanentLockFsError(error)) throw error
+        // Another reclaimer moved it first, or transient race.
         return false
     }
     hooks?.afterMoveBeforeVerify?.(tomb)
@@ -130,7 +142,10 @@ export function reclaimStaleDisplayLinksLockDir(
     return true
 }
 
-function withDisplayLinksTokenLock<T>(path: string, fn: () => T): T {
+function withDisplayLinksTokenLock<T>(
+    path: string,
+    fn: (holderToken: string, lockDir: string) => T,
+): T {
     const lockDir = `${path}.lock`
     const deadline = Date.now() + TOKEN_LOCK_WAIT_MS
     while (true) {
@@ -139,7 +154,7 @@ function withDisplayLinksTokenLock<T>(path: string, fn: () => T): T {
             const holderToken = randomBytes(16).toString('hex')
             writeDisplayLinksLockHolder(lockDir, holderToken)
             try {
-                return fn()
+                return fn(holderToken, lockDir)
             } finally {
                 releaseDisplayLinksLockDir(lockDir, holderToken)
             }
@@ -152,12 +167,13 @@ function withDisplayLinksTokenLock<T>(path: string, fn: () => T): T {
                 const observed = statSync(lockDir)
                 const age = Date.now() - observed.mtimeMs
                 if (age > TOKEN_LOCK_STALE_MS) {
+                    // May throw permanent FS errors; otherwise fall through to
+                    // deadline + backoff (do not spin forever on immovable locks).
                     reclaimStaleDisplayLinksLockDir(lockDir, observed)
-                    continue
                 }
-            } catch {
-                // Lock vanished or unreadable — retry acquire.
-                continue
+            } catch (reclaimError) {
+                if (isPermanentLockFsError(reclaimError)) throw reclaimError
+                // Lock vanished or unreadable — retry after backoff.
             }
             if (Date.now() >= deadline) {
                 throw new Error('timed out waiting for display-links token lock')
@@ -187,20 +203,33 @@ function publishDisplayLinksTokenFile(path: string, token: string): string {
     return token
 }
 
+function readPublishedDisplayLinksToken(path: string): string | null {
+    if (!existsSync(path)) return null
+    const existing = readFileSync(path, 'utf8').trim()
+    return existing || null
+}
+
 export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapiHomeDir()): string {
     const path = displayLinksTokenPath(sessionId, homeDir)
-    if (existsSync(path)) {
-        const existing = readFileSync(path, 'utf8').trim()
-        if (existing) return existing
-    }
+    const existing = readPublishedDisplayLinksToken(path)
+    if (existing) return existing
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    return withDisplayLinksTokenLock(path, () => {
+    return withDisplayLinksTokenLock(path, (holderToken, lockDir) => {
         // Re-read under the lock before removing anything — a peer may have
         // published between our unlocked empty observation and acquire.
-        if (existsSync(path)) {
-            const existing = readFileSync(path, 'utf8').trim()
-            if (existing) return existing
-            unlinkSync(path)
+        const underLock = readPublishedDisplayLinksToken(path)
+        if (underLock) return underLock
+        // Displaced holders must not unlink or publish — adopt peer's token.
+        if (!holdsDisplayLinksLock(lockDir, holderToken)) {
+            const peer = readPublishedDisplayLinksToken(path)
+            if (peer) return peer
+            throw new Error('display-links token lock lost before publish')
+        }
+        if (existsSync(path)) unlinkSync(path)
+        if (!holdsDisplayLinksLock(lockDir, holderToken)) {
+            const peer = readPublishedDisplayLinksToken(path)
+            if (peer) return peer
+            throw new Error('display-links token lock lost before publish')
         }
         return publishDisplayLinksTokenFile(path, randomBytes(32).toString('hex'))
     })

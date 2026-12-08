@@ -3,17 +3,17 @@
  * HAPI_API_URL → settings.apiUrl → settings.serverUrl → localhost.
  * Do not honor HAPI_HOST — a stale helper env must not send the current CLI
  * access token to another hub when the wrapper left HAPI_API_URL unset.
+ * Do not honor HAPI_SETTINGS — CLI reads settings under HAPI_HOME only.
  */
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 function resolveSettingsPath(env = process.env, settingsPath) {
+    // Explicit path is for tests / callers that already resolved HAPI_HOME.
     if (typeof settingsPath === 'string' && settingsPath.trim()) {
         return settingsPath.trim()
     }
-    const fromEnv = env.HAPI_SETTINGS?.trim()
-    if (fromEnv) return fromEnv
     const homeOverride = env.HAPI_HOME?.trim()
     const home = homeOverride
         ? homeOverride.replace(/^~(?=$|[\\/])/, homedir())
