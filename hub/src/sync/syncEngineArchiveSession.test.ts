@@ -512,10 +512,10 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
-    it('archives quiet terminal rows with hostPid when no Runner (#2020 / #2740)', async () => {
-        // Terminal bootstrap always sets hostPid. A quiet crash must still
-        // reach the Runner-independent KillSession path — preflight must not
-        // 503 just because a Runner is missing (#2740 Approach).
+    it('refuses quiet terminal with hostPid when PID probe fails (#2740)', async () => {
+        // Recorded hostPid requires affirmative exit evidence. A probe failure
+        // (no Runner / unreachable) is not exit proof — do not KillSession /
+        // hub-archive while the OS child may still be alive.
         const sessionId = insertActiveSession(
             'sess-inactive-terminal-hostpid-quiet',
             'machine-x',
@@ -535,9 +535,63 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
                 throw new RunnerStopRpcError(false, new Error('no runner'))
             }
 
-        await engine.archiveSession(sessionId)
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unavailable')
+        expect(stopIds).toEqual(['PID-8080'])
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
 
-        expect(stopIds[0]).toBe('PID-8080')
+    it('refuses quiet terminal with hostPid when PID probe fails and KillSession is missing (#2740)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-inactive-terminal-hostpid-kill-miss',
+            'machine-x',
+            8081,
+            { startedBy: 'terminal' },
+        )
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => {
+                killCalls++
+                throw new RpcTargetMissingError('KillSession', 'handler-not-registered')
+            }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new RunnerStopRpcError(false, new Error('no runner')) }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unavailable')
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('archives quiet terminal with hostPid once PID probe confirms exit (#2740)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-inactive-terminal-hostpid-gone',
+            'machine-x',
+            8082,
+            { startedBy: 'terminal' },
+        )
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        let killCalls = 0
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                if (sid.startsWith('PID-')) return 'already_gone'
+                return 'already_gone'
+            }
+
+        await engine.archiveSession(sessionId)
+        expect(stopIds[0]).toBe('PID-8082')
         expect(killCalls).toBe(1)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
