@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import {
     createDisplayLinksCredentialSource,
     ensureDisplayLinksToken,
+    purgeEmptyDisplayLinksToken,
     readDisplayLinksToken,
     resolveDisplayLinksCredential,
 } from './displayLinksAuth'
@@ -97,16 +98,37 @@ describe('display-links credential home', () => {
         expect(readFileSync(path, 'utf8').trim()).toBe(winner)
     })
 
-    it('replaces a stale empty credential and shares one token across concurrent first publishes', () => {
+    it('single-owner purge removes a legacy empty credential before mint', () => {
         root = mkdtempSync(join(tmpdir(), 'hapi-home-empty-'))
         const sessionId = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff'
         const path = join(root, 'sessions', sessionId, 'display-links.token')
         mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
         writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+        mkdirSync(`${path}.init`)
+        writeFileSync(join(`${path}.init`, 'owner'), '1\nold\n', { encoding: 'utf8', mode: 0o600 })
+
+        purgeEmptyDisplayLinksToken(sessionId, root)
+        expect(existsSync(path)).toBe(false)
+        expect(existsSync(`${path}.init`)).toBe(false)
+
         const first = ensureDisplayLinksToken(sessionId, root)
         expect(first).toMatch(/^[0-9a-f]{64}$/)
         expect(readFileSync(path, 'utf8').trim()).toBe(first)
         expect(ensureDisplayLinksToken(sessionId, root)).toBe(first)
+    })
+
+    it('credential-source construction purges empty before caching a token', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-source-purge-'))
+        const sessionId = 'cccccccc-dddd-0000-1111-222233334444'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
+        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+
+        const source = createDisplayLinksCredentialSource(sessionId, root)
+        expect(existsSync(path)).toBe(false)
+        const token = source.getToken()
+        expect(token).toMatch(/^[0-9a-f]{64}$/)
+        expect(readFileSync(path, 'utf8').trim()).toBe(token)
     })
 
     it('two processes minting the same missing file share one live credential', async () => {
@@ -144,113 +166,15 @@ describe('display-links credential home', () => {
         expect(readFileSync(join(root, 'sessions', sessionId, 'display-links.token'), 'utf8').trim()).toBe(a.stdout)
     })
 
-    it('does not steal an init lock from a live owner after the wait deadline', async () => {
-        root = mkdtempSync(join(tmpdir(), 'hapi-home-live-init-'))
-        const sessionId = 'eeeeeeee-ffff-0000-1111-222233334444'
-        const path = join(root, 'sessions', sessionId, 'display-links.token')
-        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
-        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
-        const lockDir = `${path}.init`
-        mkdirSync(lockDir)
-        writeFileSync(join(lockDir, 'owner'), `${process.pid}\nlive-holder\n`, {
-            encoding: 'utf8',
-            mode: 0o600,
-            flag: 'wx',
-        })
-
-        const started = Date.now()
-        const credential = resolveDisplayLinksCredential(sessionId, root)
-        expect(Date.now() - started).toBeGreaterThanOrEqual(4_500)
-        expect(credential.ok).toBe(false)
-        if (!credential.ok) {
-            expect(credential.error).toMatch(/timed out|credential unavailable/i)
-        }
-        expect(existsSync(lockDir)).toBe(true)
-        expect(readFileSync(join(lockDir, 'owner'), 'utf8')).toContain('live-holder')
-        // Cleanup for afterEach.
-        rmSync(lockDir, { recursive: true, force: true })
-    }, 15_000)
-
-    it('two processes recovering the same empty file converge on one live credential', () => {
-        root = mkdtempSync(join(tmpdir(), 'hapi-home-empty-race-'))
+    it('legacy empty at mint uses rename-over without an init lock', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-empty-legacy-'))
         const sessionId = 'dddddddd-eeee-ffff-0000-111122223333'
         const path = join(root, 'sessions', sessionId, 'display-links.token')
         mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
         writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
-        const modulePath = resolve(__dirname, 'displayLinksAuth.ts')
-        const worker = `
-            import { ensureDisplayLinksToken } from ${JSON.stringify(modulePath)};
-            process.stdout.write(ensureDisplayLinksToken(${JSON.stringify(sessionId)}, ${JSON.stringify(root)}));
-        `
-        const run = () => spawnSync('bun', ['-e', worker], {
-            encoding: 'utf8',
-            env: { ...process.env },
-        })
-        const a = run()
-        const b = run()
-        expect(a.status, `a stderr: ${a.stderr}`).toBe(0)
-        expect(b.status, `b stderr: ${b.stderr}`).toBe(0)
-        expect(a.stdout).toMatch(/^[0-9a-f]{64}$/)
-        // Empty recovery is rename-over (last-wins possible); after both exit,
-        // disk holds one complete token and both callers return a 64-hex value.
-        const onDisk = readFileSync(path, 'utf8').trim()
-        expect(onDisk).toMatch(/^[0-9a-f]{64}$/)
-        expect([a.stdout, b.stdout]).toContain(onDisk)
-        expect(existsSync(`${path}.lock`)).toBe(false)
+        const token = ensureDisplayLinksToken(sessionId, root)
+        expect(token).toMatch(/^[0-9a-f]{64}$/)
+        expect(readFileSync(path, 'utf8').trim()).toBe(token)
+        expect(existsSync(`${path}.init`)).toBe(false)
     })
-
-    it('two waiters reclaiming the same dead init lock converge without yanking a live successor', async () => {
-        root = mkdtempSync(join(tmpdir(), 'hapi-home-dead-reclaim-'))
-        const sessionId = 'ffffffff-0000-1111-2222-333344445555'
-        const path = join(root, 'sessions', sessionId, 'display-links.token')
-        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
-        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
-        const lockDir = `${path}.init`
-        const zombie = spawn('bun', ['-e', 'setTimeout(() => {}, 60_000)'], {
-            stdio: 'ignore',
-            detached: true,
-        })
-        const deadPid = zombie.pid
-        expect(typeof deadPid).toBe('number')
-        zombie.kill('SIGKILL')
-        await new Promise<void>((resolvePromise) => {
-            zombie.once('exit', () => resolvePromise())
-        })
-        mkdirSync(lockDir)
-        writeFileSync(join(lockDir, 'owner'), `${deadPid}\ndead-holder\n`, {
-            encoding: 'utf8',
-            mode: 0o600,
-            flag: 'wx',
-        })
-
-        const barrier = join(root, 'go')
-        const modulePath = resolve(__dirname, 'displayLinksAuth.ts')
-        const worker = `
-            import { existsSync } from 'node:fs';
-            import { ensureDisplayLinksToken } from ${JSON.stringify(modulePath)};
-            const deadline = Date.now() + 5000;
-            while (!existsSync(${JSON.stringify(barrier)}) && Date.now() < deadline) {
-                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-            }
-            process.stdout.write(ensureDisplayLinksToken(${JSON.stringify(sessionId)}, ${JSON.stringify(root)}));
-        `
-        const run = () => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolvePromise) => {
-            const child = spawn('bun', ['-e', worker], { env: { ...process.env } })
-            let stdout = ''
-            let stderr = ''
-            child.stdout.on('data', (chunk) => { stdout += String(chunk) })
-            child.stderr.on('data', (chunk) => { stderr += String(chunk) })
-            child.on('close', (status) => resolvePromise({ status, stdout, stderr }))
-        })
-        const pending = Promise.all([run(), run()])
-        await new Promise((r) => setTimeout(r, 50))
-        writeFileSync(barrier, 'go')
-        const [a, b] = await pending
-        expect(a.status, `a stderr: ${a.stderr}`).toBe(0)
-        expect(b.status, `b stderr: ${b.stderr}`).toBe(0)
-        expect(a.stdout).toMatch(/^[0-9a-f]{64}$/)
-        expect(b.stdout).toBe(a.stdout)
-        expect(readFileSync(path, 'utf8').trim()).toBe(a.stdout)
-        expect(existsSync(lockDir)).toBe(false)
-    }, 15_000)
 })
