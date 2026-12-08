@@ -71,7 +71,11 @@ export function parseSearchPeersArgs(args: string[]): ParsedSearchPeersArgs {
             continue
         }
         if (!endOfOptions && arg.startsWith('-')) {
-            throw new PingPeerError('bad_args', `unexpected flag: ${arg}`)
+            // Fixed copy — do not echo raw argv (may contain VT/C0) to stderr.
+            throw new PingPeerError(
+                'bad_args',
+                'unexpected flag before --; put dash-prefixed queries after -- (e.g. hapi search-peers -- --dry-run)'
+            )
         }
         if (result.query === undefined) {
             result.query = arg

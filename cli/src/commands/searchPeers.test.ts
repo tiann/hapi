@@ -58,6 +58,19 @@ describe('parseSearchPeersArgs', () => {
     it('still rejects unknown flags before --', () => {
         expect(() => parseSearchPeersArgs(['--dry-run'])).toThrow(PingPeerError)
     })
+
+    it('rejects a control-bearing dash flag without echoing VT to the diagnostic', () => {
+        const dirty = `--dry\u001b[31m-run\u001b[0m\u0007`
+        expect(() => parseSearchPeersArgs([dirty])).toThrow(PingPeerError)
+        try {
+            parseSearchPeersArgs([dirty])
+        } catch (error) {
+            expect(error).toBeInstanceOf(PingPeerError)
+            expect((error as PingPeerError).message).not.toMatch(/\u001b|\u0007/)
+            expect((error as PingPeerError).message).not.toContain(dirty)
+            expect((error as PingPeerError).message).toMatch(/unexpected flag before --/)
+        }
+    })
 })
 
 describe('handleSearchPeersCommand overflow probe', () => {
