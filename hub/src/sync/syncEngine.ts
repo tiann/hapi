@@ -4034,44 +4034,14 @@ export class SyncEngine {
                 throw new ArchiveCleanupError('unconfirmed')
             }
         }
-        if (liveBeforeStop && liveBeforeStop.active !== true) {
-            const probeMeta = liveBeforeStop.metadata
-            const pendingResume = probeMeta?.codexResumePending
-            const reportedMachineId = typeof probeMeta?.machineId === 'string' && probeMeta.machineId.length > 0
-                ? probeMeta.machineId
-                : undefined
-            const probeHostPid = typeof probeMeta?.hostPid === 'number' && probeMeta.hostPid > 0
-                ? probeMeta.hostPid
-                : undefined
-            const runnerOwned = Boolean(pendingResume)
-                || probeMeta?.startedBy === 'runner'
-                || probeMeta?.startedFromRunner === true
-
-            const assertInactiveBindingUnchanged = (
-                expectedMachineId: string,
-                expectedHostPid: number | undefined,
-            ) => {
-                const afterProbe = this.sessionCache.getSession(sessionId)
-                if (!afterProbe || afterProbe.active === true) {
-                    throw new ArchiveCleanupError('working', undefined, 'turn')
-                }
-                const afterMachineId = afterProbe.metadata?.codexResumePending?.machineId
-                    ?? afterProbe.metadata?.machineId
-                if (afterMachineId !== expectedMachineId) {
-                    throw new ArchiveCleanupError('unconfirmed')
-                }
-                if (expectedHostPid !== undefined && afterProbe.metadata?.hostPid !== expectedHostPid) {
-                    throw new ArchiveCleanupError('unconfirmed')
-                }
-                return afterProbe
-            }
-
+        // Pending Codex attempt: STATUS-ATTEMPT before any destructive RPC,
+        // whether the row is active or inactive (#2740 Approach round 16).
+        // "Quiet active" pending launches used to skip the inactive-only
+        // preflight and reach KillSession first. Reservation stays when exit
+        // is unconfirmed — Resume/Reopen recovery terminates attempts.
+        if (liveBeforeStop) {
+            const pendingResume = liveBeforeStop.metadata?.codexResumePending
             if (pendingResume?.machineId) {
-                // Pending Codex resume (#2740): only STATUS-ATTEMPT TERMINATED
-                // may proceed. still_alive / unknown / unreachable keep the
-                // reservation — escape is attempt-scoped Resume/Reopen recovery,
-                // not an archive override. Never probe the prior host's PID;
-                // never bare sessionId stop before the safety decision.
                 if (blocksHardArchive(liveBeforeStop)) {
                     throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
                 }
@@ -4089,7 +4059,12 @@ export class SyncEngine {
                     throw new ArchiveCleanupError('unavailable')
                 }
                 const afterAttempt = this.sessionCache.getSession(sessionId)
-                if (!afterAttempt || afterAttempt.active === true) {
+                if (!afterAttempt) {
+                    throw new ArchiveCleanupError('unconfirmed')
+                }
+                // Inactive start that became active mid-probe → live work.
+                // Active start may stay active until KillSession below.
+                if (liveBeforeStop.active !== true && afterAttempt.active === true) {
                     throw new ArchiveCleanupError('working', undefined, 'turn')
                 }
                 const afterPending = afterAttempt.metadata?.codexResumePending
@@ -4103,52 +4078,88 @@ export class SyncEngine {
                 if (attemptEvidence !== 'already_gone' && attemptEvidence !== 'stopped') {
                     throw refuseUnconfirmedOrWorking(afterAttempt)
                 }
-            } else if (reportedMachineId && probeHostPid !== undefined) {
-                // PID + reporting machine paired. Markerless probe (never tree-kill).
-                // With a recorded hostPid, archive needs affirmative exit evidence
-                // from that probe (#2740 Approach). A probe failure is not exit
-                // proof — do not fall through to KillSession / hub-archive.
-                // Runner-free quiet recovery remains only for the no-hostPid case
-                // below (#1911).
-                let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
-                try {
-                    probeStatus = await stopRunner(reportedMachineId, `PID-${probeHostPid}`)
-                } catch {
-                    throw blocksHardArchive(liveBeforeStop)
-                        ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
-                        : new ArchiveCleanupError('unavailable')
+            }
+        }
+        if (liveBeforeStop && liveBeforeStop.active !== true) {
+            const probeMeta = liveBeforeStop.metadata
+            // Pending attempt already verified above — do not probe the prior
+            // host's PID or fall through on a stale inactive binding.
+            if (!probeMeta?.codexResumePending?.machineId) {
+                const reportedMachineId = typeof probeMeta?.machineId === 'string' && probeMeta.machineId.length > 0
+                    ? probeMeta.machineId
+                    : undefined
+                const probeHostPid = typeof probeMeta?.hostPid === 'number' && probeMeta.hostPid > 0
+                    ? probeMeta.hostPid
+                    : undefined
+                const runnerOwned = probeMeta?.startedBy === 'runner'
+                    || probeMeta?.startedFromRunner === true
+
+                const assertInactiveBindingUnchanged = (
+                    expectedMachineId: string,
+                    expectedHostPid: number | undefined,
+                ) => {
+                    const afterProbe = this.sessionCache.getSession(sessionId)
+                    if (!afterProbe || afterProbe.active === true) {
+                        throw new ArchiveCleanupError('working', undefined, 'turn')
+                    }
+                    const afterMachineId = afterProbe.metadata?.codexResumePending?.machineId
+                        ?? afterProbe.metadata?.machineId
+                    if (afterMachineId !== expectedMachineId) {
+                        throw new ArchiveCleanupError('unconfirmed')
+                    }
+                    if (expectedHostPid !== undefined && afterProbe.metadata?.hostPid !== expectedHostPid) {
+                        throw new ArchiveCleanupError('unconfirmed')
+                    }
+                    return afterProbe
                 }
-                assertInactiveBindingUnchanged(reportedMachineId, probeHostPid)
-                if (probeStatus === 'already_gone' || probeStatus === 'stopped') {
-                    // Generation confirmed dead on the reporting machine.
-                } else if (probeStatus === 'still_alive') {
-                    throw refuseUnconfirmedOrWorking(liveBeforeStop)
-                } else if (runnerOwned) {
-                    let sessionEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+
+                if (reportedMachineId && probeHostPid !== undefined) {
+                    // PID + reporting machine paired. Markerless probe (never tree-kill).
+                    // With a recorded hostPid, archive needs affirmative exit evidence
+                    // from that probe (#2740 Approach). A probe failure is not exit
+                    // proof — do not fall through to KillSession / hub-archive.
+                    // Runner-free quiet recovery remains only for the no-hostPid case
+                    // below (#1911).
+                    let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
                     try {
-                        sessionEvidence = await stopRunner(
-                            reportedMachineId,
-                            `STATUS-${probeHostPid}:${sessionId}`,
-                        )
+                        probeStatus = await stopRunner(reportedMachineId, `PID-${probeHostPid}`)
                     } catch {
                         throw blocksHardArchive(liveBeforeStop)
                             ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
                             : new ArchiveCleanupError('unavailable')
                     }
                     assertInactiveBindingUnchanged(reportedMachineId, probeHostPid)
-                    if (sessionEvidence !== 'already_gone' && sessionEvidence !== 'stopped') {
+                    if (probeStatus === 'already_gone' || probeStatus === 'stopped') {
+                        // Generation confirmed dead on the reporting machine.
+                    } else if (probeStatus === 'still_alive') {
+                        throw refuseUnconfirmedOrWorking(liveBeforeStop)
+                    } else if (runnerOwned) {
+                        let sessionEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+                        try {
+                            sessionEvidence = await stopRunner(
+                                reportedMachineId,
+                                `STATUS-${probeHostPid}:${sessionId}`,
+                            )
+                        } catch {
+                            throw blocksHardArchive(liveBeforeStop)
+                                ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                                : new ArchiveCleanupError('unavailable')
+                        }
+                        assertInactiveBindingUnchanged(reportedMachineId, probeHostPid)
+                        if (sessionEvidence !== 'already_gone' && sessionEvidence !== 'stopped') {
+                            throw refuseUnconfirmedOrWorking(liveBeforeStop)
+                        }
+                    } else {
+                        // Terminal / non-runnerOwned: markerless unknown is not
+                        // affirmative end evidence — refuse before KillSession.
                         throw refuseUnconfirmedOrWorking(liveBeforeStop)
                     }
-                } else {
-                    // Terminal / non-runnerOwned: markerless unknown is not
-                    // affirmative end evidence — refuse before KillSession.
-                    throw refuseUnconfirmedOrWorking(liveBeforeStop)
+                } else if (blocksHardArchive(liveBeforeStop)) {
+                    throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
                 }
-            } else if (blocksHardArchive(liveBeforeStop)) {
-                throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                // No paired hostPid: KillSession / best-effort StopSession below
+                // (quiet terminal without hostPid may archive Runner-free — #1911).
             }
-            // No paired hostPid: KillSession / best-effort StopSession below
-            // (quiet terminal without hostPid may archive Runner-free — #1911).
         }
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing
         // target does not prove the runner child is dead (stale registration,

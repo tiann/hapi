@@ -898,6 +898,52 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeDefined()
     })
 
+    it('refuses quiet ACTIVE pending resume before KillSession (#2740 round 16)', async () => {
+        // STATUS-ATTEMPT must run regardless of active — quiet active pending
+        // used to skip the inactive-only preflight and hit KillSession first.
+        const sessionId = insertActiveSession('sess-pending-active-still-alive', 'machine-old', 4242)
+        const attemptId = '99999999-9999-4999-8999-999999999999'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            startedBy: 'runner' as const,
+            startedFromRunner: true,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'still_alive'
+            }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending?.attemptId)
+            .toBe(attemptId)
+    })
+
     it('refuses pending resume when STATUS-ATTEMPT returns unknown (#2740)', async () => {
         const sessionId = insertActiveSession('sess-pending-unknown', 'machine-old', 4242)
         const attemptId = '77777777-7777-4777-8777-777777777777'
