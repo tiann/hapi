@@ -2,9 +2,11 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
     existsSync,
     linkSync,
+    lstatSync,
     mkdirSync,
     readFileSync,
     renameSync,
+    rmSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs'
@@ -35,15 +37,19 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  * final path so readers never observe an empty or partial file (lock-free).
  *
  * When hard links are unavailable (EXDEV/EPERM/ENOTSUP) or an empty legacy
- * file needs recovery, a narrow `${path}.init` exclusive *file* lock
- * serializes temp+rename publish. The lock bytes are complete `pid\\ntoken\\n`
- * (link of a private temp, or wx of the full buffer): only the owner releases
- * it, and waiters reclaim only when that pid is dead.
+ * file needs recovery, a narrow `${path}.init` exclusive *directory* lock
+ * serializes temp+rename publish. `mkdir` is the acquire primitive; owner
+ * metadata is `pid\\ntoken\\n` written exclusively inside the dir. Only the
+ * owner releases it. Waiters reclaim a dead holder by renaming the dir aside
+ * and verifying the moved owner still matches — restore uses rename-back,
+ * which cannot overwrite a successor's mkdir on POSIX.
  *
  * Empty-file recovery: no current same-filesystem (link) writer can produce
  * an empty credential. An existing empty file is therefore legacy (older
  * versions or a crashed direct-write). Recovery runs under the init lock.
  */
+
+const INIT_OWNER_FILE = 'owner'
 
 const INIT_LOCK_WAIT_MS = 5_000
 
@@ -62,99 +68,111 @@ function processAlive(pid: number): boolean {
     }
 }
 
-/**
- * Exclusive file lock carrying complete `pid\\ntoken\\n` bytes. Prefer link of a
- * private temp so the lock path never appears empty; fall back to wx of the
- * complete buffer when hard links are unavailable.
- */
-function tryAcquireInitLockFile(lockPath: string, holderToken: string): boolean {
-    const body = `${process.pid}\n${holderToken}\n`
-    const tmp = `${lockPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-    writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600 })
+function initOwnerPath(lockDir: string): string {
+    return join(lockDir, INIT_OWNER_FILE)
+}
+
+function readInitOwner(lockDir: string): string | null {
     try {
-        try {
-            linkSync(tmp, lockPath)
-            return true
-        } catch (error) {
-            const code = error && typeof error === 'object' && 'code' in error
-                ? (error as NodeJS.ErrnoException).code
-                : undefined
-            if (code === 'EEXIST') return false
-            if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOTSUP' || code === 'EINVAL') {
-                try {
-                    writeFileSync(lockPath, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-                    return true
-                } catch (wxError) {
-                    const wxCode = wxError && typeof wxError === 'object' && 'code' in wxError
-                        ? (wxError as NodeJS.ErrnoException).code
-                        : undefined
-                    if (wxCode === 'EEXIST') return false
-                    throw wxError
-                }
-            }
-            throw error
-        }
-    } finally {
-        try {
-            unlinkSync(tmp)
-        } catch {
-            // Best-effort.
-        }
+        const raw = readFileSync(initOwnerPath(lockDir), 'utf8')
+        return raw.length > 0 ? raw : null
+    } catch {
+        // Missing owner: another process mid-acquire — treat as live.
+        return null
     }
 }
 
-function releaseInitLockFile(lockPath: string, holderToken: string): void {
+/**
+ * Exclusive directory lock. `mkdir` is atomic; owner metadata is written with
+ * `wx` so a restored foreign dir cannot be claimed. No partial owner window is
+ * treated as reclaimable.
+ */
+function tryAcquireInitLockDir(lockDir: string, holderToken: string): boolean {
     try {
-        const raw = readFileSync(lockPath, 'utf8')
-        const lines = raw.split('\n')
-        if (lines[1] !== holderToken) return
-        unlinkSync(lockPath)
+        mkdirSync(lockDir)
+    } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error
+            ? (error as NodeJS.ErrnoException).code
+            : undefined
+        if (code === 'EEXIST') return false
+        throw error
+    }
+    const body = `${process.pid}\n${holderToken}\n`
+    try {
+        writeFileSync(initOwnerPath(lockDir), body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+        return true
+    } catch {
+        // Directory is not really ours (restore raced in, or leftover junk).
+        try {
+            rmSync(lockDir, { recursive: true, force: true })
+        } catch {
+            // Best-effort.
+        }
+        return false
+    }
+}
+
+function releaseInitLockDir(lockDir: string, holderToken: string): void {
+    try {
+        const raw = readInitOwner(lockDir)
+        if (!raw || raw.split('\n')[1] !== holderToken) return
+        rmSync(lockDir, { recursive: true, force: true })
     } catch {
         // Missing or foreign — leave it.
     }
 }
 
 /**
- * Reclaim only when the recorded holder pid is dead. Rename the lock aside
- * first, then verify the moved bytes still match the dead observation so a
- * second waiter cannot unlink a successor's live lock.
+ * Reclaim only when the recorded holder pid is dead. Rename the lock dir aside,
+ * then verify the moved owner still matches the dead observation. A mistaken
+ * move of a successor's live dir is restored via rename-back — on POSIX that
+ * cannot overwrite another mkdir already at the path.
  */
-function reclaimDeadInitLockFile(lockPath: string): boolean {
-    let observed: string
+function reclaimDeadInitLockDir(lockDir: string): boolean {
+    // Legacy file lock from older tips: move aside if the holder pid is dead.
     try {
-        observed = readFileSync(lockPath, 'utf8')
-    } catch {
-        return false
-    }
-    const pid = Number.parseInt(observed.split('\n')[0] ?? '', 10)
-    if (processAlive(pid)) return false
-    const tomb = `${lockPath}.dead-${process.pid}-${randomBytes(4).toString('hex')}`
-    try {
-        renameSync(lockPath, tomb)
-    } catch {
-        return false
-    }
-    let moved: string
-    try {
-        moved = readFileSync(tomb, 'utf8')
-    } catch {
-        return false
-    }
-    if (moved !== observed) {
-        // Renamed a successor's lock — restore if the path is free.
-        try {
-            renameSync(tomb, lockPath)
-        } catch {
+        const st = lstatSync(lockDir)
+        if (st.isFile()) {
+            const observed = readFileSync(lockDir, 'utf8')
+            const pid = Number.parseInt(observed.split('\n')[0] ?? '', 10)
+            if (processAlive(pid)) return false
+            const tomb = `${lockDir}.dead-file-${process.pid}-${randomBytes(4).toString('hex')}`
             try {
+                renameSync(lockDir, tomb)
                 unlinkSync(tomb)
             } catch {
-                // Best-effort.
+                return false
             }
+            return true
+        }
+        if (!st.isDirectory()) return false
+    } catch {
+        return false
+    }
+
+    const observed = readInitOwner(lockDir)
+    // No owner yet → mid-acquire; never reclaim.
+    if (!observed) return false
+    const pid = Number.parseInt(observed.split('\n')[0] ?? '', 10)
+    if (processAlive(pid)) return false
+    const tomb = `${lockDir}.dead-${process.pid}-${randomBytes(4).toString('hex')}`
+    try {
+        renameSync(lockDir, tomb)
+    } catch {
+        return false
+    }
+    const moved = readInitOwner(tomb)
+    if (moved !== observed) {
+        // Renamed a successor's lock — restore; fails safely if path is taken.
+        try {
+            renameSync(tomb, lockDir)
+        } catch {
+            // Leave tomb for the displaced holder / later sweep; do not delete.
         }
         return false
     }
     try {
-        unlinkSync(tomb)
+        rmSync(tomb, { recursive: true, force: true })
     } catch {
         // Best-effort tomb cleanup.
     }
@@ -224,11 +242,11 @@ function replaceEmptyDisplayLinksTokenFile(path: string, token: string): string 
  * reclaimed.
  */
 function mintUnderInitLock(path: string, token: string): string {
-    const lockPath = `${path}.init`
+    const lockDir = `${path}.init`
     const deadline = Date.now() + INIT_LOCK_WAIT_MS
     while (true) {
         const holderToken = randomBytes(16).toString('hex')
-        if (tryAcquireInitLockFile(lockPath, holderToken)) {
+        if (tryAcquireInitLockDir(lockDir, holderToken)) {
             try {
                 const underLock = readPublishedDisplayLinksToken(path)
                 if (underLock) return underLock
@@ -240,13 +258,13 @@ function mintUnderInitLock(path: string, token: string): string {
                 if (peer) return peer
                 return replaceEmptyDisplayLinksTokenFile(path, token)
             } finally {
-                releaseInitLockFile(lockPath, holderToken)
+                releaseInitLockDir(lockDir, holderToken)
             }
         }
         const peer = readPublishedDisplayLinksToken(path)
         if (peer) return peer
         // Never yank a live owner's lock (empty-recovery rename race).
-        reclaimDeadInitLockFile(lockPath)
+        reclaimDeadInitLockDir(lockDir)
         if (Date.now() >= deadline) {
             const stillPeer = readPublishedDisplayLinksToken(path)
             if (stillPeer) return stillPeer

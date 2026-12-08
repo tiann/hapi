@@ -150,8 +150,9 @@ describe('display-links credential home', () => {
         const path = join(root, 'sessions', sessionId, 'display-links.token')
         mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
         writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
-        const lockPath = `${path}.init`
-        writeFileSync(lockPath, `${process.pid}\nlive-holder\n`, {
+        const lockDir = `${path}.init`
+        mkdirSync(lockDir)
+        writeFileSync(join(lockDir, 'owner'), `${process.pid}\nlive-holder\n`, {
             encoding: 'utf8',
             mode: 0o600,
             flag: 'wx',
@@ -164,10 +165,10 @@ describe('display-links credential home', () => {
         if (!credential.ok) {
             expect(credential.error).toMatch(/timed out|credential unavailable/i)
         }
-        expect(existsSync(lockPath)).toBe(true)
-        expect(readFileSync(lockPath, 'utf8')).toContain('live-holder')
+        expect(existsSync(lockDir)).toBe(true)
+        expect(readFileSync(join(lockDir, 'owner'), 'utf8')).toContain('live-holder')
         // Cleanup for afterEach.
-        rmSync(lockPath, { force: true })
+        rmSync(lockDir, { recursive: true, force: true })
     }, 15_000)
 
     it('two processes recovering the same empty file converge on one live credential', () => {
@@ -204,7 +205,7 @@ describe('display-links credential home', () => {
         const path = join(root, 'sessions', sessionId, 'display-links.token')
         mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
         writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
-        const lockPath = `${path}.init`
+        const lockDir = `${path}.init`
         const zombie = spawn('bun', ['-e', 'setTimeout(() => {}, 60_000)'], {
             stdio: 'ignore',
             detached: true,
@@ -215,7 +216,8 @@ describe('display-links credential home', () => {
         await new Promise<void>((resolvePromise) => {
             zombie.once('exit', () => resolvePromise())
         })
-        writeFileSync(lockPath, `${deadPid}\ndead-holder\n`, {
+        mkdirSync(lockDir)
+        writeFileSync(join(lockDir, 'owner'), `${deadPid}\ndead-holder\n`, {
             encoding: 'utf8',
             mode: 0o600,
             flag: 'wx',
@@ -249,6 +251,6 @@ describe('display-links credential home', () => {
         expect(a.stdout).toMatch(/^[0-9a-f]{64}$/)
         expect(b.stdout).toBe(a.stdout)
         expect(readFileSync(path, 'utf8').trim()).toBe(a.stdout)
-        expect(existsSync(lockPath)).toBe(false)
+        expect(existsSync(lockDir)).toBe(false)
     }, 15_000)
 })
