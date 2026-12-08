@@ -657,6 +657,40 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         }
     })
 
+    it('archive never sends destructive ATTEMPT- stop during pending preflight (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-no-attempt-stop', 'machine-old', 4242)
+        const attemptId = '44444444-4444-4444-8444-444444444444'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'still_alive'
+            }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(stopIds.some(id => id.startsWith('ATTEMPT-') && !id.startsWith('STATUS-ATTEMPT-'))).toBe(false)
+    })
+
     it('refuses archive while a Codex resume attempt is still starting (#2020 / #2740)', async () => {
         // Attempt-scoped STATUS must outrank an older inactive binding: a
         // still_alive / unknown attempt refuses before KillSession/StopSession.

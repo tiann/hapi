@@ -1497,6 +1497,39 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return 'unknown';
       }
 
+      // Destructive stop scoped to one Codex resume attempt (#2740). Resume /
+      // Reopen retry uses this after STATUS-ATTEMPT shows the attempt still
+      // alive; archive must not — it stays on the read-only STATUS-ATTEMPT path.
+      if (sessionId.startsWith('ATTEMPT-')) {
+        const attemptId = sessionId.slice('ATTEMPT-'.length);
+        if (!attemptId) return 'unknown';
+        const attempt = resumeAttempts.get(attemptId);
+        if (!attempt) {
+          return hasVerifiedExit(attemptId) ? 'already_gone' : 'unknown';
+        }
+        if (attempt.state === 'starting' || typeof attempt.pid !== 'number' || attempt.pid <= 0) {
+          // Registered before fork — no OS child to signal yet.
+          return 'still_alive';
+        }
+        const pid = attempt.pid;
+        const marker = persistedResumeProcesses.get(pid)?.processStartMarker
+          ?? getProcessStartMarker(pid)
+          ?? undefined;
+        if (!marker) {
+          // Markerless attempt stop stays fail-closed (PID reuse).
+          return 'unknown';
+        }
+        const status = await attemptStopSession(
+          `PID-${pid}`,
+          { processStartMarker: marker },
+          terminated,
+        );
+        if (status === 'stopped' || status === 'already_gone') {
+          completeResumeAttempt(attemptId);
+        }
+        return status;
+      }
+
       const { findRuntime } = await import('@/codex/shared/registry');
       const sharedRuntime = await findRuntime(sessionId);
       if (sharedRuntime) {

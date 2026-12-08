@@ -2566,8 +2566,9 @@ export class SyncEngine {
             this.writeCodexResumePending(session.id, session.namespace, undefined)
             return true
         }
-        // Prefer attempt-scoped exit evidence when present (#2740). Bare
-        // session StopSession can hit a replacement generation.
+        // Attempt-scoped recovery (#2740): read-only STATUS first; if the
+        // attempt is still alive and the Hub row is still unready, stop that
+        // attempt only (never bare sessionId — that can hit a replacement).
         let stopped: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
         if (pending.attemptId) {
             try {
@@ -2578,7 +2579,40 @@ export class SyncEngine {
             } catch {
                 return false
             }
-            if (stopped !== 'already_gone') return false
+            if (stopped !== 'already_gone') {
+                const live = this.sessionCache.getSession(session.id) ?? session
+                if (
+                    live.active
+                    && this.sessionReadyIds.has(live.id)
+                    && live.metadata?.codexSessionId === pending.nativeSessionId
+                ) {
+                    this.writeCodexResumePending(session.id, session.namespace, undefined)
+                    return true
+                }
+                // Still unready — explicit retry stop for this attempt only.
+                if (
+                    live.metadata?.codexResumePending?.attemptId !== pending.attemptId
+                    || live.metadata?.codexResumePending?.machineId !== pending.machineId
+                ) {
+                    return false
+                }
+                try {
+                    stopped = await this.rpcGateway.stopRunnerSession(
+                        pending.machineId,
+                        `ATTEMPT-${pending.attemptId}`,
+                    )
+                } catch {
+                    return false
+                }
+                if (stopped !== 'stopped' && stopped !== 'already_gone') return false
+                const afterStop = this.sessionCache.getSession(session.id)
+                if (
+                    afterStop?.metadata?.codexResumePending?.attemptId
+                    && afterStop.metadata.codexResumePending.attemptId !== pending.attemptId
+                ) {
+                    return false
+                }
+            }
         } else {
             stopped = await this.rpcGateway.stopRunnerSession(pending.machineId, session.id)
             if (stopped !== 'stopped' && stopped !== 'already_gone') return false
