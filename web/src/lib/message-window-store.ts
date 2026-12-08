@@ -916,6 +916,10 @@ function applyLatestResponse(
     const preserved = options.replaceServerRows
         ? previous.messages.filter((message) => (
             optimisticMessage(message)
+            // The steered marker is live-only (the hub never persists it), so
+            // an authoritative replacement must keep the client row to carry
+            // the badge onto the fresh server copy.
+            || message.steered === true
             || options.requestBaseline.get(message.id) !== message
         ))
         : previous.messages

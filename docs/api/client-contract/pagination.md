@@ -94,7 +94,7 @@ Client contract:
 
 - **`after` request** — always send your cached `epoch`. On mismatch the server answers with the latest page and `reset: true`; **discard the entire local window** and replace it with that page.
 - **`before` request** — the response's `page.epoch` may differ from your cached one; if it does, your cursors are meaningless: drop cursor state, flag the window for a latest reset, and run a fresh tail sync (web: `fetchOlderMessages` → `epoch-reset` outcome).
-- A structural change is also announced live via the `messages-invalidated` SSE event — on the open session, clear the window and tail-sync from scratch.
+- A structural change is also announced live via the `messages-invalidated` SSE event — on the open session, clear the window and tail-sync from scratch. Exception: a steered late confirmation bumps the epoch without the event; the open client re-sorts the consumed row in place, and the next epoch-mismatched page read returns the reordered page with `reset: true`.
 
 ---
 

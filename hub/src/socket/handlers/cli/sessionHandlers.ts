@@ -604,7 +604,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             ? store.messages.lookupQueuedMessage(data.sid, localIds[0]) : null
         const publishedAt = stored?.status === 'invoked' ? stored.message.invokedAt ?? invokedAt : invokedAt
         onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt: publishedAt, ...(data.steered === true ? { steered: true } : {}) })
-        if (invalidate) onWebappEvent?.({ type: 'messages-invalidated', sessionId: data.sid })
+        // A steered late confirmation reorders already-delivered rows, but the
+        // consumed event above carries the placed position and clients re-sort
+        // on it in place. The epoch bump (via `invalidate` in the transaction)
+        // reconciles every page reader; no `messages-invalidated` push is
+        // needed, and one would discard the window the ack just updated.
     })
 
     socket.on('messages-indeterminate', (data: { sid: string; localIds: string[] }) => {

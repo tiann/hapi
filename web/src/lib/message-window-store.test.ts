@@ -2711,6 +2711,83 @@ describe('optimistic and queued-message operations', () => {
         expect(getMessageWindowState(id).tailRevision).toBe(beforeConsumed + 1)
     })
 
+    it('keeps the steered badge, history and optimistic sends through the consumed reorder and the following refresh', async () => {
+        const id = sessionId('steered-consumed-refresh')
+        const queuedSteerRow = (): DecryptedMessage => ({
+            id: 'stored-steer',
+            seq: 2,
+            localId: 'steer-1',
+            content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+            createdAt: 2_500,
+            invokedAt: null,
+            deliveryState: 'indeterminate',
+            deliveryPending: true
+        } as DecryptedMessage)
+        const consumedSteerRow = (): DecryptedMessage => ({
+            id: 'stored-steer',
+            seq: 2,
+            localId: 'steer-1',
+            content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+            createdAt: 2_500,
+            invokedAt: 4_500
+        } as DecryptedMessage)
+        await syncTailMessages(createApi(vi.fn(async () => latestResponse([
+            makeUserMessage({ id: 'old-1', seq: 1, createdAt: 1_000, invokedAt: 1_000 }),
+            queuedSteerRow(),
+            makeAgentMessage({ id: 'before-1', seq: 3, at: 3_000 }),
+            makeAgentMessage({ id: 'before-2', seq: 4, at: 4_000 }),
+            makeAgentMessage({ id: 'reply', seq: 5, at: 5_000 })
+        ], { epoch: 7 }))), id)
+        appendOptimisticMessage(id, makeUserMessage({
+            id: 'opt-1',
+            localId: 'opt-1',
+            createdAt: 6_000,
+            invokedAt: null,
+            status: 'queued'
+        }))
+
+        // Until the ack, the steer sorts by its enqueue time.
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual([
+            'old-1', 'stored-steer', 'before-1', 'before-2', 'reply', 'opt-1'
+        ])
+
+        markMessagesConsumed(id, ['steer-1'], 4_500, true)
+
+        // The ack moves the row to its placed position: between the
+        // interrupted output and the reply, badge set, history and the
+        // optimistic send untouched.
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual([
+            'old-1', 'before-1', 'before-2', 'stored-steer', 'reply', 'opt-1'
+        ])
+        expect(getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')).toMatchObject({
+            invokedAt: 4_500,
+            steered: true,
+            status: 'sent'
+        })
+
+        // The epoch moved under the window while the reorder landed, so the
+        // next sync reads a reset verdict. The authoritative replacement must
+        // not drop the live steered badge (the hub never persists it), the
+        // loaded history, or the optimistic send.
+        await syncTailMessages(createApi(vi.fn(async () => latestResponse([
+            makeUserMessage({ id: 'old-1', seq: 1, createdAt: 1_000, invokedAt: 1_000 }),
+            consumedSteerRow(),
+            makeAgentMessage({ id: 'before-1', seq: 3, at: 3_000 }),
+            makeAgentMessage({ id: 'before-2', seq: 4, at: 4_000 }),
+            makeAgentMessage({ id: 'reply', seq: 5, at: 5_000 })
+        ], { epoch: 8, reset: true }))), id)
+
+        expect(getMessageWindowState(id).epoch).toBe(8)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual([
+            'old-1', 'before-1', 'before-2', 'stored-steer', 'reply', 'opt-1'
+        ])
+        expect(getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')).toMatchObject({
+            invokedAt: 4_500,
+            steered: true
+        })
+        expect(getMessageWindowState(id).messages.find(message => message.id === 'opt-1')).toBeDefined()
+    })
+
     it('reconciles queued candidates without a secondary pending collection', () => {
         const id = sessionId('queued-reconcile')
         ingestIncomingMessages(id, [
