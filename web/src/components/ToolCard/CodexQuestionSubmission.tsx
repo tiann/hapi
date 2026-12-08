@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { ApiError } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 import type { SessionResponse } from '@/types/api'
 import type { ChatToolCall } from '@/chat/types'
@@ -52,12 +53,21 @@ export function CodexQuestionSubmissionProvider({ children }: { children: ReactN
     useEffect(() => queryClient.getQueryCache().subscribe(event => {
         const [scope, sessionId, ...rest] = event.query.queryKey
         if (scope !== queryKeys.sessionDetails[0] || typeof sessionId !== 'string' || rest.length) return
-        // Only a successful refresh that carries agentState can retire a receipt;
-        // a cache eviction says nothing about the question and keeps it.
-        // After a missed removal event, a 404 leaves the receipt until the tab
-        // reloads or the session id is cleared. Nothing reads a receipt for a
-        // session that no longer renders.
-        if (event.type !== 'updated' || event.action.type !== 'success') return
+        if (event.type !== 'updated') return
+        if (event.action.type === 'error') {
+            // A missed removal event can leave a receipt behind after the chat
+            // unmounts. Only the hub's own `Session not found` 404 (see
+            // hub/src/web/routes/guards.ts) proves the session is gone: a proxy
+            // or tunnel 404 with a foreign body would otherwise reopen an
+            // answered form. Network/5xx failures and evictions keep receipts.
+            if (event.action.error instanceof ApiError
+                && event.action.error.status === 404
+                && event.action.error.code === 'Session not found') {
+                clearCodexQuestionReceipts(sessionId)
+            }
+            return
+        }
+        if (event.action.type !== 'success') return
         const detail = event.query.state.data as SessionResponse | undefined
         const agentState = detail?.session.agentState
         if (!agentState) return

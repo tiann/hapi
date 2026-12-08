@@ -1,7 +1,8 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { expect, it } from 'vitest'
+import { ApiError } from '@/api/client'
 import { createQueryClient } from '@/lib/query-client'
 import { queryKeys } from '@/lib/query-keys'
 import type { AgentState } from '@/types/api'
@@ -87,4 +88,55 @@ it('keeps an answered receipt when the session detail query is evicted while unf
     // Once the hub reports a new issuance, a stale snapshot for the old one is no longer authoritative.
     act(() => { client.setQueryData(queryKeys.session('session'), { session: { id: 'session', agentState: { requests: {} } } }) })
     expect(getCodexQuestionSubmission(result.current.submissions, 'question', 'issuance')).toBeUndefined()
+})
+
+function setupReceiptWithFailingDetail() {
+    const client = createQueryClient()
+    const key = queryKeys.session('session')
+    client.setQueryData(key, { session: { id: 'session', agentStateVersion: 1, agentState: state('issuance') } })
+    let failure: Error = new Error('Network request failed')
+    const failWith = (error: Error) => { failure = error }
+    const fetchDetail = async () => {
+        // Drop the data-seeded query so the fetch really runs this spec's
+        // queryFn; an existing query keeps its own (missing) queryFn.
+        client.removeQueries({ queryKey: key })
+        const detailQuery = client.getQueryCache().build(client, {
+            queryKey: key,
+            queryFn: async () => { throw failure },
+            retry: false
+        })
+        await detailQuery.fetch().catch(() => {})
+    }
+    const { result } = renderHook(() => useCodexQuestionSubmission('session'), {
+        wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={client}><CodexQuestionSubmissionProvider>{children}</CodexQuestionSubmissionProvider></QueryClientProvider>
+        )
+    })
+    const receipt: CodexQuestionSubmission = { status: 'answered', answers: { q: { answers: ['Web'] } } }
+    act(() => result.current.record!('session', 'question', 'issuance', receipt))
+    const lookup = () => getCodexQuestionSubmission(result.current.submissions, 'question', 'issuance')
+    return { client, failWith, fetchDetail, lookup, receipt }
+}
+
+it('clears receipts after a confirmed session detail 404 but keeps them on transient failures and eviction', async () => {
+    const { client, failWith, fetchDetail, lookup, receipt } = setupReceiptWithFailingDetail()
+
+    failWith(new ApiError('HTTP 503 Service Unavailable: {"error":"try again"}', 503))
+    await act(async () => { await fetchDetail() })
+    await waitFor(() => expect(lookup()).toEqual(receipt))
+    act(() => { client.getQueryCache().clear() })
+    expect(lookup()).toEqual(receipt)
+
+    // The 404 body and code mirror what the hub's session guard answers.
+    failWith(new ApiError('HTTP 404 Not Found: {"error":"Session not found"}', 404, 'Session not found', '{"error":"Session not found"}'))
+    await act(async () => { await fetchDetail() })
+    await waitFor(() => expect(lookup()).toBeUndefined())
+})
+
+it('keeps receipts when a proxy or tunnel answers the detail query 404 without the hub body', async () => {
+    const { failWith, fetchDetail, lookup, receipt } = setupReceiptWithFailingDetail()
+
+    failWith(new ApiError('HTTP 404 Not Found: <html><body>404 Not Found</body></html>', 404))
+    await act(async () => { await fetchDetail() })
+    await waitFor(() => expect(lookup()).toEqual(receipt))
 })
