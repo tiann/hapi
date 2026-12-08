@@ -321,6 +321,10 @@ type AgyTurn = {
     steers: Promise<void>[];
     // Steers agy may have taken; one put back in the queue no longer counts.
     steersTaken: number;
+    // ACP replies still owed: the main prompt and each accepted steer.
+    pendingReplies: number;
+    // An auto turn whose replies are all in has left auto: later messages run as the next turn.
+    repliesClosed: boolean;
     // agy's answers to the turn's requests, before HAPI drains late output.
     mainAnswered: Promise<void>;
     answerMain: () => void;
@@ -1451,6 +1455,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             },
             steers: [],
             steersTaken: 0,
+            pendingReplies: 1,
+            repliesClosed: false,
             mainAnswered,
             answerMain,
             steerAnswers: [],
@@ -1596,13 +1602,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         onAnswered: () => {
                             turn.answeredAt = Date.now();
                             turn.answerMain();
-                            // Not in `auto` while late output drains. A steered turn keeps it until it ends.
-                            // Deferred so a failed prompt marks the backend lost first: no reset on a dead agy.
-                            setTimeout(() => {
-                                if (this.turn === turn && !turn.aborted && turn.steers.length === 0 && turn.steersTaken === 0) {
-                                    void this.leaveAutoMode().catch(() => {});
-                                }
-                            }, 0);
+                            this.noteReplyAnswered(turn);
                         }
                     }
                 });
@@ -1797,6 +1797,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return !!backend && supportsAgyLiveIdleWakeups(backend.getAgentVersion()) && backend.hasMessageHandler();
     }
 
+    /**
+     * Once the main prompt and every accepted steer have been answered, an
+     * auto turn leaves auto while late output drains and takes no more steers.
+     * Deferred so a failed prompt marks the backend lost first: no reset on a dead agy.
+     */
+    private noteReplyAnswered(turn: AgyTurn): void {
+        turn.pendingReplies -= 1;
+        setTimeout(() => {
+            if (this.turn !== turn || turn.aborted || turn.pendingReplies > 0) return;
+            if (!this.autoBackend || this.autoBackend !== this.backend) return;
+            turn.repliesClosed = true;
+            void this.leaveAutoMode().catch(() => {});
+        }, 0);
+    }
+
     private async waitForSteers(turn: AgyTurn): Promise<void> {
         while (turn.steers.length > 0) {
             const pending = [...turn.steers];
@@ -1822,7 +1837,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
         const turn = this.turn;
-        if (!turn || turn.aborted || !backend || !acpSessionId || this.shouldExit) {
+        if (!turn || turn.aborted || turn.repliesClosed || !backend || !acpSessionId || this.shouldExit) {
             return { steered: false, error: 'No active steerable turn' };
         }
         // agy rejects a prompt while an approval or a question is open.
@@ -1903,7 +1918,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
             }
         );
-        if (this.turn !== turn || this.backend !== backend || turn.aborted) {
+        if (this.turn !== turn || this.backend !== backend || turn.aborted || turn.repliesClosed) {
             await restoreQueued();
             return { steered: false, error: 'Active turn changed' };
         }
@@ -1940,6 +1955,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const settled = Promise.all([steer.dispatched, steer.completed]).then(() => {}, () => {});
         turn.steers.push(settled);
         turn.steersTaken += 1;
+        turn.pendingReplies += 1;
+        void steer.answered.then(() => this.noteReplyAnswered(turn));
         steerCounted = true;
         turn.steerAnswers.push(steer.answered.then(() => {
             if (this.turn === turn) {

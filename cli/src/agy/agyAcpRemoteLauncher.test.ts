@@ -2293,6 +2293,42 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         await run;
     });
 
+    it('leaves auto once the last steer is answered, while its output drains', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend, { permissionMode: 'always-proceed' });
+        queue.push('also lint', { permissionMode: 'always-proceed' }, 'steer-1');
+        expect(await steerRpc(client)({ localId: 'steer-1' })).toEqual({ steered: true });
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        // The main prompt answered, but the steer's reply is still owed.
+        expect(backend.setModeCalls).toEqual(['auto']);
+
+        backend.steerCompletions[0]!.answer();
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+        expect(backend.processingMessage).toBe(true);
+
+        backend.steerCompletions[0]!.resolve('end_turn');
+        queue.close();
+        await run;
+    });
+
+    it('runs a message that arrives after an auto turn left auto as the next turn', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.postResponseDrainMs = 300;
+        queue.push('first', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+
+        queue.push('late', { permissionMode: 'always-proceed' }, 'late');
+        expect(await steerRpc(client)({ localId: 'late' }))
+            .toEqual({ steered: false, error: 'No active steerable turn' });
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        queue.close();
+        await run;
+        expect(backend.setModeCalls).toEqual(['auto', 'default', 'auto', 'default']);
+    });
+
     it('holds a steer when agy dies after the interrupted request returned', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, release } = await heldTurn(backend);
