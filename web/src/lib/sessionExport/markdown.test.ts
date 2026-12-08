@@ -203,8 +203,9 @@ describe('serializeSessionMarkdown', () => {
         expect(markdown).not.toContain('Exact-copy')
     })
 
-    it('whitelists display_links tool-call input fields in export markdown', () => {
+    it('whitelists HAPI per-session display_links tool-call input in export markdown', () => {
         const junk = 'SENTINEL_TOOLCALL_VK' + 'K'
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
         const markdown = serializeSessionMarkdown(makeExport([
             {
                 id: 'tool-links',
@@ -225,7 +226,7 @@ describe('serializeSessionMarkdown', () => {
                                     {
                                         type: 'tool_use',
                                         id: 'toolu_links',
-                                        name: 'display_links',
+                                        name: toolName,
                                         input: {
                                             urls: [{ href: 'https://example.com/public' }],
                                             texts: [{ value: junk, title: 'gate' }],
@@ -240,7 +241,7 @@ describe('serializeSessionMarkdown', () => {
             }
         ]))
 
-        expect(markdown).toContain('display_links')
+        expect(markdown).toContain(toolName)
         expect(markdown).toContain('https://example.com/public')
         expect(markdown).not.toContain(junk)
         expect(markdown).not.toContain('gate')
