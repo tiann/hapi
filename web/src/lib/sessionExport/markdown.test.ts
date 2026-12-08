@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { serializeSessionMarkdown } from './markdown'
+import { unified } from 'unified'
+import remarkParse from 'remark-parse'
+import { serializeSessionMarkdown, formatDisplayLinkMarkdown } from './markdown'
 import type { HapiSessionExport } from '@hapi/protocol/sessionExport'
 
 function makeExport(
@@ -244,6 +246,17 @@ describe('serializeSessionMarkdown', () => {
         expect(markdown).not.toContain('%5B')
         expect(markdown).toContain('[Angled](<https://example.com/report%3Cdraft%3E.pdf>)')
         expect(markdown).not.toContain('reportdraft.pdf')
+    })
+
+    it('preserves literal entity text in Markdown destinations after CommonMark parse', () => {
+        const href = 'https://example.com/a&amp;b'
+        const markdown = formatDisplayLinkMarkdown({ href, title: 'Entity' })
+        expect(markdown).toBe('[Entity](<https://example.com/a&amp;amp;b>)')
+        const tree = unified().use(remarkParse).parse(markdown) as {
+            children: Array<{ children?: Array<{ type: string; url?: string }> }>
+        }
+        const link = tree.children[0]?.children?.find((node) => node.type === 'link')
+        expect(link?.url).toBe(href)
     })
 
     it('whitelists HAPI per-session display_links tool-call input in export markdown', () => {

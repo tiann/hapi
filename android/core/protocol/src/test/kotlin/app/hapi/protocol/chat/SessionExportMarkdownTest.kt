@@ -540,6 +540,35 @@ class SessionExportMarkdownTest {
         assertFalse("reportdraft.pdf" in markdown)
     }
 
+    @Test
+    fun `display-links export escapes ampersands so entity spellings survive Markdown`() {
+        val entity = "https://example.com/a&amp;b"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl3", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl3",
+                        "urls": [
+                          { "href": "$entity", "title": "Entity" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [Entity](<https://example.com/a&amp;amp;b>)" in markdown)
+        assertFalse("[Entity](<$entity>)" in markdown)
+    }
+
     // ------------------------------------------------------------- timestamps --
 
     @Test

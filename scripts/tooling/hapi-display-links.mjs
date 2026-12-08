@@ -14,7 +14,14 @@
  */
 
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+    existsSync,
+    linkSync,
+    mkdirSync,
+    readFileSync,
+    unlinkSync,
+    writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { resolveDisplayLinksHubBase } from './hapi-display-links-hub.mjs'
@@ -276,21 +283,55 @@ let localToken = ''
 try {
     if (existsSync(tokenPath)) {
         localToken = readFileSync(tokenPath, 'utf8').trim()
+        if (!localToken) {
+            // Stale empty placeholder — recreate like CLI ensureDisplayLinksToken.
+            unlinkSync(tokenPath)
+        }
     }
     if (!localToken) {
-        // Match CLI ensureDisplayLinksToken: create-if-absent (wx) so concurrent
-        // recoveries share one token without a session restart.
+        // Match CLI: write privately, then link-create-if-absent so the final
+        // path is only visible with complete contents; losers read the winner.
         const candidate = randomBytes(32).toString('hex')
         mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
+        const tmp = join(
+            dirname(tokenPath),
+            `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
+        )
+        writeFileSync(tmp, `${candidate}\n`, { encoding: 'utf8', mode: 0o600 })
         try {
-            writeFileSync(tokenPath, `${candidate}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-            localToken = candidate
-        } catch (error) {
-            if (error && typeof error === 'object' && error.code === 'EEXIST') {
-                localToken = readFileSync(tokenPath, 'utf8').trim()
-                if (!localToken) throw new Error('display-links token file exists but is empty')
-            } else {
-                throw error
+            try {
+                linkSync(tmp, tokenPath)
+                localToken = candidate
+            } catch (error) {
+                if (error && typeof error === 'object' && error.code === 'EEXIST') {
+                    localToken = readFileSync(tokenPath, 'utf8').trim()
+                    if (!localToken) throw new Error('display-links token file exists but is empty')
+                } else if (error && typeof error === 'object'
+                    && (error.code === 'EPERM' || error.code === 'ENOTSUP' || error.code === 'EINVAL')) {
+                    try {
+                        writeFileSync(tokenPath, `${candidate}\n`, {
+                            encoding: 'utf8',
+                            mode: 0o600,
+                            flag: 'wx',
+                        })
+                        localToken = candidate
+                    } catch (fallbackError) {
+                        if (fallbackError && typeof fallbackError === 'object' && fallbackError.code === 'EEXIST') {
+                            localToken = readFileSync(tokenPath, 'utf8').trim()
+                            if (!localToken) throw new Error('display-links token file exists but is empty')
+                        } else {
+                            throw fallbackError
+                        }
+                    }
+                } else {
+                    throw error
+                }
+            }
+        } finally {
+            try {
+                unlinkSync(tmp)
+            } catch {
+                // Best-effort cleanup of the private temp.
             }
         }
     }

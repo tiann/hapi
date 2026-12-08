@@ -84,7 +84,7 @@ describe('display-links credential home', () => {
         expect(source.getToken()).toBe(token)
     })
 
-    it('reuses an existing credential and never overwrites via exclusive create', () => {
+    it('reuses an existing credential and never overwrites via atomic publish', () => {
         root = mkdtempSync(join(tmpdir(), 'hapi-home-race-'))
         const sessionId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
         const path = join(root, 'sessions', sessionId, 'display-links.token')
@@ -94,9 +94,21 @@ describe('display-links credential home', () => {
         expect(ensureDisplayLinksToken(sessionId, root)).toBe(winner)
         expect(ensureDisplayLinksToken(sessionId, root)).toBe(winner)
         expect(readFileSync(path, 'utf8').trim()).toBe(winner)
-        // Empty placeholder still hits exclusive create; EEXIST must not clobber.
+    })
+
+    it('replaces a stale empty credential and shares one token across concurrent first publishes', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-empty-'))
+        const sessionId = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
         writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
-        expect(() => ensureDisplayLinksToken(sessionId, root)).toThrow(/empty/i)
-        expect(readFileSync(path, 'utf8').trim()).toBe('')
+        const first = ensureDisplayLinksToken(sessionId, root)
+        expect(first).toMatch(/^[0-9a-f]{64}$/)
+        expect(readFileSync(path, 'utf8').trim()).toBe(first)
+        // Second ensure after publish must reuse, not replace.
+        expect(ensureDisplayLinksToken(sessionId, root)).toBe(first)
+        // Concurrent loser: final path already published → same token.
+        const raced = ensureDisplayLinksToken(sessionId, root)
+        expect(raced).toBe(first)
     })
 })

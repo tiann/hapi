@@ -1,5 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+    existsSync,
+    linkSync,
+    mkdirSync,
+    readFileSync,
+    unlinkSync,
+    writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { IncomingMessage } from 'node:http'
 import { resolveHapiHomeDir } from '@/configuration'
@@ -20,27 +27,67 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  * Session-scoped secret for POST /display-links. Stored under happy home with
  * mode 0600 - never published in hub metadata or launch argv.
  */
+/**
+ * Write the token privately, then publish the final path only when contents
+ * are complete (link-create-if-absent). Concurrent losers read the winner.
+ */
+function publishDisplayLinksTokenFile(path: string, token: string): string {
+    const tmp = join(
+        dirname(path),
+        `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
+    )
+    writeFileSync(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
+    try {
+        try {
+            linkSync(tmp, path)
+        } catch (error) {
+            const code = error && typeof error === 'object' && 'code' in error
+                ? (error as NodeJS.ErrnoException).code
+                : undefined
+            if (code === 'EEXIST') {
+                // Another publisher won — fall through to read.
+            } else if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EINVAL') {
+                // Some filesystems reject hard links; exclusive create is next-best.
+                try {
+                    writeFileSync(path, `${token}\n`, {
+                        encoding: 'utf8',
+                        mode: 0o600,
+                        flag: 'wx',
+                    })
+                } catch (fallbackError) {
+                    const fallbackCode = fallbackError && typeof fallbackError === 'object'
+                        && 'code' in fallbackError
+                        ? (fallbackError as NodeJS.ErrnoException).code
+                        : undefined
+                    if (fallbackCode !== 'EEXIST') throw fallbackError
+                }
+            } else {
+                throw error
+            }
+        }
+    } finally {
+        try {
+            unlinkSync(tmp)
+        } catch {
+            // Best-effort cleanup of the private temp.
+        }
+    }
+    const existing = readFileSync(path, 'utf8').trim()
+    if (existing) return existing
+    throw new Error('display-links token file exists but is empty')
+}
+
 export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapiHomeDir()): string {
     const path = displayLinksTokenPath(sessionId, homeDir)
     if (existsSync(path)) {
         const existing = readFileSync(path, 'utf8').trim()
         if (existing) return existing
+        // Stale empty placeholder from an interrupted create — recreate.
+        unlinkSync(path)
     }
     const token = randomBytes(32).toString('hex')
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    // Atomic create-if-absent: concurrent recoveries must share one token.
-    try {
-        writeFileSync(path, `${token}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-        return token
-    } catch (error) {
-        const code = error && typeof error === 'object' && 'code' in error
-            ? (error as NodeJS.ErrnoException).code
-            : undefined
-        if (code !== 'EEXIST') throw error
-        const existing = readFileSync(path, 'utf8').trim()
-        if (existing) return existing
-        throw new Error('display-links token file exists but is empty')
-    }
+    return publishDisplayLinksTokenFile(path, token)
 }
 
 export type DisplayLinksCredential =

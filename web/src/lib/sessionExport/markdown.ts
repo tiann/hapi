@@ -88,8 +88,12 @@ export function formatDisplayLinkMarkdown(url: { href: string; title?: string })
         .replace(/\]/g, '\\]')
     // Angle-bracket destinations keep raw spaces, existing %escapes, and IPv6
     // host brackets intact (encodeURI would turn %20→%2520 and [→%5B). Literal
-    // <> in the path are percent-encoded so export matches card navigation.
-    const destination = url.href.replace(/</g, '%3C').replace(/>/g, '%3E')
+    // <> are percent-encoded; bare & becomes &amp; so CommonMark entity decode
+    // preserves spellings like /a&amp;b instead of collapsing them to /a&b.
+    const destination = url.href
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '%3C')
+        .replace(/>/g, '%3E')
     return `[${label}](<${destination}>)`
 }
 
