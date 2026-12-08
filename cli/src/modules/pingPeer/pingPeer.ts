@@ -738,6 +738,19 @@ export function resolvePeerSessionLabel(
         : collapsed
 }
 
+/**
+ * Empty-result copy for search-peers / search_peers. Hub still gets the raw
+ * query; only the echoed display string is sanitized so VT/C0 cannot hit stdout
+ * or MCP tool results when nothing matched.
+ */
+export function formatSearchPeersEmptyMessage(query: string): string {
+    const safe = normalizeDisplayedPeerTitle(query)
+    if (!safe) {
+        return 'No peer sessions matched the query.'
+    }
+    return `No peer sessions matched query '${safe}'.`
+}
+
 const PEER_LIST_FOOTER =
     'Directory, not a recipient list: message only peers tied to your task; ' +
     'inspect_peer an unfamiliar peer before messaging it, and never broadcast.'

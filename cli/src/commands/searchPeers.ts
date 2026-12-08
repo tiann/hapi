@@ -6,6 +6,7 @@ import {
     PingPeerError,
     exitCodeForPingPeerError,
     formatPeerSessionsList,
+    formatSearchPeersEmptyMessage,
     peerListFetchLimit,
     searchPeerSessions
 } from '@/modules/pingPeer/pingPeer'
@@ -130,7 +131,7 @@ export async function handleSearchPeersCommand(args: string[]): Promise<void> {
         hasMore: peers.length > limit,
         preserveOrder: true,
         dense: true,
-        emptyMessage: `No peer sessions matched query '${query}'.`
+        emptyMessage: formatSearchPeersEmptyMessage(query)
     }))
 }
 

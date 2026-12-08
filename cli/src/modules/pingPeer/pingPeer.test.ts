@@ -1079,6 +1079,19 @@ describe('formatPeerSessionsList', () => {
         expect(text).toContain('Scout hetzner')
         expect(text).not.toContain('(unnamed)')
     })
+
+    it('empty search miss message strips terminal controls from the echoed query', async () => {
+        const { formatPeerSessionsList, formatSearchPeersEmptyMessage } = await import('./pingPeer')
+        const dirty = 'Scout\u001b[31m hetzner\u001b[0m\u0007'
+        expect(formatSearchPeersEmptyMessage(dirty)).toBe("No peer sessions matched query 'Scout hetzner'.")
+        expect(formatSearchPeersEmptyMessage('\u0007')).toBe('No peer sessions matched the query.')
+        const text = formatPeerSessionsList([], {
+            dense: true,
+            emptyMessage: formatSearchPeersEmptyMessage(dirty)
+        })
+        expect(text).not.toMatch(/\u001b|\u0007/)
+        expect(text).toContain("No peer sessions matched query 'Scout hetzner'.")
+    })
 })
 
 describe('listPeerSessions auth failures', () => {

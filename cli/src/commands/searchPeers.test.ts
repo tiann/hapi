@@ -140,6 +140,28 @@ describe('handleSearchPeersCommand overflow probe', () => {
         }))
     })
 
+    it('passes a control-free emptyMessage while still searching with the raw query', async () => {
+        const dirty = 'Scout\u001b[31m hetzner\u001b[0m\u0007'
+        searchPeerSessions.mockResolvedValue([])
+
+        await handleSearchPeersCommand([dirty])
+
+        expect(searchPeerSessions).toHaveBeenCalledWith({
+            query: dirty,
+            limit: 31,
+        })
+        expect(formatPeerSessionsList).toHaveBeenCalledWith(
+            [],
+            expect.objectContaining({
+                emptyMessage: "No peer sessions matched query 'Scout hetzner'.",
+            })
+        )
+        const emptyMessage = (formatPeerSessionsList.mock.calls[0]?.[1] as { emptyMessage?: string } | undefined)
+            ?.emptyMessage
+        expect(emptyMessage).toBeTruthy()
+        expect(emptyMessage).not.toMatch(/\u001b|\u0007/)
+    })
+
     it('excludes the wrapped caller and pads the fetch like MCP search_peers', async () => {
         const callerId = 'caller-session-id'
         process.env[HAPI_SESSION_ID_ENV] = callerId
