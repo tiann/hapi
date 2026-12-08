@@ -614,4 +614,63 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(screen.getByPlaceholderText('Access token')).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Sign in with a passkey' })).toBeInTheDocument()
     })
+
+    it('keeps the Cloudflare sign-in options after a 502 exchange', async () => {
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/methods')) return jsonResponse({ cloudflareAccess: true })
+            if (url.endsWith('/api/auth/cloudflare')) return jsonResponse({ error: 'Bad Gateway' }, 502)
+            if (url.endsWith('/api/health')) return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        renderApp(queryClient)
+
+        // A transient gateway failure during the exchange still offers every
+        // recovery control instead of the generic reconnect prompt.
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument())
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Use access token instead' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Retry now' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Sign out and choose hub' })).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Use access token instead' }))
+        expect(screen.getByPlaceholderText('Access token')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Sign in with a passkey' })).toBeInTheDocument()
+    })
+
+    it('keeps the Cloudflare sign-in options when the initial exchange times out', async () => {
+        vi.useFakeTimers()
+        try {
+            vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+                const url = String(input)
+                if (url.endsWith('/api/auth/methods')) return jsonResponse({ cloudflareAccess: true })
+                if (url.endsWith('/api/auth/cloudflare')) {
+                    return new Promise<Response>((_resolve, reject) => {
+                        init?.signal?.addEventListener('abort', () => {
+                            reject(new DOMException('The operation was aborted.', 'AbortError'))
+                        })
+                    })
+                }
+                return jsonResponse({ error: 'Not Found' }, 404)
+            }))
+            renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+
+            // Let discovery settle before the exchange's auth timeout runs.
+            await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+            // The 15s authentication timeout aborts the stalled exchange.
+            await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+
+            expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: 'Use access token instead' })).toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: 'Retry now' })).not.toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
+    })
 })

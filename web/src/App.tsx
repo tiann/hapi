@@ -564,9 +564,12 @@ function AppInner() {
         )
     }
 
-    // A 503 from the Access exchange means verification is unavailable, not a dropped connection, so the Cloudflare prompt keeps token, passkey, and retry reachable; other transient failures keep the generic reconnect prompt.
+    // Discovery answered once, so a failed Access exchange (gateway error,
+    // timeout, or verification outage) is transient rather than a lost
+    // connection: the Cloudflare prompt keeps the connection status visible,
+    // automatic retry running, and the token and passkey fallbacks reachable.
     if (connectionError && !token) {
-        if (authSource.type === 'cloudflareAccess' && connectionError.status === 503) {
+        if (authSource.type === 'cloudflareAccess') {
             return withPwaBanner(
                 <LoginPrompt
                     mode="cloudflare"
