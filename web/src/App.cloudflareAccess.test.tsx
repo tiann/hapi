@@ -673,4 +673,45 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             vi.unstubAllGlobals()
         }
     })
+
+    it('recovers automatically when the Access exchange succeeds after a 502', async () => {
+        vi.useFakeTimers()
+        try {
+            let exchangeCalls = 0
+            const exp = Math.floor(Date.now() / 1000) + 3600
+            const aliceJwt = fakeJwt({
+                uid: 1, ns: 'default', authMethod: 'cloudflareAccess',
+                cfAccessSub: 'alice-sub', cfAccessEmail: 'alice@example.com', exp
+            })
+            vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+                const url = String(input)
+                if (url.endsWith('/api/auth/methods')) return jsonResponse({ cloudflareAccess: true })
+                if (url.endsWith('/api/auth/cloudflare')) {
+                    exchangeCalls += 1
+                    if (exchangeCalls === 1) return jsonResponse({ error: 'Bad Gateway' }, 502)
+                    return jsonResponse({ token: aliceJwt, user: { id: 1, firstName: 'Web User' } })
+                }
+                if (url.endsWith('/api/health')) return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+                return jsonResponse({ error: 'Not Found' }, 404)
+            }))
+            renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+            expect(exchangeCalls).toBe(1)
+            expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument()
+
+            // The scheduled automatic retry exchanges again and succeeds.
+            await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+            expect(exchangeCalls).toBe(2)
+            expect(screen.getByTestId('authenticated-shell')).toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: 'Sign in with Cloudflare Access' })).not.toBeInTheDocument()
+
+            // The recovered session schedules its next exchange by expiry: no loop.
+            await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+            expect(exchangeCalls).toBe(2)
+        } finally {
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
+    })
 })
