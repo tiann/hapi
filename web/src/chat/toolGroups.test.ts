@@ -873,4 +873,65 @@ describe('tool group block identity across updates', () => {
         expect(group).not.toBe(previousGroups[0])
         expect(group?.needsOlderHistory).toBe(true)
     })
+
+    it('keeps both halves of a permission-split run stable across updates', () => {
+        const run1 = makeToolBlock('run-1', 'Read', { file_path: 'src/a.ts' })
+        const run2 = makeToolBlock('run-2', 'Grep', { pattern: 'auth' })
+        const run3 = makeToolBlock('run-3', 'Bash', { command: 'bun test' })
+        const run4 = makeToolBlock('run-4', 'Edit', { file_path: 'src/a.ts' })
+        const run5 = makeToolBlock('run-5', 'Read', { file_path: 'src/b.ts' })
+        const first = buildVisibleChatBlocks([run1, run2, run3, run4, run5], {
+            hasMoreMessages: false,
+            groupingMode: 'grouped',
+        })
+        const originalGroups = first.filter(isToolGroupBlock)
+        expect(originalGroups).toHaveLength(1)
+
+        // A denied-with-reason permission makes the middle tool standalone,
+        // cutting the run into two groups that both inherit the old id.
+        const denied = makeToolBlock('run-3', 'Bash', { command: 'bun test' }, {
+            tool: {
+                id: 'run-3',
+                name: 'Bash',
+                state: 'error',
+                input: { command: 'bun test' },
+                createdAt: 1,
+                startedAt: 1,
+                completedAt: 2,
+                execStartedAt: null,
+                execCompletedAt: null,
+                description: null,
+                permission: {
+                    id: 'run-3',
+                    status: 'denied',
+                    reason: 'needs approval'
+                }
+            }
+        })
+        const split = buildVisibleChatBlocks([run1, run2, denied, run4, run5], {
+            hasMoreMessages: false,
+            groupingMode: 'grouped',
+            previousGroups: originalGroups,
+        })
+        expect(split).toHaveLength(3)
+        expect(isToolGroupBlock(split[1])).toBe(false)
+        const splitGroups = split.filter(isToolGroupBlock)
+        expect(splitGroups).toHaveLength(2)
+        const [splitStart, splitEnd] = splitGroups
+        expect(splitStart.id).toBe(originalGroups[0]?.id)
+        expect(splitEnd.id).toBe(originalGroups[0]?.id)
+
+        // An unrelated update must not rebuild either half.
+        const unrelated = buildVisibleChatBlocks(
+            [run1, run2, denied, run4, run5, makeTextBlock('note-1')],
+            {
+                hasMoreMessages: false,
+                groupingMode: 'grouped',
+                previousGroups: splitGroups,
+            }
+        )
+
+        expect(unrelated[0]).toBe(splitStart)
+        expect(unrelated[2]).toBe(splitEnd)
+    })
 })
