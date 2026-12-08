@@ -45,6 +45,23 @@ vi.mock('@/hooks/useSSE', () => ({
 
 const requestId = 'codex-async-question:question'
 const input = { isBlocking: false, questions: [{ id: 'q', question: 'Which client?', options: [] }] }
+
+// The hub answers missing questions with a JSON body the client parses into
+// ApiError.code; a proxy 404 reaches the form with a foreign body instead.
+const hubRequestNotFound = () => new ApiError(
+    'HTTP 404 Not Found: {"error":"Request not found"}', 404, 'Request not found', '{"error":"Request not found"}'
+)
+const proxyRequestNotFound = () => new ApiError(
+    'HTTP 404 Not Found: no gateway', 404, undefined, 'no gateway'
+)
+// When the runner reports the question already consumed, the hub answers the
+// same 404 with its rpcGateway error message instead (hub/src/sync/rpcGateway.ts).
+const runnerConsumedQuestionNotFound = () => new ApiError(
+    'HTTP 404 Not Found: {"error":"Permission request is no longer active: codex-async-question:question"}',
+    404,
+    'Permission request is no longer active: codex-async-question:question',
+    '{"error":"Permission request is no longer active: codex-async-question:question"}'
+)
 const messages: DecryptedMessage[] = [{
     id: 'message', seq: 1, localId: null, createdAt: 1_000,
     content: { role: 'agent', content: { type: 'codex', data: {
@@ -202,11 +219,44 @@ describe('Codex question receipts in the session chat', () => {
 
     it('closes the transcript form on 404 and refreshes the session', async () => {
         const { transcript, submit, onRefresh } = setup()
-        shell.api.approvePermission.mockRejectedValueOnce(new ApiError('Request not found', 404))
+        shell.api.approvePermission.mockRejectedValueOnce(hubRequestNotFound())
         await submit()
         await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce())
         expect(transcript().queryByRole('textbox')).not.toBeInTheDocument()
         expect(transcript().queryByRole('button', { name: 'Submit' })).not.toBeInTheDocument()
+    })
+
+    it('closes the form and records a missing receipt on the runner-consumed 404', async () => {
+        const { transcript, submit, onRefresh } = setup()
+        shell.api.approvePermission.mockRejectedValueOnce(runnerConsumedQuestionNotFound())
+        await submit()
+        await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce())
+        // The receipt is the only thing that hides the form while the hub
+        // agentState still lists the request as pending.
+        expect(transcript().queryByRole('textbox')).not.toBeInTheDocument()
+        expect(transcript().queryByRole('button', { name: 'Submit' })).not.toBeInTheDocument()
+        expect(transcript().queryByText('no longer active')).not.toBeInTheDocument()
+    })
+
+    it('keeps the form and draft when a proxy 404 carries no hub body', async () => {
+        const { transcript, submit, onRefresh } = setup()
+        shell.api.approvePermission.mockRejectedValueOnce(proxyRequestNotFound())
+        await submit()
+        await waitFor(() => expect(transcript().getByText('Operation failed. Please try again.')).toBeVisible())
+        expect(transcript().getByRole('textbox')).toHaveValue('Web')
+        expect(transcript().getByRole('button', { name: 'Submit' })).toBeEnabled()
+        expect(onRefresh).not.toHaveBeenCalled()
+    })
+
+    it('keeps the legacy form and draft when a proxy 404 carries no hub body', async () => {
+        const { update, transcript, submit, onRefresh } = setup()
+        update(state())
+        shell.api.approvePermission.mockRejectedValueOnce(proxyRequestNotFound())
+        await submit()
+        await waitFor(() => expect(transcript().getByText('Operation failed. Please try again.')).toBeVisible())
+        expect(transcript().getByRole('textbox')).toHaveValue('Web')
+        expect(transcript().getByRole('button', { name: 'Submit' })).toBeEnabled()
+        expect(onRefresh).not.toHaveBeenCalled()
     })
 
     it('shows the in-flight 422 reason without the HTTP envelope and keeps the form open', async () => {
@@ -247,7 +297,7 @@ describe('Codex question receipts in the session chat', () => {
     it('shows the normal status and consumes a route target for a hidden issuance', async () => {
         const { update, submit, onRefresh, onInitialPendingRequestConsumed } = setup()
         expect(screen.getByRole('button', { name: 'Awaiting your answer' })).toBeVisible()
-        shell.api.approvePermission.mockRejectedValueOnce(new ApiError('Request not found', 404))
+        shell.api.approvePermission.mockRejectedValueOnce(hubRequestNotFound())
         await submit()
         await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce())
         expect(screen.getByText('online', { exact: true })).toBeVisible()
@@ -282,7 +332,7 @@ describe('Codex question receipts in the session chat', () => {
         expect(transcript().getByText('Panel answer')).toBeVisible()
         expect(panelRow.getByText('Panel answer')).toBeVisible()
 
-        await act(async () => { transcriptResponse.reject(new ApiError('Request not found', 404)) })
+        await act(async () => { transcriptResponse.reject(hubRequestNotFound()) })
         expect(onRefresh).toHaveBeenCalledTimes(2)
         expect(transcript().getByText('Answer sent. Waiting for the agent.')).toBeVisible()
         expect(transcript().getByText('Panel answer')).toBeVisible()
@@ -343,9 +393,7 @@ describe('Codex question receipts in the session chat', () => {
         expect(transcript().getByRole('button', { name: 'Submit' })).toBeEnabled()
         expect(transcript().queryByText('Answer sent. Waiting for the agent.')).not.toBeInTheDocument()
 
-        shell.api.approvePermission.mockRejectedValueOnce(new ApiError(
-            'HTTP 404 Not Found: {"error":"Request not found"}', 404, 'Request not found', '{"error":"Request not found"}'
-        ))
+        shell.api.approvePermission.mockRejectedValueOnce(hubRequestNotFound())
         await submit()
         await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(2))
         expect(transcript().getByText('Request not found')).toBeVisible()

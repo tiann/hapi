@@ -121,7 +121,16 @@ function RequestUserInputForm(props: RequestUserInputFooterProps) {
             props.onDone()
         } catch (e) {
             const reissued = e instanceof ApiError && e.status === 409 && e.code === CODEX_QUESTION_REISSUED
+            // The hub proves the question is gone with two 404 bodies:
+            // `Request not found` when its agentState no longer lists the
+            // request (hub/src/web/routes/permissions.ts), and `Permission
+            // request is no longer active: <id>` when the runner reports the
+            // question consumed or canceled (mapped in
+            // hub/src/sync/rpcGateway.ts). A proxy or tunnel 404 with a
+            // foreign body must keep the form and the draft visible with the
+            // error.
             const notFound = e instanceof ApiError && e.status === 404
+                && (e.code === 'Request not found' || e.code?.startsWith('Permission request is no longer active'))
             if (recordSubmission && (reissued || notFound)) {
                 recordSubmission({ status: 'missing' })
                 props.onDone()

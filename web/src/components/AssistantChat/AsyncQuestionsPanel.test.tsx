@@ -104,7 +104,9 @@ describe('AsyncQuestionsPanel', () => {
         const requestId = 'codex-async-question:one'
         const approvePermission = status === 200
             ? vi.fn().mockResolvedValue({ ok: true, acknowledgement: { requestId, instanceId: 'first-issuance' } })
-            : vi.fn().mockRejectedValue(new ApiError('Request not found', 404))
+            : vi.fn().mockRejectedValue(new ApiError(
+                'HTTP 404 Not Found: {"error":"Request not found"}', 404, 'Request not found', '{"error":"Request not found"}'
+            ))
         const onRefresh = vi.fn()
         const other = question('Other', 2)
         const requests = { [requestId]: { ...question('Question', 1), instanceId: 'first-issuance' }, other }

@@ -75,7 +75,7 @@ describe('async question transcript status', () => {
         const api = {
             denyPermission: vi.fn().mockResolvedValue({ ok: true, acknowledgement: { requestId: id, instanceId } }),
             approvePermission: vi.fn().mockRejectedValue(outcome === 'missing'
-                ? new ApiError('Not found', 404)
+                ? new ApiError('HTTP 404 Not Found: {"error":"Request not found"}', 404, 'Request not found', '{"error":"Request not found"}')
                 : new ApiError('Question was reissued', 409, CODEX_QUESTION_REISSUED))
         } as unknown as ApiClient
         const client = createQueryClient()
