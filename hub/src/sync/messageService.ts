@@ -101,13 +101,6 @@ function collectToolCallLinks(value: unknown, links: ToolCallLinks, depth = 0): 
     for (const entry of Object.values(value)) collectToolCallLinks(entry, links, depth + 1)
 }
 
-/** Calls whose results are in `rows` but whose call messages are not. */
-function toolCallsMissingFrom(rows: StoredMessageForDelivery[]): Set<string> {
-    const links: ToolCallLinks = { calls: new Set(), results: new Set() }
-    for (const row of rows) collectToolCallLinks(row.content, links)
-    return new Set([...links.results].filter((id) => !links.calls.has(id)))
-}
-
 function findMessageByToolCallTarget(
     messages: ReturnType<Store['messages']['getAllMessages']>,
     targetId: string
@@ -296,6 +289,12 @@ export class MessageService {
      * page loads. Looks back at most `lookBack` rows (one more page of the
      * same size) and returns every row from the oldest call it found, so the
      * page stays contiguous and its cursor stays an ordinary position.
+     *
+     * Results carried by the rows the extension returns need their calls too,
+     * but only those rows may widen the extension: rows below it never reach
+     * the page, so their results must not pull further calls in. The scan
+     * therefore repeats over the growing slice, within the same fetched
+     * window, until the slice stops growing.
      */
     private rowsBackToPairedToolCalls(
         sessionId: string,
@@ -304,16 +303,45 @@ export class MessageService {
     ): StoredMessageForDelivery[] {
         const oldest = pageRows[0]
         if (!oldest) return []
-        const missing = toolCallsMissingFrom(pageRows)
+        const pageLinks: ToolCallLinks = { calls: new Set(), results: new Set() }
+        for (const row of pageRows) collectToolCallLinks(row.content, pageLinks)
+        let missing = new Set([...pageLinks.results].filter((id) => !pageLinks.calls.has(id)))
         if (missing.size === 0) return []
         const earlier = this.store.messages.getMessagesByPosition(sessionId, lookBack, messagePosition(oldest))
+        const linksOf = (row: StoredMessageForDelivery): ToolCallLinks => {
+            const links: ToolCallLinks = { calls: new Set(), results: new Set() }
+            collectToolCallLinks(row.content, links)
+            return links
+        }
         let start = -1
         for (let index = earlier.length - 1; index >= 0 && missing.size > 0; index -= 1) {
-            const links: ToolCallLinks = { calls: new Set(), results: new Set() }
-            collectToolCallLinks(earlier[index]!.content, links)
-            for (const id of links.calls) {
+            for (const id of linksOf(earlier[index]!).calls) {
                 if (missing.delete(id)) start = index
             }
+        }
+        while (start !== -1) {
+            const resolved = new Set(pageLinks.calls)
+            for (let index = earlier.length - 1; index >= start; index -= 1) {
+                for (const id of linksOf(earlier[index]!).calls) resolved.add(id)
+            }
+            let needed: Set<string> | null = null
+            for (let index = earlier.length - 1; index >= start; index -= 1) {
+                for (const id of linksOf(earlier[index]!).results) {
+                    if (!resolved.has(id)) (needed ??= new Set<string>()).add(id)
+                }
+            }
+            if (!needed) break
+            missing = needed
+            let moved = false
+            for (let index = start - 1; index >= 0 && missing.size > 0; index -= 1) {
+                for (const id of linksOf(earlier[index]!).calls) {
+                    if (missing.delete(id)) {
+                        start = index
+                        moved = true
+                    }
+                }
+            }
+            if (!moved) break
         }
         return start === -1 ? [] : earlier.slice(start)
     }

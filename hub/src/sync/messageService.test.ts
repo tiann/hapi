@@ -699,6 +699,45 @@ describe('MessageService message pagination', () => {
         expect(page.page.nextBeforeSeq).toBe(result.seq)
     })
 
+    it('pairs results the extension pulls in with their calls', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-paired-extension')
+        const callB = store.messages.addMessage(session.id, claudeToolUse('call-b'))
+        const callA = store.messages.addMessage(session.id, claudeToolUse('call-a'))
+        const resultB = store.messages.addMessage(session.id, claudeToolResult('call-b'))
+        const resultA = store.messages.addMessage(session.id, claudeToolResult('call-a'))
+        const first = store.messages.addMessage(session.id, agentText('one'))
+        const second = store.messages.addMessage(session.id, agentText('two'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 3, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual(
+            [callB.id, callA.id, resultB.id, resultA.id, first.id, second.id]
+        )
+        expect(page.page.nextBeforeSeq).toBe(callB.seq)
+        expect(page.page.hasMore).toBe(false)
+    })
+
+    it('does not pull in an older pair outside the needed range', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-extension-bounded')
+        const callW = store.messages.addMessage(session.id, claudeToolUse('call-w'))
+        const resultW = store.messages.addMessage(session.id, claudeToolResult('call-w'))
+        const callA = store.messages.addMessage(session.id, claudeToolUse('call-a'))
+        const resultQ = store.messages.addMessage(session.id, claudeToolResult('call-q'))
+        const resultA = store.messages.addMessage(session.id, claudeToolResult('call-a'))
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 4, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual(
+            [callA.id, resultQ.id, resultA.id, latest.id]
+        )
+        expect(page.messages.map((message) => message.id)).not.toContain(callW.id)
+        expect(page.messages.map((message) => message.id)).not.toContain(resultW.id)
+        expect(page.page.nextBeforeSeq).toBe(callA.seq)
+    })
+
     it('returns a reset latest page when the structural epoch changed', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-after-reset')
