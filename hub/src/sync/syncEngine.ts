@@ -2566,8 +2566,23 @@ export class SyncEngine {
             this.writeCodexResumePending(session.id, session.namespace, undefined)
             return true
         }
-        const stopped = await this.rpcGateway.stopRunnerSession(pending.machineId, session.id)
-        if (stopped !== 'stopped' && stopped !== 'already_gone') return false
+        // Prefer attempt-scoped exit evidence when present (#2740). Bare
+        // session StopSession can hit a replacement generation.
+        let stopped: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+        if (pending.attemptId) {
+            try {
+                stopped = await this.rpcGateway.stopRunnerSession(
+                    pending.machineId,
+                    `STATUS-ATTEMPT-${pending.attemptId}`,
+                )
+            } catch {
+                return false
+            }
+            if (stopped !== 'already_gone') return false
+        } else {
+            stopped = await this.rpcGateway.stopRunnerSession(pending.machineId, session.id)
+            if (stopped !== 'stopped' && stopped !== 'already_gone') return false
+        }
         if (this.sessionCache.getSession(session.id)?.active) this.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'error' })
         this.writeCodexResumePending(session.id, session.namespace, undefined)
         return true
@@ -4002,19 +4017,45 @@ export class SyncEngine {
             }
 
             if (pendingResume?.machineId) {
-                // Unconfirmed Codex resume: the logical session id is shared by
-                // successive launches. An older inactive binding can make
-                // STATUS-<sid> look "stopped" while the pending child is still
-                // starting, and a subsequent KillSession/StopSession would hit
-                // the new generation (#2740 Approach). Fail closed for the
-                // whole pending window — resume completion or a failed spawn
-                // (childStarted=false) clears the reservation; do not archive
-                // through it. Still refuse protected work with the working
-                // hint, and never probe the previous host's PID on this machine.
+                // Unconfirmed Codex resume: require attempt-scoped read-only
+                // exit evidence on the pending Runner. Never probe the prior
+                // host's PID here, and never send bare sessionId StopSession
+                // before the safety decision (#2740 Approach).
                 if (blocksHardArchive(liveBeforeStop)) {
                     throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
                 }
-                throw new ArchiveCleanupError('unconfirmed')
+                const attemptId = pendingResume.attemptId
+                if (!attemptId) {
+                    // Legacy reservation without attempt identity — fail closed.
+                    throw new ArchiveCleanupError('unconfirmed')
+                }
+                let attemptEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+                try {
+                    attemptEvidence = await stopRunner(
+                        pendingResume.machineId,
+                        `STATUS-ATTEMPT-${attemptId}`,
+                    )
+                } catch {
+                    throw new ArchiveCleanupError('unavailable')
+                }
+                const afterAttempt = this.sessionCache.getSession(sessionId)
+                if (!afterAttempt || afterAttempt.active === true) {
+                    throw new ArchiveCleanupError('working', undefined, 'turn')
+                }
+                const afterPending = afterAttempt.metadata?.codexResumePending
+                if (
+                    !afterPending
+                    || afterPending.machineId !== pendingResume.machineId
+                    || afterPending.attemptId !== attemptId
+                ) {
+                    throw new ArchiveCleanupError('unconfirmed')
+                }
+                // Only verified exit of THIS attempt authorizes cleanup.
+                // still_alive / unknown / stopped (inactive binding) refuse —
+                // archive recovery after a failed spawn waits for already_gone.
+                if (attemptEvidence !== 'already_gone') {
+                    throw refuseUnconfirmedOrWorking(afterAttempt)
+                }
             } else if (reportedMachineId && probeHostPid !== undefined) {
                 // PID + reporting machine paired. Markerless probe (never tree-kill).
                 let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' | 'runner-free'
@@ -4090,18 +4131,48 @@ export class SyncEngine {
         }
 
         const sessionMeta = this.sessionCache.getSession(sessionId)?.metadata
-        const machineId = sessionMeta?.codexResumePending?.machineId ?? sessionMeta?.machineId
+        const pendingAfterKill = sessionMeta?.codexResumePending
+        const machineId = pendingAfterKill?.machineId ?? sessionMeta?.machineId
         // Remember the drained generation so a concurrent prepare-stop can
         // still be honored after the CLI's cleanup disconnects the socket.
         if (machineId && typeof killPid === 'number' && killPid > 0
             && typeof killProcessStartMarker === 'string' && killProcessStartMarker.length > 0) {
             this.archiveDrainedGenerations.set(sessionId, { machineId, pid: killPid, processStartMarker: killProcessStartMarker })
         }
+        // Pending resume: only destroy after the same attempt still shows
+        // verified exit. A replacement launch gets a new attemptId (#2740).
+        if (pendingAfterKill?.attemptId && pendingAfterKill.machineId) {
+            let attemptEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+            try {
+                attemptEvidence = await stopRunner(
+                    pendingAfterKill.machineId,
+                    `STATUS-ATTEMPT-${pendingAfterKill.attemptId}`,
+                )
+            } catch {
+                throw new ArchiveCleanupError('unavailable')
+            }
+            const after = this.sessionCache.getSession(sessionId)
+            if (
+                !after
+                || after.active === true
+                || after.metadata?.codexResumePending?.attemptId !== pendingAfterKill.attemptId
+                || after.metadata?.codexResumePending?.machineId !== pendingAfterKill.machineId
+            ) {
+                throw new ArchiveCleanupError('unconfirmed')
+            }
+            if (attemptEvidence !== 'already_gone') {
+                throw refuseUnconfirmedOrWorking(after)
+            }
+        }
         const runnerSpawned = Boolean(sessionMeta?.codexResumePending) || sessionMeta?.startedBy === 'runner'
             || sessionMeta?.startedFromRunner === true
         if (machineId && runnerSpawned) {
             // Missing Runner acknowledgement leaves cleanup unconfirmed.
-            let status = await stopRunner(machineId, sessionId)
+            // Pending attempts already verified STATUS-ATTEMPT above — prefer
+            // attempt tombstone over bare sessionId when still reserved.
+            let status = pendingAfterKill?.attemptId
+                ? await stopRunner(machineId, `STATUS-ATTEMPT-${pendingAfterKill.attemptId}`)
+                : await stopRunner(machineId, sessionId)
             // KillSession acknowledges before cleanupAndExit finishes, and socket
             // loss is not exit proof. When the runner cannot find the HAPI id,
             // confirm the KillSession-reported OS pid + start marker.
@@ -5866,9 +5937,15 @@ export class SyncEngine {
                 }
             }
 
+            let resumeAttemptId: string | undefined
             if (flavor === 'codex' && resumeToken) {
                 this.sessionReadyIds.delete(access.sessionId)
-                this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
+                resumeAttemptId = randomUUID()
+                this.writeCodexResumePending(access.sessionId, namespace, {
+                    machineId: targetMachine.id,
+                    nativeSessionId: resumeToken,
+                    attemptId: resumeAttemptId,
+                })
             }
             const spawnResult = await this.rpcGateway.spawnSession(
                 targetMachine.id,
@@ -5886,7 +5963,11 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                undefined,
+                undefined,
+                undefined,
+                resumeAttemptId,
             )
 
             if (spawnResult.type !== 'success') {

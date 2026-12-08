@@ -29,6 +29,12 @@ export interface SpawnSessionOptions {
     forkSession?: boolean
     /** Claude: resume truncated to the entry with this uuid (v2.1.223+). */
     resumeSessionAt?: string
+    /**
+     * Hub-issued Codex resume attempt id. Runner registers it before fork so
+     * archive STATUS-ATTEMPT probes cannot confuse an older inactive binding
+     * with this launch (#2740 Approach).
+     */
+    resumeAttemptId?: string
     /** Runner-internal post-create containment revalidation. Never serialized. */
     validateDirectory?: (path: string) => Promise<boolean>
 }

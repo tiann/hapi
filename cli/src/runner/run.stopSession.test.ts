@@ -176,4 +176,16 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         await expect(stopSession('STATUS-42:target')).resolves.toBe('unknown')
         expect(mocks.kill).not.toHaveBeenCalled()
     })
+
+    it('STATUS-ATTEMPT is unknown until a resume attempt is registered', async () => {
+        await expect(stopSession('STATUS-ATTEMPT-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))
+            .resolves.toBe('unknown')
+        expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it('STATUS-ATTEMPT reports already_gone from a verified attempt tombstone', async () => {
+        // beforeAll seeds verified-exits.json with "exited".
+        await expect(stopSession('STATUS-ATTEMPT-exited')).resolves.toBe('already_gone')
+        expect(mocks.kill).not.toHaveBeenCalled()
+    })
 })

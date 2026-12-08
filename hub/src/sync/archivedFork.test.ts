@@ -72,7 +72,11 @@ describe('archived Codex fork coordination', () => {
             f.rpc.spawnSession = async () => ({ type: 'error', message: 'startup unconfirmed' })
             const result = await f.engine.resumeSession(f.source.id, 'ns')
             expect(result).toMatchObject({ type: 'error', rollbackSafe: false })
-            expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toEqual({ machineId: f.machineId, nativeSessionId: 'native-source' })
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toMatchObject({
+                machineId: f.machineId,
+                nativeSessionId: 'native-source',
+                attemptId: expect.any(String),
+            })
             const current = f.store.sessions.getSession(f.source.id)!
             f.store.sessions.updateSessionMetadata(f.source.id, { path: '/work', host: 'test' }, current.metadataVersion, 'ns')
             ;(f.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(f.source.id)
