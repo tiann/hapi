@@ -1301,6 +1301,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * idle agy waits in `default`, where HAPI answers its requests in the
      * session's current mode. If agy cannot confirm it left `auto`, it is
      * stopped; the next message starts it again.
+     *
+     * Invariant: agy is in `auto` only while the turn's permission mode is
+     * always-proceed. HAPI answers every request with `turnPermissionMode ??
+     * session mode`, so the turn end calls this before clearing
+     * `turnPermissionMode`: until agy has left `auto`, its requests are still
+     * answered as always-proceed, and afterwards agy no longer runs in `auto`.
      */
     private async leaveAutoMode(): Promise<void> {
         const backend = this.autoBackend;
@@ -1323,6 +1329,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             void reset.catch(() => {});
             try {
                 await Promise.race([reset, interrupted]);
+                // Without session/set_mode the reset goes through the mode config
+                // option, which can resolve while agy still reports `auto`.
+                if (backend.setModeUsesConfigOption()
+                    && backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue === 'auto') {
+                    throw new Error('agy still reports auto mode');
+                }
             } finally {
                 clearTimeout(timer);
                 this.cancelAutoReset = null;
@@ -1637,6 +1649,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             turn.answerMain();
             if (this.turn === turn) this.turn = null;
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
+            // Leave `auto` while the turn's mode still answers agy's requests.
+            await this.leaveAutoMode();
             this.turnPermissionMode = undefined;
             // agy's usage adds up every model call of a request, so it is not a
             // context size: it goes to the response footer, not the context
@@ -1651,7 +1665,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
             }
             await this.permissionHandler?.cancelAll('Prompt finished');
-            await this.leaveAutoMode();
             session.onThinkingChange(false);
             if (session.queue.size() === 0 && !this.shouldExit) {
                 session.sendSessionEvent({ type: 'ready' });

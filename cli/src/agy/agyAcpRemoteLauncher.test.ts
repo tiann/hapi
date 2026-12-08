@@ -139,16 +139,26 @@ class FakeAgyBackend {
     }
     setModeFailures: string[] = [];
     setModeGate: Promise<void> | null = null;
+    resetGate: Promise<void> | null = null;
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
+        if (this.resetGate && modeId === 'default' && this.setModeCalls.includes('auto')) await this.resetGate;
         if (this.setModeGate && modeId === 'auto') await this.setModeGate;
         if (this.setModeHangs.includes(modeId)) await new Promise<never>(() => {});
         if (this.setModeFailures.includes(modeId)) throw new Error('set_mode timed out');
     }
     modeValues = ['default', 'accept-edits', 'auto', 'plan'];
+    modeOptionValue: string | undefined = undefined;
+    modeViaConfigOption = false;
+    setModeUsesConfigOption(): boolean {
+        return this.modeViaConfigOption;
+    }
     getConfigOptionByCategory(_sessionId: string, category: string) {
         return category === 'mode'
-            ? { id: 'mode', category: 'mode', options: this.modeValues.map((value) => ({ value })) }
+            ? {
+                id: 'mode', category: 'mode', currentValue: this.modeOptionValue,
+                options: this.modeValues.map((value) => ({ value }))
+            }
             : undefined;
     }
     setModelGate: Promise<void> | null = null;
@@ -1105,6 +1115,53 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(created).toHaveLength(2);
         expect(first.setModeCalls).toEqual(['auto', 'default']);
         expect(second.setModeCalls).toEqual(['default']);
+    });
+
+    it('answers as always-proceed until agy has left auto, then in the session mode', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let release!: () => void;
+        backend.resetGate = new Promise<void>((resolve) => { release = resolve; });
+        const push = (id: string) => backend.permissionHandler!({
+            id, sessionId: 'agy-conv-new', toolCallId: `call_${id}`, title: 'git push', kind: 'execute',
+            rawInput: { CommandLine: 'git push' },
+            options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }]
+        });
+        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+
+        // agy may still be in `auto` here: a request is answered as always-proceed.
+        push('during');
+        await vi.waitFor(() => expect(backend.permissionResponses).toEqual([{ outcome: 'selected', optionId: 'once' }]));
+
+        release();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        push('after');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        // The session is in request-review: the request waits for the user.
+        expect(backend.permissionResponses).toEqual([{ outcome: 'selected', optionId: 'once' }]);
+        queue.close();
+        await run;
+    });
+
+    it('stops agy when the config-option fallback leaves it reporting auto', async () => {
+        const { session, queue, client } = makeSession();
+        const first = new FakeAgyBackend();
+        first.modeViaConfigOption = true;
+        first.modeOptionValue = 'auto';
+        const second = new FakeAgyBackend();
+        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [first, second]);
+        await vi.waitFor(() => expect(first.disconnected).toBe(true));
+        expect(sessionEvents(client)).toContainEqual({
+            type: 'error',
+            message: 'Failed to take Antigravity out of auto mode; stopping it: agy still reports auto mode'
+        });
+        queue.push('two', REVIEW, 'b');
+        await vi.waitFor(() => expect(second.prompts).toHaveLength(1));
+        queue.close();
+        await run;
     });
 
     it('enables auto only after the pre-prompt drain, so a separate wakeup does not run in it', async () => {

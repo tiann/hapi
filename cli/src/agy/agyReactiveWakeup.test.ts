@@ -126,6 +126,9 @@ class WakeupTestBackend {
         if (this.setModeError) throw this.setModeError;
     }
     setModeError: Error | null = null;
+    setModeUsesConfigOption(): boolean {
+        return false;
+    }
     getConfigOptionByCategory(_sessionId: string, category: string) {
         return category === 'mode'
             ? { id: 'mode', category: 'mode', options: ['default', 'accept-edits', 'auto', 'plan'].map((value) => ({ value })) }

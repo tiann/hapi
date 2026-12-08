@@ -474,6 +474,11 @@ export class AcpSdkBackend implements AgentBackend {
         return this.sessionConfigOptions.get(sessionId)?.find((option) => option.category === category);
     }
 
+    /** True once agy rejected session/set_mode, so setMode goes through the mode config option. */
+    setModeUsesConfigOption(): boolean {
+        return this.setModeSupported === false;
+    }
+
     registerExtensionRequestHandler(
         method: string,
         handler: (params: unknown, requestId: string | number | null) => Promise<unknown>
