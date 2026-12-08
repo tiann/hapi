@@ -24,6 +24,8 @@ export default {
   "branch.modelsError": "无法获取模型列表。请稍后重试或使用默认模型。",
   "branch.workspace": "工作目录",
   "branch.currentWorkspace": "使用当前目录",
+  "branch.recordedCheckout": "使用记录的 checkout 目录",
+  "branch.chooseWorkspace": "请选择工作区",
   "branch.worktree": "从当前 HEAD 创建 Git worktree",
   "branch.filesNotice": "文件不会回滚。Worktree 基于当前 HEAD 创建，不复制未提交改动。",
   "branch.instruction": "新分支的第一条指令",

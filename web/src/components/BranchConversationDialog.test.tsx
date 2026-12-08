@@ -35,6 +35,17 @@ describe('BranchConversationDialog', () => {
         mount(undefined, undefined, { path: '/repo', flavor: 'cursor' })
         expect(screen.getByText('/repo')).toBeInTheDocument()
     })
+    it('makes the user choose a workspace for a Cursor session with no worktree record', async () => {
+        const onSubmit = vi.fn().mockResolvedValue(undefined)
+        mount(onSubmit, undefined, { path: '/repo', flavor: 'cursor' })
+        fireEvent.change(screen.getByLabelText('First instruction in the new branch'), { target: { value: 'Continue' } })
+        expect(screen.getByRole('button', { name: 'Create branch' })).toBeDisabled()
+        expect(screen.getByRole('option', { name: 'Use the recorded checkout' })).toBeInTheDocument()
+        fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'current' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Create branch' }))
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce())
+        expect(onSubmit.mock.calls[0][0]).toMatchObject({ workspace: 'current' })
+    })
     it('submits a terminal message id as the historical boundary', async () => {
         const onSubmit = vi.fn().mockResolvedValue(undefined)
         mount(onSubmit, { messageId: 'stored-turn' })

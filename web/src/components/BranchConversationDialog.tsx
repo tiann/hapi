@@ -23,13 +23,16 @@ export function BranchConversationDialog(props: {
     const { t } = useTranslation()
     // Same rule as the hub's branchConversation: only a Cursor worktree HAPI recorded moves the start directory.
     const meta = props.sourceMetadata
-    const directory = meta?.flavor === 'cursor' && meta.worktree?.worktreePath && meta.worktree.basePath === meta.path
-        ? meta.worktree.worktreePath : meta?.path
+    const recordedWorktree = meta?.flavor === 'cursor' && meta.worktree?.worktreePath && meta.worktree.basePath === meta.path
+        ? meta.worktree.worktreePath : undefined
+    const directory = recordedWorktree ?? meta?.path
+    // A Cursor session may have run in a native worktree HAPI never recorded: no default, the user picks.
+    const unrecorded = meta?.flavor === 'cursor' && !recordedWorktree
     const [agent, setAgent] = useState<BranchConversationRequest['agent']>(
         props.sourceAgent === 'codex' || props.sourceAgent === 'cursor' ? props.sourceAgent : 'claude')
     const [model, setModel] = useState('')
     const [boundary, setBoundary] = useState<'before' | 'after'>('before')
-    const [workspace, setWorkspace] = useState<'current' | 'worktree'>('current')
+    const [workspace, setWorkspace] = useState<'current' | 'worktree' | ''>(unrecorded ? '' : 'current')
     const [instruction, setInstruction] = useState('')
     const [pending, setPending] = useState(false)
     const [error, setError] = useState<string | null>(null)
@@ -57,6 +60,7 @@ export function BranchConversationDialog(props: {
         staleTime: 30_000
     })
     const submit = async () => {
+        if (!workspace) return
         const options = { agent, model: model || undefined, boundary, workspace,
             messageLocalId: props.messageLocalId, messageId: props.messageId, instruction: instruction.trim() }
         const fingerprint = JSON.stringify(options)
@@ -100,7 +104,8 @@ export function BranchConversationDialog(props: {
                 <label className="text-sm">{t('branch.workspace')}
                     <SelectControl aria-label={t('branch.workspace')} className={control} value={workspace} disabled={pending}
                         onChange={event => setWorkspace(event.target.value as 'current' | 'worktree')}>
-                        <option value="current">{t('branch.currentWorkspace')}</option>
+                        {unrecorded ? <option value="" disabled>{t('branch.chooseWorkspace')}</option> : null}
+                        <option value="current">{t(unrecorded ? 'branch.recordedCheckout' : 'branch.currentWorkspace')}</option>
                         <option value="worktree">{t('branch.worktree')}</option>
                     </SelectControl>
                 </label>
@@ -115,7 +120,7 @@ export function BranchConversationDialog(props: {
                 </div> : null}
                 <div className="flex justify-end gap-2">
                     <Button variant="secondary" disabled={pending} onClick={props.onClose}>{t('button.cancel')}</Button>
-                    <Button disabled={pending || !instruction.trim()} onClick={() => void submit()}>
+                    <Button disabled={pending || !instruction.trim() || !workspace} onClick={() => void submit()}>
                         {t(pending ? 'message.fork.confirming' : 'branch.create')}
                     </Button>
                 </div>

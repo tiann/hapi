@@ -24,6 +24,8 @@ export default {
   'branch.modelsError': 'モデルを取得できません。後で再試行するか、ハーネスのデフォルトを使用してください。',
   'branch.workspace': 'ワークスペース',
   'branch.currentWorkspace': '現在のディレクトリを使用',
+  'branch.recordedCheckout': '記録されたチェックアウトを使用',
+  'branch.chooseWorkspace': 'ワークスペースを選択',
   'branch.worktree': '現在の HEAD から Git worktree を作成',
   'branch.filesNotice': 'ファイルはロールバックされません。worktree は現在の HEAD から開始され、未コミットの変更はコピーされません。',
   'branch.instruction': '新しいブランチでの最初の指示',

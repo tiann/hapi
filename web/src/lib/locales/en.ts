@@ -24,6 +24,8 @@ export default {
   "branch.modelsError": "Model discovery unavailable. Retry later or use the harness default.",
   "branch.workspace": "Workspace",
   "branch.currentWorkspace": "Use the current directory",
+  "branch.recordedCheckout": "Use the recorded checkout",
+  "branch.chooseWorkspace": "Choose a workspace",
   "branch.worktree": "Create a Git worktree from current HEAD",
   "branch.filesNotice": "Files are not rolled back. A worktree starts at current HEAD and does not copy uncommitted changes.",
   "branch.instruction": "First instruction in the new branch",
