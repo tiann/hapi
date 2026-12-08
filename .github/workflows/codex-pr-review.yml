@@ -1,6 +1,14 @@
 name: Codex PR Review
 
+# GitHub blocks pull_request_target here and throttles cron heavily (often
+# hours apart), so a completed PR Test run is the primary sweep trigger. It
+# runs default-branch code with secrets and never checks out the PR; the cron
+# stays as a fallback for PRs whose Test run never starts (e.g. awaiting
+# fork-run approval).
 on:
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
@@ -11,11 +19,15 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number != '' && format('codex-pr-review-pr-{0}', inputs.pr_number) || 'codex-pr-review' }}
+  # Push-triggered Test runs do nothing here; keep them out of the shared group
+  # so they cannot replace a pending sweep.
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number != '' && format('codex-pr-review-pr-{0}', inputs.pr_number) || github.event_name == 'workflow_run' && github.event.workflow_run.event != 'pull_request' && format('codex-pr-review-noop-{0}', github.run_id) || 'codex-pr-review' }}
   cancel-in-progress: false
 
 jobs:
   discover:
+    # Test also runs on pushes; only PR runs can bring new review inputs.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
