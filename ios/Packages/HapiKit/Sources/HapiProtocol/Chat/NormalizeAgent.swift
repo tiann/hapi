@@ -32,11 +32,41 @@ func isDisplayableHttpHref(_ href: String) -> Bool {
     }
     let trimmed = href.jsTrimmed
     guard !trimmed.isEmpty, trimmed.count <= 2048 else { return false }
+    // Raw `\` diverges web vs Foundation navigation — reject (shared parity).
+    if trimmed.contains("\\") { return false }
+    // Require a non-empty authority in the original href (`https://host/...`).
+    // Same-scheme relatives like `https:example.com/report` and empty-authority
+    // `https:///example.com` must not become tappable cards (shared + Android).
+    guard let authorityRange = trimmed.range(
+        of: #"^https?://[^/\s?#]+"#,
+        options: [.regularExpression, .caseInsensitive]
+    ) else {
+        return false
+    }
+    let authorityPrefix = String(trimmed[authorityRange])
+    let authority = authorityPrefix.replacingOccurrences(
+        of: #"^https?://"#,
+        with: "",
+        options: .regularExpression
+    )
+    // Multiple raw `@` in the authority: WHATWG picks the last as host while
+    // java.net.URL leaves host empty — reject so platforms agree.
+    if authority.split(separator: "@", omittingEmptySubsequences: false).count > 2 {
+        return false
+    }
+    // Unencoded brackets in path/query/hash diverge web vs Foundation — require
+    // %5B/%5D there. IPv6 hosts keep brackets in the authority.
+    let afterAuthority = trimmed[authorityRange.upperBound...]
+    if afterAuthority.contains("[") || afterAuthority.contains("]") {
+        return false
+    }
     // Validation copy only — keep original href bytes on DisplayLinkItem.
     // Foundation `URL(string:)` rejects unescaped spaces that `new URL()` (web) accepts.
     let validation = trimmed.replacingOccurrences(of: " ", with: "%20")
     guard let url = URL(string: validation), let scheme = url.scheme?.lowercased() else { return false }
-    return scheme == "http" || scheme == "https"
+    guard scheme == "http" || scheme == "https" else { return false }
+    guard let host = url.host, !host.isEmpty else { return false }
+    return true
 }
 
 /// Port of shared `safeParseDisplayLinksInput`.

@@ -1,0 +1,49 @@
+import Foundation
+import Testing
+@testable import HapiProtocol
+
+/// Port parity with Android `DisplayLinksHrefTest` / shared `isDisplayableHttpHref`.
+@Suite("Display-links href validation")
+struct DisplayLinksHrefTests {
+    @Test func rejectsUnencodedPathBrackets() {
+        #expect(!isDisplayableHttpHref("https://example.com/reports/[draft].pdf"))
+        #expect(isDisplayableHttpHref("https://example.com/reports/%5Bdraft%5D.pdf"))
+    }
+
+    @Test func acceptsBracketedIpv6Hosts() {
+        #expect(isDisplayableHttpHref("http://[2001:db8::1]:3000/report"))
+        #expect(isDisplayableHttpHref("http://[::1]/"))
+        #expect(!isDisplayableHttpHref("http://[2001:db8::1]:3000/reports/[draft].pdf"))
+    }
+
+    @Test func acceptsUnescapedSpacesLikeWeb() {
+        #expect(isDisplayableHttpHref("https://example.com/report Q3.pdf"))
+    }
+
+    @Test func rejectsJavascriptScheme() {
+        #expect(!isDisplayableHttpHref("javascript:alert(1)"))
+    }
+
+    @Test func rejectsAsciiControlsInHref() {
+        #expect(!isDisplayableHttpHref("https://example.com:8\t0/path"))
+        #expect(!isDisplayableHttpHref("https://example.com/a\nb"))
+        #expect(!isDisplayableHttpHref("https://example.com/path\u{0085}"))
+    }
+
+    @Test func rejectsSameSchemeRelativeWithoutAuthority() {
+        #expect(!isDisplayableHttpHref("https:example.com/report"))
+    }
+
+    @Test func rejectsEmptyAuthorityExtraSlash() {
+        #expect(!isDisplayableHttpHref("https:///example.com/report"))
+    }
+
+    @Test func rejectsMultiAtAuthoritiesThatAndroidCannotHostParse() {
+        #expect(!isDisplayableHttpHref("https://alex@example.net@example.com/report"))
+        #expect(isDisplayableHttpHref("https://user:pass@example.com/report"))
+    }
+
+    @Test func rejectsRawBackslashInPath() {
+        #expect(!isDisplayableHttpHref("https://example.com/reports\\q3.pdf"))
+    }
+}
