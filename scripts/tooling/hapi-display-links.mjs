@@ -110,12 +110,37 @@ function ensureDisplayLinksTokenFile(tokenPath) {
         } catch (error) {
             if (error?.code !== 'EEXIST') throw error
             try {
-                const age = Date.now() - statSync(lockDir).mtimeMs
+                const observed = statSync(lockDir)
+                const age = Date.now() - observed.mtimeMs
                 if (age > TOKEN_LOCK_STALE_MS) {
-                    // Rename-away is exclusive — match CLI displayLinksAuth.
+                    // Match CLI reclaimStaleDisplayLinksLockDir — rename then
+                    // verify dev/ino/mtime so a delayed contender cannot steal a
+                    // fresh lock (Linux may reuse the inode after rmdir+mkdir).
                     const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
                     try {
                         renameSync(lockDir, tomb)
+                        let moved
+                        try {
+                            moved = statSync(tomb)
+                        } catch {
+                            continue
+                        }
+                        if (
+                            moved.dev !== observed.dev
+                            || moved.ino !== observed.ino
+                            || moved.mtimeMs !== observed.mtimeMs
+                        ) {
+                            try {
+                                renameSync(tomb, lockDir)
+                            } catch {
+                                try {
+                                    rmSync(tomb, { recursive: true, force: true })
+                                } catch {
+                                    // Best-effort.
+                                }
+                            }
+                            continue
+                        }
                         try {
                             rmSync(tomb, { recursive: true, force: true })
                         } catch {

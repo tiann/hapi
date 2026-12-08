@@ -8,6 +8,7 @@ import {
     statSync,
     unlinkSync,
     writeFileSync,
+    type Stats,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { IncomingMessage } from 'node:http'
@@ -43,6 +44,59 @@ function sleepMs(ms: number): void {
     Atomics.wait(buf, 0, 0, ms)
 }
 
+/**
+ * Atomically move a stale mkdir lock aside. Returns true only when the moved
+ * directory still matches the stale observation (dev/ino/mtime) — otherwise
+ * restores the path (we raced a fresh holder) and returns false.
+ *
+ * mtime is required because Linux often reuses the same inode for a mkdir that
+ * immediately follows rmdir of the prior lock dir.
+ *
+ * Exported for regression tests that simulate a delayed contender.
+ */
+export function reclaimStaleDisplayLinksLockDir(
+    lockDir: string,
+    observed: Pick<Stats, 'dev' | 'ino' | 'mtimeMs'>,
+): boolean {
+    const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
+    try {
+        renameSync(lockDir, tomb)
+    } catch {
+        // Another reclaimer moved it first.
+        return false
+    }
+    let moved: Stats
+    try {
+        moved = statSync(tomb)
+    } catch {
+        return false
+    }
+    if (
+        moved.dev !== observed.dev
+        || moved.ino !== observed.ino
+        || moved.mtimeMs !== observed.mtimeMs
+    ) {
+        // We renamed a different (fresh) lock — put it back.
+        try {
+            renameSync(tomb, lockDir)
+        } catch {
+            // Holder may already have recreated; drop the tomb.
+            try {
+                rmSync(tomb, { recursive: true, force: true })
+            } catch {
+                // Best-effort.
+            }
+        }
+        return false
+    }
+    try {
+        rmSync(tomb, { recursive: true, force: true })
+    } catch {
+        // Best-effort tomb cleanup.
+    }
+    return true
+}
+
 function withDisplayLinksTokenLock<T>(path: string, fn: () => T): T {
     const lockDir = `${path}.lock`
     const deadline = Date.now() + TOKEN_LOCK_WAIT_MS
@@ -64,22 +118,10 @@ function withDisplayLinksTokenLock<T>(path: string, fn: () => T): T {
                 : undefined
             if (code !== 'EEXIST') throw error
             try {
-                const age = Date.now() - statSync(lockDir).mtimeMs
+                const observed = statSync(lockDir)
+                const age = Date.now() - observed.mtimeMs
                 if (age > TOKEN_LOCK_STALE_MS) {
-                    // Rename-away is exclusive: only one reclaimer wins. A plain
-                    // rmSync would let a second waiter delete a fresh lock the
-                    // winner just acquired, then both publish different tokens.
-                    const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
-                    try {
-                        renameSync(lockDir, tomb)
-                        try {
-                            rmSync(tomb, { recursive: true, force: true })
-                        } catch {
-                            // Best-effort tomb cleanup.
-                        }
-                    } catch {
-                        // Another reclaimer moved it first — retry acquire.
-                    }
+                    reclaimStaleDisplayLinksLockDir(lockDir, observed)
                     continue
                 }
             } catch {

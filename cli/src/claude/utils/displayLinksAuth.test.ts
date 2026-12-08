@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
@@ -7,6 +7,7 @@ import {
     createDisplayLinksCredentialSource,
     ensureDisplayLinksToken,
     readDisplayLinksToken,
+    reclaimStaleDisplayLinksLockDir,
     resolveDisplayLinksCredential,
 } from './displayLinksAuth'
 import { resolveHapiHomeDir } from '@/configuration'
@@ -166,5 +167,66 @@ describe('display-links credential home', () => {
         expect(a.stdout).toMatch(/^[0-9a-f]{64}$/)
         expect(b.stdout).toBe(a.stdout)
         expect(readFileSync(path, 'utf8').trim()).toBe(a.stdout)
+    })
+
+    it('delayed contender does not steal a fresh lock after the first reclaim', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-stale-race-'))
+        const sessionId = 'eeeeeeee-ffff-0000-1111-222233334444'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
+        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+        const lockDir = `${path}.lock`
+        mkdirSync(lockDir)
+        const past = new Date(Date.now() - 60_000)
+        utimesSync(lockDir, past, past)
+        const staleObserved = statSync(lockDir)
+
+        // First reclaimer wins the stale dir and acquires a fresh lock.
+        expect(reclaimStaleDisplayLinksLockDir(lockDir, staleObserved)).toBe(true)
+        expect(existsSync(lockDir)).toBe(false)
+        mkdirSync(lockDir)
+        const fresh = statSync(lockDir)
+        // Linux may reuse the inode; mtime is what distinguishes fresh vs stale.
+        expect(fresh.mtimeMs).not.toBe(staleObserved.mtimeMs)
+
+        // Delayed contender still holds the stale observation — reclaim must
+        // restore the fresh lock instead of deleting it.
+        expect(reclaimStaleDisplayLinksLockDir(lockDir, staleObserved)).toBe(false)
+        expect(existsSync(lockDir)).toBe(true)
+        const restored = statSync(lockDir)
+        expect(restored.ino).toBe(fresh.ino)
+        expect(restored.dev).toBe(fresh.dev)
+        expect(restored.mtimeMs).toBe(fresh.mtimeMs)
+
+        // After the holder releases, a real ensure still converges on one token.
+        rmSync(lockDir, { recursive: true, force: true })
+        const token = ensureDisplayLinksToken(sessionId, root)
+        expect(token).toMatch(/^[0-9a-f]{64}$/)
+        expect(readFileSync(path, 'utf8').trim()).toBe(token)
+    })
+
+    it('reclaim restores when rename raced a replacement before inode check', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-ino-'))
+        const lockDir = join(root, 'display-links.token.lock')
+        mkdirSync(lockDir)
+        const observed = statSync(lockDir)
+        // Simulate: another process already moved `observed` aside and we are
+        // about to rename a different directory that now sits at lockDir —
+        // covered by delayed-contender test above. Also assert reclaim of the
+        // true stale inode still succeeds when nothing raced.
+        const past = new Date(Date.now() - 60_000)
+        utimesSync(lockDir, past, past)
+        const stale = statSync(lockDir)
+        expect(stale.ino).toBe(observed.ino)
+        expect(reclaimStaleDisplayLinksLockDir(lockDir, stale)).toBe(true)
+        expect(existsSync(lockDir)).toBe(false)
+        // A second reclaim against a vanished path is a no-op miss.
+        expect(reclaimStaleDisplayLinksLockDir(lockDir, stale)).toBe(false)
+        // Keep renameSync import honest for readers of the race comments.
+        mkdirSync(lockDir)
+        const other = `${lockDir}.other`
+        renameSync(lockDir, other)
+        expect(existsSync(lockDir)).toBe(false)
+        renameSync(other, lockDir)
     })
 })

@@ -83,15 +83,19 @@ function formatToolInput(name: string, input: unknown): string {
 export function formatDisplayLinkMarkdown(url: { href: string; title?: string }): string {
     // Fold title newlines to spaces so a blank line cannot split the MD link.
     const labelRaw = (url.title?.replace(/\s+/g, ' ').trim() || url.href)
-    // Escape [] so the link text stays one span, and <> so a title like
-    // <https://other.example> is literal text — not a nested autolink that
-    // steals the visible destination away from the card href.
+    // Escape Markdown / entity-significant punctuation so the label stays
+    // literal text: [] keep one span, <> block nested autolinks, & blocks
+    // character references (&copy; → ©), and *_` block emphasis/code.
     const label = labelRaw
         .replace(/\\/g, '\\\\')
         .replace(/\[/g, '\\[')
         .replace(/\]/g, '\\]')
         .replace(/</g, '\\<')
         .replace(/>/g, '\\>')
+        .replace(/&/g, '\\&')
+        .replace(/\*/g, '\\*')
+        .replace(/_/g, '\\_')
+        .replace(/`/g, '\\`')
     // Angle-bracket destinations keep raw spaces, existing %escapes, and IPv6
     // host brackets intact (encodeURI would turn %20→%2520 and [→%5B). Literal
     // <> are percent-encoded; bare & becomes &amp; so CommonMark entity decode

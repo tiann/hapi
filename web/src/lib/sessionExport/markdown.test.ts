@@ -304,6 +304,35 @@ describe('serializeSessionMarkdown', () => {
         expect(links.some((link) => link.url?.includes('example.org'))).toBe(false)
     })
 
+    it('keeps character references literal in untitled labels', () => {
+        const href = 'https://example.com/?q=&copy;'
+        const markdown = formatDisplayLinkMarkdown({ href })
+        expect(markdown).toContain('\\&copy;')
+        expect(markdown).not.toMatch(/\[©/)
+
+        type MdNode = {
+            type: string
+            url?: string
+            value?: string
+            children?: MdNode[]
+        }
+        const tree = unified().use(remarkParse).parse(markdown) as MdNode
+        const links: MdNode[] = []
+        const visit = (node: MdNode) => {
+            if (node.type === 'link' || node.type === 'linkReference') links.push(node)
+            for (const child of node.children ?? []) visit(child)
+        }
+        visit(tree)
+        expect(links).toHaveLength(1)
+        expect(links[0]?.url).toBe(href)
+        const labelText = (links[0]?.children ?? [])
+            .map((child) => (child.type === 'text' ? child.value ?? '' : ''))
+            .join('')
+        expect(labelText).toBe(href)
+        expect(labelText).toContain('&copy;')
+        expect(labelText).not.toContain('©')
+    })
+
     it('whitelists HAPI per-session display_links tool-call input in export markdown', () => {
         const junk = 'SENTINEL_TOOLCALL_VK' + 'K'
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'

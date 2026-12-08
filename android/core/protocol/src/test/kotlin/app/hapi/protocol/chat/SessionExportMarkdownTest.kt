@@ -629,6 +629,35 @@ class SessionExportMarkdownTest {
         assertFalse("[$title](<$href>)" in markdown)
     }
 
+    @Test
+    fun `display-links export escapes ampersands in untitled labels so entities stay literal`() {
+        val href = "https://example.com/?q=&copy;"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl6", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl6",
+                        "urls": [
+                          { "href": "$href" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [https://example.com/?q=\\&copy;](<https://example.com/?q=&amp;copy;>)" in markdown)
+        assertFalse("©" in markdown)
+    }
+
     // ------------------------------------------------------------- timestamps --
 
     @Test

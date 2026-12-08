@@ -29,14 +29,18 @@ internal fun formatDisplayLinkMarkdown(href: String, title: String?): String {
     // Fold title newlines to spaces so a blank line cannot split the MD link.
     val foldedTitle = title?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }
     val labelRaw = foldedTitle ?: href
-    // Escape [] so the link text stays one span, and <> so a title like
-    // <https://other.example> is literal text — not a nested autolink.
+    // Escape Markdown / entity-significant punctuation so the label stays
+    // literal text (match web formatDisplayLinkMarkdown).
     val label = labelRaw
         .replace("\\", "\\\\")
         .replace("[", "\\[")
         .replace("]", "\\]")
         .replace("<", "\\<")
         .replace(">", "\\>")
+        .replace("&", "\\&")
+        .replace("*", "\\*")
+        .replace("_", "\\_")
+        .replace("`", "\\`")
     // Keep raw spaces, existing %escapes, and IPv6 host brackets; percent-encode
     // literal <>; escape & so CommonMark entity decode matches card href.
     val destination = href
