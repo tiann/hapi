@@ -8,40 +8,37 @@
 import { trimIdent } from '@/utils/trimIdent';
 import { buildSessionCitationSteerInstruction, SESSION_CITATION_DISABLED_STEER } from '@hapi/protocol/sessionCitation';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
-import { HAPI_MCP_BRIDGE_PROMPT } from '@/modules/common/hapiMcpBridgePrompt';
+import { buildHapiMcpBridgePrompt } from '@/modules/common/hapiMcpBridgePrompt';
 import { SKILL_LOOKUP_INSTRUCTION } from '@/modules/common/skillLookupInstruction';
 import { withSessionJobInstruction } from '@/modules/common/sessionJobInstruction';
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
 
-/**
- * Title, peer, and skill instructions for OpenCode to call the HAPI MCP tools.
- */
-export const TITLE_INSTRUCTION = trimIdent(`
-    ${HAPI_MCP_BRIDGE_PROMPT}
+function buildInstruction(env: NodeJS.ProcessEnv): string {
+    return trimIdent(`
+    ${buildHapiMcpBridgePrompt(env)}
     ${isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
         inspectTool: 'hapi_inspect_peer',
     })}
     ${SKILL_LOOKUP_INSTRUCTION}
 `);
+}
+
+/** Stock (per-turn mode off) text; runtime paths go through the getters below. */
+export const TITLE_INSTRUCTION = buildInstruction({ ...process.env, HAPI_AUTO_TITLE_PER_TURN: '0' });
 
 export function getTitleInstruction(env: NodeJS.ProcessEnv = process.env): string {
-    return withSessionSummaryInstruction(withSessionJobInstruction(TITLE_INSTRUCTION), env)
+    return withSessionSummaryInstruction(withSessionJobInstruction(buildInstruction(env)), env)
 }
+
+/** Stock (per-turn mode off) text; runtime paths go through the getters below. */
+export const OPENCODE_NATIVE_TOOL_INSTRUCTION = TITLE_INSTRUCTION;
 
 /**
  * Instruction prepended to native ACP session prompts. change_title rides the
  * same MCP bridge; manual titles take precedence over native ACP title sync.
  */
-export const OPENCODE_NATIVE_TOOL_INSTRUCTION = trimIdent(`
-    ${HAPI_MCP_BRIDGE_PROMPT}
-    ${isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
-        inspectTool: 'hapi_inspect_peer',
-    })}
-    ${SKILL_LOOKUP_INSTRUCTION}
-`);
-
 export function getOpencodeNativeToolInstruction(env: NodeJS.ProcessEnv = process.env): string {
-    return withSessionSummaryInstruction(withSessionJobInstruction(OPENCODE_NATIVE_TOOL_INSTRUCTION), env)
+    return withSessionSummaryInstruction(withSessionJobInstruction(buildInstruction(env)), env)
 }
 
 /**

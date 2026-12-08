@@ -77,7 +77,9 @@ export const CreateSessionResponseSchema = z.object({
     /** Hub opt-in for AGENT_NOTIFY_SUMMARY prompt injection (default off when omitted). */
     sessionSummaryContract: z.boolean().optional(),
     /** Hub opt-in: Cursor auto-bridge after transient model errors (default off). */
-    autoBridgeTransientModelErrors: z.boolean().optional()
+    autoBridgeTransientModelErrors: z.boolean().optional(),
+    /** Hub opt-in for per-turn title rewrites in agent prompts (default off when omitted). */
+    autoTitlePerTurn: z.boolean().optional()
 })
 
 export type CreateSessionResponse = z.infer<typeof CreateSessionResponseSchema>
@@ -94,7 +96,9 @@ export const HubSettingsResponseSchema = z.object({
     translateInputByDefault: z.boolean(),
     /** How a `deliveryMode: 'default'` message reaches a running turn. Absent on older hubs (queue). */
     followUpDefault: MessageDeliveryModeSchema.optional(),
-    peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema
+    peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema,
+    /** Rewrite the session title at the end of every user turn (default off). Absent on older hubs. */
+    autoTitlePerTurn: z.boolean().optional()
 })
 
 export type HubSettingsResponse = z.infer<typeof HubSettingsResponseSchema>
@@ -106,7 +110,8 @@ export const UpdateHubSettingsRequestSchema = z
         autoBridgeTransientModelErrors: z.boolean().optional(),
         translateInputByDefault: z.boolean().optional(),
         followUpDefault: MessageDeliveryModeSchema.optional(),
-        peerSpawnDefaults: PeerSpawnDefaultsSchema.optional()
+        peerSpawnDefaults: PeerSpawnDefaultsSchema.optional(),
+        autoTitlePerTurn: z.boolean().optional()
     })
     .refine(
         (data) =>
@@ -115,7 +120,8 @@ export const UpdateHubSettingsRequestSchema = z
             || data.autoBridgeTransientModelErrors !== undefined
             || data.translateInputByDefault !== undefined
             || data.followUpDefault !== undefined
-            || data.peerSpawnDefaults !== undefined,
+            || data.peerSpawnDefaults !== undefined
+            || data.autoTitlePerTurn !== undefined,
         { message: 'At least one hub setting field is required' }
     )
 

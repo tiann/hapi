@@ -222,6 +222,25 @@ export default function SettingsGeneralPage() {
                     ) : null}
                 </SettingsSection>
             ) : null}
+            {isOwner ? (
+                <SettingsSection
+                    title={t('settings.general.sessionTitles.title')}
+                    description={t('settings.general.sessionTitles.description')}
+                >
+                    {hubSettingsQuery.data ? (
+                        <SettingsSwitch
+                            label={t('settings.general.autoTitlePerTurn')}
+                            description={t('settings.general.autoTitlePerTurn.desc')}
+                            checked={hubSettingsQuery.data.autoTitlePerTurn === true}
+                            disabled={hubSettingsMutation.isPending}
+                            onChange={(checked) => {
+                                if (hubSettingsMutation.isPending) return
+                                hubSettingsMutation.mutate({ autoTitlePerTurn: checked })
+                            }}
+                        />
+                    ) : null}
+                </SettingsSection>
+            ) : null}
             <SettingsSection title={t('settings.passkeys.title')}>
                 <div className="px-3 py-3">
                     <PasskeySettings />

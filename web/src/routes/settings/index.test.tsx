@@ -35,7 +35,8 @@ const hubSettingsFixture = {
         agent: 'claude' as const,
         permissionMode: 'bypassPermissions' as const,
         models: { claude: 'sonnet' }
-    }
+    },
+    autoTitlePerTurn: false
 }
 const getHubSettings = vi.fn().mockResolvedValue(hubSettingsFixture)
 const updateHubSettings = vi.fn().mockResolvedValue({
@@ -463,6 +464,21 @@ describe('responsive settings pages', () => {
         fireEvent.click(screen.getByRole('checkbox', { name: 'Show status summaries in chat' }))
         await waitFor(() => {
             expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryInChat: true })
+        })
+    })
+
+    it('renders and toggles the per-turn title switch for owners', async () => {
+        renderPage(<SettingsGeneralPage />)
+
+        expect(await screen.findByRole('heading', { name: 'Session titles' })).toBeInTheDocument()
+        // The switch renders once the hub-settings query resolves, like the summary switches above.
+        const toggle = await screen.findByRole('checkbox', { name: 'Rewrite title every turn' })
+        expect(toggle).toBeInTheDocument()
+        expect(screen.getByText(/A title you lock in the rename dialog stays put\./i)).toBeInTheDocument()
+
+        fireEvent.click(toggle)
+        await waitFor(() => {
+            expect(updateHubSettings).toHaveBeenCalledWith({ autoTitlePerTurn: true })
         })
     })
 
