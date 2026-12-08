@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
     ClearOpencodeSessionCallbackRequestSchema,
     ClearOpencodeSessionResponseSchema,
+    HubSettingsResponseSchema,
     ListCodexSessionsRpcResponseSchema,
     ListPiSessionsRpcResponseSchema,
     MessagesQuerySchema,
     SAFE_WORKTREE_NAME,
-    SendMessageRequestSchema
+    SendMessageRequestSchema,
+    UpdateHubSettingsRequestSchema
 } from './apiTypes'
 
 describe('ListCodexSessionsRpcResponseSchema', () => {
@@ -151,5 +153,72 @@ describe('SAFE_WORKTREE_NAME', () => {
     it('accepts plain names and rejects a leading separator, trailing dot and path parts', () => {
         for (const ok of ['a', 'release-1', 'v1.2_x', 'a'.repeat(100)]) expect(SAFE_WORKTREE_NAME.test(ok)).toBe(true)
         for (const bad of ['', '_x', '-x', 'feature.', '../x', 'a b', 'a/b', 'a'.repeat(101)]) expect(SAFE_WORKTREE_NAME.test(bad)).toBe(false)
+    })
+})
+
+/**
+ * Silent-merge guard for HubSettings update refine (tiann/hapi#271).
+ * Fork absorb can auto-merge `apiTypes.ts` while dropping one adjacent
+ * `|| data.<field> !== undefined` clause - clean build, one setting stops
+ * round-tripping. Every shape key must alone satisfy the refine; when both
+ * agentTitlePolicy and autoBridgeTransientModelErrors exist, both must.
+ */
+describe('UpdateHubSettingsRequestSchema refine survival', () => {
+    const sampleByField: Record<string, unknown> = {
+        sessionSummaryContract: true,
+        sessionSummaryInChat: true,
+        autoBridgeTransientModelErrors: true,
+        translateInputByDefault: true,
+        followUpDefault: 'queue',
+        agentTitlePolicy: 'name_once',
+        peerSpawnDefaults: { agent: 'claude' },
+        sessionStartTimeoutMs: 60_000
+    }
+
+    it('rejects an empty patch', () => {
+        expect(UpdateHubSettingsRequestSchema.safeParse({}).success).toBe(false)
+    })
+
+    it('accepts every declared update field alone', () => {
+        const fields = Object.keys(UpdateHubSettingsRequestSchema.shape)
+        expect(fields.length).toBeGreaterThan(0)
+        for (const field of fields) {
+            const sample = sampleByField[field]
+            expect(sample, `missing sample for UpdateHubSettings field ${field}`).toBeDefined()
+            const parsed = UpdateHubSettingsRequestSchema.safeParse({ [field]: sample })
+            expect(parsed.success, `refine dropped lone field ${field}`).toBe(true)
+            if (parsed.success) {
+                expect(parsed.data).toEqual({ [field]: sample })
+            }
+        }
+    })
+
+    it('keeps agentTitlePolicy and autoBridgeTransientModelErrors when both exist', () => {
+        const updateFields = new Set(Object.keys(UpdateHubSettingsRequestSchema.shape))
+        const responseFields = new Set(Object.keys(HubSettingsResponseSchema.shape))
+        const hasTitle = updateFields.has('agentTitlePolicy')
+        const hasBridge = updateFields.has('autoBridgeTransientModelErrors')
+
+        expect(hasTitle).toBe(true)
+        expect(responseFields.has('agentTitlePolicy')).toBe(true)
+
+        expect(UpdateHubSettingsRequestSchema.safeParse({
+            agentTitlePolicy: 'name_once'
+        }).success).toBe(true)
+
+        // Present after upstream absorb / on feat tip; absent on pre-absorb soup.
+        if (!hasBridge) {
+            expect(responseFields.has('autoBridgeTransientModelErrors')).toBe(false)
+            return
+        }
+
+        expect(responseFields.has('autoBridgeTransientModelErrors')).toBe(true)
+        expect(UpdateHubSettingsRequestSchema.safeParse({
+            autoBridgeTransientModelErrors: true
+        }).success).toBe(true)
+        expect(UpdateHubSettingsRequestSchema.safeParse({
+            agentTitlePolicy: 'name_once',
+            autoBridgeTransientModelErrors: true
+        }).success).toBe(true)
     })
 })

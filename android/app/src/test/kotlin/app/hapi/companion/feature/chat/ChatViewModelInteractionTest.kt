@@ -1762,6 +1762,22 @@ class ChatViewModelInteractionTest {
     }
 
     @Test
+    fun `permission approval failure triggers best-effort session detail refresh`() = runTest {
+        val requests = mapOf("r-timeout" to bashRequest())
+        val harness = InteractionHarness(this, detail(agentState = AgentState(requests = requests)))
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        val detailLoadsBefore = harness.sessionStore.calls.value.count { it == "loadDetail:$IX_SESSION" }
+
+        harness.api.approveFailure = java.io.IOException("timeout")
+        harness.viewModel.resolvePermission("r-timeout", PermissionAction.Allow)
+        harness.sessionStore.calls.first { calls ->
+            calls.count { it == "loadDetail:$IX_SESSION" } > detailLoadsBefore
+        }
+        harness.viewModel.stop()
+    }
+
+    @Test
     fun `successful resolve keeps the row resolving until the agentState patch settles it`() = runTest {
         val requests = mapOf("r-live" to bashRequest())
         val harness = InteractionHarness(this, detail(agentState = AgentState(requests = requests)))

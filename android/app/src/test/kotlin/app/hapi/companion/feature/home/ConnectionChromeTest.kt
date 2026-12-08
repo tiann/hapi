@@ -189,4 +189,43 @@ class ConnectionChromeTest {
             expectNoEvents()
         }
     }
+
+    @Test
+    fun `offline network route surfaces OfflineBanner ahead of reconnecting and clears on recovery`() = runTest {
+        val outage = MutableStateFlow<OutageNotice?>(null)
+        val route = MutableStateFlow<app.hapi.data.sse.NetworkRoute?>(null)
+        val chrome = ConnectionChrome(
+            globalOutageNotice = outage,
+            scope = backgroundScope,
+            nowMs = { currentTime },
+            networkRoute = route,
+        )
+        chrome.notice.test {
+            assertNull(awaitItem())
+
+            // Reconnecting notice while online.
+            val transport = ConnectionFailure(DisconnectReason.TransportError, null)
+            outage.value = OutageNotice(transport)
+            assertEquals(GlobalConnectionNotice.Reconnecting(transport), awaitItem())
+
+            // Device loses all network interfaces -> Offline wins over Reconnecting.
+            route.value = app.hapi.data.sse.NetworkRoute(networkId = null)
+            assertEquals(GlobalConnectionNotice.Offline, awaitItem())
+
+            // Even a syncing event does not replace Offline while truly disconnected.
+            chrome.onResyncEvent(true)
+            advanceTimeBy(300)
+            runCurrent()
+            expectNoEvents()
+            chrome.onResyncEvent(false)
+            runCurrent()
+
+            // Network returns -> falls back to Reconnecting until outage clears.
+            route.value = app.hapi.data.sse.NetworkRoute(networkId = 42L, interfaceName = "wlan0")
+            assertEquals(GlobalConnectionNotice.Reconnecting(transport), awaitItem())
+
+            outage.value = null
+            assertNull(awaitItem())
+        }
+    }
 }

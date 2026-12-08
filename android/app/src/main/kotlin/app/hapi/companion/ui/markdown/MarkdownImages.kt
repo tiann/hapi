@@ -113,7 +113,7 @@ internal fun resolveMarkdownImageSrc(
     // Known in-app routes are anchors on the web, never images.
     if (isKnownSpaHref(raw)) return null
 
-    val decoded = percentDecodeOrNull(stripHrefMeta(raw)) ?: return null
+    val decoded = HrefPolicy.percentDecodeOrNull(stripHrefMeta(raw)) ?: return null
     if (decoded.isEmpty() || decoded.startsWith("~/")) return null
     if (!MarkdownTransforms.hasKnownFileExtension(decoded) && markdownImageMimeType(decoded) == null) return null
 
@@ -183,33 +183,6 @@ private fun stripHrefMeta(value: String): String {
         else -> minOf(hash, query)
     }
     return if (cut < 0) value else value.substring(0, cut)
-}
-
-/** Percent-decode `%HH` UTF-8 escapes; returns null on malformed `%` sequences. */
-internal fun percentDecodeOrNull(value: String): String? {
-    if ('%' !in value) return value
-    val out = java.io.ByteArrayOutputStream(value.length)
-    var i = 0
-    while (i < value.length) {
-        if (value[i] == '%') {
-            if (i + 3 > value.length) return null
-            val hi = Character.digit(value[i + 1], 16)
-            val lo = Character.digit(value[i + 2], 16)
-            if (hi < 0 || lo < 0) return null
-            out.write((hi shl 4) or lo)
-            i += 3
-        } else {
-            // Encode contiguous non-'%' runs together so UTF-16 surrogate pairs
-            // (non-BMP characters like emoji) are not split into U+FFFD bytes.
-            val start = i
-            while (i < value.length && value[i] != '%') {
-                i += 1
-            }
-            val b = value.substring(start, i).toByteArray(Charsets.UTF_8)
-            out.write(b, 0, b.size)
-        }
-    }
-    return out.toByteArray().toString(Charsets.UTF_8)
 }
 
 /**

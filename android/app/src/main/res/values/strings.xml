@@ -1076,4 +1076,23 @@
     <string name="agent_terminal_gate_inactive">This session has ended, so its agent terminal is no longer live.</string>
     <string name="agent_terminal_quick_keys">Agent terminal quick keys</string>
     <string name="agent_terminal_long_press_format">%1$s (long press: %2$s)</string>
+
+    <!-- Multi-URL failover & weak-network UX. -->
+    <string name="settings_save">Save</string>
+    <string name="settings_hub_fallback_urls">Fallback URLs</string>
+    <string name="settings_hub_fallback_urls_none">None</string>
+    <string name="settings_hub_fallback_urls_description">Comma-separated backup HTTPS endpoints for automatic failover</string>
+    <string name="settings_hub_fallback_urls_dialog_hint">Enter backup hub URLs separated by commas. The app switches automatically if the primary endpoint fails.</string>
+    <string name="settings_hub_fallback_urls_placeholder">backup1.example.com:8443, https://backup2.example.com</string>
+    <string name="settings_hub_fallback_active_note">Active fallback: %1$s</string>
+    <string name="connection_offline">Offline — waiting for network</string>
+    <string name="chat_header_offline">Offline</string>
+    <string name="chat_reconnecting_with_reason">Reconnecting (%1$s)… Tap to retry</string>
+    <string name="chat_syncing_latest_messages">Syncing latest messages…</string>
+    <string name="chat_warning_sync_timeout">Message sync timed out. Check your connection and retry.</string>
+    <string name="chat_warning_network_error">Network error while syncing messages. Tap to retry.</string>
+    <string name="chat_warning_refresh_tool_failed">Some tool updates could not be refreshed. Tap to retry.</string>
+    <string name="chat_warning_older_load_failed">Failed to load older messages. Tap to retry.</string>
+    <string name="chat_warning_sync_failed">Failed to synchronize messages. Tap to retry.</string>
+    <string name="chat_attachment_uploading_percent">Uploading %1$d%%</string>
 </resources>

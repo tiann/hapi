@@ -122,6 +122,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -1113,6 +1114,8 @@ private class ChatViewModelHolder(
         drafts = hubGraph.chatDrafts,
         scratchlist = hubGraph.scratchlistStore,
         recentSkills = hubGraph.recentSkills(sessionId),
+        lifecycleForeground = hubGraph.lifecycleForeground,
+        globalConnectionNotice = hubGraph.connectionChrome.notice,
         // Scratchlist promote seams (web `scratchlistAttachmentFlow.ts`):
         // hub blob fetch + the Android pick pipeline for rehydration.
         scratchlistBlobFetcher = ScratchlistPromoter.AttachmentFetcher { id, attachmentId ->
@@ -1292,6 +1295,9 @@ private class SettingsViewModelHolder(
         updateFollowUpDefault = { hubGraph.session.api.setFollowUpDefault(it).followUpDefault },
         fetchSessionSummaries = { hubGraph.session.api.getHubSettings() },
         setSummaryContract = { hubGraph.session.api.setSessionSummaryContract(it) },
+        fallbackUrlsFlow = graph.hubRegistry.state.map { it.fallbackUrlsFor(hubGraph.hubUrl) }.distinctUntilChanged(),
+        activeBaseUrlFlow = hubGraph.endpointRouter.activeBaseUrl,
+        saveFallbackUrls = { urls -> graph.hubRegistry.setFallbackUrls(hubGraph.hubUrl, urls) },
     )
 
     /** Dictation provider/language rows: app-wide prefs + this hub's providers. */

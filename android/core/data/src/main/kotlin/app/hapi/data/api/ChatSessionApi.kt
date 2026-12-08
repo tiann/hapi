@@ -39,6 +39,18 @@ interface AttachmentUploadApi {
         mimeType: String,
     ): UploadFileResponse
 
+    /**
+     * Progress-reporting overload for slow mobile uplinks. Defaults to
+     * delegating to the 4-argument overload so test fakes need not change.
+     */
+    suspend fun uploadFile(
+        sessionId: String,
+        filename: String,
+        contentBase64: String,
+        mimeType: String,
+        onProgress: ((bytesWritten: Long, totalBytes: Long) -> Unit)?,
+    ): UploadFileResponse = uploadFile(sessionId, filename, contentBase64, mimeType)
+
     /** `POST /api/sessions/:id/upload/delete` — best-effort orphan cleanup. */
     suspend fun deleteUpload(sessionId: String, path: String): DeleteUploadResponse
 }
