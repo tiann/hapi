@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, rename, rm, stat, utimes, writeFile } from 'nod
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { hostname as osHostname, tmpdir } from 'node:os';
 import {
     createKimiWireLocator,
     encodeKimiWorkDirKey,
@@ -22,6 +22,10 @@ vi.mock('./kimiWireFingerprint', async (importOriginal) => {
 });
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A process id far above any realistic pid ceiling: it exists on no platform,
+// so a lock naming it can never be proven to belong to this process subtree.
+const FOREIGN_PID = 2 ** 30;
 
 describe('encodeKimiWorkDirKey', () => {
     it('matches the kimi-code workspace id scheme', () => {
@@ -67,6 +71,19 @@ describe('kimiWireLocator', () => {
         return sessionDir;
     }
 
+    async function seedLock(sessionId: string, pid: number, startedAt: number = Date.now(), hostname: string = osHostname()): Promise<void> {
+        const lockDir = join(homeDir, 'locks', 'sessions');
+        await mkdir(lockDir, { recursive: true });
+        await writeFile(join(lockDir, `${sessionId}.lock`), JSON.stringify({
+            version: 1,
+            token: `${pid}:00000000-0000-4000-8000-000000000000`,
+            pid,
+            hostname,
+            startedAt,
+            clientIdentity: 'kimi_code_cli'
+        }));
+    }
+
     it('locates a freshly created session and resolves its wire path', async () => {
         const located: LocatedKimiWire[] = [];
         const locator = createKimiWireLocator({
@@ -78,10 +95,12 @@ describe('kimiWireLocator', () => {
 
         try {
             await locator.prepare();
-            locator.activate();
-            // Session dir appears slightly after hapi's launch timestamp.
+            locator.activate(process.pid);
+            // Session dir appears slightly after hapi's launch timestamp, and
+            // kimi-code's session lock for it names this launched child.
             await wait(100);
             await seedSession('session_aaa-bbb');
+            await seedLock('session_aaa-bbb', process.pid);
 
             await wait(400);
             expect(located).toHaveLength(1);
@@ -406,12 +425,13 @@ describe('kimiWireLocator', () => {
 
         try {
             await locator.prepare();
-            locator.activate();
+            locator.activate(process.pid);
             await wait(300);
             expect(located).toHaveLength(0);
 
             // The session created by the new process is still picked up.
             await seedSession('session_new-launch');
+            await seedLock('session_new-launch', process.pid);
             await wait(300);
             expect(located).toHaveLength(1);
             expect(located[0]?.sessionId).toBe('session_new-launch');
@@ -433,9 +453,11 @@ describe('kimiWireLocator', () => {
 
         try {
             await locator.prepare();
-            locator.activate();
+            locator.activate(process.pid);
             await seedSession('session_one');
+            await seedLock('session_one', process.pid);
             await seedSession('session_two');
+            await seedLock('session_two', process.pid);
             await wait(300);
 
             expect(located).toHaveLength(0);
@@ -443,6 +465,195 @@ describe('kimiWireLocator', () => {
             expect(ambiguous[0]?.sort()).toEqual(['session_one', 'session_two']);
         } finally {
             await locator.cleanup();
+        }
+    });
+
+    it('does not publish a fresh journal whose session lock names another process', async () => {
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            // A journal that appears after prepare() with a lock held by a
+            // process outside this launch's subtree.
+            await seedSession('session_foreign-lock');
+            await seedLock('session_foreign-lock', FOREIGN_PID);
+            locator.activate(process.pid);
+            await wait(400);
+            expect(located).toHaveLength(0);
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    it('does not publish a fresh journal whose session lock names another host', async () => {
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            // The lock names this very pid, but kimi-code wrote it on another
+            // machine sharing the same KIMI_CODE_HOME: the pid says nothing
+            // about a process this machine can inspect.
+            await seedSession('session_foreign-host');
+            await seedLock('session_foreign-host', process.pid, Date.now(), 'another-machine');
+            locator.activate(process.pid);
+            await wait(400);
+            expect(located).toHaveLength(0);
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    it('keeps polling when a fresh journal has no session lock', async () => {
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            await seedSession('session_lockless');
+            locator.activate(process.pid);
+            await wait(400);
+            expect(located).toHaveLength(0);
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    it('does not publish a fresh journal whose session lock predates the launch', async () => {
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            await seedSession('session_stale-lock');
+            // The pid matches this launch, but the lock was stamped long
+            // before hapi spawned its child: a lock left behind by an earlier
+            // process, possibly with the pid recycled.
+            await seedLock('session_stale-lock', process.pid, Date.now() - 60_000);
+            locator.activate(process.pid);
+            await wait(400);
+            expect(located).toHaveLength(0);
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    it('leaves discovery unset when the launched child pid is unknown', async () => {
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            await seedSession('session_unknown-child');
+            await seedLock('session_unknown-child', process.pid);
+            locator.activate();
+            await wait(400);
+            expect(located).toHaveLength(0);
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    it('binds its own journal and skips a foreign journal carrying its own lock', async () => {
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            await seedSession('session_ours');
+            await seedLock('session_ours', process.pid);
+            await seedSession('session_foreign-neighbor');
+            await seedLock('session_foreign-neighbor', FOREIGN_PID);
+            locator.activate(process.pid);
+            await wait(400);
+            expect(located).toHaveLength(1);
+            expect(located[0]?.sessionId).toBe('session_ours');
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    (process.platform === 'win32' ? it.skip : it)('binds a journal whose lock names a real descendant of the launched child', async () => {
+        const { spawn } = await import('node:child_process');
+        const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore' });
+        try {
+            const located: LocatedKimiWire[] = [];
+            const locator = createKimiWireLocator({
+                cwd: workDir,
+                startupTimestampMs: Date.now(),
+                intervalMs: 50,
+                onLocated: (result) => located.push(result)
+            });
+
+            await locator.prepare();
+            await seedSession('session_descendant-lock');
+            await seedLock('session_descendant-lock', helper.pid!);
+            locator.activate(process.pid);
+            await wait(400);
+            expect(located).toHaveLength(1);
+            expect(located[0]?.sessionId).toBe('session_descendant-lock');
+            await locator.cleanup();
+        } finally {
+            helper.kill();
+        }
+    });
+
+    (process.platform === 'win32' ? it.skip : it)('skips a journal locked by a real process outside the launched child subtree', async () => {
+        const { spawn } = await import('node:child_process');
+        const childHelper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore' });
+        const otherHelper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore' });
+        try {
+            const located: LocatedKimiWire[] = [];
+            // The "launched child" is one spawned helper; the lock is held by
+            // a sibling helper whose ancestry never passes through the child.
+            const locator = createKimiWireLocator({
+                cwd: workDir,
+                startupTimestampMs: Date.now(),
+                intervalMs: 50,
+                onLocated: (result) => located.push(result)
+            });
+
+            await locator.prepare();
+            await seedSession('session_sibling-lock');
+            await seedLock('session_sibling-lock', otherHelper.pid!);
+            locator.activate(childHelper.pid!);
+            await wait(400);
+            expect(located).toHaveLength(0);
+            await locator.cleanup();
+        } finally {
+            childHelper.kill();
+            otherHelper.kill();
         }
     });
 });

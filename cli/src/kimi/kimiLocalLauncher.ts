@@ -148,9 +148,9 @@ export async function kimiLocalLauncher(
                 model: opts.model,
                 yolo: approval.yolo,
                 plan: approval.plan,
-                onSpawn: () => {
+                onSpawn: (childPid) => {
                     if (!isSwitchOrAbort()) {
-                        locator.activate();
+                        locator.activate(childPid);
                     }
                 }
             });

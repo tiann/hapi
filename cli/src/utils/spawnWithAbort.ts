@@ -31,8 +31,8 @@ export type SpawnWithAbortOptions = {
     shell?: SpawnOptions['shell'];
     stdio?: StdioOptions;
     windowsHide?: SpawnOptions['windowsHide'];
-    /** Invoked once when the underlying child process emits 'spawn'. */
-    onSpawn?: () => void;
+    /** Invoked once when the underlying child process emits 'spawn', with the child's process id. */
+    onSpawn?: (childPid: number) => void;
 };
 
 export async function spawnWithAbort(options: SpawnWithAbortOptions): Promise<void> {
@@ -65,7 +65,9 @@ export async function spawnWithAbort(options: SpawnWithAbortOptions): Promise<vo
 
         if (options.onSpawn) {
             child.once('spawn', () => {
-                options.onSpawn?.();
+                if (typeof child.pid === 'number') {
+                    options.onSpawn?.(child.pid);
+                }
             });
         }
 

@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path';
 import { logger } from '@/ui/logger';
 import { getKimiCodeHome } from './config';
 import { hashKimiWirePrefix, type KimiWireBaseline } from './kimiWireFingerprint';
+import { readKimiSessionLock, type KimiSessionLock } from './kimiSessionLock';
+import { createChildSubtreeMatcher, type ChildSubtreeMatcher } from './kimiChildProcessTree';
 
 export type LocatedKimiWire = {
     sessionId: string;
@@ -19,8 +21,9 @@ export type KimiWireLocator = {
      * before spawning the TUI. No-op after leaving idle. */
     prepare: () => Promise<void>;
     /** Transitions snapshotted -> active from child.once('spawn') and starts
-     * interval polling without an immediate t=0 scan. */
-    activate: () => void;
+     * interval polling without an immediate t=0 scan. The spawned child's pid
+     * gates the fresh-journal ownership checks. */
+    activate: (childPid?: number) => void;
     /** Stops polling and awaits in-flight work without starting a new scan. */
     cleanup: () => Promise<void>;
 };
@@ -35,8 +38,9 @@ type KimiWireLocatorOptions = {
 };
 
 const DEFAULT_LOCATOR_INTERVAL_MS = 500;
-// Grace for filesystem timestamp skew between hapi recording its launch time
-// and kimi-code creating the session directory right after.
+// Grace for same-machine timestamp skew between hapi recording its launch
+// time and kimi-code creating the session directory or stamping its session
+// lock right after.
 const STARTUP_GRACE_MS = 2000;
 
 const WORKDIR_KEY_PREFIX = 'wd_';
@@ -81,15 +85,16 @@ export function getKimiStatePath(sessionDir: string): string {
 /**
  * Polls the kimi-code session storage for the session the locally spawned
  * `kimi` process just created in this working directory, and resolves with
- * its wire transcript and state paths. Mirrors the codex transcript locator: sessions
- * created before hapi's launch are ignored; multiple fresh candidates are
- * treated as ambiguous rather than attaching to the wrong session.
+ * its wire transcript and state paths. A fresh journal is bound only when
+ * kimi-code's session lock for it names a process inside the launched
+ * child's subtree and was stamped after hapi's launch; a resume targets its
+ * session id directly and confirms the journal changed after the launch.
  */
 export function createKimiWireLocator(options: KimiWireLocatorOptions): KimiWireLocator {
     const locator = new KimiWireLocatorImpl(options);
     return {
         prepare: () => locator.prepare(),
-        activate: () => locator.activate(),
+        activate: (childPid?: number) => locator.activate(childPid),
         cleanup: () => locator.cleanup()
     };
 }
@@ -102,6 +107,7 @@ class KimiWireLocatorImpl {
     private readonly configuredStartupTimestampMs: number | undefined;
     private startupTimestampMs: number;
     private readonly resumeSessionId: string | null;
+    private childPid: number | null = null;
     private readonly intervalMs: number;
     private readonly onLocated: KimiWireLocatorOptions['onLocated'];
     private readonly onAmbiguous?: KimiWireLocatorOptions['onAmbiguous'];
@@ -206,10 +212,11 @@ class KimiWireLocatorImpl {
         }
     }
 
-    activate(): void {
+    activate(childPid?: number): void {
         if (this.state !== 'snapshotted') {
             return;
         }
+        this.childPid = childPid ?? null;
         this.state = 'active';
         // No immediate t=0 scan: a freshly spawned process has not written a
         // journal yet, and discovery polls only while the child stays alive.
@@ -263,21 +270,65 @@ class KimiWireLocatorImpl {
             return;
         }
 
-        if (candidates.length > 1) {
-            logger.warn(
-                `[kimi-wire-locator] Ambiguous kimi sessions (${candidates.length} fresh candidates); refusing attachment`,
-                candidates.map((candidate) => candidate.sessionId)
-            );
+        if (this.resumeSessionId) {
+            // An explicit resume filters the candidates down to the selected
+            // session; the scan publishes it once its journal changed.
+            const [located] = candidates;
+            logger.debug(`[kimi-wire-locator] Located ${located.sessionId} at ${located.wirePath}`);
             this.settle();
-            this.onAmbiguous?.(candidates.map((candidate) => candidate.sessionId));
+            this.onLocated(located);
             return;
         }
 
-        // As on main, a fresh journal another Kimi process creates in this workspace during the launch can be adopted when it is the only one.
-        const [located] = candidates;
+        if (this.childPid === null) {
+            // Without the launched child's pid this launch cannot prove which
+            // fresh journal is its own; discovery stays unset for the launch.
+            return;
+        }
+
+        // A fresh journal belongs to this launch only when kimi-code's session
+        // lock for it names a process inside the launched child's subtree and
+        // was stamped after hapi's launch. Journals without such a lock belong
+        // to another Kimi process, or to a kimi-code too old to publish locks,
+        // and stay unbound.
+        const subtree = createChildSubtreeMatcher(this.childPid);
+        const owned: LocatedKimiWire[] = [];
+        for (const candidate of candidates) {
+            if (await this.lockMatchesLaunch(candidate.sessionId, subtree)) {
+                owned.push(candidate);
+            }
+        }
+        if (owned.length === 0) {
+            return;
+        }
+        if (owned.length > 1) {
+            logger.warn(
+                `[kimi-wire-locator] Ambiguous kimi sessions (${owned.length} journals locked by this launch); refusing attachment`,
+                owned.map((candidate) => candidate.sessionId)
+            );
+            this.settle();
+            this.onAmbiguous?.(owned.map((candidate) => candidate.sessionId));
+            return;
+        }
+        const [located] = owned;
         logger.debug(`[kimi-wire-locator] Located ${located.sessionId} at ${located.wirePath}`);
         this.settle();
         this.onLocated(located);
+    }
+
+    private async lockMatchesLaunch(sessionId: string, subtree: ChildSubtreeMatcher): Promise<boolean> {
+        const lock: KimiSessionLock | null = await readKimiSessionLock(sessionId);
+        if (lock === null) {
+            return false;
+        }
+        // kimi-code stamps the lock when it takes it, which happens after hapi
+        // recorded the launch; the grace absorbs same-machine clock skew. A
+        // stamp older than the launch marks a lock left behind by an earlier
+        // process (possibly with this child's pid recycled).
+        if (lock.startedAt < this.startupTimestampMs - STARTUP_GRACE_MS) {
+            return false;
+        }
+        return subtree.matches(lock.pid);
     }
 
     private async listCandidates(): Promise<LocatedKimiWire[]> {

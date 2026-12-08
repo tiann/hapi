@@ -9,7 +9,7 @@ export async function kimiLocal(opts: {
     model?: string;
     yolo?: boolean;
     plan?: boolean;
-    onSpawn?: () => void;
+    onSpawn?: (childPid: number) => void;
 }): Promise<void> {
     const args: string[] = [];
 

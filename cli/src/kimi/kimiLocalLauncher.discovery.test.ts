@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { hostname as osHostname } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Metadata } from '@/api/types';
@@ -79,6 +80,10 @@ import { kimiLocalLauncher } from './kimiLocalLauncher';
 import { hashKimiWirePrefix } from './utils/kimiWireFingerprint';
 import { encodeKimiWorkDirKey, getKimiStatePath, getKimiWirePath } from './utils/kimiWireLocator';
 
+// A process id far above any realistic pid ceiling: it exists on no platform,
+// so a lock naming it can never be proven to belong to the spawned child's subtree.
+const FOREIGN_PID = 2 ** 30;
+
 describe('kimiLocalLauncher launch-gated journal discovery', () => {
     let homeDir: string;
     let workDir: string;
@@ -115,6 +120,19 @@ describe('kimiLocalLauncher launch-gated journal discovery', () => {
         await writeFile(getKimiStatePath(sessionDir), JSON.stringify({ workDir }));
         await writeFile(getKimiWirePath(sessionDir), JSON.stringify({ type: 'metadata', protocol_version: '1.4' }) + '\n');
         return sessionDir;
+    }
+
+    async function seedLock(sessionId: string, pid: number, startedAt: number = Date.now(), hostname: string = osHostname()): Promise<void> {
+        const lockDir = join(homeDir, 'locks', 'sessions');
+        await mkdir(lockDir, { recursive: true });
+        await writeFile(join(lockDir, `${sessionId}.lock`), JSON.stringify({
+            version: 1,
+            token: `${pid}:00000000-0000-4000-8000-000000000000`,
+            pid,
+            hostname,
+            startedAt,
+            clientIdentity: 'kimi_code_cli'
+        }));
     }
 
     function createSession(overrides: {
@@ -328,6 +346,7 @@ describe('kimiLocalLauncher launch-gated journal discovery', () => {
                 await Promise.resolve();
                 child.emit('spawn');
                 await seedJournal('session_active-poll-then-switch');
+                await seedLock('session_active-poll-then-switch', child.pid);
             })();
         };
 
@@ -336,5 +355,29 @@ describe('kimiLocalLauncher launch-gated journal discovery', () => {
         expect(publishedIds).toEqual(['session_active-poll-then-switch']);
         expect(exitReason).toBe('switch');
         expect(recordLocalLaunchFailure).not.toHaveBeenCalled();
+    });
+
+    it('does not bind a foreign journal with its own session lock while the local launch fails', async () => {
+        const { session, publishedIds, recordLocalLaunchFailure } = createSession();
+        spawnHarness.onChild = (child) => {
+            void (async () => {
+                await Promise.resolve();
+                child.emit('spawn');
+                // An independent Kimi process creates the only fresh journal in
+                // this workspace and holds its session lock for it.
+                await seedJournal('session_foreign-with-lock');
+                await seedLock('session_foreign-with-lock', FOREIGN_PID);
+                // Stay alive past one poll interval, then fail the launch.
+                await new Promise((resolve) => setTimeout(resolve, 700));
+                child.exitCode = 1;
+                child.emit('exit', 1, null);
+            })();
+        };
+
+        const exitReason = await kimiLocalLauncher(session as never, {});
+
+        expect(exitReason).toBe('switch');
+        expect(recordLocalLaunchFailure).toHaveBeenCalled();
+        expect(publishedIds).toEqual([]);
     });
 });

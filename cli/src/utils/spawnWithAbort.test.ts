@@ -213,7 +213,7 @@ describe('spawnWithAbort', () => {
     });
 
     describe('onSpawn hook and pre-aborted signal', () => {
-        it('calls onSpawn once when the child emits spawn', async () => {
+        it('calls onSpawn once with the child pid when the child emits spawn', async () => {
             const onSpawn = vi.fn();
             const { opts } = makeOptions({ onSpawn });
             const p = spawnWithAbort(opts);
@@ -222,6 +222,7 @@ describe('spawnWithAbort', () => {
             childEmitter.emit('exit', 0, null);
             await expect(p).resolves.toBeUndefined();
             expect(onSpawn).toHaveBeenCalledTimes(1);
+            expect(onSpawn).toHaveBeenCalledWith(12345);
         });
 
         it('does not call onSpawn when spawn fails with error', async () => {
