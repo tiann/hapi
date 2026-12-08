@@ -430,26 +430,19 @@ export const UNKNOWN_MACHINE_ID = '__unknown__'
 export const GROUP_SESSION_PREVIEW_LIMIT = DEFAULT_SESSION_PREVIEW_LIMIT
 
 export function getSessionDedupKey(session: SessionSummary): string | null {
-    // Collapse only rows the hub would merge, by the identity the hub resolved
-    // from full metadata. The flattened agentSessionId loses which field it
-    // came from, so it cannot tell whether a row is eligible.
+    // Collapse rows by the raw native id identity the hub resolved from full
+    // metadata, compared exactly as the hub compares it: by field (not the
+    // display flavor), raw value, machine and runtime binding. DSH rows carry
+    // no such identity: the hub merges confirmed DSH duplicates itself, and
+    // the list shows both rows until it does.
     const identity = session.metadata?.nativeIdDedup
     if (!identity) return null
-    const agentId = identity.value.trim()
-    if (!agentId) return null
-    const flavor = session.metadata?.flavor ?? 'unknown'
     // These native ids live in one machine's local store, and the hub keeps
     // sessions recorded on different machines apart: hiding one behind the
     // other would make an imported session look deleted.
-    // The hub never merges rows bound to different runtimes (an attached
-    // projection is not the owned thread), so the binding is part of the key.
+    if (isMachineScopedNativeIdField(identity.field) && identity.machineId === null) return null
     // Serialized as a tuple: machine and native ids may contain any delimiter.
-    if (isMachineScopedNativeIdField(identity.field)) {
-        return identity.machineId !== null
-            ? JSON.stringify([flavor, identity.machineId, agentId, identity.bindingId])
-            : null
-    }
-    return JSON.stringify([flavor, agentId, identity.bindingId])
+    return JSON.stringify([identity.field, identity.machineId, identity.value, identity.bindingId])
 }
 
 export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selectedSessionId?: string | null): SessionSummary[] {

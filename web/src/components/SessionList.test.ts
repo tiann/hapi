@@ -422,6 +422,38 @@ describe('deduplicateSessionsByAgentId', () => {
         expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id).sort()).toEqual(['attached-again', 'owned'])
     })
 
+    it('keys rows by the dedup field, not the display flavor, as the hub does', () => {
+        const row = (id: string, metadata: Record<string, string>, updatedAt: number) => makeSession({
+            id,
+            metadata: toSessionSummaryMetadata({ path: '/p', host: 'localhost', machineId: 'm1', ...metadata }),
+            updatedAt
+        })
+
+        // Same value in different fields is a different conversation.
+        expect(deduplicateSessionsByAgentId([
+            row('codex-field', { codexSessionId: 'shared' }, 100),
+            row('claude-field', { claudeSessionId: 'shared' }, 200)
+        ]).map((session) => session.id).sort()).toEqual(['claude-field', 'codex-field'])
+
+        // A row without a flavor and a Codex row with the same Codex id are one.
+        expect(deduplicateSessionsByAgentId([
+            row('legacy', { codexSessionId: 'thread-1' }, 100),
+            row('codex', { flavor: 'codex', codexSessionId: 'thread-1' }, 200)
+        ]).map((session) => session.id)).toEqual(['codex'])
+    })
+
+    it('compares raw native ids without trimming them', () => {
+        const metadata = (codexSessionId: string) => toSessionSummaryMetadata({
+            path: '/p', host: 'localhost', machineId: 'm1', flavor: 'codex', codexSessionId
+        })
+        const sessions = [
+            makeSession({ id: 'padded', metadata: metadata(' shared '), updatedAt: 100 }),
+            makeSession({ id: 'plain', metadata: metadata('shared'), updatedAt: 200 })
+        ]
+
+        expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id).sort()).toEqual(['padded', 'plain'])
+    })
+
     it('does not collapse a machine-scoped row without a machine id into a scoped row', () => {
         const sessions = [
             makeSession({ id: 'scoped', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'native-1', flavor: 'codex' }), updatedAt: 100 }),
