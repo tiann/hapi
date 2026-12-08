@@ -26,6 +26,28 @@ afterEach(() => {
     vi.unstubAllGlobals()
 })
 
+function attachmentResponse(): Response {
+    return new Response('attachment-bytes', {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' }
+    })
+}
+
+// Blob runtimes differ: some ship Blob without text(), others return a
+// Blob that the environment's FileReader rejects as foreign. Prefer the
+// direct API and fall back to FileReader only when text() is missing.
+async function readBlobAsText(blob: Blob): Promise<string> {
+    if (typeof (blob as { text?: unknown }).text === 'function') {
+        return await blob.text()
+    }
+    return await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result))
+        reader.onerror = () => reject(reader.error ?? new Error('FileReader failed'))
+        reader.readAsText(blob)
+    })
+}
+
 describe('ApiClient — Cloudflare Access auth', () => {
     it('getAuthMethods GETs /api/auth/methods same-origin with no-store', async () => {
         const fetchMock = mockFetch(async (url, init) => {
@@ -196,13 +218,6 @@ describe('ApiClient — Cloudflare Access auth', () => {
 })
 
 describe('ApiClient — scratchlist attachment reauthentication', () => {
-    function attachmentResponse(): Response {
-        return new Response('attachment-bytes', {
-            status: 200,
-            headers: { 'content-type': 'application/octet-stream' }
-        })
-    }
-
     it.each([
         { label: '401', status: 401, body: { error: 'Invalid token' } },
         { label: '403 Access denied', status: 403, body: { error: 'Access denied' } }
@@ -226,7 +241,7 @@ describe('ApiClient — scratchlist attachment reauthentication', () => {
         })
 
         const blob = await client.fetchScratchlistAttachmentBlob('session-1', 'attachment-1')
-        expect(await blob.text()).toBe('attachment-bytes')
+        expect(await readBlobAsText(blob)).toBe('attachment-bytes')
         expect(onUnauthorized).toHaveBeenCalledTimes(1)
         expect(calls).toBe(2)
     })
