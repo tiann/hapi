@@ -26,6 +26,7 @@ import { resolveSkill } from "@/modules/common/skills";
 import {
     SESSION_NAME_MAX_LENGTH,
     DISPLAY_LINKS_LOCAL_PATH,
+    MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES,
     assertBoundDisplayLinksSession,
     buildDisplayLinksPayload,
     buildDisplayLinksToolName,
@@ -159,8 +160,8 @@ export function paintDisplayLinks(
     return { urlCount: parsed.urls.length };
 }
 
-/** Cap POST /display-links bodies (20 × 2048 href + titles + JSON overhead). */
-const DISPLAY_LINKS_MAX_BODY_BYTES = 64 * 1024;
+/** Cap POST /display-links bodies from shared validator limits (UTF-8 + framing). */
+const DISPLAY_LINKS_MAX_BODY_BYTES = MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES;
 
 class RequestBodyTooLargeError extends Error {
     constructor() {

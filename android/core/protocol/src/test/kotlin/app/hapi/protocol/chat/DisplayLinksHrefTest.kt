@@ -19,4 +19,16 @@ class DisplayLinksHrefTest {
     fun rejectsJavascriptScheme() {
         assertFalse(isDisplayableHttpHref("javascript:alert(1)"))
     }
+
+    @Test
+    fun rejectsAsciiControlsInHref() {
+        // WHATWG would strip the tab from the port; java.net.URL rejects it.
+        assertFalse(isDisplayableHttpHref("https://example.com:8\t0/path"))
+        assertFalse(isDisplayableHttpHref("https://example.com/a\nb"))
+    }
+
+    @Test
+    fun rejectsSameSchemeRelativeWithoutAuthority() {
+        assertFalse(isDisplayableHttpHref("https:example.com/report"))
+    }
 }

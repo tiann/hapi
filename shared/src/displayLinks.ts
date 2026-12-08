@@ -14,6 +14,18 @@ export const MAX_DISPLAY_LINKS = 20
 export const MAX_DISPLAY_LINK_HREF_LENGTH = 2048
 export const MAX_DISPLAY_LINK_TITLE_LENGTH = 255
 
+/**
+ * Loopback POST /display-links body cap. Sized for the shared validator ceiling
+ * under UTF-8 (CJK hrefs are up to 3 bytes/code unit) plus titles and JSON
+ * framing so a valid MCP batch is not rejected before parse.
+ */
+export const MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES =
+    MAX_DISPLAY_LINKS * (
+        MAX_DISPLAY_LINK_HREF_LENGTH * 3
+        + MAX_DISPLAY_LINK_TITLE_LENGTH * 3
+        + 64
+    ) + 4096
+
 const DENY_SCHEMES = new Set(['javascript', 'data', 'vbscript', 'file'])
 
 export type DisplayLink = {
@@ -54,6 +66,10 @@ export function isDisplayableHttpHref(href: string): boolean {
     if (typeof href !== 'string') return false
     if (href.length === 0 || href.length > MAX_DISPLAY_LINK_HREF_LENGTH) return false
     const trimmed = href.trim()
+    // Reject ASCII controls in the stored href. WHATWG strips tabs from ports
+    // (so publish would succeed) while java.net.URL rejects them (Android drops
+    // the card). Keep publication and client acceptance aligned.
+    if (/[\x00-\x1F\x7F]/.test(trimmed)) return false
     // Require an explicit http(s) authority (`https://host/...`). Same-scheme
     // relatives like `https:example.com/report` parse in WHATWG without a host
     // and the browser resolves them under the HAPI origin (404).

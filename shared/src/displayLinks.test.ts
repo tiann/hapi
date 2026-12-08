@@ -11,6 +11,9 @@ import {
     isHapiDisplayLinksToolName,
     shouldRedactDisplayLinksToolInput,
     safeParseDisplayLinksInput,
+    MAX_DISPLAY_LINKS,
+    MAX_DISPLAY_LINK_HREF_LENGTH,
+    MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES,
 } from './displayLinks'
 
 describe('isDisplayableHttpHref', () => {
@@ -54,6 +57,11 @@ describe('isDisplayableHttpHref', () => {
     it('rejects encoded javascript bypasses', () => {
         expect(isDisplayableHttpHref('javascript%3Aalert(1)')).toBe(false)
         expect(isDisplayableHttpHref('jav%61script:alert(1)')).toBe(false)
+    })
+
+    it('rejects ASCII controls (tab-in-port WHATWG/Android divergence)', () => {
+        expect(isDisplayableHttpHref('https://example.com:8\t0/path')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/a\nb')).toBe(false)
     })
 })
 
@@ -195,5 +203,12 @@ describe('redactDisplayLinksToolInput', () => {
     it('builds a per-session display_links tool name', () => {
         expect(buildDisplayLinksToolName('2acd2599-525c-4774-825f-09ce7802549d'))
             .toBe('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')
+    })
+
+    it('sizes the loopback body cap above a max UTF-8 href batch', () => {
+        // 20 × 2048 CJK code units ≈ 120 KiB UTF-8 href payload alone.
+        const maxHrefUtf8 = MAX_DISPLAY_LINKS * MAX_DISPLAY_LINK_HREF_LENGTH * 3
+        expect(MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES).toBeGreaterThan(maxHrefUtf8)
+        expect(MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES).toBeGreaterThan(64 * 1024)
     })
 })

@@ -257,10 +257,11 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(chalk.gray('  Cursor ignores session/new mcpServers. Remote sessions use ~/.cursor/mcp.json + `agent mcp enable hapi-<sessionId>`.'))
         console.log(chalk.gray('  Tool names are bare: display_image, display_video, display_media, change_title (not hapi_display_image).'))
         console.log(chalk.gray('  display_links MCP is Cursor-only and per-session: hapi_<sessionId>_display_links (requires sessionId); shell uses POST /display-links on all flavors.'))
+        console.log(chalk.gray('  Overlay check from a normal terminal lacks HAPI_CURSOR_ORIGIN_SESSION_ID, so the bridge withholds display_links there — confirm discovery inside the running HAPI Cursor ACP session.'))
         for (const session of cursorSessions) {
             const serverId = cursorHapiMcpServerId(session.id)
-            console.log(chalk.gray(`  Verify (${session.prefix}): agent mcp list-tools ${serverId}`))
-            console.log(chalk.gray(`  Display links tool (${session.prefix}): ${buildDisplayLinksToolName(session.id)}`))
+            console.log(chalk.gray(`  Overlay check (${session.prefix}): agent mcp list-tools ${serverId}`))
+            console.log(chalk.gray(`  Display links tool (${session.prefix}): ${buildDisplayLinksToolName(session.id)} — verify via MCP inside the HAPI Cursor ACP session`))
         }
     }
 

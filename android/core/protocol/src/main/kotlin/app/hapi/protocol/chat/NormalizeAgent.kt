@@ -40,6 +40,11 @@ private fun normalizeToolResultPermissions(value: JsonElement?): ToolResultPermi
 internal fun isDisplayableHttpHref(href: String): Boolean {
     val trimmed = href.trim()
     if (trimmed.isEmpty() || trimmed.length > 2048) return false
+    // Match shared: reject ASCII controls so tab-in-port hrefs never diverge
+    // between WHATWG publish and java.net.URL open.
+    if (trimmed.any { ch -> ch.code <= 0x1F || ch.code == 0x7F }) return false
+    // Require an explicit http(s) authority (`https://host/...`).
+    if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) return false
     return try {
         // Validation copy only — keep original href bytes on DisplayLinkItem.
         // java.net.URI rejects unescaped spaces and path brackets that WHATWG
@@ -47,7 +52,7 @@ internal fun isDisplayableHttpHref(href: String): Boolean {
         @Suppress("DEPRECATION")
         val url = java.net.URL(trimmed.replace(" ", "%20"))
         val scheme = url.protocol?.lowercase()
-        scheme == "http" || scheme == "https"
+        (scheme == "http" || scheme == "https") && !url.host.isNullOrBlank()
     } catch (_: Exception) {
         false
     }
