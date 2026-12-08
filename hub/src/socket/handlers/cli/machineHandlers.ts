@@ -73,26 +73,28 @@ export function registerMachineHandlers(socket: CliSocketWithData, deps: Machine
     })
 
     const handleMachineMetadataUpdate: MachineUpdateMetadataHandler = (data, cb) => {
+        // The acknowledgement is the client's to send; one that leaves it out must not take the hub down.
+        const reply = typeof cb === 'function' ? cb : () => {}
         const parsed = machineUpdateMetadataSchema.safeParse(data)
         if (!parsed.success) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
 
         const { machineId: id, metadata, expectedVersion } = parsed.data
         const machineAccess = resolveMachineAccess(id)
         if (!machineAccess.ok) {
-            cb({ result: 'error', reason: machineAccess.reason })
+            reply({ result: 'error', reason: machineAccess.reason })
             return
         }
 
         const result = store.machines.updateMachineMetadata(id, metadata, expectedVersion, machineAccess.value.namespace)
         if (result.result === 'success') {
-            cb({ result: 'success', version: result.version, metadata: result.value })
+            reply({ result: 'success', version: result.version, metadata: result.value })
         } else if (result.result === 'version-mismatch') {
-            cb({ result: 'version-mismatch', version: result.version, metadata: result.value })
+            reply({ result: 'version-mismatch', version: result.version, metadata: result.value })
         } else {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
         }
 
         if (result.result === 'success') {
@@ -113,16 +115,18 @@ export function registerMachineHandlers(socket: CliSocketWithData, deps: Machine
     }
 
     const handleMachineStateUpdate: MachineUpdateStateHandler = (data, cb) => {
+        // The acknowledgement is the client's to send; one that leaves it out must not take the hub down.
+        const reply = typeof cb === 'function' ? cb : () => {}
         const parsed = machineUpdateStateSchema.safeParse(data)
         if (!parsed.success) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
 
         const { machineId: id, runnerState, expectedVersion } = parsed.data
         const machineAccess = resolveMachineAccess(id)
         if (!machineAccess.ok) {
-            cb({ result: 'error', reason: machineAccess.reason })
+            reply({ result: 'error', reason: machineAccess.reason })
             return
         }
 
@@ -133,11 +137,11 @@ export function registerMachineHandlers(socket: CliSocketWithData, deps: Machine
             machineAccess.value.namespace
         )
         if (result.result === 'success') {
-            cb({ result: 'success', version: result.version, runnerState: result.value })
+            reply({ result: 'success', version: result.version, runnerState: result.value })
         } else if (result.result === 'version-mismatch') {
-            cb({ result: 'version-mismatch', version: result.version, runnerState: result.value })
+            reply({ result: 'version-mismatch', version: result.version, runnerState: result.value })
         } else {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
         }
 
         if (result.result === 'success') {

@@ -7,7 +7,7 @@ import type { AgentState } from '@/api/types';
 import type { AgentMessage } from '@/agent/types';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { clearGeneratedImages, getGeneratedImage } from '@/modules/common/generatedImages';
-import { CursorExtensionAdapter } from './cursorExtensionAdapter';
+import { CursorExtensionAdapter, forgetCursorTodos } from './cursorExtensionAdapter';
 
 type ExtensionHandler = (params: unknown, requestId: string | number | null) => Promise<unknown>;
 
@@ -43,6 +43,7 @@ function createHarness(options?: { onCreatePlanAccepted?: () => void }) {
     return {
         handlers,
         adapter,
+        session,
         getAgentState: () => agentState,
         getMessages: () => messages
     };
@@ -74,11 +75,24 @@ describe('CursorExtensionAdapter', () => {
         void pending;
     });
 
+    it('rejects unadvertised answers and keeps the request available', async () => {
+        const { handlers, adapter, getAgentState } = createHarness();
+        const pending = handlers.get('cursor/ask_question')!({
+            toolCallId: 'q', questions: [{ id: 'branch', options: [{ id: 'main' }] }]
+        }, null);
+        await expect(adapter.handlePermissionResponse({ id: 'q', approved: true, answers: { branch: ['free text'] } }))
+            .rejects.toThrow(/option offered/);
+        expect(getAgentState().requests?.q).toBeDefined();
+        await adapter.handlePermissionResponse({ id: 'q', approved: true, answers: { branch: ['main'] } });
+        await pending;
+        expect(getAgentState().completedRequests?.q.answers).toEqual({ branch: ['main'] });
+    });
+
     it('resolves ask_question with answered outcome and formatted answers', async () => {
         const { handlers, adapter } = createHarness();
         const pending = handlers.get('cursor/ask_question')!({
             toolCallId: 'q-1',
-            questions: []
+            questions: [{id: 'q1', options: [{id: 'opt-a'}]}]
         }, null);
 
         const handled = await adapter.handlePermissionResponse({
@@ -96,17 +110,17 @@ describe('CursorExtensionAdapter', () => {
         });
     });
 
-    it('resolves ask_question denial as cancelled', async () => {
+    it.each([['denied', 'skipped'], ['abort', 'cancelled']] as const)('maps ask_question %s to %s', async (decision, outcome) => {
         const { handlers, adapter } = createHarness();
         const pending = handlers.get('cursor/ask_question')!({ toolCallId: 'q-2' }, null);
 
         await adapter.handlePermissionResponse({
             id: 'q-2',
             approved: false,
-            decision: 'denied'
+            decision
         });
 
-        await expect(pending).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+        await expect(pending).resolves.toEqual({ outcome: { outcome } });
     });
 
     it('resolves create_plan approval as accepted with nested outcome envelope', async () => {
@@ -174,7 +188,7 @@ describe('CursorExtensionAdapter', () => {
     it('does not invoke create-plan continue handoff for ask_question answers', async () => {
         const onCreatePlanAccepted = vi.fn();
         const { handlers, adapter } = createHarness({ onCreatePlanAccepted });
-        const pending = handlers.get('cursor/ask_question')!({ toolCallId: 'q-ok' }, null);
+        const pending = handlers.get('cursor/ask_question')!({ toolCallId: 'q-ok', questions: [{ id: 'q1', options: [{id:'a'}] }] }, null);
 
         await adapter.handlePermissionResponse({
             id: 'q-ok',
@@ -240,6 +254,37 @@ describe('CursorExtensionAdapter', () => {
                     { content: 'Step two', priority: 'medium', status: 'completed' }
                 ]
             }
+        ]);
+    });
+
+    it('merges todo updates by id, keeps cancellations and clears on an empty replacement', async () => {
+        const { handlers, getMessages } = createHarness();
+        const update = handlers.get('cursor/update_todos')!;
+        await update({ todos: [{ id: 'a', content: 'One', status: 'pending' }, { id: 'b', content: 'Two', status: 'pending' }] }, null);
+        await update({ merge: true, todos: [{ id: 'b', content: 'Two', status: 'cancelled' }, { id: 'c', content: 'Three', status: 'in_progress' }] }, null);
+        await update({ merge: false, todos: [] }, null);
+        await update({}, null);
+
+        const lists = getMessages().map((message) => message.type === 'plan' ? message.items.map((item) => `${item.content}:${item.status}`) : null);
+        expect(lists).toEqual([
+            ['One:pending', 'Two:pending'],
+            ['One:pending', 'Two:cancelled', 'Three:in_progress'],
+            []
+        ]);
+    });
+
+    it('does not resurrect todos from before a local TUI handoff', async () => {
+        const { handlers, session, getMessages } = createHarness();
+        const update = handlers.get('cursor/update_todos')!;
+        await update({ todos: [{ id: 'a', content: 'One', status: 'pending' }, { id: 'b', content: 'Two', status: 'pending' }] }, null);
+        // The user rewinds past todo b in the local TUI, then returns to remote.
+        forgetCursorTodos(session);
+        await update({ merge: true, todos: [{ id: 'a', content: 'One', status: 'completed' }] }, null);
+
+        const lists = getMessages().map((message) => message.type === 'plan' ? message.items.map((item) => `${item.content}:${item.status}`) : null);
+        expect(lists).toEqual([
+            ['One:pending', 'Two:pending'],
+            ['One:completed']
         ]);
     });
 

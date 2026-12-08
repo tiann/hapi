@@ -26,6 +26,7 @@ import {
 import { createEventsRoutes } from './routes/events'
 import { createFeaturesRoutes } from './routes/features'
 import { createSessionsRoutes } from './routes/sessions'
+import { createSessionReceiptRoutes } from './routes/sessionReceipts'
 import { createMessagesRoutes } from './routes/messages'
 import { createPermissionsRoutes } from './routes/permissions'
 import { createMachinesRoutes } from './routes/machines'
@@ -37,6 +38,7 @@ import { createCliRoutes } from './routes/cli'
 import { createCodexDesktopRoutes } from './routes/codexDesktop'
 import { createLocalSessionRoutes } from './routes/localSessions/createLocalSessionRoutes'
 import { PI_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, CLAUDE_LOCAL_SESSION_SOURCE } from './routes/localSessions/sources'
+import { createCursorLocalSessionRoutes } from './routes/cursorLocalSessions'
 import { createPushRoutes } from './routes/push'
 import { createDevicesRoutes } from './routes/devices'
 import { createVoiceRoutes } from './routes/voice'
@@ -383,6 +385,7 @@ export function createWebApp(options: {
     distDir?: string
     relayMode?: boolean
     officialWebUrl?: string
+    hubId?: string
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -464,6 +467,7 @@ export function createWebApp(options: {
             version: APP_VERSION,
             ...(webBuildId ? { webBuildId } : {}),
             protocolVersion: PROTOCOL_VERSION,
+            ...(options.hubId ? { hubId: options.hubId } : {}),
             capabilities: {
                 workGraph: true,
                 titleSuggestion: readTitleProviderConfig() !== null
@@ -490,6 +494,7 @@ export function createWebApp(options: {
     app.route('/api', createPasskeyManagementRoutes(passkeyDeps))
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
     app.route('/api', createSessionsRoutes(options.getSyncEngine))
+    app.route('/api', createSessionReceiptRoutes(options.getSyncEngine))
     app.route('/api', createMessagesRoutes(options.getSyncEngine))
     app.route('/api', createPermissionsRoutes(options.getSyncEngine))
     app.route('/api', createMachinesRoutes(options.getSyncEngine, { dataDir: configuration.dataDir }))
@@ -512,8 +517,14 @@ export function createWebApp(options: {
         getSyncEngine: options.getSyncEngine,
         sources: [PI_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, CLAUDE_LOCAL_SESSION_SOURCE]
     }))
+    // Cursor: same REST pair as the registry flavors, but import runs ACP
+    // prepare/verify then attaches an empty-message HAPI row (resume owns scrollback).
+    app.route('/api', createCursorLocalSessionRoutes({
+        store: options.store,
+        getSyncEngine: options.getSyncEngine
+    }))
     app.route('/api', createPushRoutes(options.store, options.vapidPublicKey))
-    app.route('/api', createDevicesRoutes(options.store))
+    app.route('/api', createDevicesRoutes(options.store, options.hubId))
     app.route('/api', createVoiceRoutes({ dataDir: configuration.dataDir }))
     // Path is intentionally NOT `/api/events` — that route is the SSE stream.
     app.route('/api', createWorkGraphRoutes(options.store))
@@ -676,6 +687,7 @@ export async function startWebServer(options: {
     corsOrigins?: string[]
     relayMode?: boolean
     officialWebUrl?: string
+    hubId?: string
 }): Promise<BunServer<WebSocketData>> {
     const isCompiled = isBunCompiled()
     const embeddedAssetMap = isCompiled ? await loadEmbeddedAssetMap() : null
@@ -689,7 +701,8 @@ export async function startWebServer(options: {
         corsOrigins: options.corsOrigins,
         embeddedAssetMap,
         relayMode: options.relayMode,
-        officialWebUrl: options.officialWebUrl
+        officialWebUrl: options.officialWebUrl,
+        hubId: options.hubId
     })
 
     const configuration = getConfiguration()

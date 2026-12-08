@@ -1,5 +1,6 @@
 import { compareSessionSummaries } from '@hapi/protocol'
 import {
+    ATTACHED_JOB_STALE_MS,
     AcknowledgeModelErrorRequestSchema,
     AttachedJobPatchSchema,
     AttachedJobSchema,
@@ -38,6 +39,8 @@ import {
     UpdateSessionSummaryRequestSchema,
     supportsModelChange,
     supportsEffort,
+    usesEffortWithModelChange,
+    usesModelReasoningEffort,
     toSessionSummary,
     UPLOAD_CHUNK_MAX_BYTES,
     UploadFileRequestSchema
@@ -1521,6 +1524,7 @@ export function createSessionsRoutes(
         if (!supportsModelChange(flavor)) {
             return c.json({ error: 'Model selection is not supported for this session' }, 400)
         }
+
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
             if (flavor === 'codex') {
                 return c.json({ error: 'Model selection can only be changed for remote Codex sessions' }, 409)
@@ -1536,8 +1540,23 @@ export function createSessionsRoutes(
         // Pi commits the model before setting its thinking level, so a failure
         // in between would leave half of the request applied.
         const { model, effort } = parsed.data
-        if (effort !== undefined && flavor !== 'claude' && flavor !== 'agy') {
+        if (effort !== undefined && !usesEffortWithModelChange(flavor)) {
             return c.json({ error: 'Effort can only be sent with a model change for Claude and Antigravity sessions' }, 400)
+        }
+
+        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            if (flavor === 'claude') {
+                return c.json({ error: 'Model selection can only be changed for remote Claude sessions' }, 409)
+            }
+            if (flavor === 'kimi') {
+                return c.json({ error: 'Model selection can only be changed for remote Kimi sessions' }, 409)
+            }
+            if (flavor === 'opencode') {
+                return c.json({ error: 'Model selection can only be changed for remote OpenCode sessions' }, 409)
+            }
+            if (flavor === 'copilot') {
+                return c.json({ error: 'Model selection can only be changed for remote Copilot sessions' }, 409)
+            }
         }
 
         try {
@@ -1561,7 +1580,7 @@ export function createSessionsRoutes(
         }
 
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'codex' && flavor !== 'opencode' && flavor !== 'dsh') {
+        if (!usesModelReasoningEffort(flavor)) {
             return c.json({ error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions' }, 400)
         }
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
@@ -1606,8 +1625,19 @@ export function createSessionsRoutes(
         if (!supportsEffort(flavor)) {
             return c.json({ error: 'Effort selection is not supported for this session type' }, 400)
         }
-        if (flavor === 'grok' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            return c.json({ error: 'Effort can only be changed for remote Grok sessions' }, 409)
+        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            if (flavor === 'claude') {
+                return c.json({ error: 'Effort can only be changed for remote Claude sessions' }, 409)
+            }
+            if (flavor === 'kimi') {
+                return c.json({ error: 'Effort can only be changed for remote Kimi sessions' }, 409)
+            }
+            if (flavor === 'copilot') {
+                return c.json({ error: 'Effort can only be changed for remote Copilot sessions' }, 409)
+            }
+            if (flavor === 'grok') {
+                return c.json({ error: 'Effort can only be changed for remote Grok sessions' }, 409)
+            }
         }
 
         try {
@@ -2214,9 +2244,16 @@ export function createSessionsRoutes(
         if (sessionResult instanceof Response) {
             return sessionResult
         }
+        // Same rule as the web amber meter: only a running job can go stale.
+        const now = Date.now()
+        const jobs = engine.listSessionJobs(sessionResult.sessionId).map((job) => ({
+            ...job,
+            stale: job.status === 'running' && isAttachedJobStale(job, now)
+        }))
         return c.json({
-            jobs: engine.listSessionJobs(sessionResult.sessionId),
-            primary: engine.getPrimaryAttachedJob(sessionResult.sessionId)
+            jobs,
+            primary: engine.getPrimaryAttachedJob(sessionResult.sessionId),
+            staleMs: ATTACHED_JOB_STALE_MS
         })
     })
 
@@ -2250,6 +2287,16 @@ export function createSessionsRoutes(
         const result = engine.upsertSessionJob(sessionResult.sessionId, jobKey, parsed.data)
         if (result.outcome === 'session-not-found') {
             return c.json({ error: 'Session not found' }, 404)
+        }
+        if (result.outcome === 'run-conflict') {
+            return c.json({
+                error: result.job
+                    ? 'Job registration precondition failed (replaceFromRunId) — '
+                        + 'key generation changed; do not reuse until the prior meter is settled'
+                    : 'Job registration precondition failed (replaceFromRunId) — '
+                        + 'key is absent; refresh the list and retry registration',
+                ...(result.job ? { job: result.job } : {})
+            }, 409)
         }
         return c.json({ job: result.job })
     })
