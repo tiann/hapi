@@ -9,6 +9,10 @@ function shareSessionDetail(previous: unknown, incoming: unknown): unknown {
     const response = incoming as SessionResponse | undefined
     const next = response?.session
     if (!current || !next || current === next) return replaceEqualDeep(previous, incoming)
+    // A redirected detail GET (deleted session -> survivor, see
+    // FOLLOW_SESSION_REDIRECTS_HEADER) lands under the original query key:
+    // never merge versioned state across different session ids.
+    if (current.id !== next.id) return replaceEqualDeep(previous, incoming)
 
     const session = { ...next }
     // Only a versioned snapshot can supersede known versioned state.
@@ -20,7 +24,6 @@ function shareSessionDetail(previous: unknown, incoming: unknown): unknown {
         session.agentStateVersion = current.agentStateVersion
     } else if (
         Number.isFinite(current.agentStateVersion)
-        && current.id === next.id
         && current.agentStateVersion === next.agentStateVersion
         && current.agentState
     ) {
