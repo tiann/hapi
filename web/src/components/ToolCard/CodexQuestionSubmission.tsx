@@ -54,7 +54,9 @@ export function CodexQuestionSubmissionProvider({ children }: { children: ReactN
         if (scope !== queryKeys.sessionDetails[0] || typeof sessionId !== 'string' || rest.length) return
         // Only a successful refresh that carries agentState can retire a receipt;
         // a cache eviction says nothing about the question and keeps it.
-        // If a session removal event is missed, a session-detail 404 currently leaves receipts in memory.
+        // After a missed removal event, a 404 leaves the receipt until the tab
+        // reloads or the session id is cleared. Nothing reads a receipt for a
+        // session that no longer renders.
         if (event.type !== 'updated' || event.action.type !== 'success') return
         const detail = event.query.state.data as SessionResponse | undefined
         const agentState = detail?.session.agentState
