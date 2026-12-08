@@ -395,22 +395,22 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         expect(lines[3]).toMatchObject({ type: 'assistant', uuid: a2, parentUuid: bridgedUser.uuid })
     })
 
-    it('skips foreign native session ids so /clear does not restore pre-clear context', () => {
-        const oldSession = 'old-session-id-0000-0000-000000000000'
+    it('keeps fork-inherited turns whose raw sessionId is the source conversation', () => {
+        const sourceSession = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
         const oldUser = '11111111-1111-1111-1111-111111111111'
         const oldAsst = '22222222-2222-2222-2222-222222222222'
         const newUser = '33333333-3333-3333-3333-333333333333'
         const newAsst = '44444444-4444-4444-4444-444444444444'
         const lines = buildClaudeTranscriptLinesFromHubMessages([
-            { ...hubUser('pre-clear secret', 1), seq: 1 },
+            { ...hubUser('inherited', 1), seq: 1 },
             {
                 ...hubRaw({
-                    type: 'assistant', uuid: oldAsst, parentUuid: oldUser, sessionId: oldSession,
+                    type: 'assistant', uuid: oldAsst, parentUuid: oldUser, sessionId: sourceSession,
                     message: { role: 'assistant', content: [{ type: 'text', text: 'old' }] }
                 }, 2),
                 seq: 2
             },
-            { ...hubUser('post-clear', 3), seq: 3 },
+            { ...hubUser('child turn', 3), seq: 3 },
             {
                 ...hubRaw({
                     type: 'assistant', uuid: newAsst, parentUuid: newUser, sessionId: SESSION_ID,
@@ -420,9 +420,10 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
             }
         ], { sessionId: SESSION_ID, cwd: CWD })
 
-        expect(lines.map((line) => ('uuid' in line ? line.uuid : null))).toEqual([newUser, newAsst])
-        expect(lines[0]).toMatchObject({ type: 'user', message: { content: 'post-clear' } })
-        expect(JSON.stringify(lines)).not.toContain('pre-clear secret')
+        expect(lines.map((line) => ('uuid' in line ? line.uuid : null))).toEqual([oldUser, oldAsst, newUser, newAsst])
+        expect(lines[0]).toMatchObject({ type: 'user', message: { content: 'inherited' }, sessionId: SESSION_ID })
+        expect(lines[1]).toMatchObject({ type: 'assistant', sessionId: SESSION_ID })
+        expect(lines[2]).toMatchObject({ type: 'user', message: { content: 'child turn' } })
     })
 
     it('replaces stripped base64 image blocks with a textual placeholder', () => {

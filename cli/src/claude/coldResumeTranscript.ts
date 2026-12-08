@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type { RawJSONLines } from './types'
 import { claudeCheckSession } from './utils/claudeCheckSession'
 import { getProjectPath } from './utils/path'
@@ -179,15 +179,13 @@ export function buildClaudeTranscriptLinesFromHubMessages(
         }
 
         let data = { ...row.data }
-        const nativeSessionId = typeof data.sessionId === 'string' ? data.sessionId : null
-        // /clear rotates the native Claude session id. Skip foreign conversations
-        // and drop pending prompts that belonged to them so we do not stitch
-        // pre-clear context onto the requested resume id.
-        if (nativeSessionId && nativeSessionId !== opts.sessionId) {
-            pendingUsers.length = 0
-            continue
+        // Forked HAPI sessions copy the parent's raw transcript rows into the
+        // child hub history, still carrying the source Claude sessionId. Keep
+        // those inherited turns and rewrite them onto the resume id. Partitioning
+        // /clear boundaries still needs lineage metadata (deferred).
+        if (typeof data.sessionId !== 'string' || data.sessionId !== opts.sessionId) {
+            data.sessionId = opts.sessionId
         }
-        if (typeof data.sessionId !== 'string') data.sessionId = opts.sessionId
         if (typeof data.cwd !== 'string') data.cwd = opts.cwd
         data = sanitizeStrippedImagePayloads(data)
 
@@ -290,12 +288,40 @@ export type EnsureClaudeColdResumeResult =
  * the path Claude Code's `--resume <id>` expects, then leave the existing
  * resume path untouched.
  */
+const CLAUDE_SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function isClaudeSessionId(value: string): boolean {
+    return CLAUDE_SESSION_ID_RE.test(value)
+}
+
+/** Create the transcript only if absent so a late writer cannot truncate a live file. */
+function publishTranscriptAtomically(targetPath: string, body: string): 'wrote' | 'exists' {
+    try {
+        const fd = openSync(targetPath, 'wx')
+        try {
+            writeSync(fd, body)
+            return 'wrote'
+        } finally {
+            closeSync(fd)
+        }
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return 'exists'
+        throw error
+    }
+}
+
 export async function ensureClaudeTranscriptFromHub(opts: {
     agentSessionId: string
     workingDirectory: string
     fetchMessages: FetchCliMessagesPage
     signal?: AbortSignal
 }): Promise<EnsureClaudeColdResumeResult> {
+    if (!isClaudeSessionId(opts.agentSessionId)) {
+        return {
+            status: 'unavailable',
+            reason: 'agent session id is not a Claude UUID; refusing transcript path write'
+        }
+    }
     if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
         return { status: 'present' }
     }
@@ -336,11 +362,20 @@ export async function ensureClaudeTranscriptFromHub(opts: {
         return { status: 'present' }
     }
 
-    const projectDir = getProjectPath(opts.workingDirectory)
+    const projectDir = resolve(getProjectPath(opts.workingDirectory))
     mkdirSync(projectDir, { recursive: true })
-    const targetPath = join(projectDir, `${opts.agentSessionId}.jsonl`)
+    const targetPath = resolve(projectDir, `${opts.agentSessionId}.jsonl`)
+    if (!targetPath.startsWith(projectDir + '/') ) {
+        return {
+            status: 'unavailable',
+            reason: 'resolved transcript path escaped the Claude project directory'
+        }
+    }
     const body = lines.map((line) => JSON.stringify(line)).join('\n') + '\n'
-    writeFileSync(targetPath, body, 'utf8')
+    const published = publishTranscriptAtomically(targetPath, body)
+    if (published === 'exists') {
+        return { status: 'present' }
+    }
 
     if (!claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
         return {

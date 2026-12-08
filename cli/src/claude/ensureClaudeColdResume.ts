@@ -1,14 +1,44 @@
+import axios from 'axios'
 import type { ApiClient } from '@/api/api'
 import { logger } from '@/ui/logger'
 import { claudeCheckSession } from './utils/claudeCheckSession'
+import { parseClaudeResumeArgs } from './resumeIdentity'
 import {
     ensureClaudeTranscriptFromHub,
+    isClaudeSessionId,
     type EnsureClaudeColdResumeResult
 } from './coldResumeTranscript'
 
 /** Cap hub round-trips on the launch path so a slow/unreachable hub cannot
  *  hold agent spawn. Explicit `hapi claude --resume` uses the unbounded helper. */
 export const COLD_RESUME_LAUNCH_TIMEOUT_MS = 8_000
+
+/** Prefer the live session id; fall back to a UUID `--resume` arg (runner path). */
+export function resolveColdResumeAgentSessionId(
+    sessionId: string | null | undefined,
+    claudeArgs?: readonly string[] | null
+): string | null {
+    if (typeof sessionId === 'string' && isClaudeSessionId(sessionId)) {
+        return sessionId
+    }
+    if (!claudeArgs?.length) return null
+    const parsed = parseClaudeResumeArgs(claudeArgs)
+    if (parsed.request?.kind === 'explicit') {
+        return parsed.request.agentSessionId
+    }
+    return null
+}
+
+function summarizeColdResumeError(error: unknown): string | { message: string; code?: string; status?: number } {
+    if (axios.isAxiosError(error)) {
+        return {
+            message: error.message,
+            ...(typeof error.code === 'string' ? { code: error.code } : {}),
+            ...(error.response?.status !== undefined ? { status: error.response.status } : {})
+        }
+    }
+    return error instanceof Error ? error.message : 'unknown error'
+}
 
 /** Reconstitute a missing Claude transcript from hub messages via the CLI API. */
 export async function ensureClaudeColdResumeFromApi(
@@ -79,10 +109,12 @@ export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
     hapiSessionId: string
     agentSessionId: string | null
     workingDirectory: string
+    claudeArgs?: readonly string[] | null
     timeoutMs?: number
 }): Promise<EnsureClaudeColdResumeResult | null> {
-    if (!opts.agentSessionId) return null
-    if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
+    const agentSessionId = resolveColdResumeAgentSessionId(opts.agentSessionId, opts.claudeArgs)
+    if (!agentSessionId) return null
+    if (claudeCheckSession(agentSessionId, opts.workingDirectory)) {
         return { status: 'present' }
     }
     const timeoutMs = opts.timeoutMs ?? COLD_RESUME_LAUNCH_TIMEOUT_MS
@@ -94,7 +126,7 @@ export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
         const result = await rejectWhenAborted(
             ensureClaudeColdResumeFromApi(opts.api, {
                 hapiSessionId: opts.hapiSessionId,
-                agentSessionId: opts.agentSessionId,
+                agentSessionId,
                 workingDirectory: opts.workingDirectory,
                 signal: controller.signal
             }),
@@ -109,10 +141,11 @@ export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
         }
         return result
     } catch (error) {
-        logger.debug('[cold-resume] reconstitution before launch failed; continuing without it', error)
+        const safe = summarizeColdResumeError(error)
+        logger.debug('[cold-resume] reconstitution before launch failed; continuing without it', safe)
         return {
             status: 'unavailable',
-            reason: error instanceof Error ? error.message : 'unknown error'
+            reason: typeof safe === 'string' ? safe : safe.message
         }
     } finally {
         clearTimeout(timer)

@@ -1,12 +1,25 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
     COLD_RESUME_LAUNCH_TIMEOUT_MS,
-    maybeReconstituteClaudeTranscriptBeforeLaunch
+    maybeReconstituteClaudeTranscriptBeforeLaunch,
+    resolveColdResumeAgentSessionId
 } from './ensureClaudeColdResume'
 
 vi.mock('./utils/claudeCheckSession', () => ({
     claudeCheckSession: () => false
 }))
+
+describe('resolveColdResumeAgentSessionId', () => {
+    it('prefers the live session id and falls back to a UUID --resume arg', () => {
+        expect(resolveColdResumeAgentSessionId('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')).toBe(
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        )
+        expect(resolveColdResumeAgentSessionId(null, ['--resume', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb']))
+            .toBe('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')
+        expect(resolveColdResumeAgentSessionId(null, ['--resume', 'source', '--fork-session'])).toBeNull()
+        expect(resolveColdResumeAgentSessionId('not-a-uuid')).toBeNull()
+    })
+})
 
 describe('maybeReconstituteClaudeTranscriptBeforeLaunch', () => {
     it('times out a hanging hub call, aborts the request, and continues without throwing', async () => {
@@ -21,7 +34,7 @@ describe('maybeReconstituteClaudeTranscriptBeforeLaunch', () => {
         const result = await maybeReconstituteClaudeTranscriptBeforeLaunch({
             api,
             hapiSessionId: 'hapi-1',
-            agentSessionId: 'claude-1',
+            agentSessionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
             workingDirectory: '/tmp/project',
             timeoutMs: 50
         })
@@ -42,12 +55,32 @@ describe('maybeReconstituteClaudeTranscriptBeforeLaunch', () => {
         await expect(maybeReconstituteClaudeTranscriptBeforeLaunch({
             api,
             hapiSessionId: 'hapi-1',
-            agentSessionId: 'claude-1',
+            agentSessionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
             workingDirectory: '/tmp/project',
             timeoutMs: 1_000
         })).resolves.toMatchObject({
             status: 'unavailable',
             reason: 'hub down'
         })
+    })
+
+    it('uses a UUID --resume arg when session.sessionId is still null', async () => {
+        const api = {
+            listCliSessionMessages: vi.fn(async () => {
+                throw new Error('hub down')
+            })
+        }
+        await expect(maybeReconstituteClaudeTranscriptBeforeLaunch({
+            api,
+            hapiSessionId: 'hapi-1',
+            agentSessionId: null,
+            claudeArgs: ['--resume', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'],
+            workingDirectory: '/tmp/project',
+            timeoutMs: 1_000
+        })).resolves.toMatchObject({
+            status: 'unavailable',
+            reason: 'hub down'
+        })
+        expect(api.listCliSessionMessages).toHaveBeenCalled()
     })
 })

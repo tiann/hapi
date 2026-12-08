@@ -38,6 +38,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
         api: session.api,
         hapiSessionId: session.client.sessionId,
         agentSessionId: session.sessionId,
+        claudeArgs: session.claudeArgs,
         workingDirectory: session.path
     });
 
