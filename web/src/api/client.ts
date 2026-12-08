@@ -1788,8 +1788,12 @@ export class ApiClient {
             // A hub 401 (stale assertion) or the Access 403 (unlisted account)
             // can follow an account switch in another tab; run the same single
             // reauthentication replay as JSON requests before surfacing the
-            // error as an attachment failure.
-            const refreshed = attempt === 0
+            // error as an attachment failure. The body is already consumed
+            // here, so the retry decision reads only the parsed code and a
+            // non-JSON 403 keeps its attachment error.
+            const accessRejected = response.status === 401
+                || (response.status === 403 && code === 'Access denied')
+            const refreshed = attempt === 0 && accessRejected
                 ? await this.reauthenticateAfter(authToken, response, code)
                 : null
             if (refreshed) {

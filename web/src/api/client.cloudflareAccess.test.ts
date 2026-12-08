@@ -276,6 +276,22 @@ describe('ApiClient — scratchlist attachment reauthentication', () => {
         expect(onUnauthorized).toHaveBeenCalledTimes(1)
     })
 
+    it('fetchScratchlistAttachmentBlob keeps the attachment error for a non-JSON 403', async () => {
+        mockFetch(async () => new Response('<!doctype html><title>Denied</title>', {
+            status: 403,
+            headers: { 'content-type': 'text/html' }
+        }))
+
+        const onUnauthorized = vi.fn(async () => 'fresh-jwt')
+        const client = new ApiClient('stale-jwt', { baseUrl: 'http://hub.test', onUnauthorized })
+
+        // A gateway 403 is not an Access rejection: no refresh may run, and
+        // the attachment error must survive with its HTTP status.
+        await expect(client.fetchScratchlistAttachmentBlob('session-1', 'attachment-1'))
+            .rejects.toMatchObject({ status: 403, name: 'ApiError' })
+        expect(onUnauthorized).not.toHaveBeenCalled()
+    })
+
     it('fetchScratchlistAttachmentBlob keeps non-auth errors as attachment errors', async () => {
         mockFetch(async () => jsonResponse({ error: 'Not Found' }, 404))
 
