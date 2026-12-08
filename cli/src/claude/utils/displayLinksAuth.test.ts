@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
     createDisplayLinksCredentialSource,
     ensureDisplayLinksToken,
@@ -109,21 +109,34 @@ describe('display-links credential home', () => {
         expect(ensureDisplayLinksToken(sessionId, root)).toBe(first)
     })
 
-    it('two processes minting the same missing file share one live credential', () => {
+    it('two processes minting the same missing file share one live credential', async () => {
         root = mkdtempSync(join(tmpdir(), 'hapi-home-race2-'))
         const sessionId = 'cccccccc-dddd-eeee-ffff-000011112222'
+        const barrier = join(root, 'go')
         mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
         const modulePath = resolve(__dirname, 'displayLinksAuth.ts')
         const worker = `
+            import { existsSync } from 'node:fs';
             import { ensureDisplayLinksToken } from ${JSON.stringify(modulePath)};
+            const deadline = Date.now() + 5000;
+            while (!existsSync(${JSON.stringify(barrier)}) && Date.now() < deadline) {
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+            }
             process.stdout.write(ensureDisplayLinksToken(${JSON.stringify(sessionId)}, ${JSON.stringify(root)}));
         `
-        const run = () => spawnSync('bun', ['-e', worker], {
-            encoding: 'utf8',
-            env: { ...process.env },
+        const run = () => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolvePromise) => {
+            const child = spawn('bun', ['-e', worker], { env: { ...process.env } })
+            let stdout = ''
+            let stderr = ''
+            child.stdout.on('data', (chunk) => { stdout += String(chunk) })
+            child.stderr.on('data', (chunk) => { stderr += String(chunk) })
+            child.on('close', (status) => resolvePromise({ status, stdout, stderr }))
         })
-        const a = run()
-        const b = run()
+        const pending = Promise.all([run(), run()])
+        // Release both workers together so exclusive link / wx contend for real.
+        await new Promise((r) => setTimeout(r, 50))
+        writeFileSync(barrier, 'go')
+        const [a, b] = await pending
         expect(a.status, `a stderr: ${a.stderr}`).toBe(0)
         expect(b.status, `b stderr: ${b.stderr}`).toBe(0)
         expect(a.stdout).toMatch(/^[0-9a-f]{64}$/)

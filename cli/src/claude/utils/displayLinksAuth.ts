@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
     existsSync,
+    linkSync,
     mkdirSync,
     readFileSync,
     renameSync,
@@ -27,16 +28,21 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  * Session-scoped secret for POST /display-links. Stored under happy home with
  * mode 0600 - never published in hub metadata or launch argv.
  *
- * `wx` makes this first-writer-wins so the listener's cached token always
- * matches disk; last-wins is unsafe because the source caches.
+ * `wx` / exclusive link makes this first-writer-wins so the listener's cached
+ * token always matches disk; last-wins is unsafe because the source caches.
  *
- * Empty-file recovery: no current writer can produce an empty credential —
- * every successful publish is either an exclusive `wx` create of the complete
- * token bytes or a temp + rename-over, so a partial write is never observable
- * at the final path. An existing empty file is therefore legacy (older
- * versions or a crashed direct-write). On `EEXIST` with an empty re-read,
- * recovery mints via temp + rename-over; concurrent recoverers can still
- * race, but the window is vanishingly rare and the worst case is a
+ * Publish writes the complete credential to a private temp, then `linkSync`
+ * into the final path so readers never observe an empty or partial file.
+ * Cross-device filesystems that reject hard links fall back to exclusive `wx`
+ * of the complete buffer (same first-writer-wins; brief open→write window only
+ * on that fallback).
+ *
+ * Empty-file recovery: no current same-filesystem writer can produce an empty
+ * credential — the final path appears only via link of a complete temp (or
+ * exclusive wx of complete bytes). An existing empty file is therefore legacy
+ * (older versions or a crashed direct-write). On `EEXIST` with an empty
+ * re-read, recovery mints via temp + rename-over; concurrent recoverers can
+ * still race, but the window is vanishingly rare and the worst case is a
  * cached-token 401 (already retried on the paint path).
  */
 
@@ -44,6 +50,50 @@ function readPublishedDisplayLinksToken(path: string): string | null {
     if (!existsSync(path)) return null
     const existing = readFileSync(path, 'utf8').trim()
     return existing || null
+}
+
+/**
+ * First-writer-wins publish: complete bytes in temp, then exclusive link (or
+ * wx fallback). Returns whether this caller created the final path.
+ */
+function tryPublishExclusiveDisplayLinksToken(path: string, token: string): 'created' | 'exists' {
+    const content = `${token}\n`
+    const tmp = join(
+        dirname(path),
+        `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
+    )
+    writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 })
+    try {
+        try {
+            linkSync(tmp, path)
+            return 'created'
+        } catch (error) {
+            const code = error && typeof error === 'object' && 'code' in error
+                ? (error as NodeJS.ErrnoException).code
+                : undefined
+            if (code === 'EEXIST') return 'exists'
+            // No hard links (EXDEV/EPERM/ENOTSUP) — exclusive create of complete bytes.
+            if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOTSUP' || code === 'EINVAL') {
+                try {
+                    writeFileSync(path, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+                    return 'created'
+                } catch (wxError) {
+                    const wxCode = wxError && typeof wxError === 'object' && 'code' in wxError
+                        ? (wxError as NodeJS.ErrnoException).code
+                        : undefined
+                    if (wxCode === 'EEXIST') return 'exists'
+                    throw wxError
+                }
+            }
+            throw error
+        }
+    } finally {
+        try {
+            unlinkSync(tmp)
+        } catch {
+            // Best-effort temp cleanup.
+        }
+    }
 }
 
 /**
@@ -75,20 +125,12 @@ export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapi
     if (existing) return existing
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     const token = randomBytes(32).toString('hex')
-    try {
-        // First-writer-wins: exclusive create of the complete credential.
-        writeFileSync(path, `${token}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-        return token
-    } catch (error) {
-        const code = error && typeof error === 'object' && 'code' in error
-            ? (error as NodeJS.ErrnoException).code
-            : undefined
-        if (code !== 'EEXIST') throw error
-        const peer = readPublishedDisplayLinksToken(path)
-        if (peer) return peer
-        // Empty legacy survivor — see module comment on empty-file recovery.
-        return replaceEmptyDisplayLinksTokenFile(path, token)
-    }
+    const outcome = tryPublishExclusiveDisplayLinksToken(path, token)
+    if (outcome === 'created') return token
+    const peer = readPublishedDisplayLinksToken(path)
+    if (peer) return peer
+    // Empty legacy survivor — see module comment on empty-file recovery.
+    return replaceEmptyDisplayLinksTokenFile(path, token)
 }
 
 export type DisplayLinksCredential =

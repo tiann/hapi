@@ -34,12 +34,7 @@ import {
     resolveCursorModeAfterPlanApproval,
     wireIdForCursorSessionState
 } from './utils/cursorModeConfig';
-import {
-    buildDisplayLinksToolName,
-    CURSOR_AUTO_MODEL_ID,
-    cursorSpawnModelId,
-    isCursorAutoModelId,
-} from '@hapi/protocol';
+import { CURSOR_AUTO_MODEL_ID, cursorSpawnModelId, isCursorAutoModelId } from '@hapi/protocol';
 import { CURSOR_PLAN_CONTINUE } from './utils/cursorPlanContinue';
 import { cursorPassThroughStatusMessage, isCursorSlashCommand, parseCursorSpecialCommand } from './cursorSpecialCommands';
 import { buildCursorModelsSeedPayload, seedCursorModelsCache } from '@/modules/common/cursorModels';
@@ -1626,23 +1621,21 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     /**
-     * Cursor overlay ignores bridge `tools[].approval_mode`. Wire the exact
-     * per-session display_links tool as trusted HAPI MCP so PermissionAdapter
-     * auto-approves paints without trusting arbitrary ACP titles.
+     * Cursor overlay ignores bridge `tools[].approval_mode`, and ACP permission
+     * requests do not carry verified MCP server identity — so we do not set
+     * trustedHapiMcp from a spoofable tool title. display_links stays operator-
+     * prompted on Cursor until the transport can prove HAPI provenance (Codex
+     * still auto-approves via the bridge tools map).
      */
     private createPermissionAdapter(
         backend: AcpSdkBackend,
         extensionAdapter: CursorExtensionAdapter,
     ): PermissionAdapter {
-        const expectedDisplayLinks = buildDisplayLinksToolName(this.session.client.sessionId);
         return new PermissionAdapter(
             this.session.client,
             backend,
             () => this.session.getPermissionMode(),
             (response) => this.handlePermissionResponse(extensionAdapter, response),
-            (toolName) => (
-                toolName === expectedDisplayLinks ? { trustedHapiMcp: true } : undefined
-            ),
         );
     }
 

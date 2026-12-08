@@ -16,6 +16,7 @@
 import { randomBytes } from 'node:crypto'
 import {
     existsSync,
+    linkSync,
     mkdirSync,
     readFileSync,
     renameSync,
@@ -67,43 +68,76 @@ function readPublishedDisplayLinksToken(tokenPath) {
 /**
  * Match CLI ensureDisplayLinksToken.
  *
- * `wx` makes this first-writer-wins so the listener's cached token always
- * matches disk; last-wins is unsafe because the source caches.
+ * Exclusive link / `wx` makes this first-writer-wins so the listener's cached
+ * token always matches disk; last-wins is unsafe because the source caches.
  *
- * Empty-file recovery: no current writer can produce an empty credential —
- * publish is exclusive `wx` of the complete token or temp + rename-over.
- * An existing empty file is legacy; on EEXIST with empty re-read, mint via
- * temp + rename-over (vanishingly rare; worst case is cached-token 401).
+ * Publish writes complete bytes to a private temp, then linkSync into the
+ * final path so readers never see an empty/partial file (wx fallback only
+ * when hard links are unavailable). Empty files are legacy; on EEXIST with
+ * empty re-read, mint via temp + rename-over.
  */
 function ensureDisplayLinksTokenFile(tokenPath) {
     const existing = readPublishedDisplayLinksToken(tokenPath)
     if (existing) return existing
     mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
     const token = randomBytes(32).toString('hex')
+    const content = `${token}\n`
+    const tmp = join(
+        dirname(tokenPath),
+        `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
+    )
+    writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 })
+    let created = false
     try {
-        writeFileSync(tokenPath, `${token}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-        return token
-    } catch (error) {
-        if (error?.code !== 'EEXIST') throw error
-        const peer = readPublishedDisplayLinksToken(tokenPath)
-        if (peer) return peer
-        const tmp = join(
-            dirname(tokenPath),
-            `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
-        )
-        writeFileSync(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
         try {
-            renameSync(tmp, tokenPath)
-        } catch (renameError) {
-            try {
-                unlinkSync(tmp)
-            } catch {
-                // Best-effort cleanup if rename failed.
+            linkSync(tmp, tokenPath)
+            created = true
+        } catch (error) {
+            if (error?.code === 'EEXIST') {
+                created = false
+            } else if (
+                error?.code === 'EXDEV'
+                || error?.code === 'EPERM'
+                || error?.code === 'ENOTSUP'
+                || error?.code === 'EINVAL'
+            ) {
+                try {
+                    writeFileSync(tokenPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+                    created = true
+                } catch (wxError) {
+                    if (wxError?.code !== 'EEXIST') throw wxError
+                    created = false
+                }
+            } else {
+                throw error
             }
-            throw renameError
         }
-        return token
+    } finally {
+        try {
+            unlinkSync(tmp)
+        } catch {
+            // Best-effort temp cleanup.
+        }
     }
+    if (created) return token
+    const peer = readPublishedDisplayLinksToken(tokenPath)
+    if (peer) return peer
+    const recoverTmp = join(
+        dirname(tokenPath),
+        `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
+    )
+    writeFileSync(recoverTmp, content, { encoding: 'utf8', mode: 0o600 })
+    try {
+        renameSync(recoverTmp, tokenPath)
+    } catch (renameError) {
+        try {
+            unlinkSync(recoverTmp)
+        } catch {
+            // Best-effort cleanup if rename failed.
+        }
+        throw renameError
+    }
+    return token
 }
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])

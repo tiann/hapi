@@ -120,9 +120,9 @@ export async function buildHapiMcpBridge(
         }
     }
     // Cursor-only (#1516) — per-session tool name. Codex/Claude consume this
-    // tools map; Cursor's ~/.cursor/mcp.json overlay ignores approval_mode, so
-    // cursorAcpRemoteLauncher wires the same auto-approve via PermissionAdapter
-    // + trusted HAPI context for the exact session tool name.
+    // tools map for native auto-approve. Cursor's ~/.cursor/mcp.json overlay
+    // ignores approval_mode, and ACP permission requests lack verified MCP
+    // server identity, so Cursor keeps prompting (do not trust ACP titles).
     const displayLinksToolName = happyServer.toolNames.find((name) => isDisplayLinksToolName(name));
     if (displayLinksToolName) {
         tools[displayLinksToolName] = {
