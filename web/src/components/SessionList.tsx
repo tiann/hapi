@@ -2678,6 +2678,8 @@ export function SessionList(props: {
     const topLevelSessions = sessionGroupLayout.topLevel
     // Whole groups, for actions that reach members the list is not showing.
     const allGroupMembersByLeader = useMemo(() => collectGroupMembers(props.sessions), [props.sessions])
+    // Members the current filters show, nested here or pinned elsewhere.
+    const shownGroupMembersByLeader = useMemo(() => collectGroupMembers(machineFilteredSessions), [machineFilteredSessions])
     const groupMembersByLeader = sessionGroupLayout.membersByLeader
     // Folders track the selected row; for a selected member that is its leader.
     const folderSelectedId = (selectedSessionId ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId) : undefined)
@@ -3135,10 +3137,13 @@ export function SessionList(props: {
         const members = groupMembersByLeader.get(leader.id) ?? []
         const allMembers = allGroupMembersByLeader.get(leader.id) ?? []
         if (members.length === 0) {
-            // Every member is pinned elsewhere or filtered out. The leader
-            // still leads a group, so the count and the group action stay.
-            return allMembers.length === 0 ? {} : {
-                groupSummary: { memberCount: allMembers.length, waiting: 0, working: 0, unread: 0, open: null },
+            if (allMembers.length === 0) return {}
+            // Nothing is nested here. Members pinned elsewhere still count;
+            // members the filters hide do not, so the count never names rows
+            // the list cannot show. The group action stays either way.
+            const shownCount = shownGroupMembersByLeader.get(leader.id)?.length ?? 0
+            return shownCount === 0 ? { groupMembers: allMembers } : {
+                groupSummary: { memberCount: shownCount, waiting: 0, working: 0, unread: 0, open: null },
                 groupMembers: allMembers,
             }
         }
