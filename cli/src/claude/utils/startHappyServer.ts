@@ -22,7 +22,7 @@ import {
 import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
-import { isNameOnceAgentTitlePolicy } from "@/modules/common/agentTitlePolicy";
+import { isNameOnceTitleLockEnforced } from "@/modules/common/agentTitlePolicy";
 import { resolveSkill } from "@/modules/common/skills";
 import { SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
@@ -57,7 +57,7 @@ type TitleLockMeta = {
 function isTitleEffectivelyLocked(meta: TitleLockMeta): boolean {
     if (!meta?.titleLocked) return false
     // name_once stamps only block while the hub policy is still name_once (#2831).
-    if (meta.titleLockSource === 'name_once' && !isNameOnceAgentTitlePolicy()) return false
+    if (meta.titleLockSource === 'name_once' && !isNameOnceTitleLockEnforced()) return false
     return true
 }
 

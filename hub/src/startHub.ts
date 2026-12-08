@@ -225,7 +225,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     if (agentTitlePolicy === 'allow_rename') {
         const cleared = await clearNameOnceTitleLocks(
             syncEngine.getSessions(),
-            (sessionId) => syncEngine!.renameSession(sessionId, undefined, false)
+            async (sessionId) => {
+                const live = syncEngine!.getSession(sessionId)?.metadata as {
+                    titleLocked?: boolean
+                    titleLockSource?: string
+                } | null | undefined
+                if (live?.titleLocked === true && live.titleLockSource === 'name_once') {
+                    await syncEngine!.renameSession(sessionId, undefined, false)
+                }
+            }
         )
         if (cleared > 0) {
             console.log(`[Hub] Cleared ${cleared} stale name_once title lock(s)`)

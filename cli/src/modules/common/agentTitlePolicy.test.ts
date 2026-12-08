@@ -4,6 +4,7 @@ import {
     buildAgentTitleSteer,
     getAgentTitlePolicy,
     isNameOnceAgentTitlePolicy,
+    isNameOnceTitleLockEnforced,
     resetAgentTitlePolicyForTests
 } from './agentTitlePolicy'
 
@@ -25,9 +26,12 @@ describe('agentTitlePolicy', () => {
         expect(buildAgentTitleSteer('change_title', {})).toContain('one change_title')
     })
 
-    it('lets env override hub', () => {
-        applyHubAgentTitlePolicy('allow_rename')
-        expect(getAgentTitlePolicy({ HAPI_AGENT_TITLE_POLICY: 'name_once' })).toBe('name_once')
+    it('lets env override hub for prompt steer only', () => {
+        applyHubAgentTitlePolicy('name_once')
+        expect(getAgentTitlePolicy({ HAPI_AGENT_TITLE_POLICY: 'allow_rename' })).toBe('allow_rename')
+        expect(isNameOnceAgentTitlePolicy({ HAPI_AGENT_TITLE_POLICY: 'allow_rename' })).toBe(false)
+        // Lock enforcement still follows the hub preference (#2831).
+        expect(isNameOnceTitleLockEnforced()).toBe(true)
     })
 
     it('keeps allow_rename steer mentioning objective changes', () => {

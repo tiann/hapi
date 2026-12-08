@@ -166,8 +166,10 @@ export function RenameSessionDialog(props: RenameSessionDialogProps) {
                             title={t(titleLocked ? 'dialog.rename.unlockTitle' : 'dialog.rename.lockTitle')}
                             onClick={() => {
                                 titleLockFue.engage()
-                                setPadlockTouched(true)
-                                setTitleLocked(!titleLocked)
+                                const next = !titleLocked
+                                setTitleLocked(next)
+                                // Double-toggle back to the hub value is not a pending edit.
+                                setPadlockTouched(next !== currentTitleLocked)
                             }}
                             disabled={busy}
                             className="absolute right-0 top-0 flex h-full w-11 items-center justify-center rounded-r-lg text-[var(--app-hint)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-button)] disabled:opacity-50"

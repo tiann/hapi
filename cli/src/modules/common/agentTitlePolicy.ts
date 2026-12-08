@@ -36,6 +36,15 @@ export function isNameOnceAgentTitlePolicy(
     return getAgentTitlePolicy(env) === 'name_once'
 }
 
+/**
+ * Lock enforcement for change_title / display rename: hub preference only.
+ * Env override stays for prompt steer via {@link isNameOnceAgentTitlePolicy},
+ * so HAPI_AGENT_TITLE_POLICY=allow_rename cannot ignore a live hub lock (#2831).
+ */
+export function isNameOnceTitleLockEnforced(): boolean {
+    return hubPreference === 'name_once'
+}
+
 /** Shared sparing / name-once steer body (tool name filled by caller). */
 export function buildAgentTitleSteer(toolName: string, env: NodeJS.ProcessEnv = process.env): string {
     if (isNameOnceAgentTitlePolicy(env)) {

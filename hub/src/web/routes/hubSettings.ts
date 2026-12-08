@@ -142,7 +142,17 @@ export function createHubSettingsRoutes(
             if (engine && typeof engine.getSessions === 'function' && typeof engine.renameSession === 'function') {
                 await clearNameOnceTitleLocks(
                     engine.getSessions(),
-                    (sessionId) => engine.renameSession(sessionId, undefined, false)
+                    async (sessionId) => {
+                        // Re-check live metadata so a user padlock saved during the
+                        // walk is not cleared by a stale snapshot (#2831).
+                        const live = engine.getSession?.(sessionId)?.metadata as {
+                            titleLocked?: boolean
+                            titleLockSource?: string
+                        } | null | undefined
+                        if (live?.titleLocked === true && live.titleLockSource === 'name_once') {
+                            await engine.renameSession(sessionId, undefined, false)
+                        }
+                    }
                 )
             }
         }

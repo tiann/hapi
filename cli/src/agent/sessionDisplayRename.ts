@@ -1,6 +1,6 @@
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { Metadata } from '@/api/types';
-import { isNameOnceAgentTitlePolicy } from '@/modules/common/agentTitlePolicy';
+import { isNameOnceTitleLockEnforced } from '@/modules/common/agentTitlePolicy';
 
 type SessionDisplayRenameClient = Pick<ApiSessionClient, 'updateMetadata'>;
 
@@ -20,7 +20,7 @@ export function normalizeSessionDisplayTitle(title: unknown): string | null {
 function isTitleEffectivelyLocked(metadata: Metadata): boolean {
     if (!metadata.titleLocked) return false
     // Stale name_once stamps must not block once hub policy is allow_rename (#2831).
-    if (metadata.titleLockSource === 'name_once' && !isNameOnceAgentTitlePolicy()) return false
+    if (metadata.titleLockSource === 'name_once' && !isNameOnceTitleLockEnforced()) return false
     return true
 }
 
