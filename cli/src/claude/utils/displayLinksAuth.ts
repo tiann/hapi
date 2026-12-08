@@ -1,7 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
-    constants as fsConstants,
-    copyFileSync,
     existsSync,
     linkSync,
     mkdirSync,
@@ -36,19 +34,18 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  *
  * Happy path: write complete bytes to a private temp, then `linkSync` into the
  * final path so readers never observe an empty or partial file (lock-free).
- * When hard links are unavailable, mint with COPYFILE_EXCL of a complete temp
- * (first-writer-wins without an empty destination; EEXIST → adopt the peer).
+ * When hard links are unavailable, mint by renaming a complete temp into
+ * place (directory-entry swap is atomic — never an empty/partial destination).
+ * Concurrent renames on that rare path are last-wins; same-FS uses link
+ * first-writer-wins above. No init lock — Meta hard-stop.
  *
  * Empty credentials: no current writer can produce one (publish is
- * link-of-complete-temp or exclusive copy of a complete temp). An existing
- * empty file is therefore a legacy artifact. `purgeEmptyDisplayLinksToken`
- * removes it once at the single-owner session bootstrap (credential-source
- * construction, before publishers race). There is no concurrent recovery
- * lock — safely replacing an observed-empty inode under first-wins needs a
- * mutex, and that mutex re-grew the finding stream we deleted. If an empty
- * file is somehow still present at mint time, temp+rename-over is accepted as
- * last-wins for that vestigial path; worst case is cache-vs-disk divergence
- * and a 401 with an existing retry path.
+ * link-of-complete-temp or rename of a complete temp). An existing empty file
+ * is therefore a legacy artifact. `purgeEmptyDisplayLinksToken` removes it
+ * once at the single-owner session bootstrap (credential-source construction,
+ * before publishers race). Vestigial empty at mint time uses the same atomic
+ * rename (last-wins); worst case is cache-vs-disk divergence and a 401 with
+ * an existing retry path.
  */
 
 function readPublishedDisplayLinksToken(path: string): string | null {
@@ -120,11 +117,11 @@ function tryPublishViaLink(path: string, token: string): 'created' | 'exists' | 
 }
 
 /**
- * Vestigial legacy path only: an empty file survived bootstrap purge.
- * Temp + rename-over is last-wins — concurrent callers can diverge
- * cache-vs-disk (one 401 + retry). No lock: see file header.
+ * Atomic directory-entry publish of a complete temp. Used for no-hard-link
+ * mint and vestigial empty recovery. Never leaves an empty/partial file.
+ * Concurrent renames are last-wins (no lock — see file header).
  */
-function replaceEmptyDisplayLinksTokenFile(path: string, token: string): string {
+function publishViaAtomicRename(path: string, token: string): string {
     const tmp = writeCompleteTemp(path, token)
     try {
         renameSync(tmp, path)
@@ -136,38 +133,7 @@ function replaceEmptyDisplayLinksTokenFile(path: string, token: string): string 
         }
         throw error
     }
-    return token
-}
-
-/**
- * No-hard-link mint: copy a *complete* temp with COPYFILE_EXCL so the
- * destination never appears empty between create and write (unlike `wx` +
- * write). EEXIST → adopt peer; empty leftover → vestigial last-wins rename.
- */
-function publishViaExclusiveCopy(path: string, token: string): string {
-    const tmp = writeCompleteTemp(path, token)
-    try {
-        try {
-            copyFileSync(tmp, path, fsConstants.COPYFILE_EXCL)
-            return token
-        } catch (error) {
-            const code = error && typeof error === 'object' && 'code' in error
-                ? (error as NodeJS.ErrnoException).code
-                : undefined
-            if (code === 'EEXIST') {
-                const peer = readPublishedDisplayLinksToken(path)
-                if (peer) return peer
-                return replaceEmptyDisplayLinksTokenFile(path, token)
-            }
-            throw error
-        }
-    } finally {
-        try {
-            unlinkSync(tmp)
-        } catch {
-            // Best-effort temp cleanup.
-        }
-    }
+    return readPublishedDisplayLinksToken(path) ?? token
 }
 
 export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapiHomeDir()): string {
@@ -181,9 +147,10 @@ export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapi
     if (linked === 'exists') {
         const peer = readPublishedDisplayLinksToken(path)
         if (peer) return peer
-        return replaceEmptyDisplayLinksTokenFile(path, token)
+        // Legacy empty (or raced incomplete) — atomic rename of complete temp.
+        return publishViaAtomicRename(path, token)
     }
-    return publishViaExclusiveCopy(path, token)
+    return publishViaAtomicRename(path, token)
 }
 
 export type DisplayLinksCredential =

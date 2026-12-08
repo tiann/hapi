@@ -38,7 +38,7 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
 
 vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({
     StreamableHTTPClientTransport: class {
-        constructor(_url: URL) {}
+        constructor(_url: URL, _opts?: { requestInit?: RequestInit }) {}
     }
 }))
 

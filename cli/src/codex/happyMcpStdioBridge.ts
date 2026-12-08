@@ -158,7 +158,11 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         { capabilities: {} }
       );
 
-      const transport = new StreamableHTTPClientTransport(new URL(baseUrl));
+      // Never follow redirects: display_links injects the session credential
+      // into the JSON body; a body-preserving redirect would ship it off-box.
+      const transport = new StreamableHTTPClientTransport(new URL(baseUrl), {
+        requestInit: { redirect: 'error' },
+      });
       await client.connect(transport);
       httpClient = client;
       return client;

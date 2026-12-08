@@ -15,8 +15,6 @@
 
 import { randomBytes } from 'node:crypto'
 import {
-    constants,
-    copyFileSync,
     existsSync,
     linkSync,
     mkdirSync,
@@ -103,8 +101,11 @@ function tryPublishViaLink(tokenPath, token) {
     }
 }
 
-/** Vestigial legacy empty only — last-wins rename-over; no lock. */
-function replaceEmptyTokenFile(tokenPath, token) {
+/**
+ * Atomic directory-entry publish of a complete temp (no-link mint + vestigial
+ * empty). Never leaves empty/partial; concurrent renames are last-wins.
+ */
+function publishViaAtomicRename(tokenPath, token) {
     const tmp = writeCompleteTemp(tokenPath, token)
     try {
         renameSync(tmp, tokenPath)
@@ -116,34 +117,7 @@ function replaceEmptyTokenFile(tokenPath, token) {
         }
         throw error
     }
-    return token
-}
-
-/**
- * No-hard-link mint: COPYFILE_EXCL of a complete temp (no empty destination).
- * Does not purge empties — that is single-owner bootstrap on the CLI side.
- */
-function publishViaExclusiveCopy(tokenPath, token) {
-    const tmp = writeCompleteTemp(tokenPath, token)
-    try {
-        try {
-            copyFileSync(tmp, tokenPath, constants.COPYFILE_EXCL)
-            return token
-        } catch (error) {
-            if (error?.code === 'EEXIST') {
-                const peer = readPublishedDisplayLinksToken(tokenPath)
-                if (peer) return peer
-                return replaceEmptyTokenFile(tokenPath, token)
-            }
-            throw error
-        }
-    } finally {
-        try {
-            unlinkSync(tmp)
-        } catch {
-            // Best-effort temp cleanup.
-        }
-    }
+    return readPublishedDisplayLinksToken(tokenPath) ?? token
 }
 
 /**
@@ -151,7 +125,7 @@ function publishViaExclusiveCopy(tokenPath, token) {
  *
  * Exclusive link makes this first-writer-wins so the listener's cached token
  * always matches disk; last-wins is unsafe because the source caches.
- * Happy path is lock-free temp+linkSync (COPYFILE_EXCL when links unavailable).
+ * Happy path is lock-free temp+linkSync; no-link / empty uses atomic rename.
  * No concurrent init lock; helper does not purge empties on every invoke.
  */
 function ensureDisplayLinksTokenFile(tokenPath) {
@@ -164,9 +138,9 @@ function ensureDisplayLinksTokenFile(tokenPath) {
     if (linked === 'exists') {
         const peer = readPublishedDisplayLinksToken(tokenPath)
         if (peer) return peer
-        return replaceEmptyTokenFile(tokenPath, token)
+        return publishViaAtomicRename(tokenPath, token)
     }
-    return publishViaExclusiveCopy(tokenPath, token)
+    return publishViaAtomicRename(tokenPath, token)
 }
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
