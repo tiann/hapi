@@ -21,8 +21,8 @@ function setup(instanceId: string) {
     const client = createQueryClient()
     const key = queryKeys.session('session')
     let agentStateVersion = 0
-    const write = (agentState: AgentState | null) =>
-        client.setQueryData(key, { session: { id: 'session', agentStateVersion: ++agentStateVersion, agentState } })
+    const write = (agentState: AgentState | null, id = 'session') =>
+        client.setQueryData(key, { session: { id, agentStateVersion: ++agentStateVersion, agentState } })
     write(state(instanceId))
     const { result } = renderHook(() => useCodexQuestionSubmission('session'), {
         wrapper: ({ children }: { children: ReactNode }) => (
@@ -139,4 +139,18 @@ it('keeps receipts when a proxy or tunnel answers the detail query 404 without t
     failWith(new ApiError('HTTP 404 Not Found: <html><body>404 Not Found</body></html>', 404))
     await act(async () => { await fetchDetail() })
     await waitFor(() => expect(lookup()).toEqual(receipt))
+})
+
+it('drops receipts when a successful detail update carries another session id', () => {
+    const { record, write, lookup } = setup('issuance')
+    const receipt: CodexQuestionSubmission = { status: 'answered', answers: { q: { answers: ['Web'] } } }
+    act(() => record(receipt))
+    expect(lookup()).toEqual(receipt)
+
+    // A redirected detail GET lands under the original query key but carries
+    // the survivor's id: the old session was merged away. The survivor state
+    // still lists the same request id, so per-request filtering alone would
+    // keep the stale receipts.
+    act(() => { write(state('issuance'), 'survivor') })
+    expect(lookup()).toBeUndefined()
 })

@@ -69,6 +69,14 @@ export function CodexQuestionSubmissionProvider({ children }: { children: ReactN
         }
         if (event.action.type !== 'success') return
         const detail = event.query.state.data as SessionResponse | undefined
+        // A redirected detail GET (FOLLOW_SESSION_REDIRECTS_HEADER) lands
+        // under the original query key but carries the survivor's id: the
+        // old session was merged away, so its receipts no longer apply even
+        // when the survivor state lists requests under the same ids.
+        if (detail && detail.session.id !== sessionId) {
+            clearCodexQuestionReceipts(sessionId)
+            return
+        }
         const agentState = detail?.session.agentState
         if (!agentState) return
 
