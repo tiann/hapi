@@ -218,6 +218,25 @@ describe('SessionList session groups', () => {
         expect(screen.getByRole('button', { name: /2 members/ })).toHaveAttribute('aria-expanded', 'true')
         expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
     })
+
+    it('counts only the members the current filter shows', () => {
+        localStorage.setItem('hapi-session-list-status', 'active')
+        const archived = (session: SessionSummary): SessionSummary => ({
+            ...session,
+            active: false,
+            metadata: { ...session.metadata!, lifecycleState: 'archived' },
+        })
+        const [leader, memberA, memberB] = groupSessions() as [SessionSummary, SessionSummary, SessionSummary]
+
+        // Every member archived: no count for rows the Active view cannot show.
+        const view = renderList([leader, archived(memberA), archived(memberB)])
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(screen.queryByTestId('session-group-summary')).not.toBeInTheDocument()
+        view.unmount()
+
+        renderList([leader, memberA, archived(memberB)])
+        expect(screen.getByRole('button', { name: /1 member\b/ })).toBeInTheDocument()
+    })
 })
 
 function openLeaderMenu() {
