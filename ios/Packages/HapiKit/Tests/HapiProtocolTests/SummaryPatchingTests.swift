@@ -219,6 +219,26 @@ struct SummaryPatchingTests {
         #expect(NativeIdDedup.resolve(SessionMetadata(path: "/p", host: "h", kimiSessionId: "k")) == nil)
     }
 
+    @Test func dedupKeysCompareRawCodeUnitsNotCanonicalEquivalence() {
+        let composed = NativeIdDedupIdentity(field: "claudeSessionId", value: "caf\u{E9}", machineId: "m\u{E9}")
+        var decomposed = composed
+        decomposed.value = "cafe\u{301}"
+        #expect(composed.value == decomposed.value)
+        #expect(NativeIdDedup.key(composed) != NativeIdDedup.key(decomposed))
+        #expect(Set([NativeIdDedup.key(composed), NativeIdDedup.key(decomposed)]).count == 2)
+        var otherMachine = composed
+        otherMachine.machineId = "me\u{301}"
+        #expect(NativeIdDedup.key(composed) != NativeIdDedup.key(otherMachine))
+        #expect(NativeIdDedup.key(composed) == NativeIdDedup.key(NativeIdDedupIdentity(field: "claudeSessionId", value: "caf\u{E9}", machineId: "m\u{E9}")))
+
+        let summary = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path: "/p", host: "h", machineId: "m1", flavor: "claude", claudeSessionId: "caf\u{E9}")
+        )
+        var renormalized = summary
+        renormalized?.nativeIdDedup?.value = "cafe\u{301}"
+        #expect(!SummaryPatching.sameSessionSummaryMetadata(summary, renormalized))
+    }
+
     @Test func summaryWireDecodesTheIdentityAndToleratesItsAbsence() throws {
         let json = #"{"path":"/p","nativeIdDedup":{"field":"codexSessionId","value":"cx","machineId":"m1"}}"#
         let decoded = try JSONDecoder().decode(SessionSummaryMetadata.self, from: Data(json.utf8))

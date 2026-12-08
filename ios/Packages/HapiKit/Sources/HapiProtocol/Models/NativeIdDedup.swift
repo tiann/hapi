@@ -20,6 +20,36 @@ public struct NativeIdDedupIdentity: Codable, Hashable, Sendable {
         self.machineId = machineId
         self.bindingId = bindingId
     }
+
+    /// Parts compare by UTF-8 code units, as the hub compares raw strings.
+    /// Swift `String` equality uses canonical equivalence, which would merge a
+    /// composed `é` with `e` + combining accent: two ids the hub keeps apart.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        sameCodeUnits(lhs.field, rhs.field)
+            && sameCodeUnits(lhs.value, rhs.value)
+            && sameCodeUnits(lhs.machineId, rhs.machineId)
+            && sameCodeUnits(lhs.bindingId, rhs.bindingId)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        for part in [field, value, machineId, bindingId] {
+            guard let part else {
+                hasher.combine(false)
+                continue
+            }
+            hasher.combine(true)
+            hasher.combine(part.utf8.count)
+            for unit in part.utf8 { hasher.combine(unit) }
+        }
+    }
+
+    private static func sameCodeUnits(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case let (lhs?, rhs?): return lhs.utf8.elementsEqual(rhs.utf8)
+        default: return false
+        }
+    }
 }
 
 /// Port of `resolveNativeIdDedupIdentity` (`shared/src/flavors.ts`) and the

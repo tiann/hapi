@@ -127,6 +127,13 @@ struct ComposerMentionSuggestionsTests {
         }
     }
 
+    @Test func idsThatDifferOnlyInUnicodeNormalizationStayApart() {
+        let pool = [session("composed", title: "Composed", updated: 99, agentId: "caf\u{E9}"),
+                    session("decomposed", title: "Decomposed", updated: 1, agentId: "cafe\u{301}")]
+        #expect(Set(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current").map(\.id))
+            == ["session:composed", "session:decomposed"])
+    }
+
     @Test func rowsWithoutTheHubIdentityNeverCollapse() {
         var stripped = session("stripped", title: "Stripped", updated: 99, agentId: "native")
         stripped.metadata?.nativeIdDedup = nil
