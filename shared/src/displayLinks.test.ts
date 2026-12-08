@@ -40,6 +40,13 @@ describe('isDisplayableHttpHref', () => {
         expect(isDisplayableHttpHref('https://example.com/reports/%5Bdraft%5D.pdf')).toBe(true)
     })
 
+    it('accepts bracketed IPv6 hosts while still rejecting path brackets', () => {
+        expect(isDisplayableHttpHref('http://[2001:db8::1]:3000/report')).toBe(true)
+        expect(isDisplayableHttpHref('http://[::1]/')).toBe(true)
+        expect(isDisplayableHttpHref('http://[2001:db8::1]:3000/reports/[draft].pdf')).toBe(false)
+        expect(isDisplayableHttpHref('http://[not-ipv6]/x')).toBe(false)
+    })
+
     it.each([
         'javascript:alert(1)',
         'data:text/html,xss',

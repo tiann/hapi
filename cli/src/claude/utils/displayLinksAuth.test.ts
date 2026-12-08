@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { ensureDisplayLinksToken, readDisplayLinksToken } from './displayLinksAuth'
 import { resolveHapiHomeDir } from '@/configuration'
@@ -37,5 +37,14 @@ describe('display-links credential home', () => {
         } finally {
             process.chdir(previousCwd)
         }
+    })
+
+    it('expands a Windows-style leading-tilde HAPI_HOME before resolving', () => {
+        // Env strings carry a real backslash after `~` (Windows `~\.hapi`).
+        const winStyle = `~\\${'.hapi'}`
+        const absolute = resolveHapiHomeDir({ HAPI_HOME: winStyle })
+        // Must expand home — never leave a cwd-relative `~\.hapi` unresolved.
+        expect(absolute).toBe(resolve(`${homedir()}\\.hapi`))
+        expect(absolute.includes('~')).toBe(false)
     })
 })

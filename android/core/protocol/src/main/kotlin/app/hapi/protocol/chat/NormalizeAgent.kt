@@ -45,11 +45,14 @@ internal fun isDisplayableHttpHref(href: String): Boolean {
     if (trimmed.any { ch -> ch.code <= 0x1F || ch.code == 0x7F }) return false
     // Raw `\` diverges web vs iOS navigation — reject (shared parity).
     if (trimmed.contains('\\')) return false
-    // Unencoded brackets diverge web vs Foundation — require %5B/%5D.
-    if (trimmed.any { it == '[' || it == ']' }) return false
     // Require a non-empty authority in the original href (`https://host/...`).
     // `https:///example.com` must not recover a host the way WHATWG does.
-    if (!Regex("^https?://[^/\\s?#]+", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) return false
+    val authorityPrefix = Regex("^https?://[^/\\s?#]+", RegexOption.IGNORE_CASE).find(trimmed)
+        ?: return false
+    // Unencoded brackets in path/query/hash diverge web vs Foundation — require
+    // %5B/%5D there. IPv6 hosts keep brackets in the authority; URL parsing
+    // validates the literal (shared parity).
+    if (trimmed.substring(authorityPrefix.range.last + 1).any { it == '[' || it == ']' }) return false
     return try {
         // Validation copy only — keep original href bytes on DisplayLinkItem.
         // java.net.URI rejects unescaped spaces and path brackets that WHATWG

@@ -60,7 +60,8 @@ export function resolveHapiHomeDir(env: NodeJS.ProcessEnv = process.env): string
     // a later cwd change cannot rebind a relative HAPI_HOME (display-links token
     // and other session files would miss the original session home).
     if (env.HAPI_HOME) {
-        const absolute = resolve(env.HAPI_HOME.replace(/^~(?=\/|$)/, homedir()))
+        // Expand leading `~` for both POSIX (`~/…`) and Windows (`~\…`) home paths.
+        const absolute = resolve(env.HAPI_HOME.replace(/^~(?=[\\/]|$)/, homedir()))
         if (env === process.env && env.HAPI_HOME !== absolute) {
             env.HAPI_HOME = absolute
         }

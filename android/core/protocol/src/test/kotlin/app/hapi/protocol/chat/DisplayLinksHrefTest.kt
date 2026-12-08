@@ -12,6 +12,13 @@ class DisplayLinksHrefTest {
     }
 
     @Test
+    fun acceptsBracketedIpv6Hosts() {
+        assertTrue(isDisplayableHttpHref("http://[2001:db8::1]:3000/report"))
+        assertTrue(isDisplayableHttpHref("http://[::1]/"))
+        assertFalse(isDisplayableHttpHref("http://[2001:db8::1]:3000/reports/[draft].pdf"))
+    }
+
+    @Test
     fun acceptsUnescapedSpacesLikeWeb() {
         assertTrue(isDisplayableHttpHref("https://example.com/report Q3.pdf"))
     }

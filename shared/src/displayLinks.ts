@@ -92,16 +92,18 @@ export function isDisplayableHttpHref(href: string): boolean {
     // Raw `\` is a path separator on web but percent-encoded on iOS — reject so
     // both clients tap the same destination.
     if (trimmed.includes('\\')) return false
-    // Unencoded `[` / `]` stay literal on web but Foundation percent-encodes them.
-    // Require explicit %5B / %5D so every client opens the same path.
-    if (/[[\]]/.test(trimmed)) return false
     // Preserve exact href bytes — unpaired surrogates must not reach hub/iOS JSON.
     if (!isWellFormedDisplayText(trimmed)) return false
     // Require a non-empty authority in the *original* href (`https://host/...`).
     // `https:///example.com` passes a bare `https://` prefix and WHATWG recovers
     // a host, but java.net.URL sees an empty host and Android drops the card.
     // Same-scheme relatives like `https:example.com/report` also fail here.
-    if (!/^https?:\/\/[^/\s?#]+/i.test(trimmed)) return false
+    const authorityPrefix = trimmed.match(/^https?:\/\/[^/\s?#]+/i)
+    if (!authorityPrefix) return false
+    // Unencoded `[` / `]` in path/query/hash stay literal on web but Foundation
+    // percent-encodes them. IPv6 hosts require brackets in the authority; keep
+    // those and let URL parsing validate the literal.
+    if (/[[\]]/.test(trimmed.slice(authorityPrefix[0].length))) return false
     const scheme = displayLinkScheme(trimmed)
     if (scheme === null) return false
     if (DENY_SCHEMES.has(scheme)) return false
