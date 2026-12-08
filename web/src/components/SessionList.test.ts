@@ -393,6 +393,16 @@ describe('deduplicateSessionsByAgentId', () => {
         expect(prepareSidebarSessions(sessions).map(session => session.id).sort()).toEqual(['codex', 'cursor'])
     })
 
+    it('keeps rows apart when a delimiter in the machine or native id would join their keys', () => {
+        const sessions = [
+            makeSession({ id: 'west', metadata: summaryMetadata({ path: '/p', flavor: 'cursor', machineId: 'runner:west', nativeId: 'thread' }), updatedAt: 100 }),
+            makeSession({ id: 'runner', metadata: summaryMetadata({ path: '/p', flavor: 'cursor', machineId: 'runner', nativeId: 'west:thread' }), updatedAt: 200 })
+        ]
+
+        expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id).sort()).toEqual(['runner', 'west'])
+        expect(prepareSidebarSessions(sessions).map((session) => session.id).sort()).toEqual(['runner', 'west'])
+    })
+
     it('does not collapse a machine-scoped row without a machine id into a scoped row', () => {
         const sessions = [
             makeSession({ id: 'scoped', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'native-1', flavor: 'codex' }), updatedAt: 100 }),
