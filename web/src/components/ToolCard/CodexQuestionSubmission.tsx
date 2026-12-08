@@ -37,6 +37,12 @@ export function CodexQuestionSubmissionProvider({ children }: { children: ReactN
     const [sessions, setSessions] = useState<ReadonlyMap<string, SessionSubmissions>>(() => new Map())
     const record = useCallback((sessionId: string, id: string, instanceId: string, submission: CodexQuestionSubmission) => {
         const detail = queryClient.getQueryData<SessionResponse>(queryKeys.session(sessionId))
+        // A redirected detail GET lands under the original query key but
+        // carries the survivor's id (FOLLOW_SESSION_REDIRECTS_HEADER): the
+        // old session was merged away, so a late acknowledgement for it must
+        // not recreate receipts even when the survivor state lists the same
+        // request id.
+        if (detail && detail.session.id !== sessionId) return
         if (detail?.session.agentState?.requests?.[id]?.instanceId !== instanceId) return
 
         const key = receiptKey(id, instanceId)

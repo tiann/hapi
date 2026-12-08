@@ -154,3 +154,13 @@ it('drops receipts when a successful detail update carries another session id', 
     act(() => { write(state('issuance'), 'survivor') })
     expect(lookup()).toBeUndefined()
 })
+
+it('ignores a late receipt when the cached detail under the key is another session', () => {
+    const { record, write, lookup } = setup('issuance')
+    // A redirected detail GET left the survivor's detail under this key; a
+    // late acknowledgement for the merged-away session must not recreate a
+    // receipt because the survivor state still lists the same request id.
+    act(() => { write(state('issuance'), 'survivor') })
+    act(() => record({ status: 'answered', answers: { q: { answers: ['Web'] } } }))
+    expect(lookup()).toBeUndefined()
+})
