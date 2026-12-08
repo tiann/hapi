@@ -208,7 +208,7 @@ describe('ServerChanChannel', () => {
         })
 
         it('rejects invalid sctp keys without fallback or leaking the SendKey', () => {
-            const invalidKeys = ['sctp', 'sctpabc', 'sctp12345', 'sctptAbCdEf']
+            const invalidKeys = ['sctp', 'sctpabc', 'sctp12345', 'sctp12345t', 'sctptAbCdEf']
 
             for (const invalidKey of invalidKeys) {
                 let thrown: Error | null = null
@@ -288,7 +288,7 @@ describe('ServerChanChannel', () => {
         globalThis.fetch = fetchMock as unknown as typeof fetch
 
         try {
-            for (const invalidKey of ['scx-0-abc', 'scx-abc-def', 'scx-1-', 'scx-1', 'sctpabc', 'sctp12345']) {
+            for (const invalidKey of ['scx-0-abc', 'scx-abc-def', 'scx-1-', 'scx-1', 'sctpabc', 'sctp12345', 'sctp12345t']) {
                 const channel = new ServerChanChannel(invalidKey, 'https://hapi.example.com')
                 let thrown: Error | null = null
                 try {
@@ -306,9 +306,10 @@ describe('ServerChanChannel', () => {
         }
     })
 
-    it('does not leak the SendKey in HTTP error messages', async () => {
+    it('does not leak the SendKey in HTTP error messages even when the response body echoes the URL', async () => {
         const sendKey = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
-        const fetchMock = mock(async () => new Response('unauthorized', { status: 401, statusText: 'Unauthorized' }))
+        const echoedUrl = `https://12345.max.ft07.com/${sendKey}.send`
+        const fetchMock = mock(async () => new Response(`upstream failed for ${echoedUrl}`, { status: 401, statusText: 'Unauthorized' }))
         const originalFetch = globalThis.fetch
         globalThis.fetch = fetchMock as unknown as typeof fetch
 
@@ -323,6 +324,75 @@ describe('ServerChanChannel', () => {
             expect(thrown).not.toBeNull()
             expect(thrown?.message).toContain('HTTP 401')
             expect(thrown?.message).not.toContain(sendKey)
+            expect(thrown?.message).not.toContain('12345.max.ft07.com')
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
+
+    it('sanitizes transport errors that carry the request URL in error.path or error.message', async () => {
+        const sendKey = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
+        const targetUrl = `https://12345.max.ft07.com/${sendKey}.send`
+        const bunError = Object.assign(new Error(`Unable to connect to ${targetUrl}`), {
+            code: 'ConnectionRefused',
+            path: targetUrl
+        })
+        const fetchMock = mock(async () => {
+            throw bunError
+        })
+        const originalFetch = globalThis.fetch
+        globalThis.fetch = fetchMock as unknown as typeof fetch
+
+        try {
+            const channel = new ServerChanChannel(sendKey, 'https://hapi.example.com')
+            let thrown: (Error & { path?: unknown; cause?: unknown }) | null = null
+            try {
+                await channel.sendReady(createSession())
+            } catch (error) {
+                thrown = error as Error & { path?: unknown; cause?: unknown }
+            }
+            expect(thrown).not.toBeNull()
+            expect(thrown?.message).toContain('ServerChan Max')
+            expect(thrown?.message).toContain('ConnectionRefused')
+            expect(thrown?.message).not.toContain(sendKey)
+            expect(thrown?.message).not.toContain('12345.max.ft07.com')
+            expect(thrown?.path).toBeUndefined()
+            expect(thrown?.cause).toBeUndefined()
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
+
+    it('throws a sanitized error when HTTP 200 returns a nonzero JSON API code', async () => {
+        const cases = [
+            { sendKey: 'sctp12345tAbCdEf', edition: 'ServerChan 3' },
+            { sendKey: 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx', edition: 'ServerChan Max' }
+        ]
+        const originalFetch = globalThis.fetch
+
+        try {
+            for (const testCase of cases) {
+                const fetchMock = mock(async () => new Response(JSON.stringify({
+                    code: 40001,
+                    message: `invalid sendkey ${testCase.sendKey}`
+                }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' }
+                }))
+                globalThis.fetch = fetchMock as unknown as typeof fetch
+
+                const channel = new ServerChanChannel(testCase.sendKey, 'https://hapi.example.com')
+                let thrown: Error | null = null
+                try {
+                    await channel.sendReady(createSession())
+                } catch (error) {
+                    thrown = error as Error
+                }
+                expect(thrown).not.toBeNull()
+                expect(thrown?.message).toContain(testCase.edition)
+                expect(thrown?.message).toContain('40001')
+                expect(thrown?.message).not.toContain(testCase.sendKey)
+            }
         } finally {
             globalThis.fetch = originalFetch
         }

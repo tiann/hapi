@@ -6,9 +6,12 @@ import type { VisibilityTracker } from '../visibility/visibilityTracker'
 import { composeInputRequestNotification, getFirstPendingRequest } from '../notifications/inputRequest'
 
 const SCX_SENDKEY_REGEX = /^scx-([1-9][0-9]{0,19})-(.+)$/
-const SCTP_SENDKEY_REGEX = /^sctp(\d+)t/
+const SCTP_SENDKEY_REGEX = /^sctp(\d+)t(.+)$/
+const SAFE_ERROR_CODE_REGEX = /^[A-Za-z][A-Za-z0-9_]{1,39}$/
 
-export function resolveServerChanUrl(sendKey: string): string {
+type ServerChanEdition = 'ServerChan Max' | 'ServerChan 3' | 'ServerChan Turbo'
+
+function resolveServerChanTarget(sendKey: string): { url: string; edition: ServerChanEdition } {
     const key = sendKey.trim()
     if (!key) {
         throw new Error('Invalid ServerChan SendKey: SendKey must not be empty')
@@ -19,7 +22,10 @@ export function resolveServerChanUrl(sendKey: string): string {
         if (!match) {
             throw new Error('Invalid ServerChan Max SendKey format')
         }
-        return `https://${match[1]}.max.ft07.com/${key}.send`
+        return {
+            url: `https://${match[1]}.max.ft07.com/${key}.send`,
+            edition: 'ServerChan Max'
+        }
     }
 
     if (key.startsWith('sctp')) {
@@ -27,10 +33,31 @@ export function resolveServerChanUrl(sendKey: string): string {
         if (!match) {
             throw new Error('Invalid ServerChan 3 SendKey format')
         }
-        return `https://${match[1]}.push.ft07.com/send/${key}.send`
+        return {
+            url: `https://${match[1]}.push.ft07.com/send/${key}.send`,
+            edition: 'ServerChan 3'
+        }
     }
 
-    return `https://sctapi.ftqq.com/${key}.send`
+    return {
+        url: `https://sctapi.ftqq.com/${key}.send`,
+        edition: 'ServerChan Turbo'
+    }
+}
+
+export function resolveServerChanUrl(sendKey: string): string {
+    return resolveServerChanTarget(sendKey).url
+}
+
+function extractSafeErrorCode(error: unknown): string | null {
+    if (!error || typeof error !== 'object') {
+        return null
+    }
+    const rawCode = (error as { code?: unknown }).code
+    if (typeof rawCode === 'string' && SAFE_ERROR_CODE_REGEX.test(rawCode)) {
+        return rawCode
+    }
+    return null
 }
 
 function buildSessionUrl(baseUrl: string, sessionId: string): string {
@@ -90,23 +117,53 @@ export class ServerChanChannel implements NotificationChannel {
     }
 
     private async send(title: string, desp: string): Promise<void> {
-        const url = resolveServerChanUrl(this.sendKey)
+        const { url, edition } = resolveServerChanTarget(this.sendKey)
         const body = new URLSearchParams({
             title,
             desp
         })
 
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: {
-                'content-type': 'application/x-www-form-urlencoded'
-            },
-            body
-        })
+        let response: Response
+        try {
+            response = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/x-www-form-urlencoded'
+                },
+                body
+            })
+        } catch (error) {
+            const code = extractSafeErrorCode(error)
+            throw new Error(
+                `Server酱发送失败 (${edition}): network request failed${code ? ` (${code})` : ''}`
+            )
+        }
 
         if (!response.ok) {
-            const text = await response.text().catch(() => '')
-            throw new Error(`Server酱发送失败: HTTP ${response.status} ${response.statusText}${text ? ` - ${text}` : ''}`)
+            const statusText = response.statusText ? ` ${response.statusText}` : ''
+            throw new Error(`Server酱发送失败 (${edition}): HTTP ${response.status}${statusText}`)
+        }
+
+        const text = await response.text().catch(() => '')
+        if (!text) {
+            return
+        }
+
+        let parsed: unknown
+        try {
+            parsed = JSON.parse(text)
+        } catch {
+            return
+        }
+
+        if (parsed && typeof parsed === 'object') {
+            const record = parsed as Record<string, unknown>
+            if (typeof record.code === 'number' && record.code !== 0) {
+                throw new Error(`Server酱发送失败 (${edition}): API error code ${record.code}`)
+            }
+            if (typeof record.errno === 'number' && record.errno !== 0) {
+                throw new Error(`Server酱发送失败 (${edition}): API errno ${record.errno}`)
+            }
         }
     }
 
