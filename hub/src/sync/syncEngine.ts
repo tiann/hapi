@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { getNativeChatStore, getNativeIdDedupPolicy, getNativeIdFields, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, NativeIdRecovery, type NativeIdRecoverySource, type SessionReadStateRequest, isKnownFlavor, isRawNativeIdDedupField, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, NativeIdRecovery, type NativeIdRecoverySource, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -103,8 +103,6 @@ import {
 } from '../config/autoBridgeTransientModelErrors'
 import { getConfiguration } from '../configuration'
 import { getSettingsFile, readSettingsOrThrowCached } from '../config/settings'
-
-const ENGINE_NATIVE_ID_FIELDS: readonly NativeSessionIdField[] = getNativeIdFields().filter(isRawNativeIdDedupField)
 
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
@@ -6366,15 +6364,14 @@ export class SyncEngine {
         prev: Session['metadata'] | null,
         next: NonNullable<Session['metadata']>
     ): boolean {
-        const policy = getNativeIdDedupPolicy(next.flavor)
-        if (policy === null && isKnownFlavor(next.flavor)) return true
+        // Compare the identity dedup would match on, not raw fields: a patch
+        // that only records the missing machine of a machine-scoped row, or
+        // changes its runtime binding, makes it match different rows.
         const prevDsh = prev ? resolveConfirmedDshIdentity(prev) : null
         const nextDsh = resolveConfirmedDshIdentity(next)
-        const sameConfirmedIdentity = prevDsh?.machineId === nextDsh?.machineId
+        return prevDsh?.machineId === nextDsh?.machineId
             && prevDsh?.sessionId === nextDsh?.sessionId
-        if (policy === 'confirmed-dsh') return sameConfirmedIdentity
-        return sameConfirmedIdentity
-            && ENGINE_NATIVE_ID_FIELDS.every((field) => (prev?.[field] ?? null) === (next[field] ?? null))
+            && isSameNativeIdDedupIdentity(resolveNativeIdDedupIdentity(prev), resolveNativeIdDedupIdentity(next))
     }
 
     private canRunCursorDedup(session: Session): boolean {

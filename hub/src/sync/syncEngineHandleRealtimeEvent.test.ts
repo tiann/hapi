@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { WORK_GRAPH_MAX_SUMMARY } from '@hapi/protocol'
-import type { SessionPatch, SyncEvent } from '@hapi/protocol/types'
+import type { Metadata, SessionPatch, SyncEvent } from '@hapi/protocol/types'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { Store } from '../store'
 import { SessionCache } from './sessionCache'
@@ -149,6 +149,33 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
         expect(dedupCalls).toEqual([])
     })
 
+    it('triggers dedup when a patch records a machine id or runtime binding without changing the native id', () => {
+        const { engine, cache, dedupCalls } = makeEngine()
+        const base = { path: '/tmp', host: 'h', flavor: 'codex', codexSessionId: 'thread-1' }
+        const created = cache.getOrCreateSession('codex-machine-late', base, null, 'default')
+        const withMachine = { ...base, machineId: 'm1' }
+        const patch = (version: number, value: Metadata): SyncEvent => ({
+            type: 'session-updated',
+            sessionId: created.id,
+            data: { metadata: { version, value } } satisfies SessionPatch
+        })
+
+        engine.handleRealtimeEvent(patch(created.metadataVersion + 1, withMachine))
+        expect(dedupCalls).toEqual([created.id])
+
+        const bound = {
+            ...withMachine,
+            codexRuntime: { kind: 'attached' as const, bindingId: '00000000-0000-4000-8000-000000000001', state: 'attached' as const }
+        }
+        engine.handleRealtimeEvent(patch(created.metadataVersion + 2, bound))
+        expect(dedupCalls).toEqual([created.id, created.id])
+
+        // A stale id of another flavor does not change the identity a codex row
+        // is matched by.
+        engine.handleRealtimeEvent(patch(created.metadataVersion + 3, { ...bound, claudeSessionId: 'stale' }))
+        expect(dedupCalls).toEqual([created.id, created.id])
+    })
+
     it('triggers dedup on the legacy refresh fallback path (no patch data)', () => {
         // Tighten the contract for the legacy refresh-from-DB branch:
         // a no-`data` session-updated event still needs to fire dedup
@@ -211,6 +238,28 @@ describe('SyncEngine.handleRealtimeEvent native id dedup outcome', () => {
 
         expect(cache.getSession(first.id)).toBeDefined()
         expect(cache.getSession(second.id)).toBeDefined()
+    })
+
+    it('merges duplicates when a metadata patch only records the missing machine id', async () => {
+        const engine = new SyncEngine(new Store(':memory:'), {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
+        const base = { path: '/tmp', host: 'h', flavor: 'codex', codexSessionId: 'thread-shared' }
+        const first = cache.getOrCreateSession('machine-late-1', { ...base, machineId: 'm1' }, null, 'default')
+        const second = cache.getOrCreateSession('machine-late-2', base, null, 'default')
+
+        engine.handleRealtimeEvent({
+            type: 'session-updated',
+            sessionId: second.id,
+            data: {
+                metadata: {
+                    version: second.metadataVersion + 1,
+                    value: { ...base, machineId: 'm1' }
+                }
+            }
+        })
+        await new Promise((resolve) => setTimeout(resolve, 50))
+
+        expect([first, second].filter((row) => cache.getSession(row.id))).toHaveLength(1)
     })
 })
 

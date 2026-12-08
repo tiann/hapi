@@ -14,6 +14,8 @@ import {
     getNativeSessionIdField,
     isMachineScopedNativeId,
     isMachineScopedNativeIdField,
+    isSameNativeIdDedupIdentity,
+    resolveNativeIdDedupIdentity,
     getPermissionModesForFlavor,
     getPermissionReplyStyle,
     getYoloToggleMigrationMode,
@@ -286,6 +288,38 @@ describe('resolveNativeIdForDedup', () => {
         expect(resolveNativeIdForDedup({ flavor: 'codex', codexSessionId: '' })).toBeNull()
         expect(resolveNativeIdForDedup(null)).toBeNull()
         expect(resolveNativeIdForDedup(undefined)).toBeNull()
+    })
+})
+
+describe('resolveNativeIdDedupIdentity', () => {
+    test('scopes a machine-scoped field by its recorded machine', () => {
+        expect(resolveNativeIdDedupIdentity({ flavor: 'cursor', cursorSessionId: 'cu-1', machineId: 'm1' }))
+            .toEqual({ field: 'cursorSessionId', value: 'cu-1', machineId: 'm1', bindingId: null })
+        expect(resolveNativeIdDedupIdentity({ flavor: 'cursor', cursorSessionId: 'cu-1', machineId: '' }))
+            .toEqual({ field: 'cursorSessionId', value: 'cu-1', machineId: null, bindingId: null })
+    })
+
+    test('ignores the machine of an unscoped field', () => {
+        expect(resolveNativeIdDedupIdentity({ flavor: 'gemini', geminiSessionId: 'g-1', machineId: 'm1' }))
+            .toEqual({ field: 'geminiSessionId', value: 'g-1', machineId: null, bindingId: null })
+    })
+
+    test('carries the runtime binding only for a field whose flavor declares one', () => {
+        const codexRuntime = { bindingId: 'binding-1' }
+        expect(resolveNativeIdDedupIdentity({ flavor: 'codex', codexSessionId: 'cx-1', machineId: 'm1', codexRuntime }))
+            .toEqual({ field: 'codexSessionId', value: 'cx-1', machineId: 'm1', bindingId: 'binding-1' })
+        expect(resolveNativeIdDedupIdentity({ flavor: 'claude', claudeSessionId: 'cl-1', machineId: 'm1', codexRuntime }))
+            .toEqual({ field: 'claudeSessionId', value: 'cl-1', machineId: 'm1', bindingId: null })
+    })
+
+    test('compares every part of the identity', () => {
+        const identity = { field: 'codexSessionId', value: 'cx-1', machineId: 'm1', bindingId: null } as const
+        expect(isSameNativeIdDedupIdentity(identity, { ...identity })).toBe(true)
+        expect(isSameNativeIdDedupIdentity(identity, { ...identity, machineId: null })).toBe(false)
+        expect(isSameNativeIdDedupIdentity(identity, { ...identity, bindingId: 'binding-1' })).toBe(false)
+        expect(isSameNativeIdDedupIdentity(identity, { ...identity, field: 'claudeSessionId' })).toBe(false)
+        expect(isSameNativeIdDedupIdentity(identity, null)).toBe(false)
+        expect(isSameNativeIdDedupIdentity(null, null)).toBe(true)
     })
 })
 

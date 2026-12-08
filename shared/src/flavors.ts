@@ -692,6 +692,49 @@ export function resolveNativeIdForDedup(
     return null
 }
 
+/** Native id identity the hub merges rows by, with every part that keeps two rows apart. */
+export type NativeIdDedupIdentity = {
+    field: NativeSessionIdField
+    value: string
+    /** Recorded machine for a machine-scoped field; null when the field is not scoped or no machine is recorded. */
+    machineId: string | null
+    /** Runtime binding for a field whose flavor declares one; null otherwise. */
+    bindingId: string | null
+}
+
+type NativeIdDedupMetadata = NativeIdMetadata & {
+    machineId?: string | null
+    codexRuntime?: { bindingId?: string } | null
+}
+
+/** Resolves the full raw dedup identity of a row from its stored metadata. */
+export function resolveNativeIdDedupIdentity(
+    metadata: NativeIdDedupMetadata | null | undefined
+): NativeIdDedupIdentity | null {
+    const resolved = resolveNativeIdForDedup(metadata)
+    if (!resolved || !metadata) return null
+    const machineId = isMachineScopedNativeIdField(resolved.field)
+        && typeof metadata.machineId === 'string'
+        && metadata.machineId.length > 0
+        ? metadata.machineId
+        : null
+    const bindingId = getNativeIdentityBinding(getFlavorForNativeIdField(resolved.field)) === 'codex-runtime'
+        ? metadata.codexRuntime?.bindingId ?? null
+        : null
+    return { field: resolved.field, value: resolved.value, machineId, bindingId }
+}
+
+export function isSameNativeIdDedupIdentity(
+    a: NativeIdDedupIdentity | null,
+    b: NativeIdDedupIdentity | null
+): boolean {
+    if (a === null || b === null) return a === b
+    return a.field === b.field
+        && a.value === b.value
+        && a.machineId === b.machineId
+        && a.bindingId === b.bindingId
+}
+
 /** Legacy native id keys a summary reads for rows whose flavor is missing or unknown. */
 export function getLegacyNativeIdFieldsInDisplayOrder(): readonly NativeSessionIdField[] {
     return LEGACY_NATIVE_ID_FIELDS_IN_DISPLAY_ORDER
@@ -707,10 +750,6 @@ const FLAVOR_BY_NATIVE_ID_FIELD = new Map<NativeSessionIdField, AgentFlavor>(
 /** Flavor that declares a native id field, for callers holding only a metadata key. */
 export function getFlavorForNativeIdField(field: NativeSessionIdField | null | undefined): AgentFlavor | undefined {
     return field === null || field === undefined ? undefined : FLAVOR_BY_NATIVE_ID_FIELD.get(field)
-}
-
-export function isRawNativeIdDedupField(field: NativeSessionIdField): boolean {
-    return getNativeIdDedupPolicy(getFlavorForNativeIdField(field)) === 'native-id'
 }
 
 export function isMachineScopedNativeId(flavor: string | null | undefined): boolean {
