@@ -123,7 +123,9 @@ class WakeupTestBackend {
     }
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
+        if (this.setModeError) throw this.setModeError;
     }
+    setModeError: Error | null = null;
     getConfigOptionByCategory(_sessionId: string, category: string) {
         return category === 'mode'
             ? { id: 'mode', category: 'mode', options: ['default', 'accept-edits', 'auto', 'plan'].map((value) => ({ value })) }
@@ -1202,6 +1204,56 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
 
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
         expect(backend.setModeCalls).toEqual(['auto', 'default', 'default']);
+
+        queue.close();
+        await runPromise;
+    });
+
+    it('keeps a parked wakeup visible to the watcher when the mode switch is rejected', async () => {
+        const backend = new WakeupTestBackend();
+        Object.assign(backend, {
+            getAgentVersion: () => '1.5.21',
+            hasMessageHandler: () => true,
+            flushPendingMessageBuffers: async () => {}
+        });
+        const { session, queue, client } = makeHarness('request-review');
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            writeTranscript(tempBrainDir, backend.sessionIdToCreate, [
+                { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'audit' }
+            ]);
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, {
+            createBackend: () => backend as unknown as AcpSdkBackend,
+            brainDir: tempBrainDir,
+            reactivePollMs: 15,
+            reactiveSettleMs: 25,
+            reactiveToolParkMs: 40
+        });
+        const runPromise = launcher.launch();
+        queue.push('audit', { permissionMode: 'request-review' }, 'msg-1');
+        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+
+        backend.setModeError = new Error('set_mode rejected');
+        const { compactPath } = agyTranscriptPaths(tempBrainDir, backend.sessionIdToCreate)!;
+        appendFileSync(compactPath, JSON.stringify({
+            step_index: 1,
+            source: 'SYSTEM',
+            type: 'SYSTEM_MESSAGE',
+            status: 'DONE',
+            content: '<SYSTEM_MESSAGE>Subagent report ready</SYSTEM_MESSAGE>'
+        }) + '\n' + JSON.stringify({
+            step_index: 2,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            status: 'DONE',
+            tool_calls: [{ name: 'run_command', args: { CommandLine: '"rm -rf build"' } }]
+        }) + '\n', 'utf8');
+
+        await vi.waitFor(() => expect(backend.setModeCalls).toHaveLength(2));
+        // The continuation was not sent, so the watcher must still see the wakeup.
+        expect(backend.prompts).toHaveLength(1);
+        expect((launcher as unknown as { lastTranscriptStepIndex: number }).lastTranscriptStepIndex).toBeLessThan(1);
 
         queue.close();
         await runPromise;

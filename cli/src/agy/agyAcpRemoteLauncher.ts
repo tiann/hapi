@@ -1520,6 +1520,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const beginWindow = async (): Promise<void> => {
                 // After the pre-prompt drain: an earlier wakeup may still be running until then.
                 if (live) await switchMode();
+                // Nothing is sent, so the transcript boundary stays: a parked wakeup remains visible to the watcher.
+                if (live && !modeReady) return;
                 const preSyncStepIndex = this.lastTranscriptStepIndex;
                 this.syncTranscriptCursor();
                 turnStartStepIndex = this.lastTranscriptStepIndex;
