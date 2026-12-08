@@ -6,6 +6,10 @@ import {
     type EnsureClaudeColdResumeResult
 } from './coldResumeTranscript'
 
+/** Cap hub round-trips on the launch path so a slow/unreachable hub cannot
+ *  hold agent spawn. Explicit `hapi claude --resume` uses the unbounded helper. */
+export const COLD_RESUME_LAUNCH_TIMEOUT_MS = 8_000
+
 /** Reconstitute a missing Claude transcript from hub messages via the CLI API. */
 export async function ensureClaudeColdResumeFromApi(
     api: Pick<ApiClient, 'listCliSessionMessages'>,
@@ -29,44 +33,63 @@ export async function ensureClaudeColdResumeFromApi(
     })
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<T>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+            })
+        ])
+    } finally {
+        if (timer) clearTimeout(timer)
+    }
+}
+
 /**
  * Runner/web reopen path: if the Claude transcript rotated off disk but the
  * hub still has conversation rows, print them back before `--resume` runs.
  *
- * When the hub has rows and reconstitution still fails, throw — silently
- * dropping `--resume` would open a fresh Claude conversation under the same
- * HAPI id (the #2824 failure mode). An empty hub stays soft so brand-new
- * sessions can start without a transcript.
+ * Failures are soft: a slow or unreachable hub must never block launch. The
+ * explicit `hapi claude --resume` path calls `ensureClaudeColdResumeFromApi`
+ * directly and can still hard-fail when reconstitution is required.
  */
 export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
     api: Pick<ApiClient, 'listCliSessionMessages'>
     hapiSessionId: string
     agentSessionId: string | null
     workingDirectory: string
+    timeoutMs?: number
 }): Promise<EnsureClaudeColdResumeResult | null> {
     if (!opts.agentSessionId) return null
     if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
         return { status: 'present' }
     }
-    const result = await ensureClaudeColdResumeFromApi(opts.api, {
-        hapiSessionId: opts.hapiSessionId,
-        agentSessionId: opts.agentSessionId,
-        workingDirectory: opts.workingDirectory
-    })
-    if (result.status === 'reconstituted') {
-        logger.debug(
-            `[cold-resume] reconstituted ${result.lineCount} lines before launch at ${result.path}`
+    const timeoutMs = opts.timeoutMs ?? COLD_RESUME_LAUNCH_TIMEOUT_MS
+    try {
+        const result = await withTimeout(
+            ensureClaudeColdResumeFromApi(opts.api, {
+                hapiSessionId: opts.hapiSessionId,
+                agentSessionId: opts.agentSessionId,
+                workingDirectory: opts.workingDirectory
+            }),
+            timeoutMs,
+            'cold-resume reconstitution'
         )
+        if (result.status === 'reconstituted') {
+            logger.debug(
+                `[cold-resume] reconstituted ${result.lineCount} lines before launch at ${result.path}`
+            )
+        } else if (result.status === 'unavailable') {
+            logger.debug(`[cold-resume] could not reconstitute before launch: ${result.reason}`)
+        }
         return result
+    } catch (error) {
+        logger.debug('[cold-resume] reconstitution before launch failed; continuing without it', error)
+        return {
+            status: 'unavailable',
+            reason: error instanceof Error ? error.message : 'unknown error'
+        }
     }
-    if (result.status === 'unavailable' && (result.hubMessageCount ?? 0) > 0) {
-        throw new Error(
-            `Claude conversation ${opts.agentSessionId} is missing its local transcript and `
-            + `could not be reconstituted from hub messages (${result.reason})`
-        )
-    }
-    if (result.status === 'unavailable') {
-        logger.debug(`[cold-resume] could not reconstitute before launch: ${result.reason}`)
-    }
-    return result
 }

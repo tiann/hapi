@@ -21,6 +21,10 @@ vi.mock('./claudeLocal', () => ({
     }
 }))
 
+vi.mock('./ensureClaudeColdResume', () => ({
+    maybeReconstituteClaudeTranscriptBeforeLaunch: async () => ({ status: 'present' as const })
+}))
+
 vi.mock('./utils/sessionScanner', () => ({
     createSessionScanner: async (opts: { onMessage: (message: Record<string, unknown>) => void }) => {
         harness.scannerOnMessage = opts.onMessage
