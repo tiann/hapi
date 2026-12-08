@@ -445,8 +445,9 @@ export class SessionCache {
 
         const agentState = (() => {
             // Rows written before the hub compacted answered inputs on update
-            // still carry them; serve them the way new rows are stored.
-            const parsed = AgentStateSchema.safeParse(compactAnsweredRequestInputs(stored.agentState))
+            // still carry them; serve them the way new rows are stored, by
+            // this session's flavor.
+            const parsed = AgentStateSchema.safeParse(compactAnsweredRequestInputs(stored.agentState, metadata?.flavor ?? null))
             return parsed.success ? parsed.data : null
         })()
 

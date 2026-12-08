@@ -660,9 +660,10 @@ export function updateSessionAgentState(
     namespace: string
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
-    const normalized = compactAnsweredRequestInputs(agentState ?? null)
-    const prior = prepareCached(db, 'SELECT agent_state FROM sessions WHERE id = ? AND namespace = ?')
-        .get(id, namespace) as { agent_state: string | null } | undefined
+    const prior = prepareCached(db, 'SELECT agent_state, metadata FROM sessions WHERE id = ? AND namespace = ?')
+        .get(id, namespace) as { agent_state: string | null, metadata: string | null } | undefined
+    const flavor = storedSessionFlavor(prior?.metadata)
+    const normalized = compactAnsweredRequestInputs(agentState ?? null, flavor)
 
     const result = updateVersionedField({
         db,
@@ -686,11 +687,80 @@ export function updateSessionAgentState(
     })
     // The mismatch value is the stored state as some other writer left it;
     // hand the caller the same compacted shape a successful write would keep,
-    // so adopting it does not reintroduce the cleared inputs.
+    // so adopting it does not reintroduce the cleared inputs. Same session,
+    // so the flavor read above applies.
     if (result.result === 'version-mismatch') {
-        return { ...result, value: compactAnsweredRequestInputs(result.value) }
+        return { ...result, value: compactAnsweredRequestInputs(result.value, flavor) }
     }
     return result
+}
+
+/**
+ * Tools whose transcript tool call always carries the input the permission
+ * request stored, so the copied input can be cleared, keyed by the flavor
+ * whose writer is verified to duplicate it.
+ *
+ * Claude: the permission handler correlates every request with the transcript
+ * tool_use by deep-equal input before storing it, and the SDK assistant
+ * message carrying that tool_use is the transcript. A Claude session's Edit
+ * and Write calls come from tool_use too, so they clear here even though ACP
+ * flavors emit the same names.
+ * Codex: the projection synthesizes the call row from the same item the
+ * approval came from, and that row is where the web gets what it renders for
+ * these cards: the command for an exec approval, the patch diff from the
+ * row's changes. The approval-only fields the state copy held (message, cwd,
+ * grantRoot) are not rendered from it, so clearing them loses nothing
+ * visible; approvals for mcp__-named tools carry the same arguments the row
+ * does.
+ *
+ * Every other flavor keeps its copied input: ACP-family agents (cursor, agy,
+ * dsh, kimi, opencode, grok, copilot) can omit the input from the tool call
+ * and its terminal update while the permission or extension request carried
+ * it, so the state copy is the only place the card's content lives — a
+ * completed Cursor plan, or an agy extension form without a toolCallId,
+ * would otherwise lose its text.
+ */
+const TRANSCRIPT_DUPLICATED_TOOLS: Record<'claude' | 'codex', ReadonlySet<string>> = {
+    claude: new Set([
+        'AskUserQuestion',
+        'ExitPlanMode',
+        'exit_plan_mode',
+        'Bash',
+        'Edit',
+        'Write',
+        'Read',
+        'Grep',
+        'Glob',
+        'WebFetch',
+        'WebSearch',
+        'TodoWrite',
+        'MultiEdit',
+        'NotebookEdit',
+        'Task',
+        'Skill',
+        'SlashCommand',
+        'ListMcpResources',
+        'ReadMcpResource'
+    ]),
+    codex: new Set([
+        'CodexBash',
+        'CodexPatch'
+    ])
+}
+
+/**
+ * The flavor stored in a session's metadata row, or null when the row has
+ * none or carries an unparsable blob. Normal resume paths keep the creation
+ * flavor: `hapi claude --resume` rejects a session of another flavor, `hapi
+ * resume` launches the target's own flavor, and hub reopen preserves the
+ * stored metadata. A CLI reopen with --existing-session-id does write its
+ * launch flavor though (the hub metadata merge adopts it), so after such a
+ * reopen later whole-state writes and legacy-row reads compact under the new
+ * flavor; entries already stored keep the shape they got when written.
+ */
+function storedSessionFlavor(metadataJson: string | null | undefined): string | null {
+    const metadata = safeJsonParse(metadataJson ?? null)
+    return isPlainObject(metadata) && typeof metadata.flavor === 'string' ? metadata.flavor : null
 }
 
 /**
@@ -698,13 +768,18 @@ export function updateSessionAgentState(
  *
  * An async question stays open while the agent keeps working, across turns,
  * so its call message can sit beyond every page and lookback the clients
- * reach; the state copy is then the only place its questions live. The
- * synchronous tools (questions, plans, permission prompts) have their call
- * beside the result, which the hub's page extension pairs, so their copied
- * input is redundant with the transcript and can be cleared.
+ * reach; the state copy is then the only place its questions live, whatever
+ * the flavor. Beyond that, only the flavors whose writer is verified to
+ * always duplicate the copied input in the transcript clear their verified
+ * tool names; a session whose flavor is missing or unknown keeps every
+ * entry. See `TRANSCRIPT_DUPLICATED_TOOLS`.
  */
-function inputSurvivesCompaction(tool: string): boolean {
-    return stripFunctionsPrefix(tool) === 'request_user_input'
+function inputSurvivesCompaction(tool: string, flavor: string | null): boolean {
+    const name = stripFunctionsPrefix(tool)
+    if (name === 'request_user_input') return true
+    if (flavor !== 'claude' && flavor !== 'codex') return true
+    if (name.startsWith('mcp__')) return false
+    return !TRANSCRIPT_DUPLICATED_TOOLS[flavor].has(name)
 }
 
 /**
@@ -715,17 +790,17 @@ function inputSurvivesCompaction(tool: string): boolean {
  * broadcast whole on every change. Most copied inputs duplicate the tool call
  * message, which is where clients render them from, so a long session would
  * otherwise resend the same inputs on every update; they are cleared (the key
- * stays, as `null`, because the shared schema requires it). An async
- * question's copied input survives: see `inputSurvivesCompaction`. Pending
+ * stays, as `null`, because the shared schema requires it). What gets cleared
+ * is decided per the session's flavor: see `inputSurvivesCompaction`. Pending
  * requests always keep their input: clients build the answer form from it.
  */
-export function compactAnsweredRequestInputs(agentState: unknown): unknown {
+export function compactAnsweredRequestInputs(agentState: unknown, flavor: string | null): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
     const completed = agentState.completedRequests
     if (!Object.values(completed).some((entry) => isPlainObject(entry) && entry.arguments != null)) return agentState
     const keepsInput = (entry: unknown): boolean =>
         isPlainObject(entry) && entry.arguments != null
-        && typeof entry.tool === 'string' && inputSurvivesCompaction(entry.tool)
+        && typeof entry.tool === 'string' && inputSurvivesCompaction(entry.tool, flavor)
     const compacted = Object.fromEntries(Object.entries(completed).map(([id, entry]) => [
         id,
         keepsInput(entry) ? entry

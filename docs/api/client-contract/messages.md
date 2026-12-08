@@ -265,15 +265,29 @@ session.agentState = {
 
 `agentState` updates arrive as a versioned SSE patch — apply it under the version gate described in [sse.md](./sse.md#versioned-patch-algorithm). Render pending `requests` as approval cards interleaved with the chat (the web reducer keys them to the matching `tool_use` when one exists); on resolution the entry moves to `completedRequests`, whose `status`/`answers` back-fill the tool card's permission state. Decide via `POST /api/sessions/:id/permissions/:requestId/approve` (`{mode?, allowTools?, decision?, answers?}`) or `…/deny` (`{decision?}`) — see [rest.md](./rest.md). Session-list badges come precomputed on `SessionSummary.pendingRequestsCount` / `pendingRequests` (≤ 5 entries).
 
-The hub compacts answered entries on write: an entry's copied `arguments`
-become `null` unless the tool is `request_user_input`. Codex async questions
-can stay open across turns, so their call message can sit beyond every page
-and lookback; the state copy is then the only place their questions live, and
-those entries keep their `arguments`. Synchronous tools — permission prompts
-and the blocking questions and plans (`AskUserQuestion`, `ask_user_question`,
-`CursorAskQuestion`, `cursor_ask_question`, `ExitPlanMode`, `exit_plan_mode`)
-— have their call beside the result, which the hub's page extension pairs, so
-their copied inputs are cleared. Pending `requests` always keep their
+The hub compacts answered entries on write, and rows written before
+compaction when serving them, keyed by the session's flavor (stored
+metadata). An entry's copied `arguments` survive unless the session's flavor
+is one whose writer is verified against the transcript: Claude correlates
+every permission request with its transcript tool_use by deep-equal input,
+and the Codex projection synthesizes the call row from the same item the
+approval came from, which is where clients get what they render for those
+cards (the command, the patch diff); the approval-only fields the copy held
+(message, cwd, grantRoot) are not rendered from it. Flavor `claude` clears the
+Claude tools (`AskUserQuestion`, `ExitPlanMode`/`exit_plan_mode`, `Bash`,
+`Edit`, `Write`, `Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`, `TodoWrite`,
+`MultiEdit`, `NotebookEdit`, `Task`, `Skill`, `SlashCommand`,
+`ListMcpResources`, `ReadMcpResource`) and `mcp__`-prefixed tools; flavor
+`codex` clears `CodexBash`, `CodexPatch` and `mcp__`-prefixed tools. Every
+other flavor, and a session whose flavor is missing or unknown, keeps every
+`arguments`: ACP-family agents (Cursor, agy, dsh, kimi, OpenCode, Grok,
+Copilot) can omit the input from the tool call and its terminal update while
+the permission or extension request carried it, so a completed Cursor plan
+card still renders its plan text even when the call row carries null input,
+and agy extension-form questions without a toolCallId have no transcript row
+at all. Codex async questions (`request_user_input`) keep their `arguments`
+in every flavor: they can stay open across turns, so their call message can
+sit beyond every page and lookback. Pending `requests` always keep their
 `arguments`.
 
 `resolved` means native completion is known, but the winning answer/decision

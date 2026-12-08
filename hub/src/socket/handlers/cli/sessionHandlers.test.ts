@@ -491,7 +491,7 @@ describe('cli session handlers', () => {
 
     it('stores, acknowledges and broadcasts answered requests with only async-question inputs kept', () => {
         const store = new Store(':memory:')
-        const session = store.sessions.getOrCreateSession('compact-completed', { path: '/tmp', host: 'h' }, null, 'default')
+        const session = store.sessions.getOrCreateSession('compact-completed', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
         const socket = new FakeSocket()
         const webEvents: SyncEvent[] = []
         registerSessionHandlers(socket as unknown as CliSocketWithData, {
@@ -538,7 +538,7 @@ describe('cli session handlers', () => {
 
     it('compacts the agent state a version-mismatch ack hands back', () => {
         const store = new Store(':memory:')
-        const session = store.sessions.getOrCreateSession('mismatch-compact', { path: '/tmp', host: 'h' }, null, 'default')
+        const session = store.sessions.getOrCreateSession('mismatch-compact', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
         const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
         // A row written before the hub compacted these inputs on update.
         ;(store as unknown as { db: { run: (sql: string, ...params: unknown[]) => void } }).db.run(

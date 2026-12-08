@@ -456,6 +456,27 @@ describe('reduceChatBlocks', () => {
         expect(render()).toEqual(cards)
     })
 
+    it('fills a result-only Cursor plan card from the completed request when the call carries no input', () => {
+        const plan = { plan: '## Steps\n1. Inspect\n2. Implement', overview: 'Refactor the module' }
+        const messages = [
+            decryptedMessage('plan-call', { role: 'agent', content: { type: 'codex', data: { type: 'tool-call', name: 'CursorCreatePlan', callId: 'plan-call', input: null } } }, 1_700_000_000_100),
+            decryptedMessage('plan-result', { role: 'agent', content: { type: 'codex', data: { type: 'tool-call-result', callId: 'plan-call', output: 'approved' } } }, 1_700_000_000_500)
+        ].map(normalizeDecryptedMessage).filter((message): message is NormalizedMessage => message !== null)
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                'plan-req': {
+                    tool: 'CursorCreatePlan', toolCallId: 'plan-call', arguments: plan,
+                    status: 'approved', createdAt: 1_700_000_000_150, completedAt: 1_700_000_000_400
+                }
+            }
+        } as unknown as AgentState
+
+        const blocks = reduceChatBlocks(messages, agentState).blocks
+        const card = blocks.find((block) => block.kind === 'tool-call' && block.id === 'plan-call')
+        expect(card?.kind === 'tool-call' ? card.tool.input : null).toEqual(plan)
+    })
+
     it('does not pin a resolved request as a bottom card when its message is not in the window', () => {
         // agentState keeps completedRequests after an ask is answered. With no
         // tool_use message loaded for it, the permission-only synthesis used to
