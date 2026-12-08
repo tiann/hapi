@@ -311,6 +311,59 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         })
     })
 
+    it('skips /clear hub rows so they do not consume the next parentUuid', () => {
+        const userUuid = '11111111-1111-1111-1111-111111111111'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('/clear', 1), seq: 1 },
+            { ...hubUser('after clear', 2), seq: 2 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: assistantUuid, parentUuid: userUuid, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
+                }, 3),
+                seq: 3
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines[0]).toMatchObject({
+            type: 'user',
+            uuid: userUuid,
+            message: { content: 'after clear' }
+        })
+    })
+
+    it('prepends @path attachment references into reconstituted hub user text', () => {
+        const userUuid = '11111111-1111-1111-1111-111111111111'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            {
+                seq: 1,
+                createdAt: 1,
+                content: {
+                    role: 'user',
+                    content: {
+                        type: 'text',
+                        text: 'look',
+                        attachments: [{ id: 'a1', path: '/tmp/note.png', filename: 'note.png' }]
+                    }
+                }
+            },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: assistantUuid, parentUuid: userUuid, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
+                }, 2),
+                seq: 2
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines[0]).toMatchObject({
+            type: 'user',
+            message: { content: '@/tmp/note.png\n\nlook' }
+        })
+    })
+
     it('bridges pending hub prompts onto later remote assistants whose parent is already known', () => {
         const firstUser = '11111111-1111-1111-1111-111111111111'
         const a1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'

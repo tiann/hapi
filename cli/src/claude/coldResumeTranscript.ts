@@ -6,6 +6,8 @@ import { claudeCheckSession } from './utils/claudeCheckSession'
 import { getProjectPath } from './utils/path'
 import { logger } from '@/ui/logger'
 import { parseSpecialCommand } from '@/parsers/specialCommands'
+import type { AttachmentMetadata } from '@/api/types'
+import { formatMessageWithAttachments } from '@/utils/attachmentFormatter'
 
 export type HubMessageForColdResume = {
     seq: number
@@ -26,10 +28,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** Hub-user rows that never became a Claude user turn (mode switch only). */
+/** Hub-user rows that never became a Claude user turn (mode / session control). */
 function isLocalOnlyHubUserText(text: string): boolean {
     const command = parseSpecialCommand(text)
+    if (command.type === 'clear') return true
     return command.type === 'plan' && !command.prompt
+}
+
+function attachmentPaths(body: Record<string, unknown>): AttachmentMetadata[] {
+    if (!Array.isArray(body.attachments)) return []
+    return body.attachments.flatMap((attachment) => {
+        if (!isRecord(attachment) || typeof attachment.path !== 'string' || !attachment.path) {
+            return []
+        }
+        return [{
+            id: typeof attachment.id === 'string' ? attachment.id : attachment.path,
+            filename: typeof attachment.filename === 'string' ? attachment.filename : attachment.path,
+            mimeType: typeof attachment.mimeType === 'string' ? attachment.mimeType : 'application/octet-stream',
+            size: typeof attachment.size === 'number' ? attachment.size : 0,
+            path: attachment.path
+        }]
+    })
 }
 
 function classifyHubMessage(content: unknown): ClassifiedHubRow | null {
@@ -41,7 +60,9 @@ function classifyHubMessage(content: unknown): ClassifiedHubRow | null {
     if (role === 'user' && isRecord(body) && body.type === 'text' && typeof body.text === 'string') {
         if (meta?.isTranscriptEcho === true) return null
         if (isLocalOnlyHubUserText(body.text)) return null
-        return { kind: 'hub-user', text: body.text, createdAt: undefined }
+        const text = formatMessageWithAttachments(body.text, attachmentPaths(body))
+        if (!text) return null
+        return { kind: 'hub-user', text, createdAt: undefined }
     }
 
     if (role === 'agent' && isRecord(body) && body.type === 'output' && isRecord(body.data)) {
