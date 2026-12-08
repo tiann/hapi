@@ -100,6 +100,11 @@ export function isDisplayableHttpHref(href: string): boolean {
     // Same-scheme relatives like `https:example.com/report` also fail here.
     const authorityPrefix = trimmed.match(/^https?:\/\/[^/\s?#]+/i)
     if (!authorityPrefix) return false
+    // Multiple raw `@` in the authority: WHATWG picks the last as host while
+    // java.net.URL leaves host empty — Android then drops the card. Single
+    // userinfo `@` (`user:pass@host`) remains valid.
+    const authority = authorityPrefix[0].replace(/^https?:\/\//i, '')
+    if (authority.split('@').length > 2) return false
     // Unencoded `[` / `]` in path/query/hash stay literal on web but Foundation
     // percent-encodes them. IPv6 hosts require brackets in the authority; keep
     // those and let URL parsing validate the literal.

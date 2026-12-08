@@ -119,8 +119,10 @@ export async function buildHapiMcpBridge(
             };
         }
     }
-    // Cursor-only (#1516) — per-session tool name; auto-approve so the model
-    // paints constructed hrefs instead of typing doubled-letter-mangled URLs.
+    // Cursor-only (#1516) — per-session tool name. Codex/Claude consume this
+    // tools map; Cursor's ~/.cursor/mcp.json overlay ignores approval_mode, so
+    // cursorAcpRemoteLauncher wires the same auto-approve via PermissionAdapter
+    // + trusted HAPI context for the exact session tool name.
     const displayLinksToolName = happyServer.toolNames.find((name) => isDisplayLinksToolName(name));
     if (displayLinksToolName) {
         tools[displayLinksToolName] = {

@@ -49,6 +49,11 @@ internal fun isDisplayableHttpHref(href: String): Boolean {
     // `https:///example.com` must not recover a host the way WHATWG does.
     val authorityPrefix = Regex("^https?://[^/\\s?#]+", RegexOption.IGNORE_CASE).find(trimmed)
         ?: return false
+    // Multiple raw `@` in the authority: WHATWG picks the last as host while
+    // java.net.URL leaves host empty — reject at publish/accept (shared parity).
+    // Single userinfo `@` (`user:pass@host`) remains valid.
+    val authority = authorityPrefix.value.replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+    if (authority.split('@').size > 2) return false
     // Unencoded brackets in path/query/hash diverge web vs Foundation — require
     // %5B/%5D there. IPv6 hosts keep brackets in the authority; URL parsing
     // validates the literal (shared parity).

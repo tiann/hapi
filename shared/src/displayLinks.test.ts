@@ -80,6 +80,12 @@ describe('isDisplayableHttpHref', () => {
         expect(isDisplayableHttpHref('http:///example.com')).toBe(false)
     })
 
+    it('rejects multi-@ authorities that Android cannot host-parse', () => {
+        expect(isDisplayableHttpHref('https://alex@example.net@example.com/report')).toBe(false)
+        // Single userinfo @ remains valid.
+        expect(isDisplayableHttpHref('https://user:pass@example.com/report')).toBe(true)
+    })
+
     it('rejects unpaired UTF-16 surrogates in hrefs', () => {
         expect(isDisplayableHttpHref('https://example.com/\uD800')).toBe(false)
     })

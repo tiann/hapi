@@ -124,7 +124,10 @@ function createHarnessWithInterceptor(
     };
 }
 
-function createHarnessWithMode(getPermissionMode: () => 'default' | 'read-only' | 'safe-yolo' | 'yolo') {
+function createHarnessWithMode(
+    getPermissionMode: () => 'default' | 'read-only' | 'safe-yolo' | 'yolo',
+    getAutoApprovalContext?: (toolName: string) => { trustedHapiMcp?: boolean } | undefined,
+) {
     let agentState: FakeAgentState = {
         requests: {},
         completedRequests: {}
@@ -165,7 +168,7 @@ function createHarnessWithMode(getPermissionMode: () => 'default' | 'read-only' 
         async disconnect() {}
     };
 
-    new PermissionAdapter(session, backend, getPermissionMode);
+    new PermissionAdapter(session, backend, getPermissionMode, undefined, getAutoApprovalContext);
 
     return {
         rpcHandlers,
@@ -554,6 +557,35 @@ describe('PermissionAdapter', () => {
             if (previous === undefined) delete process.env.HAPI_SESSION_ID;
             else process.env.HAPI_SESSION_ID = previous;
         }
+    });
+
+    it('auto-approves the exact session display_links tool when Cursor supplies trusted MCP context', async () => {
+        const sessionId = '2acd2599-525c-4774-825f-09ce7802549d';
+        const toolName = `hapi_${sessionId.replaceAll('-', '_')}_display_links`;
+        const harness = createHarnessWithMode(
+            () => 'default',
+            (name) => (name === toolName ? { trustedHapiMcp: true } : undefined),
+        );
+
+        harness.emitPermissionRequest(buildRequest({
+            id: 'perm-links-trusted',
+            toolCallId: 'perm-links-trusted',
+            title: toolName,
+            rawInput: { urls: [{ href: 'https://example.com/public' }] },
+        }));
+
+        await flushAsyncWork();
+
+        expect(harness.respondCalls).toHaveLength(1);
+        expect(harness.respondCalls[0]?.response).toEqual({
+            outcome: 'selected',
+            optionId: 'allow-once',
+        });
+        expect(harness.getAgentState().requests['perm-links-trusted']).toBeUndefined();
+        expect(harness.getAgentState().completedRequests['perm-links-trusted']).toMatchObject({
+            tool: toolName,
+            status: 'approved',
+        });
     });
 
     it('does not redact arguments for a third-party tool that merely ends in _display_links', async () => {

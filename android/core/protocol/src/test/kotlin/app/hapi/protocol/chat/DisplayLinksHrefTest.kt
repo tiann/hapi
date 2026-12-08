@@ -46,6 +46,13 @@ class DisplayLinksHrefTest {
     }
 
     @Test
+    fun rejectsMultiAtAuthoritiesThatAndroidCannotHostParse() {
+        assertFalse(isDisplayableHttpHref("https://alex@example.net@example.com/report"))
+        // Single userinfo @ remains valid.
+        assertTrue(isDisplayableHttpHref("https://user:pass@example.com/report"))
+    }
+
+    @Test
     fun rejectsRawBackslashInPath() {
         assertFalse(isDisplayableHttpHref("https://example.com/reports\\q3.pdf"))
     }

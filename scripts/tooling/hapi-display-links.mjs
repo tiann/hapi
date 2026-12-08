@@ -19,8 +19,6 @@ import {
     mkdirSync,
     readFileSync,
     renameSync,
-    rmSync,
-    statSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs'
@@ -59,46 +57,6 @@ const HAPI_HOME = resolveHapiHome()
 const SETTINGS = join(HAPI_HOME, 'settings.json')
 const DISPLAY_LINKS_LOCAL_PATH = '/display-links'
 const DISPLAY_LINKS_TOKEN_HEADER = 'x-hapi-display-links-token'
-const TOKEN_LOCK_STALE_MS = 10_000
-const TOKEN_LOCK_WAIT_MS = 5_000
-
-function sleepMs(ms) {
-    const buf = new Int32Array(new SharedArrayBuffer(4))
-    Atomics.wait(buf, 0, 0, ms)
-}
-
-const DISPLAY_LINKS_LOCK_HOLDER = '.holder'
-
-function writeDisplayLinksLockHolder(lockDir, holderToken) {
-    writeFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), holderToken, {
-        encoding: 'utf8',
-        mode: 0o600,
-        flag: 'wx',
-    })
-}
-
-function releaseDisplayLinksLockDir(lockDir, holderToken) {
-    try {
-        const held = readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8')
-        if (held !== holderToken) return
-        rmSync(lockDir, { recursive: true, force: true })
-    } catch {
-        // Missing or foreign lock — leave it.
-    }
-}
-
-function holdsDisplayLinksLock(lockDir, holderToken) {
-    try {
-        return readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8') === holderToken
-    } catch {
-        return false
-    }
-}
-
-function isPermanentLockFsError(error) {
-    const code = error?.code
-    return code === 'EACCES' || code === 'EPERM' || code === 'EROFS' || code === 'EBUSY'
-}
 
 function readPublishedDisplayLinksToken(tokenPath) {
     if (!existsSync(tokenPath)) return null
@@ -106,107 +64,45 @@ function readPublishedDisplayLinksToken(tokenPath) {
     return existing || null
 }
 
-/** Match CLI ensureDisplayLinksToken — mkdir lock + rename publish. */
+/**
+ * Match CLI ensureDisplayLinksToken.
+ *
+ * `wx` makes this first-writer-wins so the listener's cached token always
+ * matches disk; last-wins is unsafe because the source caches.
+ *
+ * Empty-file recovery: no current writer can produce an empty credential —
+ * publish is exclusive `wx` of the complete token or temp + rename-over.
+ * An existing empty file is legacy; on EEXIST with empty re-read, mint via
+ * temp + rename-over (vanishingly rare; worst case is cached-token 401).
+ */
 function ensureDisplayLinksTokenFile(tokenPath) {
     const existing = readPublishedDisplayLinksToken(tokenPath)
     if (existing) return existing
     mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
-    const lockDir = `${tokenPath}.lock`
-    const deadline = Date.now() + TOKEN_LOCK_WAIT_MS
-    while (true) {
+    const token = randomBytes(32).toString('hex')
+    try {
+        writeFileSync(tokenPath, `${token}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+        return token
+    } catch (error) {
+        if (error?.code !== 'EEXIST') throw error
+        const peer = readPublishedDisplayLinksToken(tokenPath)
+        if (peer) return peer
+        const tmp = join(
+            dirname(tokenPath),
+            `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
+        )
+        writeFileSync(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
         try {
-            mkdirSync(lockDir)
-            const holderToken = randomBytes(16).toString('hex')
-            writeDisplayLinksLockHolder(lockDir, holderToken)
+            renameSync(tmp, tokenPath)
+        } catch (renameError) {
             try {
-                const underLock = readPublishedDisplayLinksToken(tokenPath)
-                if (underLock) return underLock
-                if (!holdsDisplayLinksLock(lockDir, holderToken)) {
-                    const peer = readPublishedDisplayLinksToken(tokenPath)
-                    if (peer) return peer
-                    throw new Error('display-links token lock lost before publish')
-                }
-                if (existsSync(tokenPath)) unlinkSync(tokenPath)
-                if (!holdsDisplayLinksLock(lockDir, holderToken)) {
-                    const peer = readPublishedDisplayLinksToken(tokenPath)
-                    if (peer) return peer
-                    throw new Error('display-links token lock lost before publish')
-                }
-                const candidate = randomBytes(32).toString('hex')
-                const tmp = join(
-                    dirname(tokenPath),
-                    `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
-                )
-                writeFileSync(tmp, `${candidate}\n`, { encoding: 'utf8', mode: 0o600 })
-                try {
-                    renameSync(tmp, tokenPath)
-                } catch (error) {
-                    try {
-                        unlinkSync(tmp)
-                    } catch {
-                        // Best-effort cleanup if rename failed.
-                    }
-                    throw error
-                }
-                return candidate
-            } finally {
-                releaseDisplayLinksLockDir(lockDir, holderToken)
+                unlinkSync(tmp)
+            } catch {
+                // Best-effort cleanup if rename failed.
             }
-        } catch (error) {
-            if (error?.code !== 'EEXIST') throw error
-            try {
-                const observed = statSync(lockDir)
-                const age = Date.now() - observed.mtimeMs
-                if (age > TOKEN_LOCK_STALE_MS) {
-                    // Match CLI reclaim — permanent FS errors throw; otherwise
-                    // fall through to deadline + backoff (no spin forever).
-                    const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
-                    try {
-                        renameSync(lockDir, tomb)
-                        let moved
-                        try {
-                            moved = statSync(tomb)
-                        } catch {
-                            moved = null
-                        }
-                        if (
-                            !moved
-                            || moved.dev !== observed.dev
-                            || moved.ino !== observed.ino
-                            || moved.mtimeMs !== observed.mtimeMs
-                        ) {
-                            if (moved) {
-                                try {
-                                    renameSync(tomb, lockDir)
-                                } catch {
-                                    try {
-                                        rmSync(tomb, { recursive: true, force: true })
-                                    } catch {
-                                        // Best-effort.
-                                    }
-                                }
-                            }
-                        } else {
-                            try {
-                                rmSync(tomb, { recursive: true, force: true })
-                            } catch {
-                                // Best-effort tomb cleanup.
-                            }
-                        }
-                    } catch (reclaimError) {
-                        if (isPermanentLockFsError(reclaimError)) throw reclaimError
-                        // Another reclaimer moved it first — backoff below.
-                    }
-                }
-            } catch (statError) {
-                if (isPermanentLockFsError(statError)) throw statError
-                // Lock vanished or unreadable — backoff below.
-            }
-            if (Date.now() >= deadline) {
-                throw new Error('timed out waiting for display-links token lock')
-            }
-            sleepMs(25)
+            throw renameError
         }
+        return token
     }
 }
 

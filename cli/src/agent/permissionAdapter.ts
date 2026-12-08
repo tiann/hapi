@@ -7,6 +7,7 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
 import {
     resolveToolAutoApprovalDecision,
+    type AutoApprovalContext,
     type AutoApprovalDecision
 } from '@/modules/common/permission/BasePermissionHandler';
 
@@ -38,7 +39,13 @@ export class PermissionAdapter {
         private readonly session: ApiSessionClient,
         private readonly backend: AgentBackend,
         private readonly getPermissionMode?: () => SessionPermissionMode | undefined,
-        private readonly interceptPermissionResponse?: (response: PermissionResponseMessage) => Promise<boolean>
+        private readonly interceptPermissionResponse?: (response: PermissionResponseMessage) => Promise<boolean>,
+        /**
+         * Cursor overlay path: ACP titles alone are not MCP provenance. The
+         * launcher supplies trusted context only for the exact per-session
+         * `hapi_<sessionId>_display_links` tool it installed.
+         */
+        private readonly getAutoApprovalContext?: (toolName: string) => AutoApprovalContext | undefined
     ) {
         settleRequestsOfPreviousAgentProcess(this.backend, this.session);
         this.backend.onPermissionRequest((request) => this.handlePermissionRequest(request));
@@ -67,7 +74,9 @@ export class PermissionAdapter {
         const autoDecision = resolveToolAutoApprovalDecision(
             mode,
             toolName,
-            request.toolCallId
+            request.toolCallId,
+            undefined,
+            this.getAutoApprovalContext?.(toolName)
         );
 
         if (autoDecision) {
