@@ -375,7 +375,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         }),
         z.string(),
       ])).min(1).max(20).describe('http(s) URLs to paint as tappable cards'),
-      sessionId: z.string().min(1).optional().describe('This chat\'s HAPI session id (required at runtime). Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
+      sessionId: z.string().min(1).describe('This chat\'s HAPI session id. Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
     });
 
     // Cursor keeps every session's hapi-* overlay enabled in one user MCP

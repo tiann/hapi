@@ -270,6 +270,25 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         })
     })
 
+    it('advertises sessionId as required on the display_links schema', async () => {
+        const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = sessionId
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'display_links',
+            '--hapi-session-id',
+            sessionId,
+        ])
+        const schema = harness.configs.get(toolName)?.inputSchema as {
+            safeParse: (v: unknown) => { success: boolean }
+        }
+        expect(schema.safeParse({ urls: [{ href: 'https://example.com' }] }).success).toBe(false)
+        expect(schema.safeParse({ urls: [{ href: 'https://example.com' }], sessionId }).success).toBe(true)
+    })
+
     it('registers only the bound session display_links name, not a sibling overlay name', async () => {
         const bound = '2acd2599-525c-4774-825f-09ce7802549d'
         const boundTool = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'

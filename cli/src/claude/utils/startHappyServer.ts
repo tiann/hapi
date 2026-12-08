@@ -460,7 +460,7 @@ function createHapiMcpServer(
             }),
             z.string(),
         ])).min(1).max(20).describe('http(s) URLs to paint as tappable cards'),
-        sessionId: z.string().min(1).optional().describe('This chat\'s HAPI session id (required at runtime). Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
+        sessionId: z.string().min(1).describe('This chat\'s HAPI session id. Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
         // Injected by hapi mcp stdio bridge from the session token file — not agent-authored.
         [DISPLAY_LINKS_MCP_AUTH_ARG]: z.string().min(1).optional(),
     });
