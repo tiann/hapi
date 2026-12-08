@@ -38,35 +38,51 @@ export function addPushSubscription(
     subscription: { endpoint: string; p256dh: string; auth: string } & PushSubscriptionIdentity
 ): void {
     const now = Date.now()
-    // The same endpoint and keys already have independent authorization.
-    db.prepare(`
-        INSERT INTO push_subscriptions (
-            namespace, endpoint, p256dh, auth, cf_access_email, cf_access_sub, created_at
-        ) VALUES (
-            @namespace, @endpoint, @p256dh, @auth, @cf_access_email, @cf_access_sub, @created_at
-        )
-        ON CONFLICT(namespace, endpoint)
-        DO UPDATE SET
-            p256dh = excluded.p256dh,
-            auth = excluded.auth,
-            cf_access_email = CASE
-                WHEN push_subscriptions.cf_access_email IS NULL AND push_subscriptions.cf_access_sub IS NULL
-                    AND (push_subscriptions.p256dh, push_subscriptions.auth) = (excluded.p256dh, excluded.auth)
-                THEN NULL ELSE excluded.cf_access_email END,
-            cf_access_sub = CASE
-                WHEN push_subscriptions.cf_access_email IS NULL AND push_subscriptions.cf_access_sub IS NULL
-                    AND (push_subscriptions.p256dh, push_subscriptions.auth) = (excluded.p256dh, excluded.auth)
-                THEN NULL ELSE excluded.cf_access_sub END,
-            created_at = excluded.created_at
-    `).run({
-        namespace,
-        endpoint: subscription.endpoint,
-        p256dh: subscription.p256dh,
-        auth: subscription.auth,
-        cf_access_email: subscription.cfAccessEmail ?? null,
-        cf_access_sub: subscription.cfAccessSub ?? null,
-        created_at: now
-    })
+    db.transaction(() => {
+        if (subscription.cfAccessEmail) {
+            // A browser holds one Access identity at a time and its push
+            // endpoint follows it: enrolling the endpoint under a new
+            // namespace retires the prior Access-bound enrollment so the
+            // browser stops receiving the previous account's notifications.
+            // Rows without an Access identity (token/passkey/Telegram) carry
+            // independent authorization and are never touched here.
+            db.prepare(`
+                DELETE FROM push_subscriptions
+                WHERE endpoint = @endpoint
+                  AND namespace != @namespace
+                  AND cf_access_email IS NOT NULL
+            `).run({ endpoint: subscription.endpoint, namespace })
+        }
+        // The same endpoint and keys already have independent authorization.
+        db.prepare(`
+            INSERT INTO push_subscriptions (
+                namespace, endpoint, p256dh, auth, cf_access_email, cf_access_sub, created_at
+            ) VALUES (
+                @namespace, @endpoint, @p256dh, @auth, @cf_access_email, @cf_access_sub, @created_at
+            )
+            ON CONFLICT(namespace, endpoint)
+            DO UPDATE SET
+                p256dh = excluded.p256dh,
+                auth = excluded.auth,
+                cf_access_email = CASE
+                    WHEN push_subscriptions.cf_access_email IS NULL AND push_subscriptions.cf_access_sub IS NULL
+                        AND (push_subscriptions.p256dh, push_subscriptions.auth) = (excluded.p256dh, excluded.auth)
+                    THEN NULL ELSE excluded.cf_access_email END,
+                cf_access_sub = CASE
+                    WHEN push_subscriptions.cf_access_email IS NULL AND push_subscriptions.cf_access_sub IS NULL
+                        AND (push_subscriptions.p256dh, push_subscriptions.auth) = (excluded.p256dh, excluded.auth)
+                    THEN NULL ELSE excluded.cf_access_sub END,
+                created_at = excluded.created_at
+        `).run({
+            namespace,
+            endpoint: subscription.endpoint,
+            p256dh: subscription.p256dh,
+            auth: subscription.auth,
+            cf_access_email: subscription.cfAccessEmail ?? null,
+            cf_access_sub: subscription.cfAccessSub ?? null,
+            created_at: now
+        })
+    })()
 }
 
 export function removePushSubscription(db: Database, namespace: string, endpoint: string): void {

@@ -12,7 +12,7 @@ const JWT_SECRET = new TextEncoder().encode('test-secret')
 const CF_CONFIG: CloudflareAccessConfig = {
     teamDomain: 'synthetic.cloudflareaccess.com',
     audience: 'synthetic-audience',
-    users: { 'alice@example.com': 'default' }
+    users: { 'alice@example.com': 'default', 'bob@example.com': 'work' }
 }
 
 const ISSUER = 'https://synthetic.cloudflareaccess.com'
@@ -129,6 +129,69 @@ describe('push routes with Access identity binding', () => {
         })).status).toBe(200)
         expect(store.push.getPushSubscriptionsByNamespace('default')).toHaveLength(1)
         expect(store.push.getPushSubscriptionsByNamespace('default')[0]).toMatchObject({ cfAccessEmail: null, cfAccessSub: null })
+        store.close()
+    })
+
+    test('a browser switching between two allowlisted namespaces replaces the prior Access enrollment', async () => {
+        const store = new Store(':memory:')
+        const app = createApp(store, { cloudflareAccessVerifier: await localVerifier() })
+        const endpoint = 'https://push.example/endpoint-switch'
+        const aliceAssertion = await signAccessAssertion()
+        const aliceToken = await signHapiToken({ uid: 1, ns: 'default', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-1', cfAccessEmail: 'alice@example.com' })
+        const bobAssertion = await signAccessAssertion({ sub: 'subject-2', email: 'bob@example.com' })
+        const bobToken = await signHapiToken({ uid: 1, ns: 'work', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-2', cfAccessEmail: 'bob@example.com' })
+        const subscribe = (token: string, assertion: string) => app.request('/api/push/subscribe', {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${token}`,
+                'Cf-Access-Jwt-Assertion': assertion,
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ endpoint, keys: { p256dh: 'p256dh-key', auth: 'auth-key' } })
+        })
+
+        expect((await subscribe(aliceToken, aliceAssertion)).status).toBe(200)
+        expect(store.push.getPushSubscriptionsByNamespace('default')).toHaveLength(1)
+
+        // The same browser endpoint re-enrolls under Bob in another namespace.
+        expect((await subscribe(bobToken, bobAssertion)).status).toBe(200)
+        expect(store.push.getPushSubscriptionsByNamespace('default')).toHaveLength(0)
+        expect(store.push.getPushSubscriptionsByNamespace('work')).toEqual([
+            expect.objectContaining({ endpoint, cfAccessEmail: 'bob@example.com', cfAccessSub: 'subject-2' })
+        ])
+        store.close()
+    })
+
+    test('a namespace switch preserves an independently authorized enrollment of the same browser endpoint', async () => {
+        const store = new Store(':memory:')
+        const app = createApp(store, { cloudflareAccessVerifier: await localVerifier() })
+        const endpoint = 'https://push.example/endpoint-mixed'
+        const plainToken = await signHapiToken({ uid: 2, ns: 'default' })
+        const bobAssertion = await signAccessAssertion({ sub: 'subject-2', email: 'bob@example.com' })
+        const bobToken = await signHapiToken({ uid: 1, ns: 'work', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-2', cfAccessEmail: 'bob@example.com' })
+
+        expect((await app.request('/api/push/subscribe', {
+            method: 'POST',
+            headers: { authorization: `Bearer ${plainToken}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ endpoint, keys: { p256dh: 'p256dh-key', auth: 'auth-key' } })
+        })).status).toBe(200)
+
+        expect((await app.request('/api/push/subscribe', {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${bobToken}`,
+                'Cf-Access-Jwt-Assertion': bobAssertion,
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ endpoint, keys: { p256dh: 'p256dh-key', auth: 'auth-key' } })
+        })).status).toBe(200)
+
+        // The token enrollment was authorized independently and survives the
+        // Access re-enrollment in the other namespace.
+        const tokenRows = store.push.getPushSubscriptionsByNamespace('default')
+        expect(tokenRows).toHaveLength(1)
+        expect(tokenRows[0]).toMatchObject({ endpoint, cfAccessEmail: null, cfAccessSub: null })
+        expect(store.push.getPushSubscriptionsByNamespace('work')).toHaveLength(1)
         store.close()
     })
 })
