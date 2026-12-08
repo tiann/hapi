@@ -7,7 +7,7 @@
 
 import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import packageJson from '../package.json'
 import { getCliArgs } from '@/utils/cliArgs'
 
@@ -56,8 +56,15 @@ export function parseExtraHeaders(raw: string | undefined, warn: (message: strin
  * startup — can reuse this instead of re-deriving the same priority logic.
  */
 export function resolveHapiHomeDir(env: NodeJS.ProcessEnv = process.env): string {
+    // Always absolute. When reading process.env, stamp the absolute path back so
+    // a later cwd change cannot rebind a relative HAPI_HOME (display-links token
+    // and other session files would miss the original session home).
     if (env.HAPI_HOME) {
-        return env.HAPI_HOME.replace(/^~/, homedir())
+        const absolute = resolve(env.HAPI_HOME.replace(/^~(?=\/|$)/, homedir()))
+        if (env === process.env && env.HAPI_HOME !== absolute) {
+            env.HAPI_HOME = absolute
+        }
+        return absolute
     }
     return join(homedir(), '.hapi')
 }

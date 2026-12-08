@@ -45,6 +45,8 @@ internal fun isDisplayableHttpHref(href: String): Boolean {
     if (trimmed.any { ch -> ch.code <= 0x1F || ch.code == 0x7F }) return false
     // Raw `\` diverges web vs iOS navigation — reject (shared parity).
     if (trimmed.contains('\\')) return false
+    // Unencoded brackets diverge web vs Foundation — require %5B/%5D.
+    if (trimmed.any { it == '[' || it == ']' }) return false
     // Require a non-empty authority in the original href (`https://host/...`).
     // `https:///example.com` must not recover a host the way WHATWG does.
     if (!Regex("^https?://[^/\\s?#]+", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) return false

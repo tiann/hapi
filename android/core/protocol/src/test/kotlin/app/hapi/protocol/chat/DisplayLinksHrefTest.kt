@@ -6,8 +6,9 @@ import kotlin.test.assertTrue
 
 class DisplayLinksHrefTest {
     @Test
-    fun acceptsPathBracketsLikeWhatwgUrl() {
-        assertTrue(isDisplayableHttpHref("https://example.com/reports/[draft].pdf"))
+    fun rejectsUnencodedPathBrackets() {
+        assertFalse(isDisplayableHttpHref("https://example.com/reports/[draft].pdf"))
+        assertTrue(isDisplayableHttpHref("https://example.com/reports/%5Bdraft%5D.pdf"))
     }
 
     @Test

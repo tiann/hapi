@@ -92,6 +92,9 @@ export function isDisplayableHttpHref(href: string): boolean {
     // Raw `\` is a path separator on web but percent-encoded on iOS — reject so
     // both clients tap the same destination.
     if (trimmed.includes('\\')) return false
+    // Unencoded `[` / `]` stay literal on web but Foundation percent-encodes them.
+    // Require explicit %5B / %5D so every client opens the same path.
+    if (/[[\]]/.test(trimmed)) return false
     // Preserve exact href bytes — unpaired surrogates must not reach hub/iOS JSON.
     if (!isWellFormedDisplayText(trimmed)) return false
     // Require a non-empty authority in the *original* href (`https://host/...`).
