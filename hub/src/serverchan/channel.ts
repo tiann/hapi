@@ -140,12 +140,24 @@ export class ServerChanChannel implements NotificationChannel {
         }
 
         if (!response.ok) {
-            const statusText = response.statusText ? ` ${response.statusText}` : ''
-            throw new Error(`Server酱发送失败 (${edition}): HTTP ${response.status}${statusText}`)
+            throw new Error(`Server酱发送失败 (${edition}): HTTP ${response.status}`)
         }
 
-        const text = await response.text().catch(() => '')
-        if (!text) {
+        let text: string
+        try {
+            text = await response.text()
+        } catch (error) {
+            const code = extractSafeErrorCode(error)
+            throw new Error(
+                `Server酱发送失败 (${edition}): failed to read response body${code ? ` (${code})` : ''}`
+            )
+        }
+
+        const requiresJsonResult = edition !== 'ServerChan Turbo'
+        if (!text.trim()) {
+            if (requiresJsonResult) {
+                throw new Error(`Server酱发送失败 (${edition}): empty API response`)
+            }
             return
         }
 
@@ -153,17 +165,25 @@ export class ServerChanChannel implements NotificationChannel {
         try {
             parsed = JSON.parse(text)
         } catch {
+            if (requiresJsonResult) {
+                throw new Error(`Server酱发送失败 (${edition}): invalid JSON API response`)
+            }
             return
         }
 
-        if (parsed && typeof parsed === 'object') {
-            const record = parsed as Record<string, unknown>
-            if (typeof record.code === 'number' && record.code !== 0) {
-                throw new Error(`Server酱发送失败 (${edition}): API error code ${record.code}`)
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            if (requiresJsonResult) {
+                throw new Error(`Server酱发送失败 (${edition}): unexpected API response format`)
             }
-            if (typeof record.errno === 'number' && record.errno !== 0) {
-                throw new Error(`Server酱发送失败 (${edition}): API errno ${record.errno}`)
-            }
+            return
+        }
+
+        const record = parsed as Record<string, unknown>
+        if (typeof record.code === 'number' && record.code !== 0) {
+            throw new Error(`Server酱发送失败 (${edition}): API error code ${record.code}`)
+        }
+        if (typeof record.errno === 'number' && record.errno !== 0) {
+            throw new Error(`Server酱发送失败 (${edition}): API errno ${record.errno}`)
         }
     }
 

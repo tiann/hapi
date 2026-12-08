@@ -306,10 +306,13 @@ describe('ServerChanChannel', () => {
         }
     })
 
-    it('does not leak the SendKey in HTTP error messages even when the response body echoes the URL', async () => {
+    it('does not leak the SendKey in HTTP error messages even when the response body or statusText echoes the URL', async () => {
         const sendKey = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
         const echoedUrl = `https://12345.max.ft07.com/${sendKey}.send`
-        const fetchMock = mock(async () => new Response(`upstream failed for ${echoedUrl}`, { status: 401, statusText: 'Unauthorized' }))
+        const fetchMock = mock(async () => new Response(`upstream failed for ${echoedUrl}`, {
+            status: 401,
+            statusText: `Unauthorized for ${echoedUrl}`
+        }))
         const originalFetch = globalThis.fetch
         globalThis.fetch = fetchMock as unknown as typeof fetch
 
@@ -325,6 +328,60 @@ describe('ServerChanChannel', () => {
             expect(thrown?.message).toContain('HTTP 401')
             expect(thrown?.message).not.toContain(sendKey)
             expect(thrown?.message).not.toContain('12345.max.ft07.com')
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
+
+    it('throws a sanitized error when reading or parsing an HTTP 200 response fails for Max or SC3', async () => {
+        const cases = [
+            { sendKey: 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx', edition: 'ServerChan Max' },
+            { sendKey: 'sctp12345tAbCdEf', edition: 'ServerChan 3' }
+        ]
+        const originalFetch = globalThis.fetch
+
+        try {
+            for (const testCase of cases) {
+                const bodyReadError = Object.assign(
+                    new Error(`Connection reset while reading ${testCase.sendKey}`),
+                    { code: 'ECONNRESET', path: `https://12345.max.ft07.com/${testCase.sendKey}.send` }
+                )
+                const brokenResponse = {
+                    ok: true,
+                    status: 200,
+                    statusText: 'OK',
+                    text: async () => {
+                        throw bodyReadError
+                    }
+                } as unknown as Response
+                globalThis.fetch = mock(async () => brokenResponse) as unknown as typeof fetch
+
+                const channel = new ServerChanChannel(testCase.sendKey, 'https://hapi.example.com')
+                let thrown: (Error & { path?: unknown; cause?: unknown }) | null = null
+                try {
+                    await channel.sendReady(createSession())
+                } catch (error) {
+                    thrown = error as Error & { path?: unknown; cause?: unknown }
+                }
+                expect(thrown).not.toBeNull()
+                expect(thrown?.message).toContain(testCase.edition)
+                expect(thrown?.message).toContain('ECONNRESET')
+                expect(thrown?.message).not.toContain(testCase.sendKey)
+                expect(thrown?.path).toBeUndefined()
+                expect(thrown?.cause).toBeUndefined()
+
+                // Non-JSON 200 response for Max / SC3 should also reject cleanly
+                globalThis.fetch = mock(async () => new Response('<html>unexpected</html>', { status: 200 })) as unknown as typeof fetch
+                let parseThrown: Error | null = null
+                try {
+                    await channel.sendReady(createSession())
+                } catch (error) {
+                    parseThrown = error as Error
+                }
+                expect(parseThrown).not.toBeNull()
+                expect(parseThrown?.message).toContain(testCase.edition)
+                expect(parseThrown?.message).not.toContain(testCase.sendKey)
+            }
         } finally {
             globalThis.fetch = originalFetch
         }
