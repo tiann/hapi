@@ -326,6 +326,30 @@ export class ApiClient {
         }
     }
 
+    /**
+     * One reauthentication attempt after a hub 401 or the Access-specific 403
+     * (`Access denied`: an account switch in another tab can leave the sent
+     * token bound to an identity the hub no longer accepts). Refreshes through
+     * `onUnauthorized` and returns the replacement token, or null when the
+     * response does not warrant a replay. A refresh that crossed into another
+     * authenticated identity never replays: it surfaces as an expired session.
+     * `errorCode` skips the 403 body read when the caller already parsed it.
+     */
+    private async reauthenticateAfter(authToken: string, response: Response, errorCode?: string): Promise<string | null> {
+        if (!this.onUnauthorized) return null
+        const accessRejected = response.status === 401
+            || (response.status === 403
+                && (errorCode ?? parseErrorCode(await response.clone().text().catch(() => ''))) === 'Access denied')
+        if (!accessRejected) return null
+        const refreshed = await this.onUnauthorized()
+        if (!refreshed) return null
+        if (crossesTokenIdentity(authToken, refreshed)) {
+            throw new ApiError('Session expired. Please sign in again.', 401)
+        }
+        this.token = refreshed
+        return refreshed
+    }
+
     private async request<T>(
         path: string,
         init?: RequestInit,
@@ -352,15 +376,11 @@ export class ApiClient {
         }, authToken, attempt === 0)
 
         if (res.status === 401) {
-            if (attempt === 0 && this.onUnauthorized) {
-                const refreshed = await this.onUnauthorized()
-                if (refreshed) {
-                    if (crossesTokenIdentity(authToken, refreshed)) {
-                        throw new ApiError('Session expired. Please sign in again.', 401, parseErrorCode(await res.clone().text().catch(() => '')))
-                    }
-                    this.token = refreshed
-                    return await this.request<T>(path, init, attempt + 1, refreshed)
-                }
+            const refreshed = attempt === 0
+                ? await this.reauthenticateAfter(authToken, res)
+                : null
+            if (refreshed) {
+                return await this.request<T>(path, init, attempt + 1, refreshed)
             }
             throw new Error('Session expired. Please sign in again.')
         }
@@ -368,20 +388,11 @@ export class ApiClient {
         if (!res.ok) {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
-            if (res.status === 403 && code === 'Access denied' && attempt === 0 && this.onUnauthorized) {
-                const refreshed = await this.onUnauthorized()
-                if (refreshed) {
-                    if (crossesTokenIdentity(authToken, refreshed)) {
-                        throw new ApiError(
-                            `HTTP ${res.status} ${res.statusText}: ${body}`,
-                            res.status,
-                            code,
-                            body || undefined
-                        )
-                    }
-                    this.token = refreshed
-                    return await this.request<T>(path, init, attempt + 1, refreshed)
-                }
+            const refreshed = res.status === 403 && code === 'Access denied' && attempt === 0
+                ? await this.reauthenticateAfter(authToken, res, code)
+                : null
+            if (refreshed) {
+                return await this.request<T>(path, init, attempt + 1, refreshed)
             }
             throw new ApiError(
                 `HTTP ${res.status} ${res.statusText}: ${body}`,
@@ -856,15 +867,11 @@ export class ApiClient {
             if (cacheToken) headers.set('authorization', `Bearer ${cacheToken}`)
             res = await this.fetchAuthenticated(url, { headers, cache: 'force-cache' }, cacheToken, false)
         }
-        if (res.status === 401 && attempt === 0 && this.onUnauthorized) {
-            const refreshed = await this.onUnauthorized()
-            if (refreshed) {
-                if (crossesTokenIdentity(authToken, refreshed)) {
-                    throw new ApiError('Session expired. Please sign in again.', 401)
-                }
-                this.token = refreshed
-                return await this.getGeneratedImageBlob(sessionId, imageId, attempt + 1, refreshed)
-            }
+        const refreshed = attempt === 0 && (res.status === 401 || res.status === 403)
+            ? await this.reauthenticateAfter(authToken, res)
+            : null
+        if (refreshed) {
+            return await this.getGeneratedImageBlob(sessionId, imageId, attempt + 1, refreshed)
         }
         if (!res.ok) {
             throw new ApiError(`HTTP ${res.status}`, res.status, undefined, await res.text().catch(() => undefined))
@@ -1121,15 +1128,11 @@ export class ApiClient {
 
         const requestToken = this.requestToken()
         let res = await tryOnce(requestToken, true)
-        if (res.status === 401 && this.onUnauthorized) {
-            const refreshed = await this.onUnauthorized()
-            if (refreshed) {
-                if (crossesTokenIdentity(requestToken, refreshed)) {
-                    throw new ApiError('Session expired. Please sign in again.', 401)
-                }
-                this.token = refreshed
-                res = await tryOnce(this.requestToken(refreshed), false)
-            }
+        const refreshed = res.status === 401 || res.status === 403
+            ? await this.reauthenticateAfter(requestToken, res)
+            : null
+        if (refreshed) {
+            res = await tryOnce(this.requestToken(refreshed), false)
         }
         if (res.status === 401) {
             throw new Error('Session expired. Please sign in again.')
@@ -1211,15 +1214,11 @@ export class ApiClient {
 
         const requestToken = this.requestToken()
         let res = await tryOnce(requestToken, true)
-        if (res.status === 401 && this.onUnauthorized) {
-            const refreshed = await this.onUnauthorized()
-            if (refreshed) {
-                if (crossesTokenIdentity(requestToken, refreshed)) {
-                    throw new ApiError('Session expired. Please sign in again.', 401)
-                }
-                this.token = refreshed
-                res = await tryOnce(this.requestToken(refreshed), false)
-            }
+        const refreshed = res.status === 401 || res.status === 403
+            ? await this.reauthenticateAfter(requestToken, res)
+            : null
+        if (refreshed) {
+            res = await tryOnce(this.requestToken(refreshed), false)
         }
         if (res.status === 401) {
             throw new Error('Session expired. Please sign in again.')
@@ -1786,17 +1785,15 @@ export class ApiClient {
         if (!response.ok) {
             const body = await response.text().catch(() => '')
             const code = parseErrorCode(body)
-            // An Access account switch in another tab can reject the read with
-            // a 401 (stale assertion) or the Access 403 (unlisted account).
-            // Run the same single reauthentication replay as JSON requests,
-            // and only when the refreshed identity matches the one sent.
-            if (attempt === 0 && this.onUnauthorized
-                && (response.status === 401 || (response.status === 403 && code === 'Access denied'))) {
-                const refreshed = await this.onUnauthorized()
-                if (refreshed && !crossesTokenIdentity(authToken, refreshed)) {
-                    this.token = refreshed
-                    return await this.fetchScratchlistAttachmentBlob(sessionId, attachmentId, attempt + 1, refreshed)
-                }
+            // A hub 401 (stale assertion) or the Access 403 (unlisted account)
+            // can follow an account switch in another tab; run the same single
+            // reauthentication replay as JSON requests before surfacing the
+            // error as an attachment failure.
+            const refreshed = attempt === 0
+                ? await this.reauthenticateAfter(authToken, response, code)
+                : null
+            if (refreshed) {
+                return await this.fetchScratchlistAttachmentBlob(sessionId, attachmentId, attempt + 1, refreshed)
             }
             throw new ApiError(`Failed to fetch scratchlist attachment (${response.status})`, response.status, code, body || undefined)
         }

@@ -288,6 +288,75 @@ describe('ApiClient — scratchlist attachment reauthentication', () => {
     })
 })
 
+describe('ApiClient — Access 403 reauthentication on custom fetch paths', () => {
+    const customPaths = [
+        {
+            name: 'getGeneratedImageBlob',
+            call: (client: ApiClient) => client.getGeneratedImageBlob('session-1', 'image-1'),
+            expectBlob: true
+        },
+        {
+            name: 'bridgeModelError',
+            call: (client: ApiClient) => client.bridgeModelError('session-1', 'event-1'),
+            expectBlob: false
+        },
+        {
+            name: 'migrateCursorSessionToAcp',
+            call: (client: ApiClient) => client.migrateCursorSessionToAcp('session-1'),
+            expectBlob: false
+        }
+    ]
+
+    it.each(customPaths)('$name refreshes on a 403 Access denial and replays once', async ({ call, expectBlob }) => {
+        let calls = 0
+        mockFetch(async (_url, init) => {
+            calls += 1
+            const auth = new Headers(init?.headers).get('authorization')
+            if (calls === 1) {
+                expect(auth).toBe('Bearer stale-jwt')
+                return jsonResponse({ error: 'Access denied' }, 403)
+            }
+            expect(auth).toBe('Bearer fresh-jwt')
+            return expectBlob
+                ? new Response('image-bytes', { status: 200, headers: { 'content-type': 'image/png' } })
+                : jsonResponse({ ok: true })
+        })
+
+        const onUnauthorized = vi.fn(async () => 'fresh-jwt')
+        const client = new ApiClient('stale-jwt', {
+            baseUrl: 'http://hub.test',
+            onUnauthorized
+        })
+
+        const result = await call(client)
+        if (expectBlob) {
+            expect(await readBlobAsText(result as Blob)).toBe('image-bytes')
+        } else {
+            expect(result).toEqual({ ok: true })
+        }
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(calls).toBe(2)
+    })
+
+    it('bridgeModelError does not replay when the refresh switches to a different identity', async () => {
+        const aliceJwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'cloudflareAccess', cfAccessEmail: 'alice@example.com' })
+        const bobJwt = fakeJwt({ uid: 2, ns: 'work', authMethod: 'cloudflareAccess', cfAccessEmail: 'bob@example.com' })
+        let calls = 0
+        mockFetch(async (_url, init) => {
+            calls += 1
+            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${aliceJwt}`)
+            return jsonResponse({ error: 'Access denied' }, 403)
+        })
+
+        const onUnauthorized = vi.fn(async () => bobJwt)
+        const client = new ApiClient(aliceJwt, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.bridgeModelError('session-1', 'event-1')).rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(calls).toBe(1)
+    })
+})
+
 describe('ApiClient — custom retry paths keep the original identity', () => {
     const ownerAJwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'accessToken' })
     const ownerBJwt = fakeJwt({ uid: 2, ns: 'default', authMethod: 'accessToken' })
