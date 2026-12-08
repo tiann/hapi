@@ -3994,12 +3994,13 @@ export class SyncEngine {
         // host — a pending Codex resume records its target before spawn and
         // leaves the previous hostPid in place (#2740 Approach).
         //
-        // Quiet terminal (startedBy=terminal, not blocksHardArchive): Runner-free
-        // KillSession archive remains only when there is no recorded hostPid
-        // (#1911). A recorded hostPid requires affirmative PID exit evidence;
-        // probe failure refuses rather than archiving blind (#2740 Approach).
-        // Working / expiredWhileWorking terminals still refuse without verified
-        // exit evidence.
+        // Quiet terminal (#1911 / #2740 split): Runner-free KillSession archive
+        // remains only when there is no recorded hostPid. A terminal session
+        // that recorded hostPid is refused unconditionally in this PR — Hub and
+        // CLI still have separate archived-metadata writers, so a generation-
+        // scoped exit chokepoint is follow-up work (not #2020's archive_peer
+        // surface). Working / expiredWhileWorking terminals still refuse via
+        // blocksHardArchive without verified exit evidence.
         const liveBeforeStop = this.sessionCache.getSession(sessionId)
         const archiveWorkingHint = (session: NonNullable<typeof liveBeforeStop>) => (
             session.metadata?.idleReconcileExempt === true
@@ -4015,6 +4016,23 @@ export class SyncEngine {
         )
         if (liveBeforeStop?.active === true && blocksHardArchive(liveBeforeStop)) {
             throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+        }
+        // Active or inactive: terminal + recorded hostPid → refuse. "Was active
+        // when archive began" is not exit evidence; PID verification must not
+        // be inactive-only (#2740 Approach round 15).
+        if (liveBeforeStop) {
+            const refuseMeta = liveBeforeStop.metadata
+            const refuseRunnerOwned = Boolean(refuseMeta?.codexResumePending)
+                || refuseMeta?.startedBy === 'runner'
+                || refuseMeta?.startedFromRunner === true
+            const recordedHostPid = typeof refuseMeta?.hostPid === 'number' && refuseMeta.hostPid > 0
+            if (
+                refuseMeta?.startedBy === 'terminal'
+                && !refuseRunnerOwned
+                && recordedHostPid
+            ) {
+                throw new ArchiveCleanupError('unconfirmed')
+            }
         }
         if (liveBeforeStop && liveBeforeStop.active !== true) {
             const probeMeta = liveBeforeStop.metadata
