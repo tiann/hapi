@@ -165,6 +165,24 @@ export default function SettingsGeneralPage() {
             ) : null}
             {isOwner ? (
                 <SettingsSection
+                    title={t('settings.general.peerTools.title')}
+                    description={t('settings.general.peerTools.description')}
+                >
+                    {hubSettingsQuery.data ? (
+                        <SettingsSwitch
+                            label={t('settings.general.disablePeerTools')}
+                            description={t('settings.general.disablePeerTools.desc')}
+                            checked={hubSettingsQuery.data.disablePeerTools}
+                            onChange={(checked) => {
+                                if (hubSettingsMutation.isPending) return
+                                hubSettingsMutation.mutate({ disablePeerTools: checked })
+                            }}
+                        />
+                    ) : null}
+                </SettingsSection>
+            ) : null}
+            {isOwner ? (
+                <SettingsSection
                     title={t('settings.general.agents.title')}
                     description={t('settings.general.agents.description')}
                 >

@@ -11,6 +11,7 @@ function readFileUtf8(path: string): Promise<string> {
 
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { buildOpencodeEnv } from './config';
+import { isPeerToolsDisabled, peerToolsEnvOverlay } from '@/modules/common/peerTools';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 
@@ -112,10 +113,17 @@ export function createOpencodeBackend(opts: {
     cwd?: string;
     port?: number;
     hostname?: string;
+    /** Peer-tools switch captured from this session's bootstrap (env > hub). */
+    peerToolsDisabled?: boolean;
     majorVersion?: 'v1' | 'v2';
     onSessionUpdate?: (sessionId: string, update: unknown) => void;
 }): AcpSdkBackend {
     const env = buildOpencodeEnv();
+    // Propagate the resolved peer-tools switch onto the wrapped agent so its
+    // shells (`hapi ping-peer` / `inspect-peer`) resolve the captured value
+    // instead of the wrapper's module memory. Machine-level env overrides stay
+    // authoritative inside peerToolsEnvOverlay.
+    Object.assign(env, peerToolsEnvOverlay(opts.peerToolsDisabled ?? isPeerToolsDisabled()));
     if (opts.majorVersion === 'v2') {
         // opencode v2 rejects `acp --cwd/--port/--hostname` ("Unrecognized
         // flag"); the working directory is taken from the spawn cwd instead,

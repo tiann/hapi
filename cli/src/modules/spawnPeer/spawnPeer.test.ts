@@ -7,6 +7,7 @@ import {
     resolveSpawnPeerDirectory,
     spawnPeer
 } from './spawnPeer'
+import { applyHubPeerToolsDisabled, resetPeerToolsForTests } from '@/modules/common/peerTools'
 
 type MockResponse = {
     status: number
@@ -138,6 +139,7 @@ describe('spawnPeer', () => {
 
     afterEach(() => {
         vi.unstubAllEnvs()
+        resetPeerToolsForTests()
     })
 
     it('refuses disabled peer tools before authenticating or spawning a child', async () => {
@@ -153,6 +155,35 @@ describe('spawnPeer', () => {
         })).rejects.toMatchObject({ code: 'disabled' })
         expect(http.post).not.toHaveBeenCalled()
         expect(http.get).not.toHaveBeenCalled()
+    })
+
+    it('refuses when the hub preference disables peer tools, and lets a session snapshot override it', async () => {
+        delete process.env.HAPI_DISABLE_PEER_TOOLS
+        applyHubPeerToolsDisabled(true)
+        const http = createHttpMock({})
+        const failure = await spawnPeer({
+            directory: '/srv/project',
+            message: 'Run the tests',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+        }).catch((error) => error)
+        expect(failure).toMatchObject({ code: 'disabled' })
+        expect(String(failure.message)).toContain('hub administrator')
+        expect(http.post).not.toHaveBeenCalled()
+
+        // Explicit create-time snapshot (`peerToolsDisabled: false`) beats the global hub preference
+        // so a later bootstrap in the same runner process does not disable an already-running session.
+        await expect(spawnPeer({
+            directory: '   ',
+            message: 'Run the tests',
+            peerToolsDisabled: false,
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+        })).rejects.toMatchObject({ code: 'bad_args' })
     })
 
     it('rejects an empty remit', async () => {

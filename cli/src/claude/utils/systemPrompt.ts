@@ -7,14 +7,18 @@ import { withSessionSummaryInstruction } from "@/modules/common/sessionSummaryIn
 import { buildTitleInstruction } from "@/modules/common/titleInstruction";
 
 /**
- * Base system prompt shared across all configurations
+ * Base system prompt shared across all configurations. The peer steer is
+ * resolved at call time so the hub switch applied at session bootstrap
+ * (after module import) is honored.
  */
-const BASE_SYSTEM_PROMPT = (() => trimIdent(`
+function buildBaseSystemPrompt(env: NodeJS.ProcessEnv): string {
+    return trimIdent(`
     ${buildTitleInstruction('mcp__hapi__change_title')}
-    ${isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
+    ${isPeerToolsDisabled(env) ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
         inspectTool: 'mcp__hapi__inspect_peer',
     })}
-`))();
+`);
+}
 
 /**
  * Co-authored-by credits to append when enabled
@@ -31,13 +35,14 @@ const CO_AUTHORED_CREDITS = (() => trimIdent(`
 
 /**
  * Resolve the Claude append-system-prompt text.
- * Co-Authored-By is read once from Claude settings; session-summary contract
- * is resolved at call time so hub toggle / env apply after session bootstrap.
+ * Co-Authored-By is read once from Claude settings; the peer steer and the
+ * session-summary contract are resolved at call time so the hub switch /
+ * env apply after session bootstrap.
  */
-export function getSystemPrompt(): string {
+export function getSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
     const includeCoAuthored = shouldIncludeCoAuthoredBy();
     const base = includeCoAuthored
-        ? BASE_SYSTEM_PROMPT + '\n\n' + CO_AUTHORED_CREDITS
-        : BASE_SYSTEM_PROMPT;
-    return withSessionSummaryInstruction(withSessionJobInstruction(base));
+        ? buildBaseSystemPrompt(env) + '\n\n' + CO_AUTHORED_CREDITS
+        : buildBaseSystemPrompt(env);
+    return withSessionSummaryInstruction(withSessionJobInstruction(base), env);
 }

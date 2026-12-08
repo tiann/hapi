@@ -51,6 +51,12 @@ export interface Settings {
      */
     sessionSummaryInChat?: boolean
     /**
+     * When true, CLI hides the peer-session MCP tools (`list_peers` /
+     * `inspect_peer` / `ping_peer` / `spawn_peer`) from wrapped agents so
+     * sessions cannot browse, message, or spawn each other. Default off.
+     */
+    disablePeerTools?: boolean
+    /**
      * When true, Cursor CLI sessions auto-enqueue a one-shot bridge after a
      * transient model error. Default off. Survives hub/CLI restarts.
      */

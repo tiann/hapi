@@ -23,6 +23,7 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { getGrokTitleInstruction } from './utils/systemPrompt'
 import { GrokConversationHistory } from './conversationHistory'
 import { isObject } from '@hapi/protocol'
+import { isPeerToolsDisabled, withPeerToolsChildEnv } from '@/modules/common/peerTools'
 
 const PLAN_MODE_INSTRUCTION =
     'Work in plan-only mode. Analyze and propose a plan, but do not execute commands or modify files.'
@@ -102,6 +103,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
 
         const backend = createGrokBackend({
             cwd: session.path,
+            env: withPeerToolsChildEnv(session.client.peerToolsDisabled ?? isPeerToolsDisabled(), process.env),
             ...this.opts
         })
         this.backend = backend

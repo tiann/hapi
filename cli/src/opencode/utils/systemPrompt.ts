@@ -15,37 +15,64 @@ import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryIn
 
 /**
  * Title, peer, and skill instructions for OpenCode to call the HAPI MCP tools.
+ * The peer steer is resolved per call so the hub switch applied at session
+ * bootstrap (after module import) is honored.
  */
-export const TITLE_INSTRUCTION = trimIdent(`
+function buildOpencodeTitleInstruction(env: NodeJS.ProcessEnv): string {
+    return trimIdent(`
     ${HAPI_MCP_BRIDGE_PROMPT}
-    ${isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
+    ${isPeerToolsDisabled(env) ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
         inspectTool: 'hapi_inspect_peer',
     })}
     ${SKILL_LOOKUP_INSTRUCTION}
 `);
+}
 
 export function getTitleInstruction(env: NodeJS.ProcessEnv = process.env): string {
-    return withSessionSummaryInstruction(withSessionJobInstruction(TITLE_INSTRUCTION), env)
+    return withSessionSummaryInstruction(withSessionJobInstruction(buildOpencodeTitleInstruction(env)), env)
 }
 
 /**
  * Instruction prepended to native ACP session prompts. change_title rides the
  * same MCP bridge; manual titles take precedence over native ACP title sync.
+ * The peer steer is resolved per call (hub switch / env).
  */
-export const OPENCODE_NATIVE_TOOL_INSTRUCTION = trimIdent(`
+function buildOpencodeNativeToolInstruction(env: NodeJS.ProcessEnv): string {
+    return trimIdent(`
     ${HAPI_MCP_BRIDGE_PROMPT}
-    ${isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
+    ${isPeerToolsDisabled(env) ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
         inspectTool: 'hapi_inspect_peer',
     })}
     ${SKILL_LOOKUP_INSTRUCTION}
 `);
+}
 
 export function getOpencodeNativeToolInstruction(env: NodeJS.ProcessEnv = process.env): string {
-    return withSessionSummaryInstruction(withSessionJobInstruction(OPENCODE_NATIVE_TOOL_INSTRUCTION), env)
+    return withSessionSummaryInstruction(withSessionJobInstruction(buildOpencodeNativeToolInstruction(env)), env)
 }
 
 /**
+ * Import-time snapshot resolved from process.env only; does not reflect the
+ * hub switch applied at session bootstrap. Kept for existing tests — use
+ * getOpencodeNativeToolInstruction(env) in production paths.
+ *
+ * @deprecated use getOpencodeNativeToolInstruction(env)
+ */
+export const OPENCODE_NATIVE_TOOL_INSTRUCTION = buildOpencodeNativeToolInstruction(process.env)
+
+/**
+ * Import-time snapshot resolved from process.env only; does not reflect the
+ * hub switch applied at session bootstrap. Kept for existing tests — use
+ * getTitleInstruction(env) in production paths.
+ *
+ * @deprecated use getTitleInstruction(env)
+ */
+export const TITLE_INSTRUCTION = buildOpencodeTitleInstruction(process.env)
+
+/**
  * The system prompt to inject for OpenCode sessions.
+ *
+ * @deprecated use getTitleInstruction(env)
  */
 export const opencodeSystemPrompt = TITLE_INSTRUCTION;
 

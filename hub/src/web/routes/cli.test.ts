@@ -6,6 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
+import { writeDisablePeerToolsEnabled } from '../../config/disablePeerTools'
 import { createCliRoutes } from './cli'
 import { SessionIdentityConflictError } from '../../store/sessions'
 
@@ -653,5 +654,61 @@ describe('cli HTTP gzip compression', () => {
         expect(refusedRes.headers.get('content-encoding')).toBeNull()
         expect(refusedRes.headers.get('vary')).toContain('Accept-Encoding')
         expect(await refusedRes.json()).toEqual({ messages })
+    })
+})
+
+describe('cli session bootstrap: disablePeerTools', () => {
+    afterEach(async () => {
+        await writeDisablePeerToolsEnabled(getConfiguration().dataDir, false)
+    }, 30_000)
+
+    it('returns disablePeerTools on both POST /cli/sessions and GET /cli/sessions/:id', async () => {
+        const sessionId = '33333333-3333-4333-8333-333333333333'
+        const app = createApp({
+            getMachine: () => null,
+            getOrCreateMachine: () => ({ id: 'machine-1' }),
+            getOrCreateSession: () => ({ id: sessionId }),
+            resolveSessionAccess: () => ({
+                ok: true,
+                session: { id: sessionId },
+                sessionId
+            })
+        } as never)
+
+        const defaultCreate = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'bootstrap-tag',
+                metadata: { path: '/tmp/project' },
+                agentState: { controlledByUser: true },
+                machine: { id: 'machine-1', metadata: { host: 'localhost' } }
+            })
+        })
+        expect(defaultCreate.status).toBe(200)
+        expect((await defaultCreate.json() as { disablePeerTools?: boolean }).disablePeerTools).toBe(false)
+
+        await writeDisablePeerToolsEnabled(getConfiguration().dataDir, true)
+
+        const disabledCreate = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'bootstrap-tag',
+                metadata: { path: '/tmp/project' },
+                agentState: { controlledByUser: true },
+                machine: { id: 'machine-1', metadata: { host: 'localhost' } }
+            })
+        })
+        expect(disabledCreate.status).toBe(200)
+        expect((await disabledCreate.json() as { disablePeerTools?: boolean }).disablePeerTools).toBe(true)
+
+        const disabledGet = await app.request(`/cli/sessions/${sessionId}`, {
+            headers: authHeaders()
+        })
+        expect(disabledGet.status).toBe(200)
+        expect((await disabledGet.json() as { disablePeerTools?: boolean }).disablePeerTools).toBe(true)
     })
 })

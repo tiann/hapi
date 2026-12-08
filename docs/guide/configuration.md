@@ -253,7 +253,7 @@ machine that connects to a hub.
 | `HAPI_HTTP_MCP_URL` | – | – | Target for `hapi mcp` when `--url` is not given. |
 | `HAPI_WAIT_ACTIVE_SECS` | – | `60` | Default `--wait` for `hapi spawn-peer`. |
 | `HAPI_SESSION_SUMMARY_CONTRACT` | – | Hub setting | Overrides `sessionSummaryContract` for sessions started by this process. `0`, `false`, `off` or `no` disables; any other non-empty value enables. |
-| `HAPI_DISABLE_PEER_TOOLS` | – | – | `1`, `true` or `yes` removes the peer tools (`list_peers`, `inspect_peer`, `ping_peer`, `spawn_peer`) from wrapped agents and makes the peer CLI commands fail. Usually set on the runner. See [Installation](./installation.md#disabling-peer-tools-on-a-runner). |
+| `HAPI_DISABLE_PEER_TOOLS` | – | – | A non-empty value decides the peer tools (`list_peers`, `inspect_peer`, `ping_peer`, `spawn_peer`) for this runner: `0`/`false`/`off`/`no` keeps them, anything else (`1`, `true`, `yes`, including typos) removes them from wrapped agents and makes the peer CLI commands fail. Usually set on the runner; it overrides the hub-wide switch under Settings → General → Peer session tools. See [Installation](./installation.md#disabling-peer-tools-on-a-runner). |
 | `HAPI_TERMINAL_SHELL` | PowerShell 7, Windows PowerShell, then `cmd.exe` | Windows only: shell for web terminals. On macOS and Linux, web terminals use `$SHELL`, falling back to `/bin/zsh` (macOS) or `/bin/bash`. |
 | `HAPI_EXPERIMENTAL` | – | – | Reserved flag (`true`, `1`, `yes`); no current feature depends on it. |
 | `DEBUG` | – | – | Any value enables verbose logs and stack traces. |
