@@ -54,6 +54,15 @@ function comparePosition(a: MessagePosition, b: MessagePosition): number {
     return a.at !== b.at ? a.at - b.at : a.seq - b.seq
 }
 
+/**
+ * Wire field names carrying a tool call's id on its call block (Claude
+ * `tool_use.id`, ACP `tool-call.callId`) and on its result block (Claude
+ * `tool_result.tool_use_id`, ACP `tool-call-result.callId`). One definition,
+ * so content search and page pairing agree on which calls a row opens.
+ */
+const TOOL_CALL_ID_FIELDS = ['id', 'callId', 'toolCallId', 'toolUseId', 'tool_use_id'] as const
+const TOOL_RESULT_CALL_FIELDS = ['callId', 'tool_use_id', 'toolCallId'] as const
+
 function contentContainsToolCallId(value: unknown, targetId: string, depth = 0): boolean {
     if (depth > 12) return false
     if (Array.isArray(value)) {
@@ -62,12 +71,11 @@ function contentContainsToolCallId(value: unknown, targetId: string, depth = 0):
     if (!isObject(value)) return false
 
     if (value.type === 'tool-call' || value.type === 'tool_use') {
-        const ids = [value.id, value.callId, value.toolCallId, value.toolUseId, value.tool_use_id]
-        if (ids.some((id) => id === targetId)) return true
+        if (TOOL_CALL_ID_FIELDS.some((field) => value[field] === targetId)) return true
     }
     if (value.type === AGENT_MESSAGE_PAYLOAD_TYPE && isObject(value.data) && value.data.type === 'tool-call') {
-        const ids = [value.data.id, value.data.callId, value.data.toolCallId]
-        if (ids.some((id) => id === targetId)) return true
+        const data = value.data
+        if (TOOL_CALL_ID_FIELDS.some((field) => data[field] === targetId)) return true
     }
 
     return Object.values(value).some((entry) => contentContainsToolCallId(entry, targetId, depth + 1))
@@ -87,13 +95,15 @@ function collectToolCallLinks(value: unknown, links: ToolCallLinks, depth = 0): 
     }
     if (!isObject(value)) return
     if (value.type === 'tool-call' || value.type === 'tool_use') {
-        for (const id of [value.id, value.callId, value.toolCallId]) {
+        for (const field of TOOL_CALL_ID_FIELDS) {
+            const id = value[field]
             if (typeof id === 'string' && id.length > 0) links.calls.add(id)
         }
         return
     }
     if (value.type === 'tool-call-result' || value.type === 'tool_result') {
-        for (const id of [value.callId, value.tool_use_id, value.toolCallId]) {
+        for (const field of TOOL_RESULT_CALL_FIELDS) {
+            const id = value[field]
             if (typeof id === 'string' && id.length > 0) links.results.add(id)
         }
         return

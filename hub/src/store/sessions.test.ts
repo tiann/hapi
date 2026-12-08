@@ -1747,7 +1747,7 @@ describe('updateSessionAgentState: keeps only async question inputs', () => {
         expect(store.sessions.getSession(session.id)?.agentState).toEqual({
             requests: {},
             completedRequests: {
-                'call-async': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' },
+'call-async': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' },
                 'call-other': { tool: clearedTool, arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
             }
         })
