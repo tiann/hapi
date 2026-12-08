@@ -964,6 +964,7 @@ describe('startHappyServer change_title', () => {
         const sessionClient = {
             updateMetadata,
             refreshMetadata: vi.fn(async () => true),
+            // Name stays "Pinned" so a mid-flush lock means the rename did not stick.
             getMetadata: () => ({ path: '/tmp', host: 'localhost', name: 'Pinned', titleLocked: locked }),
             flushMetadata: vi.fn(async () => { locked = true; return true }),
             sendAgentMessage: vi.fn()
@@ -976,6 +977,55 @@ describe('startHappyServer change_title', () => {
         expect(result.content?.[0]?.text).toContain('locked by the user')
         expect(updateMetadata).toHaveBeenCalledTimes(inFlight ? 1 : 0)
         expect(onChangeTitle).not.toHaveBeenCalled()
+    })
+
+    it('treats a name_once lock after the rename sticks as success, not a false failure', async () => {
+        let meta: { path: string; host: string; name?: string; titleLocked?: boolean; titleLockSource?: string } = {
+            path: '/tmp', host: 'localhost', name: 'Spawn label'
+        }
+        const sessionClient = {
+            updateMetadata: vi.fn((handler: (current: typeof meta) => typeof meta) => {
+                meta = handler(meta)
+            }),
+            refreshMetadata: vi.fn(async () => true),
+            getMetadata: () => meta,
+            flushMetadata: vi.fn(async () => {
+                meta = { ...meta, titleLocked: true, titleLockSource: 'name_once' }
+                return true
+            }),
+            sendAgentMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const onChangeTitle = vi.fn()
+        const mcp = await connectChangeTitleServer(sessionClient, { onChangeTitle })
+        const result = await mcp.callTool({
+            name: 'change_title',
+            arguments: { title: 'Content-based title' }
+        }) as ToolResult
+        expect(result.isError).toBe(false)
+        expect(meta.name).toBe('Content-based title')
+        expect(meta.titleLocked).toBe(true)
+        expect(onChangeTitle).toHaveBeenCalledWith('Content-based title')
+    })
+
+    it('distinguishes name-once policy locks from user padlocks in the refusal text', async () => {
+        const sessionClient = {
+            updateMetadata: vi.fn(),
+            refreshMetadata: vi.fn(async () => true),
+            getMetadata: () => ({
+                path: '/tmp',
+                host: 'localhost',
+                name: 'Already named',
+                titleLocked: true,
+                titleLockSource: 'name_once'
+            }),
+            flushMetadata: vi.fn(async () => true),
+            sendAgentMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const mcp = await connectChangeTitleServer(sessionClient)
+        const result = await mcp.callTool({ name: 'change_title', arguments: { title: 'Retry' } }) as ToolResult
+        expect(result.isError).toBe(true)
+        expect(result.content?.[0]?.text).toContain('name-once')
+        expect(result.content?.[0]?.text).not.toContain('locked by the user')
     })
 
     it.each([1, 2])('does not acknowledge a rename when metadata flush %s fails', async (failedFlush) => {

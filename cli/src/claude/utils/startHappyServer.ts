@@ -46,6 +46,26 @@ import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forward
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
 import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
+
+type TitleLockMeta = {
+    titleLocked?: boolean
+    titleLockSource?: string
+    name?: string
+} | null | undefined
+
+function describeTitleLockRefusal(meta: TitleLockMeta): string {
+    // Only an explicit name_once stamp uses the policy copy. Missing source on
+    // a locked row is a legacy #2072 user padlock (#372 cold review).
+    if (meta?.titleLockSource === 'name_once') {
+        return 'Session title is already set under the name-once policy. Unlock it in the rename dialog to rename again.'
+    }
+    return 'Session title is locked by the user. Only the user can unlock it.'
+}
+
+function sessionTitleMatches(meta: TitleLockMeta, normalizedTitle: string): boolean {
+    const name = typeof meta?.name === 'string' ? meta.name.trim() : ''
+    return name.length > 0 && name === normalizedTitle
+}
 import {
     SESSION_JOB_TOOL_DESCRIPTION,
     SESSION_JOB_TOOL_NAME,
@@ -182,12 +202,14 @@ function createHapiMcpServer(
     const handler = async (title: string) => {
         logger.debug('[hapiMCP] Changing title to:', title);
         try {
-            if (!normalizeSessionDisplayTitle(title)) return { success: false, error: 'Title must not be empty' };
+            const normalized = normalizeSessionDisplayTitle(title);
+            if (!normalized) return { success: false, error: 'Title must not be empty' };
             if (!await client.refreshMetadata()) {
                 return { success: false, error: 'Could not read the current title lock from the Hub.' };
             }
-            if (client.getMetadata()?.titleLocked) {
-                return { success: false, error: 'Session title is locked by the user. Only the user can unlock it.' };
+            const preMeta = client.getMetadata() as TitleLockMeta;
+            if (preMeta?.titleLocked) {
+                return { success: false, error: describeTitleLockRefusal(preMeta) };
             }
             if (!emitTitleSummary) {
                 // Codex collab: acknowledge the tool call without writing.
@@ -200,18 +222,20 @@ function createHapiMcpServer(
             if (!await client.flushMetadata()) {
                 return { success: false, error: 'Title update could not be confirmed by the Hub.' };
             }
-            // The user may lock the title while this write is in flight.
-            // The ACK carries the Hub's preserved title and lock.
-            if (client.getMetadata()?.titleLocked) {
-                return { success: false, error: 'Session title is locked by the user. Only the user can unlock it.' };
+            // name_once auto-locks after a successful rename — that is success, not a
+            // refusal. Only fail when the hub rejected the write (name did not stick).
+            const afterWrite = client.getMetadata() as TitleLockMeta;
+            if (afterWrite?.titleLocked && !sessionTitleMatches(afterWrite, normalized)) {
+                return { success: false, error: describeTitleLockRefusal(afterWrite) };
             }
             if (onChangeTitle) {
-                onChangeTitle(normalizeSessionDisplayTitle(title)!);
+                onChangeTitle(normalized);
                 if (!await client.flushMetadata()) {
                     return { success: false, error: 'Title update could not be confirmed by the Hub.' };
                 }
-                if (client.getMetadata()?.titleLocked) {
-                    return { success: false, error: 'Session title is locked by the user. Only the user can unlock it.' };
+                const afterPrecedence = client.getMetadata() as TitleLockMeta;
+                if (afterPrecedence?.titleLocked && !sessionTitleMatches(afterPrecedence, normalized)) {
+                    return { success: false, error: describeTitleLockRefusal(afterPrecedence) };
                 }
             }
             return { success: true };

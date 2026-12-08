@@ -5,6 +5,7 @@ import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
+import { readAgentTitlePolicy } from './config/agentTitlePolicy'
 import { getOrCreateHubId } from './config/hubId'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
@@ -177,6 +178,11 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     } else {
         console.log(`[Hub] Tunnel: disabled (${relayFlag.source})`)
     }
+
+    // name_once enforcement is process-wide; load it before any metadata writes
+    // (CLI reconnect uses Socket.IO + GET /cli/sessions/:id, which never hit hub-settings).
+    const agentTitlePolicy = await readAgentTitlePolicy(config.dataDir)
+    console.log(`[Hub] agentTitlePolicy: ${agentTitlePolicy}`)
 
     const store = new Store(config.dbPath)
     const hubId = await getOrCreateHubId()
