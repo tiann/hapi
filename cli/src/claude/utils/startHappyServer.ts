@@ -104,6 +104,16 @@ export type HapiMcpToolName =
     | 'session_waiting'
     | 'skill_lookup';
 
+export type HapiMcpToolApprovalResult =
+    | { approved: true }
+    | { approved: false; reason?: string };
+
+export type HapiMcpToolAuthorizer = (
+    toolName: HapiMcpToolName,
+    args: Record<string, unknown>,
+    context: { signal?: AbortSignal }
+) => Promise<HapiMcpToolApprovalResult> | HapiMcpToolApprovalResult;
+
 type StartHappyServerOptions = {
     /**
      * When true (default), change_title writes metadata.name (web rename
@@ -140,6 +150,12 @@ type StartHappyServerOptions = {
      * the historical behavior where launchers choose through the other flags.
      */
     enabledTools?: readonly HapiMcpToolName[];
+    /**
+     * Optional server-side authorization gate evaluated before executing any
+     * registered HAPI MCP tool. Used on runtimes (e.g. Antigravity ACP) that
+     * may invoke MCP tools without sending an ACP permission request first.
+     */
+    authorizeToolCall?: HapiMcpToolAuthorizer;
 };
 
 /**
@@ -184,6 +200,32 @@ export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
 
 type LinkPrMode = boolean | 'dynamic'
 
+function linkAbortSignals(
+    primary?: AbortSignal,
+    secondary?: AbortSignal
+): { signal: AbortSignal; cleanup: () => void } {
+    const controller = new AbortController();
+    if (primary?.aborted) {
+        controller.abort(primary.reason);
+        return { signal: controller.signal, cleanup: () => {} };
+    }
+    if (secondary?.aborted) {
+        controller.abort(secondary.reason);
+        return { signal: controller.signal, cleanup: () => {} };
+    }
+    const onPrimaryAbort = () => controller.abort(primary?.reason);
+    const onSecondaryAbort = () => controller.abort(secondary?.reason);
+    primary?.addEventListener('abort', onPrimaryAbort, { once: true });
+    secondary?.addEventListener('abort', onSecondaryAbort, { once: true });
+    return {
+        signal: controller.signal,
+        cleanup: () => {
+            primary?.removeEventListener('abort', onPrimaryAbort);
+            secondary?.removeEventListener('abort', onSecondaryAbort);
+        }
+    };
+}
+
 function createHapiMcpServer(
     client: ApiSessionClient,
     emitTitleSummary: boolean,
@@ -197,14 +239,54 @@ function createHapiMcpServer(
     skillLookup: StartHappyServerOptions['skillLookup'],
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<HapiMcpToolName>,
-    onChangeTitle?: StartHappyServerOptions['onChangeTitle']
+    onChangeTitle?: StartHappyServerOptions['onChangeTitle'],
+    authorizeToolCall?: HapiMcpToolAuthorizer,
+    serverAbortSignal?: AbortSignal
 ): {
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
 } {
+    const wrapWithAuthorizer = (name: HapiMcpToolName, toolHandler: any) => {
+        if (!authorizeToolCall) {
+            return toolHandler;
+        }
+        return async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
+            const linked = linkAbortSignals(serverAbortSignal, extra?.signal);
+            try {
+                const decision = await authorizeToolCall(name, args ?? {}, { signal: linked.signal });
+                if (!decision.approved) {
+                    return {
+                        content: [
+                            {
+                                type: 'text' as const,
+                                text: decision.reason?.trim() || `Permission denied for ${name}`,
+                            },
+                        ],
+                        isError: true,
+                    };
+                }
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                logger.debug(`[hapiMCP] Authorization failed for ${name}:`, message);
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Permission check failed for ${name}: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            } finally {
+                linked.cleanup();
+            }
+            return await toolHandler(args, extra);
+        };
+    };
+
     const registerTool = (name: HapiMcpToolName, config: any, handler: any): void => {
         if (enabledTools.has(name)) {
-            mcp.registerTool<any, any>(name, config, handler);
+            mcp.registerTool<any, any>(name, config, wrapWithAuthorizer(name, handler));
         }
     };
     const handler = async (title: string) => {
@@ -461,7 +543,7 @@ function createHapiMcpServer(
             description: 'Attach the current HAPI session to a GitHub pull request. Call as soon as you open, adopt, or are handed a PR for this session\'s work. Requires hub githubPrAwareness. Self-session only.',
             title: 'Link Pull Request',
             inputSchema: linkPrInputSchema,
-        }, async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }) => {
+        }, wrapWithAuthorizer('link_pr', async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }) => {
             if (enableLinkPr === 'dynamic') {
                 const awarenessEnabled = await fetchGithubPrAwarenessEnabled();
                 if (!awarenessEnabled) {
@@ -522,7 +604,7 @@ function createHapiMcpServer(
                     isError: true,
                 }
             }
-        });
+        }));
         if (enableLinkPr === 'dynamic') {
             linkPrTool.disable();
             // MCP SDK 1.25.1 enable()/disable() always emit tools/list_changed —
@@ -947,6 +1029,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const transports = new Map<string, StreamableHTTPServerTransport>();
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
+    const serverAbortController = new AbortController();
 
     const syncLinkPrVisibility = async (): Promise<void> => {
         if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
@@ -965,7 +1048,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             options.skillLookup,
             options.workingDirectory,
             enabledTools,
-            options.onChangeTitle
+            options.onChangeTitle,
+            options.authorizeToolCall,
+            serverAbortController.signal
         );
         if (setLinkPrVisible) {
             linkPrVisibilitySyncers.add(setLinkPrVisible);
@@ -1017,6 +1102,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             }
         }
     });
+    // Interactive bridge approvals and long peer waits can exceed Node's 5-minute default.
+    server.requestTimeout = 0;
 
     const baseUrl = await new Promise<URL>((resolve) => {
         server.listen(0, "127.0.0.1", () => {
@@ -1047,6 +1134,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         toolNames,
         stop: () => {
             logger.debug('[hapiMCP] Stopping server');
+            serverAbortController.abort();
             if (awarenessPollTimer) {
                 clearInterval(awarenessPollTimer);
                 awarenessPollTimer = undefined;
@@ -1058,6 +1146,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             mcps.clear();
             linkPrVisibilitySyncers.clear();
             server.close();
+            server.closeAllConnections?.();
         }
     };
 }

@@ -168,5 +168,23 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             session_job: { approval_mode: 'approve' },
             skill_lookup: { approval_mode: 'approve' }
         })
+        expect(bridge.server.toolNames).toEqual(['change_title', 'session_job', 'skill_lookup'])
+    })
+
+    it('forwards authorizeToolCall to startHappyServer and exposes registered toolNames', async () => {
+        const authorizeToolCall = vi.fn(async () => ({ approved: true as const }))
+        const bridge = await buildHapiMcpBridge(createClient(), {
+            workingDirectory: '/repo',
+            skillLookup: { workingDirectory: '/repo', flavor: 'agy' },
+            authorizeToolCall
+        })
+
+        expect(harness.startOptions).toMatchObject({
+            workingDirectory: '/repo',
+            skillLookup: { workingDirectory: '/repo', flavor: 'agy' },
+            authorizeToolCall
+        })
+        expect(bridge.server.toolNames).toContain('inspect_peer')
+        expect(bridge.server.toolNames).toContain('list_peers')
     })
 })

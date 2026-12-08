@@ -3161,8 +3161,9 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(mcpBridgeHarness.calls[0]?.options).toMatchObject({
             workingDirectory: '/tmp/agy-project',
             skillLookup: { workingDirectory: '/tmp/agy-project', flavor: 'agy' },
-            enabledTools: ['change_title', 'session_job', 'skill_lookup']
+            authorizeToolCall: expect.any(Function)
         });
+        expect((mcpBridgeHarness.calls[0]?.options as { enabledTools?: unknown }).enabledTools).toBeUndefined();
 
         const expectedMcpServers = [{
             name: 'hapi',
@@ -3175,10 +3176,8 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('change_title');
         expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('skill_lookup');
         expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('Session jobs (`hapi job run`)');
-        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('"spawn_peer"');
-        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('"ping_peer"');
-        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('"inspect_peer"');
-        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('"list_peers"');
+        expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('read it with inspect_peer');
+        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('Peer session MCP tools are not exposed');
 
         // Calling onChangeTitle locks manual title so native ACP updates cannot overwrite it.
         const bridgeOpts = mcpBridgeHarness.calls[0]?.options as { onChangeTitle?: (title: string) => void };
@@ -3238,8 +3237,9 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
 
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('1', 'hapi', 'change_title'), 'request-review')).toBe('approved');
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('2', 'hapi', 'skill_lookup'), 'request-review')).toBe('approved');
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('3', 'hapi', 'list_peers'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('3', 'hapi', 'list_peers'), 'request-review')).toBe('approved');
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('4', 'hapi', 'session_job'), 'request-review')).toBe('approved');
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('4b', 'hapi', 'session_waiting'), 'request-review')).toBe('approved');
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('5', 'hapi', 'ping_peer'), 'request-review')).toBeNull();
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('6', 'hapi', 'inspect_peer'), 'request-review')).toBeNull();
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('7', 'hapi', 'spawn_peer'), 'request-review')).toBeNull();
@@ -3301,6 +3301,127 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(reqCalls).toContain('p-foreign');
         expect(reqCalls).toContain('p-cmd');
         expect(reqCalls).not.toContain('p-safe');
+    });
+
+    it('gates sensitive HAPI MCP tools at the bridge when agy skips ACP permission requests, and avoids double-prompting when ACP approves first', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let releaseTurn!: () => void;
+        backend.promptScripts.push(async () => {
+            await new Promise<void>((resolve) => { releaseTurn = resolve; });
+        });
+        let releasePlanTurn!: () => void;
+        backend.promptScripts.push(async () => {
+            await new Promise<void>((resolve) => { releasePlanTurn = resolve; });
+        });
+        let releaseAlwaysTurn!: () => void;
+        backend.promptScripts.push(async () => {
+            await new Promise<void>((resolve) => { releaseAlwaysTurn = resolve; });
+        });
+
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+
+        const bridgeOpts = mcpBridgeHarness.calls[0]?.options as {
+            authorizeToolCall: (
+                toolName: string,
+                args: Record<string, unknown>,
+                context: { signal?: AbortSignal }
+            ) => Promise<{ approved: boolean; reason?: string }>;
+        };
+        const permissionRpc = () => client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!;
+        const latestPendingBridgeIds = () => {
+            let state: { requests?: Record<string, { tool: string; arguments: unknown }> } = {};
+            for (const [updater] of client.updateAgentState.mock.calls) {
+                state = (updater as (s: typeof state) => typeof state)(state);
+            }
+            return Object.entries(state.requests ?? {}).filter(([id]) => id.startsWith('hapi-mcp-'));
+        };
+
+        // Turn 1: request-review mode.
+        queue.push('inspect peer without ACP prompt', REVIEW, 'turn-1');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+        // Safe tools auto-approve immediately at the bridge.
+        await expect(bridgeOpts.authorizeToolCall('change_title', { title: 'New' }, {})).resolves.toEqual({ approved: true });
+        await expect(bridgeOpts.authorizeToolCall('list_peers', {}, {})).resolves.toEqual({ approved: true });
+        expect(latestPendingBridgeIds()).toHaveLength(0);
+
+        // Sensitive tool without ACP permission request opens a bridge permission card and waits for user approval.
+        const inspectPending = bridgeOpts.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-1' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [reqId, reqMeta] = latestPendingBridgeIds()[0]!;
+        expect(reqMeta).toMatchObject({
+            tool: 'mcp__hapi__inspect_peer',
+            arguments: { sessionIdPrefix: 'peer-1' }
+        });
+
+        await permissionRpc()({ id: reqId, approved: true, decision: 'approved' });
+        await expect(inspectPending).resolves.toEqual({ approved: true });
+
+        // Denied sensitive tool returns { approved: false }.
+        const pingPending = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer-1', message: 'hi' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [pingId] = latestPendingBridgeIds()[0]!;
+        await permissionRpc()({ id: pingId, approved: false, decision: 'denied', reason: 'Not allowed' });
+        await expect(pingPending).resolves.toEqual({ approved: false, reason: 'Not allowed' });
+
+        // Aborted bridge permission card cancels the active ACP prompt too.
+        const spawnPending = bridgeOpts.authorizeToolCall('spawn_peer', { directory: '/tmp', message: 'go' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [spawnId] = latestPendingBridgeIds()[0]!;
+        await permissionRpc()({ id: spawnId, approved: false, decision: 'abort' });
+        await expect(spawnPending).resolves.toEqual({ approved: false, reason: 'User aborted' });
+        expect(backend.cancelCalls).toContain('agy-conv-new');
+
+        // Future agy sending ACP session/request_permission first: user approves once, bridge consumes single-use grant without double-prompting.
+        backend.permissionHandler!({
+            id: 'acp-inspect-1',
+            sessionId: 'agy-conv-new',
+            toolCallId: 'call_acp_inspect_1',
+            title: 'MCP hapi:inspect_peer',
+            kind: 'other',
+            rawInput: { ServerName: 'hapi', ToolName: 'inspect_peer', Arguments: { sessionIdPrefix: ' peer-2 ' } },
+            options: [
+                { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+            ]
+        });
+        await permissionRpc()({ id: 'acp-inspect-1', approved: true, decision: 'approved' });
+        await expect(bridgeOpts.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-2' }, {})).resolves.toEqual({ approved: true });
+        expect(latestPendingBridgeIds()).toHaveLength(0);
+
+        // User clicking approved_for_session remembers the tool for request-review, but NOT when mode switches to plan.
+        const linkPending = bridgeOpts.authorizeToolCall('link_pr', { url: 'https://github.com/tiann/hapi/pull/2562' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [linkId] = latestPendingBridgeIds()[0]!;
+        await permissionRpc()({ id: linkId, approved: true, decision: 'approved_for_session' });
+        await expect(linkPending).resolves.toEqual({ approved: true });
+        await expect(bridgeOpts.authorizeToolCall('link_pr', { url: 'https://github.com/tiann/hapi/pull/2721' }, {})).resolves.toEqual({ approved: true });
+
+        releaseTurn();
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+        // Turn 2: plan mode must still prompt for link_pr despite request-review's approved_for_session.
+        queue.push('plan mode check', { permissionMode: 'plan' }, 'turn-2');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        const planLinkPending = bridgeOpts.authorizeToolCall('link_pr', { url: 'https://github.com/tiann/hapi/pull/2721' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [planLinkId] = latestPendingBridgeIds()[0]!;
+        await permissionRpc()({ id: planLinkId, approved: false, decision: 'denied' });
+        await expect(planLinkPending).resolves.toEqual({ approved: false, reason: 'User denied link_pr' });
+        releasePlanTurn();
+
+        // Turn 3: always-proceed auto-approves sensitive bridge tools immediately.
+        queue.push('always proceed check', { permissionMode: 'always-proceed' }, 'turn-3');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(3));
+        await expect(bridgeOpts.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-3' }, {})).resolves.toEqual({ approved: true });
+        await expect(bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer-3', message: 'go' }, {})).resolves.toEqual({ approved: true });
+        expect(latestPendingBridgeIds()).toHaveLength(0);
+        releaseAlwaysTurn();
+
+        queue.close();
+        await run;
     });
 
     it('falls back to @path text when queued imageAttachments arrive and supportsImagePrompts is false', async () => {

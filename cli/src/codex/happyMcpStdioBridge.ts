@@ -103,6 +103,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
     }
 
     let httpClient: Client | null = null;
+    // Bridge-side user approvals and long peer waits can exceed the MCP SDK's
+    // 60s default request timeout; stay within JS's 32-bit timer cap.
+    const FORWARDED_TOOL_CALL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
     async function ensureHttpClient(): Promise<Client> {
       if (httpClient) return httpClient;
@@ -115,6 +118,18 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       await client.connect(transport);
       httpClient = client;
       return client;
+    }
+
+    async function forwardToolCall(
+      name: string,
+      args: Record<string, unknown>,
+      extra?: { signal?: AbortSignal }
+    ): Promise<unknown> {
+      const client = await ensureHttpClient();
+      const options = extra?.signal
+        ? { timeout: FORWARDED_TOOL_CALL_TIMEOUT_MS, signal: extra.signal }
+        : { timeout: FORWARDED_TOOL_CALL_TIMEOUT_MS };
+      return await client.callTool({ name, arguments: args }, undefined, options);
     }
 
     // Create STDIO MCP server
@@ -136,10 +151,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Change Chat Title',
           inputSchema: changeTitleInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'change_title', arguments: args });
+            const response = await forwardToolCall('change_title', args, extra);
             // Pass-through response from HTTP server
             return response as any;
           } catch (error) {
@@ -169,7 +183,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Link Pull Request',
           inputSchema: linkPrInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
             const client = await ensureHttpClient();
             await syncLinkPrVisibilityFromHttp(client);
@@ -184,7 +198,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                 isError: true,
               };
             }
-            const response = await client.callTool({ name: 'link_pr', arguments: args });
+            const response = await forwardToolCall('link_pr', args, extra);
             return response as any;
           } catch (error) {
             return {
@@ -238,10 +252,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Display Image',
           inputSchema: displayImageInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'display_image', arguments: args });
+            const response = await forwardToolCall('display_image', args, extra);
             return response as any;
           } catch (error) {
             return {
@@ -268,10 +281,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Display Video',
           inputSchema: displayVideoInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'display_video', arguments: args });
+            const response = await forwardToolCall('display_video', args, extra);
             return response as any;
           } catch (error) {
             return {
@@ -298,10 +310,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Display Media',
           inputSchema: displayMediaInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            return await client.callTool({ name: 'display_media', arguments: args }) as any;
+            return await forwardToolCall('display_media', args, extra) as any;
           } catch (error) {
             return {
               content: [{ type: 'text' as const, text: `Failed to display media: ${error instanceof Error ? error.message : String(error)}` }],
@@ -320,10 +331,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Session-Attached Job',
           inputSchema: sessionJobInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: SESSION_JOB_TOOL_NAME, arguments: args });
+            const response = await forwardToolCall(SESSION_JOB_TOOL_NAME, args, extra);
             return response as any;
           } catch (error) {
             return {
@@ -348,10 +358,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Session Waiting (External Block)',
           inputSchema: sessionWaitingInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: SESSION_WAITING_TOOL_NAME, arguments: args });
+            const response = await forwardToolCall(SESSION_WAITING_TOOL_NAME, args, extra);
             return response as any;
           } catch (error) {
             return {
@@ -385,10 +394,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Ping Peer Session',
           inputSchema: pingPeerInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'ping_peer', arguments: args });
+            const response = await forwardToolCall('ping_peer', args, extra);
             return response as any;
           } catch (error) {
             return {
@@ -437,10 +445,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Spawn Peer Session',
           inputSchema: spawnPeerInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'spawn_peer', arguments: args });
+            const response = await forwardToolCall('spawn_peer', args, extra);
             return response as any;
           } catch (error) {
             return {
@@ -469,10 +476,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Inspect Peer Session',
           inputSchema: inspectPeerInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'inspect_peer', arguments: args });
+            const response = await forwardToolCall('inspect_peer', args, extra);
             return response as any;
           } catch (error) {
             return {
@@ -501,10 +507,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'List Peer Sessions',
           inputSchema: listPeersInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'list_peers', arguments: args });
+            const response = await forwardToolCall('list_peers', args, extra);
             return response as any;
           } catch (error) {
             return {
@@ -530,10 +535,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: 'Look Up Skill',
           inputSchema: skillLookupInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
           try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'skill_lookup', arguments: args });
+            const response = await forwardToolCall('skill_lookup', args, extra);
             return response as any;
           } catch (error) {
             return {

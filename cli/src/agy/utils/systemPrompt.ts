@@ -6,17 +6,49 @@ import { withSessionJobInstruction } from '@/modules/common/sessionJobInstructio
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
 
 /**
- * Self-session HAPI MCP tools safe to expose on Antigravity runtimes that can
- * invoke ACP-supplied MCP tools in default mode without requesting permission.
- * Excludes cross-session peer tools (`list_peers`, `ping_peer`, `inspect_peer`,
- * `spawn_peer`), metadata/external-ref mutations (`link_pr`), and arbitrary
- * local media readers (`display_*`).
+ * Low-risk HAPI MCP tools safe to auto-approve on Antigravity without prompting
+ * the user. Sensitive cross-session tools (`inspect_peer`, `ping_peer`,
+ * `spawn_peer`), metadata mutations (`link_pr`), and arbitrary local media
+ * readers (`display_*`) are gated at the HAPI MCP bridge itself so Antigravity
+ * runtimes that skip ACP `session/request_permission` cannot bypass approval.
  */
 export const AGY_SAFE_HAPI_MCP_TOOLS: readonly HapiMcpToolName[] = [
     'change_title',
     'session_job',
+    'session_waiting',
+    'skill_lookup',
+    'list_peers'
+] as const;
+
+const AGY_ALL_HAPI_MCP_TOOLS: readonly HapiMcpToolName[] = [
+    'change_title',
+    'link_pr',
+    'display_image',
+    'display_video',
+    'display_media',
+    'list_peers',
+    'ping_peer',
+    'inspect_peer',
+    'spawn_peer',
+    'session_job',
+    'session_waiting',
     'skill_lookup'
 ] as const;
+
+const PEER_TOOL_SET = new Set<HapiMcpToolName>([
+    'list_peers',
+    'ping_peer',
+    'inspect_peer',
+    'spawn_peer'
+]);
+
+/** Default HAPI MCP tool list exposed to Antigravity when bridge approval is active. */
+export function getDefaultAgyHapiMcpTools(env: NodeJS.ProcessEnv = process.env): readonly HapiMcpToolName[] {
+    if (isPeerToolsDisabled(env)) {
+        return AGY_ALL_HAPI_MCP_TOOLS.filter((name) => !PEER_TOOL_SET.has(name));
+    }
+    return AGY_ALL_HAPI_MCP_TOOLS;
+}
 
 const SESSION_CITATION_UNEXPOSED_STEER =
     'When the user cites another HAPI session as [title](/sessions/<id>), ' +
@@ -32,10 +64,10 @@ const SESSION_CITATION_UNEXPOSED_STEER =
  * user messages, keeping guidance strictly scoped to `enabledTools`.
  */
 export function getAgySystemPromptAppend(
-    enabledTools: readonly HapiMcpToolName[] = AGY_SAFE_HAPI_MCP_TOOLS,
+    enabledTools?: readonly HapiMcpToolName[],
     env: NodeJS.ProcessEnv = process.env
 ): string {
-    const toolSet = new Set<HapiMcpToolName>(enabledTools);
+    const toolSet = new Set<HapiMcpToolName>(enabledTools ?? getDefaultAgyHapiMcpTools(env));
     const lines: string[] = ['## HAPI Session Tools'];
 
     if (toolSet.has('change_title')) {

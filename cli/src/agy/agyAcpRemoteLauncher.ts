@@ -15,6 +15,8 @@ import type { AgentMessage, FormElicitationRequest, FormElicitationResponse, Mcp
 import { formatAcpImageEchoToken, type AcpAvailableCommand, type AcpSdkBackend } from '@/agent/backends/acp';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
 import { buildHapiMcpBridge, type HapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
+import type { HapiMcpToolApprovalResult, HapiMcpToolName } from '@/claude/utils/startHappyServer';
+import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler';
 import type { AutoApprovalDecision } from '@/modules/common/permission/BasePermissionHandler';
 import {
@@ -54,7 +56,7 @@ import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
 import { probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
-import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
+import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend, getDefaultAgyHapiMcpTools } from './utils/systemPrompt';
 import { applyAgySessionTitleFallback } from './agySessionTitle';
 import { readAgyConversationTitle } from './agyNativeTitle';
 import {
@@ -177,9 +179,7 @@ export function isAgyQuestionRequest(request: PermissionRequest): boolean {
 
 const AGY_SAFE_HAPI_MCP_TOOL_NAMES = new Set<string>(AGY_SAFE_HAPI_MCP_TOOLS);
 
-const AGY_SAFE_DIRECT_HAPI_MCP_NAMES = new Set(
-    [...AGY_SAFE_HAPI_MCP_TOOL_NAMES].map((tool) => `mcp__hapi__${tool}`)
-);
+const DIRECT_HAPI_MCP_PREFIX = 'mcp__hapi__';
 
 function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
     return Object.entries(config).map(([name, entry]) => ({
@@ -188,6 +188,61 @@ function toAcpMcpServers(config: Record<string, { command: string; args: string[
         args: entry.args,
         env: []
     }));
+}
+
+function isSafeAgyHapiMcpTool(toolName: string): boolean {
+    if (!AGY_SAFE_HAPI_MCP_TOOL_NAMES.has(toolName)) return false;
+    if (toolName === 'list_peers' && isPeerToolsDisabled()) return false;
+    return true;
+}
+
+function extractVerifiedAgyHapiMcpCall(
+    request: PermissionRequest,
+    nativeName?: string
+): { toolName: string; args: Record<string, unknown> } | null {
+    if (request.kind === 'execute') return null;
+    const rawInput = request.rawInput && typeof request.rawInput === 'object' && !Array.isArray(request.rawInput)
+        ? (request.rawInput as Record<string, unknown>)
+        : null;
+    if (rawInput && typeof rawInput.CommandLine === 'string') return null;
+
+    const normalizedNative = typeof nativeName === 'string' ? nativeName.trim().toLowerCase() : undefined;
+    const nativeDirectTool = normalizedNative?.startsWith(DIRECT_HAPI_MCP_PREFIX)
+        ? normalizedNative.slice(DIRECT_HAPI_MCP_PREFIX.length)
+        : undefined;
+    if (normalizedNative && normalizedNative !== 'call_mcp_tool' && !nativeDirectTool) {
+        return null;
+    }
+
+    if (rawInput && typeof rawInput.ServerName === 'string' && typeof rawInput.ToolName === 'string') {
+        const server = rawInput.ServerName.trim().toLowerCase();
+        const tool = rawInput.ToolName.trim().toLowerCase();
+        if (server !== 'hapi' || !tool) return null;
+        const args = rawInput.Arguments && typeof rawInput.Arguments === 'object' && !Array.isArray(rawInput.Arguments)
+            ? (rawInput.Arguments as Record<string, unknown>)
+            : {};
+        return { toolName: tool, args };
+    }
+
+    if (nativeDirectTool) {
+        return { toolName: nativeDirectTool, args: rawInput ?? {} };
+    }
+    if (!normalizedNative && typeof request.title === 'string') {
+        const title = request.title.trim().toLowerCase();
+        if (title.startsWith(DIRECT_HAPI_MCP_PREFIX)) {
+            return { toolName: title.slice(DIRECT_HAPI_MCP_PREFIX.length), args: rawInput ?? {} };
+        }
+    }
+    return null;
+}
+
+function hashHapiMcpArgs(args: Record<string, unknown>): string {
+    const normalized: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(args)) {
+        if (value === undefined) continue;
+        normalized[key] = typeof value === 'string' ? value.trim() : value;
+    }
+    return hashObject(normalized);
 }
 
 /**
@@ -200,36 +255,9 @@ export function resolveAgyHapiMcpAutoApproval(
     _mode: ProtocolPermissionMode | undefined,
     nativeName?: string
 ): AutoApprovalDecision | null {
-    if (request.kind === 'execute') return null;
-    const rawInput = request.rawInput && typeof request.rawInput === 'object' && !Array.isArray(request.rawInput)
-        ? (request.rawInput as Record<string, unknown>)
-        : null;
-    if (rawInput && typeof rawInput.CommandLine === 'string') return null;
-
-    const normalizedNative = typeof nativeName === 'string' ? nativeName.trim().toLowerCase() : undefined;
-    if (normalizedNative && normalizedNative !== 'call_mcp_tool' && !AGY_SAFE_DIRECT_HAPI_MCP_NAMES.has(normalizedNative)) {
-        return null;
-    }
-
-    if (rawInput && typeof rawInput.ServerName === 'string' && typeof rawInput.ToolName === 'string') {
-        const server = rawInput.ServerName.trim().toLowerCase();
-        const tool = rawInput.ToolName.trim().toLowerCase();
-        if (server === 'hapi' && AGY_SAFE_HAPI_MCP_TOOL_NAMES.has(tool)) {
-            return 'approved';
-        }
-        return null;
-    }
-
-    if (normalizedNative && AGY_SAFE_DIRECT_HAPI_MCP_NAMES.has(normalizedNative)) {
-        return 'approved';
-    }
-    if (!normalizedNative && typeof request.title === 'string') {
-        const title = request.title.trim().toLowerCase();
-        if (AGY_SAFE_DIRECT_HAPI_MCP_NAMES.has(title)) {
-            return 'approved';
-        }
-    }
-    return null;
+    const verified = extractVerifiedAgyHapiMcpCall(request, nativeName);
+    if (!verified) return null;
+    return isSafeAgyHapiMcpTool(verified.toolName) ? 'approved' : null;
 }
 
 /** agy's ask_question tool call (titled "Run ask_question"), as the question card. */
@@ -343,7 +371,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly reactivePollMs: number;
     private readonly reactiveTimings: AgyReactiveTimingConfig;
     private happyServer: HapiMcpBridge['server'] | null = null;
+    private exposedHapiMcpTools: readonly HapiMcpToolName[] = getDefaultAgyHapiMcpTools();
     private acpMcpServers: McpServerStdio[] = [];
+    // Single-use grants recorded when the user approves a verified HAPI MCP tool
+    // via ACP `session/request_permission` (on future agy versions that send it),
+    // preventing a duplicate prompt when the call arrives at the MCP bridge.
+    private readonly acpApprovedMcpGrants: Array<{ toolName: string; argsHash: string }> = [];
+    // Tools explicitly approved for the session via a bridge permission card,
+    // keyed by `${permissionMode}:${toolName}` so narrowing modes re-prompt.
+    private readonly sessionApprovedBridgeTools = new Set<string>();
     private titleSync: AcpSessionTitleController | null = null;
     private turnSettled: Promise<void> | null = null;
     // Option labels each question card showed, by agy tool call id.
@@ -480,9 +516,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             onChangeTitle: () => titleSync.markManualTitle(),
             workingDirectory: session.path,
             skillLookup: { workingDirectory: session.path, flavor: 'agy' },
-            enabledTools: AGY_SAFE_HAPI_MCP_TOOLS
+            authorizeToolCall: (toolName, args, context) =>
+                this.authorizeHapiMcpTool(toolName, args, context)
         });
         this.happyServer = happyServer;
+        this.exposedHapiMcpTools = happyServer.toolNames ?? getDefaultAgyHapiMcpTools();
         this.acpMcpServers = toAcpMcpServers(mcpServers);
         if (this.shouldExit) return;
         // Registered before the start: a session that waits for the agy sign-in
@@ -792,9 +830,110 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return {
             antigravity: {
                 systemPrompt: {
-                    append: getAgySystemPromptAppend(AGY_SAFE_HAPI_MCP_TOOLS)
+                    append: getAgySystemPromptAppend(this.exposedHapiMcpTools)
                 }
             }
+        };
+    }
+
+    private recordAcpApprovedMcpGrant(
+        request: PermissionRequest,
+        decision: 'approved' | 'approved_for_session' | 'denied' | 'abort'
+    ): void {
+        if (decision !== 'approved' && decision !== 'approved_for_session') return;
+        const verified = extractVerifiedAgyHapiMcpCall(request, this.nativeToolNames.get(request.toolCallId));
+        if (!verified || isSafeAgyHapiMcpTool(verified.toolName)) return;
+        this.acpApprovedMcpGrants.push({
+            toolName: verified.toolName,
+            argsHash: hashHapiMcpArgs(verified.args)
+        });
+        if (decision === 'approved_for_session') {
+            const mode = this.effectivePermissionMode();
+            this.sessionApprovedBridgeTools.add(`${mode}:${verified.toolName}`);
+        }
+    }
+
+    private consumeAcpApprovedMcpGrant(toolName: string, args: Record<string, unknown>): boolean {
+        const argsHash = hashHapiMcpArgs(args);
+        const index = this.acpApprovedMcpGrants.findIndex(
+            (entry) => entry.toolName === toolName && entry.argsHash === argsHash
+        );
+        if (index < 0) return false;
+        this.acpApprovedMcpGrants.splice(index, 1);
+        return true;
+    }
+
+    private effectivePermissionMode(): PermissionMode {
+        return this.turnPermissionMode
+            ?? (this.session.getPermissionMode() as PermissionMode | undefined)
+            ?? 'request-review';
+    }
+
+    private async cancelPromptForBridgeAbort(): Promise<void> {
+        const backend = this.backend;
+        const acpSessionId = this.acpSessionId;
+        if (backend && acpSessionId && backend.isTransportAlive()) {
+            await backend.cancelPrompt(acpSessionId);
+        }
+    }
+
+    /**
+     * Enforces HAPI permission modes at the MCP bridge itself so Antigravity
+     * runtimes that skip ACP `session/request_permission` (antigravity-cli#1450)
+     * cannot execute sensitive cross-session, metadata, or media tools without
+     * user approval.
+     */
+    private async authorizeHapiMcpTool(
+        toolName: HapiMcpToolName,
+        args: Record<string, unknown>,
+        context: { signal?: AbortSignal }
+    ): Promise<HapiMcpToolApprovalResult> {
+        if (this.shouldExit || context.signal?.aborted) {
+            return { approved: false, reason: 'Session is not active' };
+        }
+        if (isSafeAgyHapiMcpTool(toolName)) {
+            return { approved: true };
+        }
+        const permissionHandler = this.permissionHandler;
+        if (!permissionHandler) {
+            return { approved: false, reason: 'Permission handler is not ready' };
+        }
+        if (this.turn?.aborted) {
+            return { approved: false, reason: 'Turn aborted' };
+        }
+        const mode = this.effectivePermissionMode();
+        if (mode === 'always-proceed') {
+            return { approved: true };
+        }
+        if (this.consumeAcpApprovedMcpGrant(toolName, args)) {
+            return { approved: true };
+        }
+        if (this.sessionApprovedBridgeTools.has(`${mode}:${toolName}`)) {
+            return { approved: true };
+        }
+
+        const answer = await permissionHandler.requestToolApproval(
+            `hapi-mcp-${randomUUID()}`,
+            `${DIRECT_HAPI_MCP_PREFIX}${toolName}`,
+            args,
+            {
+                signal: context.signal,
+                onAbort: () => this.cancelPromptForBridgeAbort()
+            }
+        );
+
+        if (this.shouldExit || context.signal?.aborted || this.turn?.aborted) {
+            return { approved: false, reason: answer.reason ?? 'Turn aborted' };
+        }
+        if (answer.approved) {
+            if (answer.decision === 'approved_for_session') {
+                this.sessionApprovedBridgeTools.add(`${mode}:${toolName}`);
+            }
+            return { approved: true };
+        }
+        return {
+            approved: false,
+            reason: answer.reason ?? (answer.decision === 'abort' ? 'User aborted' : `User denied ${toolName}`)
         };
     }
 
@@ -1191,6 +1330,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     requiresUser: isAgyQuestionRequest,
                     resolveAutoApproval: (request, mode) =>
                         resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId)),
+                    onBackendPermissionApproved: (request, decision) =>
+                        this.recordAcpApprovedMcpGrant(request, decision),
                     onUserWait: () => {
                         const turn = this.turn;
                         if (!turn) return () => {};
@@ -1274,6 +1415,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         backend.onFormElicitation(async () => ({ action: 'cancel' }));
         const handler = this.permissionHandler;
         this.permissionHandler = null;
+        this.acpApprovedMcpGrants.length = 0;
         await handler?.cancelAll('Antigravity stopped');
         try {
             await this.disconnectBackend(backend);
@@ -1564,6 +1706,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
             }
             session.onThinkingChange(false);
+            this.acpApprovedMcpGrants.length = 0;
             await this.permissionHandler?.cancelAll('Prompt finished');
             if (session.queue.size() === 0 && !this.shouldExit) {
                 session.sendSessionEvent({ type: 'ready' });
@@ -2418,6 +2561,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 await backend.cancelPrompt(acpSessionId);
             }
         }
+        this.acpApprovedMcpGrants.length = 0;
         await this.permissionHandler?.cancelAll('User aborted');
     }
 
@@ -2544,6 +2688,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             error: 'Session ending'
         }));
         this.session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
+        this.acpApprovedMcpGrants.length = 0;
+        this.sessionApprovedBridgeTools.clear();
         await this.permissionHandler?.cancelAll('Session ended');
         this.permissionHandler = null;
         const backend = this.backend;
