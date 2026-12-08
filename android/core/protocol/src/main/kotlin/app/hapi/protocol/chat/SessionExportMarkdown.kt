@@ -41,6 +41,7 @@ internal fun formatDisplayLinkMarkdown(href: String, title: String?): String {
         .replace("*", "\\*")
         .replace("_", "\\_")
         .replace("`", "\\`")
+        .replace("~", "\\~")
     // Keep raw spaces, existing %escapes, and IPv6 host brackets; percent-encode
     // literal <>; escape & so CommonMark entity decode matches card href.
     val destination = href

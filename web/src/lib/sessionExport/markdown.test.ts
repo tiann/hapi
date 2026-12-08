@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
+import remarkGfm from 'remark-gfm'
 import { serializeSessionMarkdown, formatDisplayLinkMarkdown } from './markdown'
 import type { HapiSessionExport } from '@hapi/protocol/sessionExport'
 
@@ -331,6 +332,36 @@ describe('serializeSessionMarkdown', () => {
         expect(labelText).toBe(href)
         expect(labelText).toContain('&copy;')
         expect(labelText).not.toContain('©')
+    })
+
+    it('keeps GFM strikethrough markers literal in untitled labels', () => {
+        const href = 'https://example.com/~~draft~~'
+        const markdown = formatDisplayLinkMarkdown({ href })
+        expect(markdown).toContain('\\~\\~draft\\~\\~')
+
+        type MdNode = {
+            type: string
+            url?: string
+            value?: string
+            children?: MdNode[]
+        }
+        const tree = unified().use(remarkParse).use(remarkGfm).parse(markdown) as MdNode
+        const links: MdNode[] = []
+        const deletions: MdNode[] = []
+        const visit = (node: MdNode) => {
+            if (node.type === 'link' || node.type === 'linkReference') links.push(node)
+            if (node.type === 'delete') deletions.push(node)
+            for (const child of node.children ?? []) visit(child)
+        }
+        visit(tree)
+        expect(links).toHaveLength(1)
+        expect(links[0]?.url).toBe(href)
+        expect(deletions).toHaveLength(0)
+        const labelText = (links[0]?.children ?? [])
+            .map((child) => (child.type === 'text' ? child.value ?? '' : ''))
+            .join('')
+        expect(labelText).toBe(href)
+        expect(labelText).toContain('~~draft~~')
     })
 
     it('whitelists HAPI per-session display_links tool-call input in export markdown', () => {

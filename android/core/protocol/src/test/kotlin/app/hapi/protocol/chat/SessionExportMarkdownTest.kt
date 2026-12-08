@@ -658,6 +658,35 @@ class SessionExportMarkdownTest {
         assertFalse("©" in markdown)
     }
 
+    @Test
+    fun `display-links export escapes tildes in untitled labels so GFM strikethrough stays literal`() {
+        val href = "https://example.com/~~draft~~"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl7", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl7",
+                        "urls": [
+                          { "href": "$href" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [https://example.com/\\~\\~draft\\~\\~](<$href>)" in markdown)
+        assertFalse("~~draft~~](<$href>)" in markdown)
+    }
+
     // ------------------------------------------------------------- timestamps --
 
     @Test

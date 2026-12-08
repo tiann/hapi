@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import {
     createDisplayLinksCredentialSource,
+    DISPLAY_LINKS_LOCK_HOLDER,
     ensureDisplayLinksToken,
     readDisplayLinksToken,
     reclaimStaleDisplayLinksLockDir,
+    releaseDisplayLinksLockDir,
     resolveDisplayLinksCredential,
+    writeDisplayLinksLockHolder,
 } from './displayLinksAuth'
 import { resolveHapiHomeDir } from '@/configuration'
 
@@ -185,6 +188,8 @@ describe('display-links credential home', () => {
         expect(reclaimStaleDisplayLinksLockDir(lockDir, staleObserved)).toBe(true)
         expect(existsSync(lockDir)).toBe(false)
         mkdirSync(lockDir)
+        const victimToken = 'victim-holder'
+        writeDisplayLinksLockHolder(lockDir, victimToken)
         const fresh = statSync(lockDir)
         // Linux may reuse the inode; mtime is what distinguishes fresh vs stale.
         expect(fresh.mtimeMs).not.toBe(staleObserved.mtimeMs)
@@ -196,37 +201,45 @@ describe('display-links credential home', () => {
         const restored = statSync(lockDir)
         expect(restored.ino).toBe(fresh.ino)
         expect(restored.dev).toBe(fresh.dev)
-        expect(restored.mtimeMs).toBe(fresh.mtimeMs)
+        expect(readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8')).toBe(victimToken)
 
         // After the holder releases, a real ensure still converges on one token.
-        rmSync(lockDir, { recursive: true, force: true })
+        releaseDisplayLinksLockDir(lockDir, victimToken)
         const token = ensureDisplayLinksToken(sessionId, root)
         expect(token).toMatch(/^[0-9a-f]{64}$/)
         expect(readFileSync(path, 'utf8').trim()).toBe(token)
     })
 
-    it('reclaim restores when rename raced a replacement before inode check', () => {
-        root = mkdtempSync(join(tmpdir(), 'hapi-home-ino-'))
-        const lockDir = join(root, 'display-links.token.lock')
+    it('third writer between move and restore keeps the lock; victim unlock cannot wipe it', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-vacancy-'))
+        const path = join(root, 'sessions', 'ffffffff-0000-1111-2222-333344445555', 'display-links.token')
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+        const lockDir = `${path}.lock`
         mkdirSync(lockDir)
-        const observed = statSync(lockDir)
-        // Simulate: another process already moved `observed` aside and we are
-        // about to rename a different directory that now sits at lockDir —
-        // covered by delayed-contender test above. Also assert reclaim of the
-        // true stale inode still succeeds when nothing raced.
         const past = new Date(Date.now() - 60_000)
         utimesSync(lockDir, past, past)
-        const stale = statSync(lockDir)
-        expect(stale.ino).toBe(observed.ino)
-        expect(reclaimStaleDisplayLinksLockDir(lockDir, stale)).toBe(true)
-        expect(existsSync(lockDir)).toBe(false)
-        // A second reclaim against a vanished path is a no-op miss.
-        expect(reclaimStaleDisplayLinksLockDir(lockDir, stale)).toBe(false)
-        // Keep renameSync import honest for readers of the race comments.
+        const staleObserved = statSync(lockDir)
+
+        expect(reclaimStaleDisplayLinksLockDir(lockDir, staleObserved)).toBe(true)
         mkdirSync(lockDir)
-        const other = `${lockDir}.other`
-        renameSync(lockDir, other)
+        const victimToken = 'victim-holder'
+        writeDisplayLinksLockHolder(lockDir, victimToken)
+
+        const thirdToken = 'third-writer'
+        expect(reclaimStaleDisplayLinksLockDir(lockDir, staleObserved, {
+            afterMoveBeforeVerify: () => {
+                mkdirSync(lockDir)
+                writeDisplayLinksLockHolder(lockDir, thirdToken)
+            },
+        })).toBe(false)
+
+        expect(existsSync(lockDir)).toBe(true)
+        expect(readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8')).toBe(thirdToken)
+        // Victim's unlock must not delete the third writer's lock.
+        releaseDisplayLinksLockDir(lockDir, victimToken)
+        expect(existsSync(lockDir)).toBe(true)
+        expect(readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8')).toBe(thirdToken)
+        releaseDisplayLinksLockDir(lockDir, thirdToken)
         expect(existsSync(lockDir)).toBe(false)
-        renameSync(other, lockDir)
     })
 })

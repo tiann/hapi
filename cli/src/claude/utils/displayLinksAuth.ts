@@ -39,9 +39,36 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
 const TOKEN_LOCK_STALE_MS = 10_000
 const TOKEN_LOCK_WAIT_MS = 5_000
 
+/** Ownership stamp inside `${tokenPath}.lock` so unlock cannot wipe a foreign holder. */
+export const DISPLAY_LINKS_LOCK_HOLDER = '.holder'
+
 function sleepMs(ms: number): void {
     const buf = new Int32Array(new SharedArrayBuffer(4))
     Atomics.wait(buf, 0, 0, ms)
+}
+
+export function writeDisplayLinksLockHolder(lockDir: string, holderToken: string): void {
+    writeFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), holderToken, {
+        encoding: 'utf8',
+        mode: 0o600,
+        flag: 'wx',
+    })
+}
+
+/** Remove the lock dir only when it still carries our holder token. */
+export function releaseDisplayLinksLockDir(lockDir: string, holderToken: string): void {
+    try {
+        const held = readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8')
+        if (held !== holderToken) return
+        rmSync(lockDir, { recursive: true, force: true })
+    } catch {
+        // Missing or unreadable — leave whatever is there.
+    }
+}
+
+export type ReclaimStaleDisplayLinksLockHooks = {
+    /** Test hook: runs after rename away, before inode/mtime verify + restore. */
+    afterMoveBeforeVerify?: (tomb: string) => void
 }
 
 /**
@@ -52,11 +79,16 @@ function sleepMs(ms: number): void {
  * mtime is required because Linux often reuses the same inode for a mkdir that
  * immediately follows rmdir of the prior lock dir.
  *
+ * If a third writer acquires the vacant path between move and restore, restore
+ * fails with EEXIST: we drop the tomb and leave their lock. Combined with
+ * holder-token unlock, the prior holder will not wipe that third writer.
+ *
  * Exported for regression tests that simulate a delayed contender.
  */
 export function reclaimStaleDisplayLinksLockDir(
     lockDir: string,
     observed: Pick<Stats, 'dev' | 'ino' | 'mtimeMs'>,
+    hooks?: ReclaimStaleDisplayLinksLockHooks,
 ): boolean {
     const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
     try {
@@ -65,6 +97,7 @@ export function reclaimStaleDisplayLinksLockDir(
         // Another reclaimer moved it first.
         return false
     }
+    hooks?.afterMoveBeforeVerify?.(tomb)
     let moved: Stats
     try {
         moved = statSync(tomb)
@@ -76,11 +109,11 @@ export function reclaimStaleDisplayLinksLockDir(
         || moved.ino !== observed.ino
         || moved.mtimeMs !== observed.mtimeMs
     ) {
-        // We renamed a different (fresh) lock — put it back.
+        // We renamed a different (fresh) lock — put it back if the path is free.
         try {
             renameSync(tomb, lockDir)
         } catch {
-            // Holder may already have recreated; drop the tomb.
+            // Third writer filled the vacancy; leave their lock, drop the tomb.
             try {
                 rmSync(tomb, { recursive: true, force: true })
             } catch {
@@ -103,14 +136,12 @@ function withDisplayLinksTokenLock<T>(path: string, fn: () => T): T {
     while (true) {
         try {
             mkdirSync(lockDir)
+            const holderToken = randomBytes(16).toString('hex')
+            writeDisplayLinksLockHolder(lockDir, holderToken)
             try {
                 return fn()
             } finally {
-                try {
-                    rmSync(lockDir, { recursive: true, force: true })
-                } catch {
-                    // Best-effort unlock.
-                }
+                releaseDisplayLinksLockDir(lockDir, holderToken)
             }
         } catch (error) {
             const code = error && typeof error === 'object' && 'code' in error

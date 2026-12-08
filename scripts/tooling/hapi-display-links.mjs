@@ -65,6 +65,26 @@ function sleepMs(ms) {
     Atomics.wait(buf, 0, 0, ms)
 }
 
+const DISPLAY_LINKS_LOCK_HOLDER = '.holder'
+
+function writeDisplayLinksLockHolder(lockDir, holderToken) {
+    writeFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), holderToken, {
+        encoding: 'utf8',
+        mode: 0o600,
+        flag: 'wx',
+    })
+}
+
+function releaseDisplayLinksLockDir(lockDir, holderToken) {
+    try {
+        const held = readFileSync(join(lockDir, DISPLAY_LINKS_LOCK_HOLDER), 'utf8')
+        if (held !== holderToken) return
+        rmSync(lockDir, { recursive: true, force: true })
+    } catch {
+        // Missing or foreign lock — leave it.
+    }
+}
+
 /** Match CLI ensureDisplayLinksToken — mkdir lock + rename publish. */
 function ensureDisplayLinksTokenFile(tokenPath) {
     if (existsSync(tokenPath)) {
@@ -77,6 +97,8 @@ function ensureDisplayLinksTokenFile(tokenPath) {
     while (true) {
         try {
             mkdirSync(lockDir)
+            const holderToken = randomBytes(16).toString('hex')
+            writeDisplayLinksLockHolder(lockDir, holderToken)
             try {
                 if (existsSync(tokenPath)) {
                     const existing = readFileSync(tokenPath, 'utf8').trim()
@@ -101,11 +123,7 @@ function ensureDisplayLinksTokenFile(tokenPath) {
                 }
                 return candidate
             } finally {
-                try {
-                    rmSync(lockDir, { recursive: true, force: true })
-                } catch {
-                    // Best-effort unlock.
-                }
+                releaseDisplayLinksLockDir(lockDir, holderToken)
             }
         } catch (error) {
             if (error?.code !== 'EEXIST') throw error
@@ -114,8 +132,8 @@ function ensureDisplayLinksTokenFile(tokenPath) {
                 const age = Date.now() - observed.mtimeMs
                 if (age > TOKEN_LOCK_STALE_MS) {
                     // Match CLI reclaimStaleDisplayLinksLockDir — rename then
-                    // verify dev/ino/mtime so a delayed contender cannot steal a
-                    // fresh lock (Linux may reuse the inode after rmdir+mkdir).
+                    // verify dev/ino/mtime; on restore EEXIST leave the third
+                    // writer's lock (holder-token unlock won't wipe them).
                     const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
                     try {
                         renameSync(lockDir, tomb)

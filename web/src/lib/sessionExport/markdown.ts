@@ -96,6 +96,7 @@ export function formatDisplayLinkMarkdown(url: { href: string; title?: string })
         .replace(/\*/g, '\\*')
         .replace(/_/g, '\\_')
         .replace(/`/g, '\\`')
+        .replace(/~/g, '\\~')
     // Angle-bracket destinations keep raw spaces, existing %escapes, and IPv6
     // host brackets intact (encodeURI would turn %20→%2520 and [→%5B). Literal
     // <> are percent-encoded; bare & becomes &amp; so CommonMark entity decode
