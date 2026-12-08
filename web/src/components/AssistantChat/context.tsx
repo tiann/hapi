@@ -18,6 +18,13 @@ export type HappyChatContextValue = {
     inputTranslationEnabled?: boolean
     disabled: boolean
     allowInactiveFork?: boolean
+    /**
+     * The DSH historical-fork view is derived live (DSH flavor + native id +
+     * same-machine online capability) instead of persisted metadata: its
+     * message-level fork entries stay available even while the session is
+     * inactive, and only fork-at-message is offered.
+     */
+    dshHistoricalFork?: boolean
     onRefresh: () => void
     codexPlanProposalId?: string | null
     onContinuePlan?: (planId: string) => void

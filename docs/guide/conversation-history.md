@@ -1,5 +1,5 @@
 ---
-description: "Fork, rewind, branch across harnesses and export HAPI conversations, with per-agent support for Claude Code, Codex, OpenCode, Grok and Pi."
+description: "Fork, rewind, branch across harnesses and export HAPI conversations, with per-agent support for Claude Code, Codex, OpenCode, Grok, Pi and DeepSeek Harness."
 ---
 
 # Fork, rewind, branch and export
@@ -26,7 +26,8 @@ Fork and rewind use each agent's own history API, so support depends on the agen
 | Grok Build | Yes¹ | Yes¹ | Yes¹ | — | — |
 | OpenCode | v2 only¹ | v2 only¹ | v2 only¹ | — | — |
 | Pi | Yes¹ | Yes¹ | Yes¹ | — | — |
-| Gemini, Kimi, Copilot, Cursor, Antigravity, DeepSeek Harness | — | — | — | — | — |
+| DeepSeek Harness | — | Yes, verified completed history (Web only) | — | — | — |
+| Gemini, Kimi, Copilot, Cursor, Antigravity | — | — | — | — | — |
 
 ¹ Detected when the session starts. HAPI shows the control only if the installed agent version provides the API:
 
@@ -48,7 +49,7 @@ When the agent finishes a turn, a **Fork** button appears in the action row of t
 
 On agents that support it, earlier user messages also show **Fork**. The new session keeps everything **before** that message. The message you picked and everything after it are left out, so you can send a different prompt from that point.
 
-A message gets the button only if HAPI recorded a native history point for it. Messages from before the agent supported history points, or messages HAPI couldn't map to a native turn, have no button.
+Most agents need a native history point already recorded for the message. DeepSeek Harness instead checks the durable native transcript when you preview the fork.
 
 ### Fork while Codex is working
 
@@ -60,6 +61,14 @@ Codex can fork a completed turn while another turn is still running:
 ### Fork an archived Codex session
 
 You can also fork an inactive Codex session from its chat, or an archived one from the session list. The source machine must be online, and its runner must support archived Codex forks. HAPI forks the stored native thread without reopening the source and without sending it a prompt. For recovery details, see [Codex shared sessions → Fork an archived conversation](./codex-shared-sessions.md#fork-an-archived-conversation).
+
+### Fork a DeepSeek Harness conversation
+
+In Web chat, choose **Fork** on a historical prompt to keep completed turns **before** it. On an assistant reply with a verified following prompt, **Fork** keeps the history **through** that reply. The original stays unchanged, whether idle or archived. The child uses the same working directory; no files are copied or rewound.
+
+The source runner must be online with the stock `@deepseek-ai/dsh` `0.2.2-rc.5` ACP profile and Node.js on macOS or Linux. HAPI checks the selected boundary against native DSH history. If that history cannot be verified or the child cannot load the exact new native session, HAPI reports an error rather than starting a blank session.
+
+If your regular DSH command is a Desktop launcher rather than the official Node CLI, set `HAPI_DSH_FORK_CLI` in the **runner** environment to the absolute path of the matching official CLI's `lib/bin.js`. Restart the runner to advertise the capability, with Node.js 24.9 or later on `PATH`. Keep the primary ACP command as-is; the fork helper must see the same `DSH_HOME` and working directory as the primary runtime.
 
 ### When fork is unavailable
 

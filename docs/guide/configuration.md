@@ -301,6 +301,7 @@ sessions, the runner for remote spawns.
 | `HAPI_DSH_ACP_COMMAND` | DeepSeek Harness | `dsh` (with `--profile acp`) | ACP server executable. |
 | `HAPI_DSH_ACP_ARGS_JSON` | DeepSeek Harness | – | JSON array of ACP server arguments. |
 | `HAPI_DSH_ACP_CONFIG` | DeepSeek Harness | – | Absolute config path for the ACP server. |
+| `HAPI_DSH_FORK_CLI` | DeepSeek Harness | – | Absolute path to the matching official Node CLI `lib/bin.js` for [historical forks](./conversation-history.md#fork-a-deepseek-harness-conversation). Set on the runner; does not change the primary ACP command. |
 
 See [Supported Agents](./agents.md) for installing and authenticating each
 agent.

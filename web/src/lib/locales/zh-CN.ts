@@ -996,6 +996,7 @@ export default {
   'forkPreview.below': '新会话将从此消息之前继续 · 原会话保持不变',
   'forkPreview.currentTail': '复制此对话为一个新会话 · 原会话保持不变',
   'forkPreview.latestCompletedTail': '复制到最后一个已完成的回合 · 原会话中仍在生成的回复不会包含 · 原会话保持不变',
+  'forkPreview.dshHistoricalNote': '复制截至前一完整轮的历史 · 新会话保留同一工作目录 · 不回滚文件',
   'forkPreview.rewindBelow': '回退点之后的消息将被移除 · 更早的消息保留',
   'forkPreview.staleNotice': '预览后对话发生了变化，已为你刷新预览。请再次确认。',
   'forkPreview.cancel': '取消',

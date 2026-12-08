@@ -13,6 +13,8 @@ import {
     isMachineCapabilitySkewed,
 } from '@hapi/protocol/runnerCapabilities'
 import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
+import type { DshHistoricalForkResponse } from '@hapi/protocol/apiTypes'
+import { projectDshForkProof } from './dshForkProof'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
@@ -1010,6 +1012,13 @@ export class SyncEngine {
 
     handleSessionReady(payload: { sid: string; time: number }): void {
         const session = this.sessionCache.getSession(payload.sid)
+        if (session?.metadata?.dshForkPending) {
+            const child = this.sessionCache.refreshSession(payload.sid)
+            const expected = child?.metadata?.dshForkPending
+            // Ready can arrive before the runner's spawn reply. Verify the
+            // native ID, but let the fork coordinator commit the child.
+            if (!child?.metadata || !expected || !this.hasConfirmedDshForkBinding(child.metadata, expected)) return
+        }
         if (session?.metadata?.flavor === 'opencode' && session.metadata.opencodeForkPending) {
             if (session.metadata.conversationHistoryDiverged
                 || session.metadata.opencodeHistoryCheckpoint?.sessionId !== session.metadata.opencodeSessionId
@@ -2203,7 +2212,8 @@ export class SyncEngine {
             deliveryMode?: MessageDeliveryMode | 'default'
         }
     ): Promise<void> {
-        if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
+        if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)
+            || this.sessionCache.getSession(sessionId)?.metadata?.dshForkPending) {
             throw new Error('Conversation history action already in progress')
         }
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
@@ -2504,13 +2514,13 @@ export class SyncEngine {
 
     /**
      * A native fork may be created before its runner child has loaded it. Wait
-     * for the exact persisted native id; Pi additionally requires its
+     * for the exact persisted native id; callers can additionally require a
      * validated `session-ready` event before the fork is visible to callers.
      */
     private async waitForExactNativeForkBound(
         childId: string,
         expectedNativeSessionId: string,
-        metadataKey: 'grokSessionId' | 'piSessionId' | 'opencodeSessionId' | 'codexSessionId',
+        metadataKey: 'grokSessionId' | 'piSessionId' | 'opencodeSessionId' | 'codexSessionId' | 'dshSessionId',
         requireSessionReady: boolean,
         timeoutMs: number = 60_000
     ): Promise<boolean> {
@@ -2521,7 +2531,8 @@ export class SyncEngine {
             const boundId = child?.metadata?.[metadataKey]
             if (typeof boundId === 'string' && boundId.length > 0) {
                 if (boundId !== expectedNativeSessionId) return false
-                if (!requireSessionReady || this.sessionReadyIds.has(childId)) return true
+                if (!requireSessionReady || (this.sessionReadyIds.has(childId)
+                    && (metadataKey !== 'dshSessionId' || child?.active))) return true
             }
             if (child && !child.active && Date.now() - startedAt > 5_000) {
                 return false
@@ -3049,6 +3060,47 @@ export class SyncEngine {
         return null
     }
 
+    private dshForkBinding(source: Session, namespace: string): { machineId: string; directory: string; nativeSessionId: string } {
+        this.assertConversationHistoryIdle(source, false, false)
+        const metadata = source.metadata
+        if (metadata?.flavor !== 'dsh' || !metadata.machineId || !metadata.path || !metadata.dshSessionId || metadata.dshForkPending) {
+            throw new Error('This DSH session has no native history binding')
+        }
+        const machine = this.getMachineByNamespace(metadata.machineId, namespace)
+        if (!machine?.active || !machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.DshHistoricalFork)) {
+            throw new Error('The source runner must be online and support DSH historical fork')
+        }
+        return { machineId: metadata.machineId, directory: metadata.path, nativeSessionId: metadata.dshSessionId }
+    }
+
+    private hasConfirmedDshForkBinding(metadata: NonNullable<Session['metadata']>, nativeSessionId: string): boolean {
+        return metadata.flavor === 'dsh' && Boolean(metadata.machineId) && metadata.dshSessionId === nativeSessionId
+            && metadata.dshConfirmedNativeId?.machineId === metadata.machineId
+            && metadata.dshConfirmedNativeId?.sessionId === nativeSessionId
+    }
+
+    private commitDshFork(childId: string, namespace: string, nativeSessionId: string): boolean {
+        if (!this.sessionReadyIds.has(childId)) return false
+        const child = this.sessionCache.refreshSession(childId)
+        if (!child?.active || child.namespace !== namespace || child.metadata?.dshForkPending !== nativeSessionId
+            || !this.hasConfirmedDshForkBinding(child.metadata, nativeSessionId)) return false
+        const result = this.store.sessions.updateSessionMetadata(childId, {
+            ...child.metadata, dshForkPending: undefined
+        }, child.metadataVersion, namespace, { touchUpdatedAt: false })
+        if (result.result !== 'success') return false
+        this.sessionCache.refreshSession(childId)
+        return true
+    }
+
+    private dshForkFailure(response: Extract<DshHistoricalForkResponse, { type: 'error' }>): string {
+        switch (response.code) {
+            case 'unavailable': return 'Native DSH historical fork is unavailable on the source runner'
+            case 'unverified': return 'The selected turn could not be verified against native DSH history'
+            case 'boundary_moved': return 'The native DSH history boundary changed since preview'
+            case 'indeterminate': return 'The native DSH fork outcome was not confirmed; retry only the same preview'
+        }
+    }
+
     /**
      * Read-only fork/rewind preview answered by the boundary owner. Runs the
      * same admission guards as confirm, without taking the history-action
@@ -3099,6 +3151,13 @@ export class SyncEngine {
         }
         if (this.archivedForkPending(sessionId, namespace) && (!source.metadata?.codexArchivedFork || source.active)) {
             return { type: 'error', message: 'Archived fork is pending; wait for its child binding before creating another branch' }
+        }
+
+        if (flavor === 'dsh') {
+            if (intent !== 'message' || !messageLocalId) {
+                return { type: 'error', message: 'Choose a historical message in this DSH conversation' }
+            }
+            return this.buildForkPreviewResponse(sessionId, source, flavor, 'message', messageLocalId)
         }
 
         if (!source.active) {
@@ -3198,9 +3257,32 @@ export class SyncEngine {
         }
         let resolved: ResolvedBoundary<StoredMessage>
         try {
-            resolved = mode === 'rewind'
-                ? resolveRewindBoundary(rows, messageLocalId!)
-                : resolveForkBoundary(rows, { mode, messageLocalId, cutBeforeLocalId: nativeCut.cutBeforeLocalId })
+            if (flavor === 'dsh' && mode === 'message' && messageLocalId) {
+                const { machineId, ...binding } = this.dshForkBinding(source, source.namespace)
+                const { prefix, ...proof } = projectDshForkProof(rows, messageLocalId)
+                const epoch = this.store.messages.getMessageEpoch(sessionId)
+                const response = await this.rpcGateway.dshHistoricalFork(machineId, source.namespace, {
+                    action: 'preview', ...binding, ...proof
+                })
+                if (response.type === 'error') throw new Error(this.dshForkFailure(response))
+                if (response.type !== 'preview') throw new Error('The source runner did not verify this DSH preview')
+                const refreshed = this.getSessionByNamespace(sessionId, source.namespace)
+                if (!refreshed || refreshed.active !== source.active || refreshed.metadata?.dshSessionId !== binding.nativeSessionId
+                    || refreshed.metadata?.machineId !== machineId || refreshed.metadata?.path !== binding.directory
+                    || epoch !== this.store.messages.getMessageEpoch(sessionId)
+                    || JSON.stringify(rows) !== JSON.stringify(this.store.messages.getAllMessages(sessionId))) {
+                    throw new Error('The source conversation changed while the preview was prepared; try again')
+                }
+                this.dshForkBinding(refreshed, source.namespace)
+                const keptProof = createHash('sha256').update(JSON.stringify(proof.turns.slice(0, proof.keptTurnCount))).digest('hex')
+                nativeCut = { nativeTurnId: `${response.endSeq}:${randomUUID()}:${keptProof}` }
+                const prefixIds = new Set(prefix.map(row => row.id))
+                resolved = { prefix, excluded: rows.filter(row => row.invokedAt != null && !prefixIds.has(row.id)), tailSeq: invokedTailSeq(rows) }
+            } else {
+                resolved = mode === 'rewind'
+                    ? resolveRewindBoundary(rows, messageLocalId!)
+                    : resolveForkBoundary(rows, { mode, messageLocalId, cutBeforeLocalId: nativeCut.cutBeforeLocalId })
+            }
         } catch (error) {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
@@ -3251,16 +3333,22 @@ export class SyncEngine {
             || source.metadata?.capabilities?.conversationHistory?.forkLatestCompleted !== true)) {
             return { type: 'error', message: 'No verified completed turn is available for this session' }
         }
-        if (!source.active) return this.forkArchivedCodexSession(source, namespace, messageLocalId)
+        const dsh = this.resolveFlavor(source) === 'dsh'
+        const sourceDshId = dsh ? source.metadata?.dshSessionId : undefined
+        if (!source.active && !dsh) return this.forkArchivedCodexSession(source, namespace, messageLocalId)
+        const dshBoundary = dsh && boundary?.nativeTurnId?.match(/^(\d+):([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}):([a-f0-9]{64})$/i)
         try {
-            this.assertConversationHistoryIdle(source, (Boolean(messageLocalId) || latestCompleted) && this.resolveFlavor(source) === 'codex')
+            this.assertConversationHistoryIdle(source, (Boolean(messageLocalId) || latestCompleted) && this.resolveFlavor(source) === 'codex', !dsh)
         } catch (error) {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
+        }
+        if (dsh && (!messageLocalId || !dshBoundary || !Number.isSafeInteger(Number(dshBoundary[1])))) {
+            return { type: 'error', message: 'Preview a verified historical DSH turn before forking' }
         }
 
         const history = source.metadata?.capabilities?.conversationHistory
         if (messageLocalId) {
-            if (history?.forkAtMessage !== true) {
+            if (!dsh && history?.forkAtMessage !== true) {
                 return { type: 'error', message: 'Historical fork is not supported for this session' }
             }
             try {
@@ -3279,15 +3367,60 @@ export class SyncEngine {
         }
 
         let rpcResult: Awaited<ReturnType<RpcGateway['forkConversation']>>
+        let dshPrefix: StoredMessage[] | undefined
+        const dshChildId = dshBoundary && messageLocalId
+            ? branchSessionId(namespace, sessionId, `${dshBoundary[2]}:${dshBoundary[1]}:${messageLocalId}`)
+            : undefined
         try {
-            rpcResult = await this.rpcGateway.forkConversation(
-                sessionId,
-                latestCompleted
-                    ? { latestCompleted: true, ...(boundary?.nativeTurnId ? { lastTurnId: boundary.nativeTurnId } : {}) }
-                    : messageLocalId
-                        ? { messageLocalId }
-                        : boundary?.nativeTurnId ? { lastTurnId: boundary.nativeTurnId } : {}
-            )
+            if (dsh && dshBoundary && dshChildId && messageLocalId) {
+                const { machineId: boundMachine, ...binding } = this.dshForkBinding(source, namespace)
+                const { prefix, ...proof } = projectDshForkProof(this.store.messages.getAllMessages(sessionId), messageLocalId)
+                const keptProof = createHash('sha256').update(JSON.stringify(proof.turns.slice(0, proof.keptTurnCount))).digest('hex')
+                if (keptProof !== dshBoundary[3]) {
+                    return { type: 'error', code: 'boundary_moved', message: 'The verified DSH history prefix changed since preview' }
+                }
+                dshPrefix = prefix
+                const endSeq = Number(dshBoundary[1])
+                const operationId = dshBoundary[2]!
+                const result = await this.rpcGateway.dshHistoricalFork(boundMachine, namespace, {
+                    action: 'fork', ...binding, ...proof, expectedEndSeq: endSeq, operationId
+                })
+                if (result.type === 'error') {
+                    return { type: 'error', message: this.dshForkFailure(result),
+                        ...(result.code === 'boundary_moved' ? { code: 'boundary_moved' as const } : {}) }
+                }
+                if (result.type !== 'fork' || result.operationId !== operationId || result.endSeq !== endSeq
+                    || result.nativeSessionId === binding.nativeSessionId) {
+                    throw new Error('The source runner did not verify an independent DSH fork')
+                }
+                const existing = this.getSessionByNamespace(dshChildId, namespace)
+                if (existing) {
+                    const sameChild = existing.metadata?.forkedFrom === sessionId && existing.metadata?.machineId === boundMachine
+                        && existing.metadata?.flavor === 'dsh' && existing.metadata?.path === binding.directory
+                    if (sameChild && existing.metadata?.dshSessionId === result.nativeSessionId && !existing.metadata?.dshForkPending) {
+                        return { type: 'success', sessionId: existing.id }
+                    }
+                    if (!sameChild || existing.metadata?.dshForkPending !== result.nativeSessionId) {
+                        throw new Error('The existing HAPI session is not the pending DSH fork child')
+                    }
+                    if (this.commitDshFork(existing.id, namespace, result.nativeSessionId)) {
+                        return { type: 'success', sessionId: existing.id }
+                    }
+                    // Keep the pending input fence while stopping the old wrapper.
+                    // A retry reuses the original native receipt; it never forks again.
+                    await this.cleanupFailedForkChild(existing.id, boundMachine, true, namespace)
+                }
+                rpcResult = { nativeSessionId: result.nativeSessionId }
+            } else {
+                rpcResult = await this.rpcGateway.forkConversation(
+                    sessionId,
+                    latestCompleted
+                        ? { latestCompleted: true, ...(boundary?.nativeTurnId ? { lastTurnId: boundary.nativeTurnId } : {}) }
+                        : messageLocalId
+                            ? { messageLocalId }
+                            : boundary?.nativeTurnId ? { lastTurnId: boundary.nativeTurnId } : {}
+                )
+            }
         } catch (error) {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
@@ -3329,16 +3462,21 @@ export class SyncEngine {
         source = refreshedSource
 
         const flavor = this.resolveFlavor(source)
+        if (dsh && (flavor !== 'dsh' || source.metadata?.machineId !== machineId || source.metadata?.path !== directory
+            || source.metadata?.dshSessionId !== sourceDshId
+            || !boundary || this.boundaryMovedReason(sessionId, source, boundary, 'message', messageLocalId))) {
+            return { type: 'error', code: 'boundary_moved', message: 'The source conversation changed during the DSH fork' }
+        }
         if (flavor === 'opencode'
             && (rpcResult.opencodeHistoryCheckpoint?.sessionId !== rpcResult.nativeSessionId
                 || rpcResult.opencodeHistoryCheckpoint.localMessageIds?.length !== 0
                 || rpcResult.opencodeHistoryCheckpoint.localPublicationPending)) {
             return { type: 'error', message: 'OpenCode fork did not return a verified child history checkpoint' }
         }
-        const childId = randomUUID()
+        const childId = dshChildId || randomUUID()
         let prefix
         try {
-            prefix = resolveForkBoundary(this.store.messages.getAllMessages(sessionId), {
+            prefix = dshPrefix ?? resolveForkBoundary(this.store.messages.getAllMessages(sessionId), {
                 mode: messageLocalId ? 'message' : 'current',
                 messageLocalId
             }).prefix
@@ -3380,6 +3518,8 @@ export class SyncEngine {
         } else if (flavor === 'opencode') {
             childMetadata.opencodeHistoryCheckpoint = rpcResult.opencodeHistoryCheckpoint
             childMetadata.opencodeForkPending = true
+        } else if (flavor === 'dsh') {
+            childMetadata.dshForkPending = rpcResult.nativeSessionId
         } else if (flavor === 'grok') {
             childMetadata.grokSessionId = rpcResult.nativeSessionId
         } else if (flavor === 'pi') {
@@ -3397,6 +3537,10 @@ export class SyncEngine {
 
         let childCreated = false
         let spawnAttempted = false
+        if (dsh) {
+            this.sessionReadyIds.delete(childId)
+            this.historyActionsInFlight.add(childId)
+        }
         try {
             this.sessionCache.getOrCreateSession(
                 `fork:${childId}`,
@@ -3445,11 +3589,13 @@ export class SyncEngine {
                 undefined,
                 rpcResult.forkSession === true,
                 undefined,
-                rpcResult.resumeSessionAt
+                rpcResult.resumeSessionAt,
+                dsh ? namespace : undefined
             )
             if (spawn.type !== 'success') {
                 throw new Error(spawn.message)
             }
+            if (dsh && spawn.sessionId !== childId) throw new Error('The runner did not bind the requested DSH fork child')
             // CLI bootstrap can replace the provisional fork metadata before
             // the child becomes ready. Restore the generated fork title only
             // when startup left the child without an explicit title or summary.
@@ -3500,17 +3646,31 @@ export class SyncEngine {
                 this.completeOpencodeForkValidation(childId, namespace)
             }
 
+            if (flavor === 'dsh') {
+                // No native id is pre-seeded for a DSH child. It must be written
+                // by the newly spawned wrapper after the strict native resume.
+                if (!await this.waitForExactNativeForkBound(childId, rpcResult.nativeSessionId, 'dshSessionId', true, 150_000)
+                    || !this.commitDshFork(childId, namespace, rpcResult.nativeSessionId)) {
+                    throw new Error('DSH fork could not load the exact native session')
+                }
+            }
+
             return { type: 'success', sessionId: childId }
         } catch (error) {
             if (childCreated) {
+                // deleteSession rejects a history-action lock. The persisted
+                // DSH pending marker still blocks input while cleanup runs.
+                if (dsh) this.historyActionsInFlight.delete(childId)
                 try {
-                    await this.cleanupFailedForkChild(childId, machineId, spawnAttempted)
+                    await this.cleanupFailedForkChild(childId, machineId, spawnAttempted, dsh ? namespace : undefined)
                 } catch (cleanupError) {
                     const message = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
                     return { type: 'error', message: `Fork failed; child cleanup was not confirmed: ${message}` }
                 }
             }
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
+        } finally {
+            if (dsh) this.historyActionsInFlight.delete(childId)
         }
     }
 
@@ -3518,10 +3678,13 @@ export class SyncEngine {
     private async cleanupFailedForkChild(
         childId: string,
         machineId: string,
-        spawnAttempted: boolean
+        spawnAttempted: boolean,
+        namespace?: string
     ): Promise<void> {
         if (spawnAttempted) {
-            const status = await this.rpcGateway.stopRunnerSession(machineId, childId)
+            const status = namespace
+                ? await this.rpcGateway.stopRunnerSession(machineId, childId, { namespace })
+                : await this.rpcGateway.stopRunnerSession(machineId, childId)
             if (status === 'still_alive' || status === 'unknown') {
                 throw new Error('Fork child termination was not confirmed')
             }
@@ -5659,6 +5822,9 @@ export class SyncEngine {
         }
 
         let initialSession = access.session
+        if (initialSession.metadata?.dshForkPending) {
+            return { type: 'error', message: 'The native DSH fork startup is not yet verified', code: 'resume_unavailable' }
+        }
         if (initialSession.metadata?.codexResumePending) {
             if (!await this.reconcileCodexResume(initialSession)) return { type: 'error', message: 'Codex resume startup is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
             initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession

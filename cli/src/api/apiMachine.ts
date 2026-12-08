@@ -6,7 +6,7 @@ import { io, type Socket } from 'socket.io-client'
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { logger } from '@/ui/logger'
-import { ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
+import { DshHistoricalForkRequestSchema, ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
 import { configuration } from '@/configuration'
 import type { ClientToServerEvents, ServerToClientEvents, Update, UpdateMachineBody } from '@hapi/protocol'
 import {
@@ -634,6 +634,14 @@ export class ApiMachineClient {
     }
 
     setRPCHandlers({ spawnSession, stopSession, requestShutdown }: MachineRpcHandlers): void {
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.DshHistoricalFork, async (raw: unknown) => {
+            const parsed = DshHistoricalForkRequestSchema.safeParse(raw)
+            if (!parsed.success || !(await this.pathPolicy.allowsSpawn(parsed.data.directory))) {
+                return { type: 'error', code: 'unavailable' }
+            }
+            const { runDshHistoricalFork } = await import('@/dsh/utils/dshNativeForkHelper')
+            return runDshHistoricalFork(parsed.data)
+        })
         this.rpcHandlerManager.registerHandler(RPC_METHODS.ForkArchivedCodex, async (raw: unknown) => {
             const request = ForkArchivedCodexRequestSchema.parse(raw)
             const { forkArchivedCodex } = await import('@/codex/shared/archivedFork')

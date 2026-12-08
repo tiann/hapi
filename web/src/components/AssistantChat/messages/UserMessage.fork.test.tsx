@@ -102,9 +102,13 @@ function ThreadMessages() {
 function Harness({
     boundaryProbe,
     metadataOverrides,
+    disabled = false,
+    dshHistoricalFork,
 }: {
     boundaryProbe: { id: string | null }
     metadataOverrides?: Record<string, unknown>
+    disabled?: boolean
+    dshHistoricalFork?: boolean
 }) {
     const blocksByIdRef = useRef<Map<string, ChatBlock>>(new Map())
     const messages = useMemo(() => buildMessages(), [])
@@ -144,7 +148,8 @@ function Harness({
                     metadata: metadata as never,
                     terminalToolDisplayMode: 'detailed',
                     showSessionSummaryInChat: false,
-                    disabled: false,
+                    disabled,
+                    dshHistoricalFork,
                     onRefresh: () => {},
                     onBranchConversation,
                     onForkConversation: async () => {},
@@ -186,6 +191,64 @@ describe('UserMessage historical fork affordance', () => {
             expect(card).not.toBeNull()
             expect(card!.querySelectorAll('[data-testid="message-fork"]')).toHaveLength(1)
         }
+    })
+
+    // DSH historical fork: the entry is derived live (no persisted wrapper
+    // capability), offers fork-at-message only, and stays available while the
+    // session is archived as long as the runner is online.
+    it('renders DSH fork-at-message entries on an archived session and no current fork', async () => {
+        const boundaryProbe: { id: string | null } = { id: null }
+        render(
+            <I18nProvider>
+                <Harness
+                    boundaryProbe={boundaryProbe}
+                    disabled
+                    dshHistoricalFork
+                    metadataOverrides={{
+                        flavor: 'dsh',
+                        capabilities: { conversationHistory: { forkAtMessage: true } },
+                        conversationHistoryPoints: { 'u-local-2': true, 'u-local-3': true },
+                    }}
+                />
+            </I18nProvider>,
+        )
+        await screen.findAllByText(/Fixture user message \d/)
+        // u-local-2 and u-local-3 carry a point; the first turn does not.
+        const second = screen.getByText('Fixture user message 2').closest('[data-hapi-message-role="user"]')
+        const third = screen.getByText('Fixture user message 3').closest('[data-hapi-message-role="user"]')
+        const first = screen.getByText('Fixture user message 1').closest('[data-hapi-message-role="user"]')
+        expect(second!.querySelectorAll('[data-testid="message-fork"]')).toHaveLength(1)
+        expect(third!.querySelectorAll('[data-testid="message-fork"]')).toHaveLength(1)
+        expect(first!.querySelectorAll('[data-testid="message-fork"]')).toHaveLength(0)
+        // No current fork on the latest boundary (the last assistant card)
+        // and no rewind anywhere.
+        const boundary = document.getElementById(`hapi-message-${boundaryProbe.id}`)
+        expect(boundaryProbe.id).toMatch(/^agent-text:/)
+        expect(boundary!.querySelectorAll('[data-testid="message-fork"]')).toHaveLength(0)
+        // This harness passes no assistantForkPoints map, so only the user
+        // rows carry the entry here; the assistant-card mapping is covered by
+        // SessionChat.dsh-fork.test.tsx.
+        expect(document.querySelectorAll('[data-testid="message-fork"]')).toHaveLength(2)
+        expect(screen.queryByRole('button', { name: 'Rewind' })).toBeNull()
+    })
+
+    it('hides the DSH entries when the derived view is off while the session is archived', async () => {
+        const boundaryProbe: { id: string | null } = { id: null }
+        render(
+            <I18nProvider>
+                <Harness
+                    boundaryProbe={boundaryProbe}
+                    disabled
+                    metadataOverrides={{
+                        flavor: 'dsh',
+                        capabilities: { conversationHistory: { forkAtMessage: true } },
+                        conversationHistoryPoints: { 'u-local-2': true, 'u-local-3': true },
+                    }}
+                />
+            </I18nProvider>,
+        )
+        await screen.findAllByText(/Fixture user message \d/)
+        expect(document.querySelectorAll('[data-testid="message-fork"]')).toHaveLength(0)
     })
 
     it('keeps current-only behavior on the latest completed boundary', async () => {

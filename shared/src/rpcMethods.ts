@@ -78,6 +78,7 @@ export const RPC_METHODS = {
     ForkConversation: 'fork-conversation',
     PreviewForkBoundary: 'preview-fork-boundary',
     ForkArchivedCodex: 'fork-archived-codex',
+    DshHistoricalFork: 'dsh-historical-fork-v1',
     RewindConversation: 'rewind-conversation',
     UsageQueryGetSettings: 'usage-query-get-settings',
     UsageQuerySaveSettings: 'usage-query-save-settings',

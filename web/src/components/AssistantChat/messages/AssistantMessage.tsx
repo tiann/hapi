@@ -78,7 +78,7 @@ export function HappyAssistantMessage() {
         !showForkCurrent
         && history?.forkAtMessage
         && historicalForkLocalId
-        && !ctx.disabled
+        && (!ctx.disabled || ctx.allowInactiveFork === true || ctx.dshHistoricalFork === true)
         && ctx.onForkConversation
     )
 

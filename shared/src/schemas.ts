@@ -370,6 +370,8 @@ export const MetadataSchema = z.object({
     }).optional(),
     // Hub-owned until the child's first validated session-ready is committed.
     opencodeForkPending: z.literal(true).optional(),
+    // Hub-owned native id expected by a DSH fork pending exact ACP resume.
+    dshForkPending: z.string().min(1).optional(),
     opencodeWorkerId: z.string().optional(),
     opencodeWorkerProcess: z.object({ workerId: z.string().min(1), pid: z.number().int().positive(),
         startMarker: z.string().min(1) }).optional(),

@@ -34,10 +34,10 @@ function toolOnlyRewindView(): ForkPreviewView {
     }
 }
 
-function renderDialog(view: ForkPreviewView, onConfirm: () => Promise<void>) {
+function renderDialog(view: ForkPreviewView, onConfirm: () => Promise<void>, dshHistorical = false) {
     return render(
         <I18nProvider>
-            <ForkPreviewDialog isOpen view={view} onCancel={vi.fn()} onConfirm={onConfirm} />
+            <ForkPreviewDialog isOpen view={view} dshHistorical={dshHistorical} onCancel={vi.fn()} onConfirm={onConfirm} />
         </I18nProvider>
     )
 }
@@ -70,6 +70,21 @@ describe('ForkPreviewDialog error and footer handling', () => {
             </I18nProvider>
         )
         expect(screen.queryByTestId('fork-preview-error')).toBeNull()
+    })
+
+    it('shows the DSH historical note only when the flow is a DSH fork', () => {
+        renderDialog(messageView, vi.fn(async () => {}), true)
+        const note = screen.getByTestId('fork-preview-dsh-note')
+        expect(note).toHaveTextContent(/previous completed round/)
+        expect(note).toHaveTextContent(/same working directory/)
+        expect(note).toHaveTextContent(/not rolled back/)
+        // The generic message-mode footer stays.
+        expect(screen.getByText(/resumes just before this message/)).toBeTruthy()
+    })
+
+    it('omits the DSH historical note for other forks', () => {
+        renderDialog(messageView, vi.fn(async () => {}))
+        expect(screen.queryByTestId('fork-preview-dsh-note')).toBeNull()
     })
 
     it('keeps the deleted-count footer for a rewind that only deletes non-text rows', () => {

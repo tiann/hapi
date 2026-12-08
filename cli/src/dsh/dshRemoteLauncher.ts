@@ -90,6 +90,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             permissionMode?: string
             onModelRollback?: (model: string | null) => void
             onConfigDiscovered?: (model: string | null) => void
+            strictResume?: { nativeSessionId: string | undefined }
+            onReady?: () => void
             /** A reasoning-effort switch failed (or the model exposes no
              * thought_level option): the argument is the live effort
              * preference in the picker's domain — undefined = none tracked,
@@ -180,6 +182,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         }, () => this.abortController.abort(),
         // A rejected cancel must not leave the loop on the aborted signal.
         () => { if (this.abortController.signal.aborted) this.abortController = new AbortController() })
+        this.opts.onReady?.()
 
         while (!this.shouldExit) {
             await this.waitForAbortBarrier();
@@ -298,7 +301,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 const terminalAbortsBeforeRespawn = this.terminalAbortCount
                 let resumed = false
                 try {
-                    if (this.session.sessionId && backend.supportsSessionResume()) {
+                    if (this.opts.strictResume) {
+                        acpSessionId = await this.resumeExactFork(backend)
+                        resumed = true
+                    } else if (this.session.sessionId && backend.supportsSessionResume()) {
                         try {
                             acpSessionId = await backend.resumeSession({
                                 sessionId: this.session.sessionId,
@@ -335,6 +341,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     const failureMessage = `DSH session restart failed: ${message}`
                     this.session.sendSessionEvent({ type: 'message', message: failureMessage })
                     this.messageBuffer.addMessage(failureMessage, 'status')
+                    if (this.opts.strictResume) {
+                        // A mismatched resume may have opened a different native
+                        // session. Retire that child without dispatching input.
+                        await backend.disconnect().catch(() => undefined)
+                    }
                     this.backend = null
                     this.acpSessionId = null
                     this.session.onThinkingChange(false)
@@ -641,6 +652,20 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private async resumeExactFork(backend: ReturnType<typeof createDshBackend>): Promise<string> {
+        const expected = this.opts.strictResume?.nativeSessionId
+        if (!expected || this.session.sessionId !== expected || !backend.supportsSessionResume()) {
+            throw new Error('DSH fork requires an exact native session resume')
+        }
+        const restored = await backend.resumeSession({
+            sessionId: expected,
+            cwd: this.session.path,
+            mcpServers: this.acpMcpServers
+        })
+        if (restored !== expected) throw new Error('DSH returned a different session ID for the fork')
+        return restored
+    }
+
     /**
      * Create a dsh backend and drive it to a live, fully configured ACP
      * session: initialize → resume-or-new session → pin + flush
@@ -677,7 +702,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         try {
             await backend.initialize()
             const resumeSessionId = this.session.sessionId
-            if (resumeSessionId && backend.supportsSessionResume()) {
+            if (this.opts.strictResume) {
+                acpSessionId = await this.resumeExactFork(backend)
+            } else if (resumeSessionId && backend.supportsSessionResume()) {
                 try {
                     acpSessionId = await backend.resumeSession({
                         sessionId: resumeSessionId,
@@ -720,6 +747,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             this.session.onSessionFound(acpSessionId)
             const flushed = await this.session.client.flushMetadata()
             if (!flushed) {
+                if (this.opts.strictResume) throw new Error('DSH fork native binding was not persisted')
                 logger.warn(`[dsh-acp] dshSessionId metadata write did not ACK within the flush window (acpSessionId=${acpSessionId})`)
             }
         } catch (error) {

@@ -13,6 +13,9 @@ import {
     ArchiveCodexSessionRpcResponseSchema,
     AgentAvailabilityResponseSchema,
     AgentQuotasResponseSchema,
+    DshHistoricalForkResponseSchema,
+    type DshHistoricalForkRequest,
+    type DshHistoricalForkResponse,
     CursorChatStoreStatusSchema,
     ListCodexSessionsRpcResponseSchema,
     ListOpencodeSessionsRpcResponseSchema,
@@ -258,7 +261,7 @@ export class RpcGateway {
     async stopRunnerSession(
         machineId: string,
         sessionId: string,
-        opts?: { processStartMarker?: string; timeoutMs?: number }
+        opts?: { processStartMarker?: string; timeoutMs?: number; namespace?: string }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> {
         const timeoutMs = opts?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
         const started = performance.now()
@@ -267,7 +270,7 @@ export class RpcGateway {
             result = await this.machineRpc(machineId, RPC_METHODS.StopSession, {
                 sessionId,
                 ...(opts?.processStartMarker ? { processStartMarker: opts.processStartMarker } : {}),
-            }, timeoutMs)
+            }, timeoutMs, opts?.namespace)
         } catch (error) {
             if (error instanceof RpcTargetMissingError) throw error
             // Ack timeout does not cancel the remote stop. Preserve uncertainty
@@ -329,7 +332,8 @@ export class RpcGateway {
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
         reservedSessionId?: string,
         /** Claude: resume the spawned child truncated to this entry uuid. */
-        resumeSessionAt?: string
+        resumeSessionAt?: string,
+        namespace?: string
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -369,7 +373,8 @@ export class RpcGateway {
                     forkSession: forkSession === true,
                     resumeSessionAt
                 },
-                agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
+                agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS,
+                namespace
             )
             if (result && typeof result === 'object') {
                 const obj = result as Record<string, unknown>
@@ -836,6 +841,18 @@ export class RpcGateway {
         return { nativeSessionId: result.nativeSessionId }
     }
 
+    async dshHistoricalFork(machineId: string, namespace: string, request: DshHistoricalForkRequest): Promise<DshHistoricalForkResponse> {
+        // Leave ample headroom for JSON-RPC framing and other traffic on this runner.
+        if (Buffer.byteLength(JSON.stringify(request)) > 2 * 1024 * 1024) {
+            return { type: 'error', code: 'unverified' }
+        }
+        const result = await this.machineRpc(machineId, RPC_METHODS.DshHistoricalFork, request,
+            request.action === 'preview' ? 25_000 : 45_000, namespace)
+        const parsed = DshHistoricalForkResponseSchema.safeParse(result)
+        if (!parsed.success) throw new Error('The runner did not return a valid DSH history response')
+        return parsed.data
+    }
+
     async clearConversation(sessionId: string): Promise<{ sessionId: string }> {
         return await this.sessionRpc(sessionId, RPC_METHODS.ClearConversation, {}, 120_000) as { sessionId: string }
     }
@@ -890,19 +907,22 @@ export class RpcGateway {
         machineId: string,
         method: string,
         params: unknown,
-        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        namespace?: string
     ): Promise<unknown> {
-        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs)
+        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs, namespace)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS): Promise<unknown> {
+    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, namespace?: string): Promise<unknown> {
         const socketId = this.rpcRegistry.getSocketIdForMethod(method)
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
         }
 
         const socket = this.io.of('/cli').sockets.get(socketId)
-        if (!socket) {
+        // The registry uses wire method names, not tenant keys. Never send a
+        // scoped request to a socket authenticated for another namespace.
+        if (!socket || (namespace !== undefined && socket.data.namespace !== namespace)) {
             throw new RpcTargetMissingError(method, 'socket-disconnected')
         }
 

@@ -32,7 +32,7 @@ type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId'
 export function resolveConfirmedDshIdentity(
     metadata: NonNullable<Session['metadata']>
 ): { machineId: string; sessionId: string } | null {
-    if (metadata.flavor !== 'dsh') return null
+    if (metadata.flavor !== 'dsh' || metadata.dshForkPending) return null
     const machineId = metadata.machineId
     const sessionId = metadata.dshSessionId
     if (typeof machineId !== 'string' || machineId.length === 0) return null
