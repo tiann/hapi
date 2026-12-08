@@ -472,7 +472,8 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   workspace `.agents/mcp_config.json`, and over ACP HAPI attaches its full MCP
   bridge (self-session tools `change_title`, `session_job`, `session_waiting`,
   `skill_lookup`, peer tools `list_peers` / `inspect_peer` / `ping_peer` /
-  `spawn_peer` unless `HAPI_DISABLE_PEER_TOOLS=1`, `link_pr`, and inline media
+  `spawn_peer` unless `HAPI_DISABLE_PEER_TOOLS=1`, `link_pr` (when GitHub PR
+  awareness is enabled in **Settings → Features**), and inline media
   tools `display_image` / `display_video` / `display_media`). Unlike agy's own
   tools — which follow agy's `toolPermission` setting — sensitive HAPI MCP tools
   (`inspect_peer`, `ping_peer`, `spawn_peer`, `link_pr`, `display_*`) are gated

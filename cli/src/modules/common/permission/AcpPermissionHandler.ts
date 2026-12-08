@@ -330,6 +330,10 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         return this.usedIds.has(id) || this.pendingRequests.has(id)
     }
 
+    hasPendingBridgeApprovals(): boolean {
+        return this.bridgeApprovals.size > 0
+    }
+
     hasPendingRequests(): boolean {
         return this.pendingBackendRequests.size > 0
             || this.userQuestions.size > 0

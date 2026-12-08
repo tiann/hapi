@@ -333,7 +333,14 @@ function makeSession(sessionId: string | null = null) {
 function launch(
     session: AgySession,
     backends: FakeAgyBackend[],
-    opts: { cancelHardStopMs?: number; killSettleMs?: number; brainDir?: string } = {}
+    opts: {
+        cancelHardStopMs?: number;
+        killSettleMs?: number;
+        brainDir?: string;
+        reactivePollMs?: number;
+        reactiveSettleMs?: number;
+        reactiveToolParkMs?: number;
+    } = {}
 ) {
     const created: FakeAgyBackend[] = [];
     const launcher = new AgyAcpRemoteLauncher(session, {
@@ -341,6 +348,9 @@ function launch(
         cancelHardStopMs: opts.cancelHardStopMs ?? 2_000,
         killSettleMs: opts.killSettleMs,
         brainDir: opts.brainDir,
+        reactivePollMs: opts.reactivePollMs,
+        reactiveSettleMs: opts.reactiveSettleMs,
+        reactiveToolParkMs: opts.reactiveToolParkMs,
         createBackend: () => {
             const backend = backends.shift() ?? new FakeAgyBackend();
             created.push(backend);
@@ -3578,6 +3588,193 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             .resolves.toEqual({ approved: false, reason: 'Turn aborted' });
 
         // Because agy ignored session/cancel, cancelHardStopMs retires the backend.
+        await vi.waitFor(() => expect(backend.disconnected).toBe(true));
+
+        queue.close();
+        await run;
+    });
+
+    it('keeps the prior wakeup permission mode during pre-prompt drain until the next prompt dispatches', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async () => {});
+        let releaseTurn2!: () => void;
+        backend.promptScripts.push(async () => {
+            await new Promise<void>((resolve) => { releaseTurn2 = resolve; });
+        });
+
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+
+        const bridgeOpts = mcpBridgeHarness.calls[0]?.options as {
+            authorizeToolCall: (
+                toolName: string,
+                args: Record<string, unknown>,
+                context: { signal?: AbortSignal }
+            ) => Promise<{ approved: boolean; reason?: string }>;
+        };
+        const permissionRpc = () => client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!;
+        const latestPendingBridgeIds = () => {
+            let state: { requests?: Record<string, { tool: string; arguments: unknown }> } = {};
+            for (const [updater] of client.updateAgentState.mock.calls) {
+                state = (updater as (s: typeof state) => typeof state)(state);
+            }
+            return Object.entries(state.requests ?? {}).filter(([id]) => id.startsWith('hapi-mcp-'));
+        };
+
+        // Turn 1 establishes request-review as the wakeup mode.
+        queue.push('turn 1 under review', REVIEW, 'turn-1');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+        // Hold Turn 2 in its pre-prompt setup/drain via setModelGate before session/prompt dispatches.
+        let releaseDrain!: () => void;
+        backend.setModelGate = new Promise<void>((resolve) => { releaseDrain = resolve; });
+        queue.push('turn 2 under always-proceed', { permissionMode: 'always-proceed', model: 'gemini-4-argon-high' }, 'turn-2');
+        await vi.waitFor(() => expect(backend.setModeCalls).toHaveLength(2));
+
+        // While Turn 2 has not yet dispatched to ACP, a draining wakeup call must still prompt under request-review.
+        const drainCall = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer-1', message: 'draining' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [drainReqId] = latestPendingBridgeIds()[0]!;
+        await permissionRpc()({ id: drainReqId, approved: false, decision: 'denied' });
+        await expect(drainCall).resolves.toEqual({ approved: false, reason: 'User denied ping_peer' });
+
+        // Once pre-prompt drain finishes and Turn 2 dispatches (onSent), always-proceed activates for the bridge.
+        releaseDrain();
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        await expect(bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer-1', message: 'dispatched' }, {}))
+            .resolves.toEqual({ approved: true });
+        expect(latestPendingBridgeIds()).toHaveLength(0);
+
+        releaseTurn2();
+        queue.close();
+        await run;
+    });
+
+    it('defers ACP wakeup reattachment while a bridge approval card is pending past toolParkMs', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-bridge-wakeup-'));
+        try {
+            const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+            mkdirSync(logsDir, { recursive: true });
+            const transcriptPath = join(logsDir, 'transcript.jsonl');
+
+            const { session, queue, client } = makeSession();
+            const backend = new FakeAgyBackend();
+            const { run } = launch(session, [backend], {
+                brainDir,
+                reactivePollMs: 10,
+                reactiveSettleMs: 15,
+                reactiveToolParkMs: 30
+            });
+            await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+
+            const bridgeOpts = mcpBridgeHarness.calls[0]?.options as {
+                authorizeToolCall: (
+                    toolName: string,
+                    args: Record<string, unknown>,
+                    context: { signal?: AbortSignal }
+                ) => Promise<{ approved: boolean; reason?: string }>;
+            };
+            const permissionRpc = () => client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!;
+            const latestPendingBridgeIds = () => {
+                let state: { requests?: Record<string, { tool: string; arguments: unknown }> } = {};
+                for (const [updater] of client.updateAgentState.mock.calls) {
+                    state = (updater as (s: typeof state) => typeof state)(state);
+                }
+                return Object.entries(state.requests ?? {}).filter(([id]) => id.startsWith('hapi-mcp-'));
+            };
+
+            // Open a bridge approval card for an autonomous wakeup's call_mcp_tool.
+            const pendingInspect = bridgeOpts.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-w' }, {});
+            await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+
+            // Write a wakeup transcript with an outstanding call_mcp_tool that would normally park at 30ms.
+            writeFileSync(transcriptPath, [
+                JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Wakeup' }),
+                JSON.stringify({
+                    step_index: 2,
+                    source: 'MODEL',
+                    type: 'PLANNER_RESPONSE',
+                    status: 'DONE',
+                    tool_calls: [{ name: 'call_mcp_tool', args: { ServerName: '"hapi"', ToolName: '"inspect_peer"' } }]
+                })
+            ].join('\n') + '\n');
+
+            // Wait well beyond reactiveToolParkMs (30ms): no internal ACP prompt should be sent,
+            // and the bridge approval card must remain open and actionable.
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            expect(backend.prompts).toHaveLength(0);
+            expect(latestPendingBridgeIds()).toHaveLength(1);
+
+            const [reqId] = latestPendingBridgeIds()[0]!;
+            await permissionRpc()({ id: reqId, approved: true, decision: 'approved' });
+            await expect(pendingInspect).resolves.toEqual({ approved: true });
+
+            // Finish the wakeup transcript cleanly so runReactiveWakeup exits before queue closes.
+            writeFileSync(transcriptPath, [
+                JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Wakeup' }),
+                JSON.stringify({
+                    step_index: 2,
+                    source: 'MODEL',
+                    type: 'PLANNER_RESPONSE',
+                    status: 'DONE',
+                    tool_calls: [{ name: 'call_mcp_tool', args: { ServerName: '"hapi"', ToolName: '"inspect_peer"' } }]
+                }),
+                JSON.stringify({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' })
+            ].join('\n') + '\n');
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(backend.prompts).toHaveLength(0);
+
+            queue.close();
+            await run;
+        } finally {
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
+
+    it('blocks further sensitive calls and retires agy after aborting an autonomous wakeup bridge approval', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend], { cancelHardStopMs: 30 });
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+
+        const bridgeOpts = mcpBridgeHarness.calls[0]?.options as {
+            authorizeToolCall: (
+                toolName: string,
+                args: Record<string, unknown>,
+                context: { signal?: AbortSignal }
+            ) => Promise<{ approved: boolean; reason?: string }>;
+        };
+        const permissionRpc = () => client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!;
+        const latestPendingBridgeIds = () => {
+            let state: { requests?: Record<string, { tool: string; arguments: unknown }> } = {};
+            for (const [updater] of client.updateAgentState.mock.calls) {
+                state = (updater as (s: typeof state) => typeof state)(state);
+            }
+            return Object.entries(state.requests ?? {}).filter(([id]) => id.startsWith('hapi-mcp-'));
+        };
+
+        // No foreground prompt is open. First grant approved_for_session for link_pr.
+        const linkPending = bridgeOpts.authorizeToolCall('link_pr', { url: 'https://github.com/tiann/hapi/pull/2849' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [linkId] = latestPendingBridgeIds()[0]!;
+        await permissionRpc()({ id: linkId, approved: true, decision: 'approved_for_session' });
+        await expect(linkPending).resolves.toEqual({ approved: true });
+
+        // Now abort an autonomous wakeup's spawn_peer approval card (still no foreground turn).
+        const spawnPending = bridgeOpts.authorizeToolCall('spawn_peer', { directory: '/tmp', message: 'go' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [spawnId] = latestPendingBridgeIds()[0]!;
+        await permissionRpc()({ id: spawnId, approved: false, decision: 'abort' });
+        await expect(spawnPending).resolves.toEqual({ approved: false, reason: 'Turn aborted' });
+        expect(backend.cancelCalls).toContain('agy-conv-new');
+
+        // Even a previously approved_for_session tool is now blocked while the autonomous abort is active.
+        await expect(bridgeOpts.authorizeToolCall('link_pr', { url: 'https://github.com/tiann/hapi/pull/2849' }, {}))
+            .resolves.toEqual({ approved: false, reason: 'Turn aborted' });
+
+        // After cancelHardStopMs, the backend is retired if it stays alive.
         await vi.waitFor(() => expect(backend.disconnected).toBe(true));
 
         queue.close();

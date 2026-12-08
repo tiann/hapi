@@ -444,6 +444,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private defaultModelId: string | null = null;
     private currentModelId: string | null = null;
     private turnPermissionMode: PermissionMode | undefined = undefined;
+    // Bridge permission mode stays pinned to the active wakeup's mode through
+    // pre-prompt setup/drain and switches to the queued turn's mode at ACP dispatch.
+    private bridgeTurnPermissionMode: PermissionMode | undefined = undefined;
+    // Set when the user aborts a bridge approval during an autonomous wakeup
+    // (no foreground AgyTurn) so follow-up calls stay blocked until the backend
+    // stops or is retired.
+    private autonomousBridgeAborted = false;
+    private autonomousAbortRetireTimer: ReturnType<typeof setTimeout> | null = null;
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
@@ -880,21 +888,47 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private effectivePermissionMode(): PermissionMode {
-        return this.turnPermissionMode ?? this.currentWakeupMode().permissionMode;
+        return this.bridgeTurnPermissionMode ?? this.currentWakeupMode().permissionMode;
+    }
+
+    private clearAutonomousBridgeAbort(): void {
+        this.autonomousBridgeAborted = false;
+        if (this.autonomousAbortRetireTimer) {
+            clearTimeout(this.autonomousAbortRetireTimer);
+            this.autonomousAbortRetireTimer = null;
+        }
+    }
+
+    private armAutonomousAbortRetire(backend: AcpSdkBackend | null): void {
+        if (!backend || this.autonomousAbortRetireTimer) return;
+        this.autonomousAbortRetireTimer = setTimeout(() => {
+            this.autonomousAbortRetireTimer = null;
+            if (!this.autonomousBridgeAborted || this.backend !== backend) return;
+            logger.warn('[agy-acp] agy did not stop after autonomous bridge abort; retiring it');
+            this.backendLost = true;
+            void this.retireBackend(backend);
+        }, this.cancelHardStopMs);
+        this.autonomousAbortRetireTimer.unref?.();
     }
 
     private async cancelPromptForBridgeAbort(): Promise<void> {
-        if (this.turn || this.reactiveWakeupAbort) {
+        if (this.turn) {
             await this.cancelActiveTurn();
             return;
         }
-        this.acpApprovedMcpGrants.length = 0;
         const backend = this.backend;
-        const acpSessionId = this.acpSessionId;
-        if (backend && acpSessionId && backend.isTransportAlive()) {
-            await backend.cancelPrompt(acpSessionId);
+        this.autonomousBridgeAborted = true;
+        if (this.reactiveWakeupAbort) {
+            await this.cancelActiveTurn();
+        } else {
+            this.acpApprovedMcpGrants.length = 0;
+            const acpSessionId = this.acpSessionId;
+            if (backend && acpSessionId && backend.isTransportAlive()) {
+                await backend.cancelPrompt(acpSessionId);
+            }
+            await this.permissionHandler?.cancelAll('User aborted');
         }
-        await this.permissionHandler?.cancelAll('User aborted');
+        this.armAutonomousAbortRetire(backend);
     }
 
     /**
@@ -918,7 +952,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (!permissionHandler) {
             return { approved: false, reason: 'Permission handler is not ready' };
         }
-        if (this.turn?.aborted) {
+        if (this.turn?.aborted || this.autonomousBridgeAborted) {
             return { approved: false, reason: 'Turn aborted' };
         }
         const mode = this.effectivePermissionMode();
@@ -942,7 +976,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
         );
 
-        if (this.shouldExit || context.signal?.aborted || this.turn?.aborted) {
+        if (this.shouldExit || context.signal?.aborted || this.turn?.aborted || this.autonomousBridgeAborted) {
             return { approved: false, reason: answer.reason ?? 'Turn aborted' };
         }
         if (answer.approved) {
@@ -1122,6 +1156,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         session.sendSessionEvent({ type: 'ready' });
                     }
                     return;
+                }
+
+                if (this.permissionHandler?.hasPendingBridgeApprovals()) {
+                    // A bridge approval card is already open for the operator; wait for it
+                    // to settle instead of timing out or launching an internal ACP prompt
+                    // whose cleanup would cancel the pending card.
+                    lastProgressAtMs = nowMs;
+                    await this.waitWakeupTick(acpSessionId, pollIntervalMs, abortController.signal);
+                    continue;
                 }
 
                 if (inspection.state === 'timed_out') {
@@ -1436,6 +1479,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const handler = this.permissionHandler;
         this.permissionHandler = null;
         this.acpApprovedMcpGrants.length = 0;
+        this.clearAutonomousBridgeAbort();
         await handler?.cancelAll('Antigravity stopped');
         try {
             await this.disconnectBackend(backend);
@@ -1480,6 +1524,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const internalWakeup = opts.internalWakeup === true;
         const swarmBoardCommand = !internalWakeup ? parseAgySwarmBoardCommand(message) : null;
         const session = this.session;
+        const preDispatchBridgeMode = this.currentWakeupMode().permissionMode;
         if (!internalWakeup) {
             if (!swarmBoardCommand) {
                 applyAgySessionTitleFallback(session.client, message);
@@ -1493,6 +1538,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
         session.onThinkingChange(true);
         this.turnPermissionMode = mode.permissionMode;
+        this.bridgeTurnPermissionMode = preDispatchBridgeMode;
         let releaseSteerWait!: () => void;
         const steerWaitReleased = new Promise<void>((resolve) => { releaseSteerWait = resolve; });
         let acknowledged = false;
@@ -1661,7 +1707,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             // the client's own `session/prompt`, so waiting for
                             // an echo or first output leaves the message stuck
                             // in `Queued` while the model is thinking.
-                            if (!turn.aborted) turn.acknowledge();
+                            if (!turn.aborted) {
+                                this.bridgeTurnPermissionMode = mode.permissionMode;
+                                this.clearAutonomousBridgeAbort();
+                                turn.acknowledge();
+                            }
                         },
                         onAnswered: () => {
                             turn.answeredAt = Date.now();
@@ -1713,6 +1763,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.turn === turn) this.turn = null;
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
             this.turnPermissionMode = undefined;
+            this.bridgeTurnPermissionMode = undefined;
             // agy's usage adds up every model call of a request, so it is not a
             // context size: it goes to the response footer, not the context
             // indicator (no token_count).
@@ -2710,6 +2761,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
         this.acpApprovedMcpGrants.length = 0;
         this.sessionApprovedBridgeTools.clear();
+        this.clearAutonomousBridgeAbort();
         await this.permissionHandler?.cancelAll('Session ended');
         this.permissionHandler = null;
         const backend = this.backend;
