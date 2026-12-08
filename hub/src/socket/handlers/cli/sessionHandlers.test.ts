@@ -536,6 +536,50 @@ describe('cli session handlers', () => {
         expect((webUpdate?.data as { agentState?: { value: unknown } }).agentState?.value).toEqual(expected)
     })
 
+    it('compacts the agent state a version-mismatch ack hands back', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('mismatch-compact', { path: '/tmp', host: 'h' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        // A row written before the hub compacted these inputs on update.
+        ;(store as unknown as { db: { run: (sql: string, ...params: unknown[]) => void } }).db.run(
+            'UPDATE sessions SET agent_state = ? WHERE id = ?',
+            JSON.stringify({
+                completedRequests: {
+                    'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-asked': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }),
+            session.id
+        )
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            },
+            onWebappEvent: () => {}
+        })
+        const acks: unknown[] = []
+
+        socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion + 5,
+            agentState: { completedRequests: {} }
+        }, (response) => acks.push(response))
+
+        expect(acks).toEqual([{
+            result: 'version-mismatch',
+            version: session.agentStateVersion,
+            agentState: {
+                completedRequests: {
+                    'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-asked': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }
+        }])
+    })
+
     it('update-metadata broadcasts the merged value, not the pre-merge payload', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession(

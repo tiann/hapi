@@ -664,7 +664,7 @@ export function updateSessionAgentState(
     const prior = prepareCached(db, 'SELECT agent_state FROM sessions WHERE id = ? AND namespace = ?')
         .get(id, namespace) as { agent_state: string | null } | undefined
 
-    return updateVersionedField({
+    const result = updateVersionedField({
         db,
         table: 'sessions',
         id,
@@ -684,6 +684,13 @@ export function updateSessionAgentState(
             touch_updated_at: hasNewAgentStateRequest(safeJsonParse(prior?.agent_state ?? null), normalized) ? 1 : 0
         }
     })
+    // The mismatch value is the stored state as some other writer left it;
+    // hand the caller the same compacted shape a successful write would keep,
+    // so adopting it does not reintroduce the cleared inputs.
+    if (result.result === 'version-mismatch') {
+        return { ...result, value: compactAnsweredRequestInputs(result.value) }
+    }
+    return result
 }
 
 /**
