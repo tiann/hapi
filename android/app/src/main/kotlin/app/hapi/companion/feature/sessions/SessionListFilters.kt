@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.sessions
 
+import app.hapi.protocol.wire.NativeIdDedup
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 
@@ -12,16 +13,13 @@ import app.hapi.protocol.wire.SessionSummaryMetadata
 object SessionListFilters {
 
     /**
-     * Dedup identity: `flavor:agentSessionId`, or null when the session has no
-     * agent id. Scoped by flavor — `agentSessionId` is flattened from native
-     * ids and can retain a stale cross-flavor value
-     * (`codexSessionId ?? claudeSessionId ?? …`).
+     * Dedup key from the hub-resolved identity (`nativeIdDedup`), compared
+     * exactly as the hub compares it ([NativeIdDedup.key]). The flattened
+     * `agentSessionId` loses which field it came from, so it cannot tell
+     * whether a row is eligible; null when the row never collapses.
      */
-    fun getSessionDedupKey(session: SessionSummary): String? {
-        val agentId = session.metadata?.agentSessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val flavor = session.metadata?.flavor?.takeIf { it.isNotEmpty() } ?: "unknown"
-        return "$flavor:$agentId"
-    }
+    fun getSessionDedupKey(session: SessionSummary): String? =
+        NativeIdDedup.key(session.metadata?.nativeIdDedup)
 
     /**
      * Collapse rows that are multiple views of one agent session (resume

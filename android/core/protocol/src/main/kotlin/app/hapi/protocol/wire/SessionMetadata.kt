@@ -49,6 +49,12 @@ data class SessionMetadata(
     val piSessionId: String? = null,
     val dshSessionId: String? = null,
     /**
+     * `metadata.codexRuntime` — an attached external Codex runtime. Only the
+     * binding is modeled: it is part of the Codex dedup identity
+     * ([NativeIdDedup]).
+     */
+    val codexRuntime: CodexRuntimeBinding? = null,
+    /**
      * Hub-owned "translate my messages to English" toggle; written only via
      * `PATCH /api/sessions/:id {translateInput}`. Absent ⇒ off.
      */
@@ -110,4 +116,10 @@ data class ConversationHistoryCapabilities(
     val forkCurrent: Boolean? = null,
     val forkAtMessage: Boolean? = null,
     val rewindToMessage: Boolean? = null,
+)
+
+/** `metadata.codexRuntime` subset: the binding id only. */
+@Serializable
+data class CodexRuntimeBinding(
+    val bindingId: String? = null,
 )

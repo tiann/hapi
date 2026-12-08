@@ -1,8 +1,10 @@
 package app.hapi.companion.feature.chat.composer
 
 import app.hapi.protocol.wire.FileSearchItem
+import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
+import app.hapi.protocol.wire.SummaryPatching
 import app.hapi.protocol.wire.SummaryText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -519,29 +521,38 @@ class MentionsTest {
         )
     }
 
+    /** List-row metadata as the hub projects it from a row holding [nativeId] in its flavor's field. */
+    private fun peerMetadata(flavor: String, nativeId: String): SessionSummaryMetadata? {
+        val base = SessionMetadata(path = "/w/x", host = "h", name = "Dedup peer", flavor = flavor, machineId = "m1")
+        val full = when (flavor) {
+            "kimi" -> base.copy(kimiSessionId = nativeId)
+            else -> base.copy(claudeSessionId = nativeId)
+        }
+        return SummaryPatching.toSessionSummaryMetadata(full)
+    }
+
     @Test
-    fun `matchSessionsForMention dedupes by flavor and agent session id`() {
+    fun `matchSessionsForMention dedupes by the hub dedup identity`() {
         val pool = listOf(
-            makeSession(
-                id = "newer-but-idle",
-                updatedAt = 999,
-                metadata = SessionSummaryMetadata(path = "/w/x", name = "Dedup peer", flavor = "claude", agentSessionId = "thread-1"),
-            ),
-            makeSession(
-                id = "active-representative",
-                active = true,
-                updatedAt = 10,
-                metadata = SessionSummaryMetadata(path = "/w/x", name = "Dedup peer", flavor = "claude", agentSessionId = "thread-1"),
-            ),
-            makeSession(
-                id = "other-thread",
-                updatedAt = 5,
-                metadata = SessionSummaryMetadata(path = "/w/x", name = "Dedup peer", flavor = "claude", agentSessionId = "thread-2"),
-            ),
+            makeSession(id = "newer-but-idle", updatedAt = 999, metadata = peerMetadata("claude", "thread-1")),
+            makeSession(id = "active-representative", active = true, updatedAt = 10, metadata = peerMetadata("claude", "thread-1")),
+            makeSession(id = "other-thread", updatedAt = 5, metadata = peerMetadata("claude", "thread-2")),
         )
         val hits = Mentions.matchSessionsForMention(pool, "dedup")
         // One representative per agent thread: active wins over newer-but-idle.
         assertEquals(listOf("active-representative", "other-thread"), hits.map { it.id })
+    }
+
+    @Test
+    fun `matchSessionsForMention keeps Kimi rows the hub never merges`() {
+        val pool = listOf(
+            makeSession(id = "kimi-newer", updatedAt = 999, metadata = peerMetadata("kimi", "k")),
+            makeSession(id = "kimi-older", updatedAt = 10, metadata = peerMetadata("kimi", "k")),
+        )
+        assertEquals(
+            setOf("kimi-newer", "kimi-older"),
+            Mentions.matchSessionsForMention(pool, "dedup").map { it.id }.toSet(),
+        )
     }
 
     @Test

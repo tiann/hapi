@@ -1,5 +1,8 @@
 package app.hapi.companion.feature.sessions
 
+import app.hapi.protocol.wire.NativeIdDedup
+import app.hapi.protocol.wire.NativeIdDedupIdentity
+import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 import app.hapi.protocol.wire.SummaryText
@@ -23,6 +26,7 @@ class SessionListFiltersTest {
         summaryText: String? = null,
         flavor: String? = "claude",
         agentSessionId: String? = null,
+        machineId: String? = "m1",
         pinned: Boolean? = null,
         globalPinned: Boolean? = null,
         hasConversationContent: Boolean = true,
@@ -38,20 +42,63 @@ class SessionListFiltersTest {
             path = "/repo/app",
             summary = summaryText?.let { SummaryText(it) },
             flavor = flavor,
+            machineId = machineId,
             agentSessionId = agentSessionId,
+            nativeIdDedup = hubIdentity(flavor, machineId, agentSessionId),
         ),
     )
+
+    /** The identity the hub resolves for a row holding [nativeId] in its flavor's field (Codex's without a flavor). */
+    private fun hubIdentity(flavor: String?, machineId: String?, nativeId: String?): NativeIdDedupIdentity? {
+        if (nativeId == null) return null
+        val base = SessionMetadata(path = "/repo/app", host = "h", flavor = flavor, machineId = machineId)
+        val full = when (flavor) {
+            "claude" -> base.copy(claudeSessionId = nativeId)
+            "cursor" -> base.copy(cursorSessionId = nativeId)
+            "gemini" -> base.copy(geminiSessionId = nativeId)
+            "kimi" -> base.copy(kimiSessionId = nativeId)
+            "dsh" -> base.copy(dshSessionId = nativeId)
+            else -> base.copy(codexSessionId = nativeId)
+        }
+        return NativeIdDedup.resolve(full)
+    }
 
     // ------------------------------------------------------------ dedup key --
 
     @Test
-    fun `dedup key scopes by flavor and trims the agent id`() {
-        assertEquals("claude:agent-1", SessionListFilters.getSessionDedupKey(summary("s", agentSessionId = "agent-1")))
-        assertEquals("codex:agent-1", SessionListFilters.getSessionDedupKey(summary("s", flavor = "codex", agentSessionId = "agent-1")))
-        assertEquals("unknown:agent-1", SessionListFilters.getSessionDedupKey(summary("s", flavor = null, agentSessionId = "agent-1")))
-        // Blank agent id — even after trim — is not a dedup identity.
-        assertNull(SessionListFilters.getSessionDedupKey(summary("s", agentSessionId = "   ")))
-        assertNull(SessionListFilters.getSessionDedupKey(summary("s", agentSessionId = null)))
+    fun `dedup key follows the hub identity, not the flattened agent id`() {
+        val key = { s: SessionSummary -> SessionListFilters.getSessionDedupKey(s) }
+        assertEquals(key(summary("a", agentSessionId = "agent-1")), key(summary("b", agentSessionId = "agent-1")))
+        // Machine-scoped ids never collapse without a recorded machine, or across machines.
+        assertNull(key(summary("s", agentSessionId = "agent-1", machineId = null)))
+        assertFalse(key(summary("a", agentSessionId = "agent-1", machineId = "m1")) == key(summary("b", agentSessionId = "agent-1", machineId = "m2")))
+        // Raw values are compared untrimmed, as the hub compares them.
+        assertFalse(key(summary("a", agentSessionId = " agent-1 ")) == key(summary("b", agentSessionId = "agent-1")))
+        assertNull(key(summary("s", agentSessionId = null)))
+        // A row without the hub identity never collapses, whatever its flattened id.
+        assertNull(key(summary("s", agentSessionId = "agent-1").let { it.copy(metadata = it.metadata?.copy(nativeIdDedup = null)) }))
+    }
+
+    @Test
+    fun `Kimi and DSH rows with the same id stay visible because clients never collapse them`() {
+        for (flavor in listOf("kimi", "dsh")) {
+            val first = summary("$flavor-a", updatedAt = 100, flavor = flavor, agentSessionId = "shared")
+            val second = summary("$flavor-b", updatedAt = 200, flavor = flavor, agentSessionId = "shared")
+            assertEquals(
+                setOf("$flavor-a", "$flavor-b"),
+                SessionListFilters.prepareSidebarSessions(listOf(first, second)).map { it.id }.toSet(),
+            )
+        }
+    }
+
+    @Test
+    fun `machine and native ids containing delimiters do not join keys`() {
+        val west = summary("west", flavor = "cursor", machineId = "runner:west", agentSessionId = "thread")
+        val runner = summary("runner", flavor = "cursor", machineId = "runner", agentSessionId = "west:thread")
+        assertEquals(
+            setOf("west", "runner"),
+            SessionListFilters.deduplicateSessionsByAgentId(listOf(west, runner)).map { it.id }.toSet(),
+        )
     }
 
     @Test
