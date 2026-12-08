@@ -1158,8 +1158,8 @@ export function createSessionsRoutes(
             return c.json({ error: 'Session is inactive' }, 409)
         }
 
-        // Dual-exit (#2740): confirmUnverified archives the hub row when Runner
-        // exit proof is unavailable. Never bypasses live-work refusal.
+        // Three-state (#2740): confirmUnverified archives only when Runner
+        // liveness is unknown (not when still_alive). Never bypasses live-work.
         const confirmUnverified = c.req.query('confirmUnverified') === 'true'
         try {
             await engine.archiveSession(sessionResult.sessionId, { confirmUnverified })

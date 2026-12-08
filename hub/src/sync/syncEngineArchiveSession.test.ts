@@ -835,8 +835,8 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(stopCalls).toBe(0)
     })
 
-    it('confirmUnverified archives a pending still-alive attempt without Kill/Stop (#2740 dual-exit)', async () => {
-        const sessionId = insertActiveSession('sess-pending-confirm-unverified', 'machine-old', 4242)
+    it('confirmUnverified refuses when STATUS-ATTEMPT reports still_alive (#2740 three-state)', async () => {
+        const sessionId = insertActiveSession('sess-pending-confirm-alive', 'machine-old', 4242)
         const attemptId = '55555555-5555-4555-8555-555555555555'
         const current = cache().getSession(sessionId)!
         const metadata = {
@@ -866,8 +866,81 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
                 return 'still_alive'
             }
 
+        const error = await engine.archiveSession(sessionId, { confirmUnverified: true }).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeDefined()
+    })
+
+    it('confirmUnverified archives when STATUS-ATTEMPT returns unknown (#2740 three-state)', async () => {
+        const sessionId = insertActiveSession('sess-pending-confirm-unknown', 'machine-old', 4242)
+        const attemptId = '77777777-7777-4777-8777-777777777777'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'unknown'
+            }
+
         await engine.archiveSession(sessionId, { confirmUnverified: true })
         expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeUndefined()
+    })
+
+    it('confirmUnverified archives when STATUS-ATTEMPT RPC is unreachable (#2740 three-state)', async () => {
+        const sessionId = insertActiveSession('sess-pending-confirm-unreachable', 'machine-old', 4242)
+        const attemptId = '88888888-8888-4888-8888-888888888888'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new Error('runner offline') }
+
+        await engine.archiveSession(sessionId, { confirmUnverified: true })
         expect(killCalls).toBe(0)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
         expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeUndefined()

@@ -3966,16 +3966,22 @@ export class SyncEngine {
     }
 
     /**
-     * Operator-accepted hub archive without Runner exit proof (#2740 dual-exit).
-     * Never bypasses live-work refusal. Skips KillSession/StopSession so a
-     * starting resume attempt cannot be destroyed from an unverified path.
+     * Operator-accepted hub archive when Runner liveness is *unknown* (#2740).
+     *
+     * Three-state invariant (never collapse ALIVE into unverified):
+     * - TERMINATED (already_gone / stopped) → normal verified cleanup
+     * - ALIVE (still_alive) → refuse; confirmUnverified must NOT apply
+     * - No answer (unknown / unreachable / no attempt binding) → this path
+     *
+     * Never KillSession/StopSession here (do not destroy a starting child from
+     * inference). Never records archived while evidence says the worker lives.
      */
     private finalizeUnverifiedArchive(sessionId: string): void {
         const lifecycleState = this.sessionCache.getSession(sessionId)?.metadata?.lifecycleState
         if (lifecycleState !== 'archived') {
             this.sessionCache.markSessionArchivedFromHub(
                 sessionId,
-                'Archived from hub (confirmUnverified; Runner exit not proven)',
+                'Archived from hub (confirmUnverified; Runner liveness unknown)',
             )
             this.emitCliSessionMetadataUpdate(sessionId)
         }
@@ -4074,9 +4080,9 @@ export class SyncEngine {
             }
 
             if (pendingResume?.machineId) {
-                // Dual-exit (#2740): (A) STATUS-ATTEMPT already_gone → verified
-                // cleanup below; (B) confirmUnverified → hub-only archive with
-                // no Kill/Stop (never destroy a starting child from inference).
+                // Three-state (#2740): TERMINATED → fall through to verified
+                // cleanup; ALIVE → refuse (confirmUnverified must not apply);
+                // no answer → confirmUnverified hub-only archive (no Kill/Stop).
                 // Never probe the prior host's PID; never bare sessionId stop
                 // before the safety decision.
                 if (blocksHardArchive(liveBeforeStop)) {
@@ -4084,6 +4090,7 @@ export class SyncEngine {
                 }
                 const attemptId = pendingResume.attemptId
                 if (!attemptId) {
+                    // No attempt binding ⇒ no attempt-scoped answer.
                     if (confirmUnverified) {
                         this.finalizeUnverifiedArchive(sessionId)
                         return
@@ -4097,6 +4104,7 @@ export class SyncEngine {
                         `STATUS-ATTEMPT-${attemptId}`,
                     )
                 } catch {
+                    // Runner unreachable / timeout ⇒ ignorance, not ALIVE.
                     if (confirmUnverified) {
                         this.finalizeUnverifiedArchive(sessionId)
                         return
@@ -4115,11 +4123,15 @@ export class SyncEngine {
                 ) {
                     throw new ArchiveCleanupError('unconfirmed')
                 }
-                if (attemptEvidence !== 'already_gone') {
-                    if (confirmUnverified) {
-                        this.finalizeUnverifiedArchive(sessionId)
-                        return
-                    }
+                if (attemptEvidence === 'already_gone' || attemptEvidence === 'stopped') {
+                    // TERMINATED — continue to KillSession / verified cleanup.
+                } else if (attemptEvidence === 'still_alive') {
+                    // Positive ALIVE evidence — never lie with confirmUnverified.
+                    throw refuseUnconfirmedOrWorking(afterAttempt)
+                } else if (confirmUnverified) {
+                    this.finalizeUnverifiedArchive(sessionId)
+                    return
+                } else {
                     throw refuseUnconfirmedOrWorking(afterAttempt)
                 }
             } else if (reportedMachineId && probeHostPid !== undefined) {
@@ -4145,10 +4157,7 @@ export class SyncEngine {
                     if (probeStatus === 'already_gone' || probeStatus === 'stopped') {
                         // Generation confirmed dead on the reporting machine.
                     } else if (probeStatus === 'still_alive') {
-                        if (confirmUnverified && !blocksHardArchive(liveBeforeStop)) {
-                            this.finalizeUnverifiedArchive(sessionId)
-                            return
-                        }
+                        // Positive ALIVE — confirmUnverified must not apply.
                         throw refuseUnconfirmedOrWorking(liveBeforeStop)
                     } else if (runnerOwned) {
                         let sessionEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
@@ -4158,6 +4167,7 @@ export class SyncEngine {
                                 `STATUS-${probeHostPid}:${sessionId}`,
                             )
                         } catch {
+                            // Unreachable ⇒ ignorance escape only.
                             if (confirmUnverified && !blocksHardArchive(liveBeforeStop)) {
                                 this.finalizeUnverifiedArchive(sessionId)
                                 return
@@ -4169,13 +4179,17 @@ export class SyncEngine {
                         assertInactiveBindingUnchanged(reportedMachineId, probeHostPid)
                         if (sessionEvidence === 'already_gone' || sessionEvidence === 'stopped') {
                             // Inactive Codex binding / verified root exit.
+                        } else if (sessionEvidence === 'still_alive') {
+                            throw refuseUnconfirmedOrWorking(liveBeforeStop)
                         } else if (confirmUnverified && !blocksHardArchive(liveBeforeStop)) {
+                            // unknown — ignorance only
                             this.finalizeUnverifiedArchive(sessionId)
                             return
                         } else {
                             throw refuseUnconfirmedOrWorking(liveBeforeStop)
                         }
                     } else if (confirmUnverified && !blocksHardArchive(liveBeforeStop)) {
+                        // Non-runnerOwned markerless unknown — ignorance escape.
                         this.finalizeUnverifiedArchive(sessionId)
                         return
                     } else {
@@ -4294,7 +4308,11 @@ export class SyncEngine {
                     status = 'already_gone'
                 }
             }
-            if (status === 'still_alive' || status === 'unknown') {
+            if (status === 'still_alive') {
+                // Positive ALIVE — never archive / clear reservation via override.
+                throw new ArchiveCleanupError('unconfirmed')
+            }
+            if (status === 'unknown') {
                 if (confirmUnverified) {
                     this.finalizeUnverifiedArchive(sessionId)
                     return

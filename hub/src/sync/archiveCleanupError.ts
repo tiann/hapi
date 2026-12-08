@@ -32,7 +32,7 @@ export class ArchiveCleanupError extends Error {
                     ? 'Timed out waiting for Runner to confirm session cleanup. Cleanup may still be running; retry to verify its result.'
                     : reason === 'unavailable'
                         ? 'Runner did not confirm session cleanup. Reconnect the Runner and retry to verify its result.'
-                        : 'Session cleanup is not yet confirmed. Retry after the remaining processes have stopped, or POST with confirmUnverified=true to archive the hub row without Runner exit proof (the process may remain).',
+                        : 'Session cleanup is not yet confirmed. Retry after the remaining processes have stopped. If the Runner gave no attempt-scoped answer (unknown / unreachable), POST with confirmUnverified=true to archive the hub row; that override never applies when the Runner reports the worker still alive.',
             { cause }
         )
         this.name = 'ArchiveCleanupError'

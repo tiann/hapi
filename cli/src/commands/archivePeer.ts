@@ -26,8 +26,9 @@ ${chalk.bold('Notes:')}
   Hub refuses while live work is visible (thinking, open tools, background tasks,
   pending requests, metadata.waiting, or idleReconcileExempt) — stop the turn first.
   Verified Runner cleanup still applies after that; unconfirmed stop returns 409.
-  --confirm-unverified archives the hub row without Runner exit proof (process may
-  remain). Never bypasses live-work refusal. Use only when the operator accepts that.
+  --confirm-unverified archives the hub row only when Runner liveness is unknown
+  (unreachable / no attempt-scoped answer). Refused when the Runner reports alive.
+  Never bypasses live-work refusal.
   When a user cites [title](/sessions/<id>) or Copy-reference
   See session "…" (/sessions/<id>) for context, pass that <id> here.
   /sessions/<id> is a hub path - not a local filesystem path.

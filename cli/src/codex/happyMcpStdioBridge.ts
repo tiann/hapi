@@ -520,7 +520,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
     const archivePeerInputSchema: z.ZodTypeAny = z.object({
       sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
       confirmUnverified: z.boolean().optional().describe(
-        'Archive the hub row without Runner exit proof (process may remain). Never bypasses live-work refusal. Operator-accepted only.',
+        'Archive the hub row only when Runner liveness is unknown (unreachable / no attempt answer). Never when still alive; never bypasses live-work refusal. Operator-accepted only.',
       ),
     });
 

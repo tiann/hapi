@@ -42,7 +42,7 @@ export class ArchivePeerError extends Error {
 
 export type ArchivePeerOptions = {
     sessionIdPrefix: string
-    /** Hub archive without Runner exit proof — never bypasses live-work refusal. */
+    /** Hub archive when Runner liveness is unknown — never when still_alive; never bypasses live-work. */
     confirmUnverified?: boolean
     apiUrl?: string
     accessToken?: string
@@ -247,7 +247,7 @@ export async function archivePeer(options: ArchivePeerOptions): Promise<ArchiveP
     onProgress?.('requesting archive...')
 
     if (options.confirmUnverified) {
-        onProgress?.('confirmUnverified=true (hub archive without Runner exit proof)')
+        onProgress?.('confirmUnverified=true (hub archive only if Runner liveness unknown)')
     }
     const { alreadyArchived } = await postArchive(
         apiUrl,
