@@ -1063,6 +1063,22 @@ describe('formatPeerSessionsList', () => {
         expect(text).not.toMatch(/\u001b|\u0007/)
         expect(text).toContain('Restore staging')
     })
+
+    it('verbose rows sanitize promptTitle controls via shared label', async () => {
+        const { formatPeerSessionsList, resolvePeerSessionLabel } = await import('./pingPeer')
+        const dirty = 'Scout\u001b[31m hetzner\u001b[0m\u0007'
+        const session = {
+            id: 'cccccccc-3333-3333-3333-333333333333',
+            active: true,
+            updatedAt: 1,
+            metadata: { promptTitle: dirty, flavor: 'cursor', path: '/tmp/x' }
+        }
+        expect(resolvePeerSessionLabel(session)).toBe('Scout hetzner')
+        const text = formatPeerSessionsList([session])
+        expect(text).not.toMatch(/\u001b|\u0007/)
+        expect(text).toContain('Scout hetzner')
+        expect(text).not.toContain('(unnamed)')
+    })
 })
 
 describe('listPeerSessions auth failures', () => {
@@ -1252,19 +1268,16 @@ describe('HAPI_DISABLE_PEER_TOOLS kill switch', () => {
 })
 
 describe('searchPeerSessions', () => {
-    it('GETs /api/sessions/search with q + limit', async () => {
+    it('POSTs /api/sessions/search with q + limit in JSON body', async () => {
         const { searchPeerSessions } = await import('./pingPeer')
-        let captured: { url?: string; params?: Record<string, unknown> } = {}
+        let captured: { url?: string; body?: unknown } = {}
         const http = createHttpMock({
-            post: (url) => {
+            post: (url, body) => {
                 if (url.endsWith('/api/auth')) {
                     return { status: 200, data: { token: 'jwt' } }
                 }
-                throw new Error(`unexpected POST ${url}`)
-            },
-            get: (url, config) => {
-                captured = { url, params: config?.params }
                 if (url.endsWith('/api/sessions/search')) {
+                    captured = { url, body }
                     return {
                         status: 200,
                         data: {
@@ -1278,7 +1291,7 @@ describe('searchPeerSessions', () => {
                         }
                     }
                 }
-                throw new Error(`unexpected GET ${url}`)
+                throw new Error(`unexpected POST ${url}`)
             }
         })
         const sessions = await searchPeerSessions({
@@ -1289,7 +1302,7 @@ describe('searchPeerSessions', () => {
             http: http as never
         })
         expect(captured.url).toBe('http://hub.test/api/sessions/search')
-        expect(captured.params).toEqual({ q: 'hetzner', limit: 15 })
+        expect(captured.body).toEqual({ q: 'hetzner', limit: 15 })
         expect(sessions).toHaveLength(1)
         expect(sessions[0]!.id).toMatch(/^08461427/)
     })
@@ -1310,13 +1323,10 @@ describe('searchPeerSessions', () => {
                 if (url.endsWith('/api/auth')) {
                     return { status: 200, data: { token: 'jwt' } }
                 }
-                throw new Error(`unexpected POST ${url}`)
-            },
-            get: (url) => {
                 if (url.endsWith('/api/sessions/search')) {
                     return { status, data: { error: `boom-${status}` } }
                 }
-                throw new Error(`unexpected GET ${url}`)
+                throw new Error(`unexpected POST ${url}`)
             }
         })
 

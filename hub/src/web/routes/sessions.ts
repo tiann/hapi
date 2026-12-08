@@ -280,20 +280,21 @@ export function createSessionsRoutes(
 
     // Keyword inventory search — not recency-bounded like list_peers / GET ?limit=.
     // Must be registered before /sessions/:id so "search" is not treated as an id.
-    app.get('/sessions/search', (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const qRaw = c.req.query('q') ?? ''
+    // POST JSON body keeps the query out of Hono's default access log (URL+query).
+    const respondToSessionMetadataSearch = (
+        c: Context<WebAppEnv>,
+        engine: SyncEngine,
+        qRaw: string,
+        limitRaw: unknown
+    ) => {
         const normalizedQuery = normalizeSessionSearchQuery(qRaw)
         if (!normalizedQuery) {
-            return c.json({ error: 'query parameter q is required', code: 'bad_args' }, 400)
+            return c.json({ error: 'query field q is required', code: 'bad_args' }, 400)
         }
 
-        const limitRaw = c.req.query('limit')
-        const parsedLimit = limitRaw === undefined ? 30 : Number(limitRaw)
+        const parsedLimit = limitRaw === undefined || limitRaw === null || limitRaw === ''
+            ? 30
+            : Number(limitRaw)
         // Cap matches GET /sessions (500). MCP/CLI public page stays ≤100; clients
         // request peerListFetchLimit (= page + caller/overflow pad, e.g. 102) so
         // hasMore stays honest after excluding the caller.
@@ -329,7 +330,43 @@ export function createSessionsRoutes(
         })
 
         return c.json({ sessions, q: normalizedQuery })
-    })
+    }
+
+    app.post(
+        '/sessions/search',
+        bodyLimit({
+            maxSize: 8 * 1024,
+            onError: (c) => c.json({ error: 'Session search request too large' }, 413)
+        }),
+        async (c) => {
+            const engine = requireSyncEngine(c, getSyncEngine)
+            if (engine instanceof Response) {
+                return engine
+            }
+
+            let body: { q?: unknown; limit?: unknown } | null
+            try {
+                body = await c.req.json() as { q?: unknown; limit?: unknown }
+            } catch (error) {
+                if (error instanceof Error && error.name === 'BodyLimitError') {
+                    return c.json({ error: 'Session search request too large' }, 413)
+                }
+                body = null
+            }
+            if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+                return c.json({ error: 'Invalid body' }, 400)
+            }
+            if (body.q !== undefined && typeof body.q !== 'string') {
+                return c.json({ error: 'Invalid q' }, 400)
+            }
+            if (body.limit !== undefined && typeof body.limit !== 'number' && typeof body.limit !== 'string') {
+                return c.json({ error: 'Invalid limit' }, 400)
+            }
+
+            const qRaw = typeof body.q === 'string' ? body.q : ''
+            return respondToSessionMetadataSearch(c, engine, qRaw, body.limit)
+        }
+    )
 
     app.get('/sessions/scratchlist-status', (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)

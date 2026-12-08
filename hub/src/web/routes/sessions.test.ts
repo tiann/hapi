@@ -3062,7 +3062,16 @@ describe('sessions routes', () => {
         expect(row?.attachedJobUpdatedAt).toBeLessThan(watermark)
     })
 
-    it('GET /sessions/search ranks exact session id above a title that mentions it', async () => {
+    const postSessionSearch = (
+        app: Hono<WebAppEnv>,
+        body: Record<string, unknown>
+    ) => app.request('/api/sessions/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    })
+
+    it('POST /sessions/search ranks exact session id above a title that mentions it', async () => {
         const targetId = '08461427-9b0e-48c2-82cc-cbb5fad1c148'
         const sessions = [
             createSession({
@@ -3104,13 +3113,13 @@ describe('sessions routes', () => {
         })
         app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
 
-        const response = await app.request(`/api/sessions/search?q=${encodeURIComponent(targetId)}&limit=1`)
+        const response = await postSessionSearch(app, { q: targetId, limit: 1 })
         expect(response.status).toBe(200)
         const body = await response.json() as { sessions: Array<{ id: string }> }
         expect(body.sessions.map((s) => s.id)).toEqual([targetId])
     })
 
-    it('GET /sessions/search matches name/path/agentSessionId beyond recency order', async () => {
+    it('POST /sessions/search matches name/path/agentSessionId beyond recency order', async () => {
         const sessions = [
             createSession({
                 id: 'hot-unrelated',
@@ -3157,10 +3166,10 @@ describe('sessions routes', () => {
         })
         app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
 
-        const missing = await app.request('/api/sessions/search')
+        const missing = await postSessionSearch(app, {})
         expect(missing.status).toBe(400)
 
-        const response = await app.request('/api/sessions/search?q=hetzner&limit=10')
+        const response = await postSessionSearch(app, { q: 'hetzner', limit: 10 })
         expect(response.status).toBe(200)
         const body = await response.json() as { sessions: Array<{ id: string }>; q: string }
         expect(body.q).toBe('hetzner')
@@ -3169,7 +3178,7 @@ describe('sessions routes', () => {
         expect(body.sessions.map((s) => s.id)).not.toContain('hot-unrelated')
     })
 
-    it('GET /sessions/search matches summary.text when name is unset', async () => {
+    it('POST /sessions/search matches summary.text when name is unset', async () => {
         const sessions = [
             createSession({
                 id: 'summary-title-only',
@@ -3198,13 +3207,13 @@ describe('sessions routes', () => {
         })
         app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
 
-        const response = await app.request('/api/sessions/search?q=hetzner')
+        const response = await postSessionSearch(app, { q: 'hetzner' })
         expect(response.status).toBe(200)
         const body = await response.json() as { sessions: Array<{ id: string }> }
         expect(body.sessions.map((s) => s.id)).toEqual(['summary-title-only'])
     })
 
-    it('GET /sessions/search matches promptTitle when name and summary are unset', async () => {
+    it('POST /sessions/search matches promptTitle when name and summary are unset', async () => {
         const sessions = [
             createSession({
                 id: 'prompt-title-only',
@@ -3233,13 +3242,13 @@ describe('sessions routes', () => {
         })
         app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
 
-        const response = await app.request('/api/sessions/search?q=hetzner')
+        const response = await postSessionSearch(app, { q: 'hetzner' })
         expect(response.status).toBe(200)
         const body = await response.json() as { sessions: Array<{ id: string }> }
         expect(body.sessions.map((s) => s.id)).toEqual(['prompt-title-only'])
     })
 
-    it('GET /sessions/search honors peerListFetchLimit padding above MCP page size 100', async () => {
+    it('POST /sessions/search honors peerListFetchLimit padding above MCP page size 100', async () => {
         const sessions = Array.from({ length: 105 }, (_, i) => createSession({
             id: `match-${String(i).padStart(3, '0')}`,
             active: false,
@@ -3267,17 +3276,17 @@ describe('sessions routes', () => {
         app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
 
         // peerListFetchLimit(100, { excludeCaller: true }) === 102
-        const response = await app.request('/api/sessions/search?q=hetzner&limit=102')
+        const response = await postSessionSearch(app, { q: 'hetzner', limit: 102 })
         expect(response.status).toBe(200)
         const body = await response.json() as { sessions: Array<{ id: string }> }
         expect(body.sessions).toHaveLength(102)
         // Still clamps to hub max 500 (not the old MCP page cap of 100).
-        const capped = await app.request('/api/sessions/search?q=hetzner&limit=1000')
+        const capped = await postSessionSearch(app, { q: 'hetzner', limit: 1000 })
         const cappedBody = await capped.json() as { sessions: Array<{ id: string }> }
         expect(cappedBody.sessions).toHaveLength(105)
     })
 
-    it('GET /sessions/search is not captured by /sessions/:id', async () => {
+    it('POST /sessions/search is not captured by /sessions/:id', async () => {
         const engine = {
             getSessionsByNamespace: () => [],
             getFutureScheduledMessageCounts: () => new Map(),
@@ -3292,7 +3301,7 @@ describe('sessions routes', () => {
         })
         app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
 
-        const response = await app.request('/api/sessions/search?q=anything')
+        const response = await postSessionSearch(app, { q: 'anything' })
         expect(response.status).toBe(200)
         const body = await response.json() as { sessions: unknown[] }
         expect(body.sessions).toEqual([])

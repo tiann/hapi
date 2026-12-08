@@ -617,11 +617,15 @@ export async function searchPeerSessions(
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
 
     const limit = options.limit ?? 30
-    const response = await http.get(
+    // POST JSON so the query stays out of hub access logs (Hono logs URL+query).
+    const response = await http.post(
         `${apiUrl}/api/sessions/search`,
+        { q: query, limit },
         {
-            headers: authHeaders(jwt),
-            params: { q: query, limit },
+            headers: {
+                ...authHeaders(jwt),
+                'Content-Type': 'application/json'
+            },
             timeout: 15_000,
             validateStatus: () => true
         }
@@ -645,7 +649,7 @@ export async function searchPeerSessions(
         if (response.status === 404) {
             throw new PingPeerError(
                 'not_found',
-                `session search endpoint missing (${detail}). Hub URL: ${apiUrl} may be an older hub without GET /api/sessions/search`
+                `session search endpoint missing (${detail}). Hub URL: ${apiUrl} may be an older hub without POST /api/sessions/search`
             )
         }
         throw new PingPeerError(
@@ -723,7 +727,9 @@ export function resolvePeerSessionLabel(
         || meta?.promptTitle?.trim()
         || pathLabel
         || session.id.slice(0, 8)
-    const collapsed = raw.replace(/\s+/g, ' ').trim()
+    // promptTitle / name can carry first-prompt VT/C0; strip before truncate so
+    // dense search rows and verbose ping-peer --list share the same safe label.
+    const collapsed = terminalText(raw).replace(/\s+/g, ' ').trim()
     if (!collapsed) {
         return session.id.slice(0, 8)
     }
@@ -772,9 +778,7 @@ export function formatPeerSessionsList(
             '# id a=active|i=inactive flavor title',
             ...page.map((session) => {
                 const flavor = terminalText((session.metadata?.flavor ?? '?').replace(/\s+/g, ''))
-                const name = terminalText(
-                    resolvePeerSessionLabel(session, { maxChars: MAX_DENSE_PEER_LABEL_CHARS })
-                )
+                const name = resolvePeerSessionLabel(session, { maxChars: MAX_DENSE_PEER_LABEL_CHARS })
                 const active = session.active ? 'a' : 'i'
                 return `${session.id} ${active} ${flavor} ${name}`
             })

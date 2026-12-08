@@ -1,5 +1,5 @@
 /**
- * Keyword match + rank for GET /api/sessions/search (Layer 0 inventory).
+ * Keyword match + rank for POST /api/sessions/search (Layer 0 inventory).
  * v1: name, summary.text, promptTitle (displayed title fallbacks), path,
  * agentSessionId, and session id — not message body FTS.
  */
