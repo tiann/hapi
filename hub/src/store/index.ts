@@ -438,11 +438,14 @@ export class Store {
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
             // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
-            // #1717 blocker-footer identity hardening at v37→v38/v38→v39/v39→v40;
-            // per-device push preferences_json at v40→v41 (renumbered past
-            // #1717's chain — upstream's own v37→v38 collided with ours);
-            // session receipts at v41→v42 (renumbered past both — upstream's
-            // own v38→v39 collided with the renumbered push-prefs step too).
+            // upstream per-device push preferences_json at v37→v38, upstream
+            // session receipts at v38→v39 — kept at THEIR real, already-deployed
+            // slots. #1717 blocker-footer identity hardening is appended after
+            // at v39→v40/v40→v41/v41→v42: a database that reached v39 via plain
+            // upstream main (no #1717) must run push-prefs and receipts at the
+            // same version numbers upstream itself used, or an existing v39 row
+            // skips straight past them when this PR's build upgrades it (a real
+            // Blocker — tiann/hapi#2520 review, 2026-12-08).
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -460,15 +463,13 @@ export class Store {
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
             36: () => this.migrateFromV36ToV37(),
-            // #1717 blocker-footer identity hardening at v37→v38/v38→v39/v39→v40.
+            // Upstream's own real slots — unchanged from main.
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
+            // #1717 blocker-footer identity hardening, appended after upstream's
+            // v37→v38/v38→v39 rather than displacing them.
             39: () => this.migrateFromV39ToV40(),
-            // Upstream per-device push preferences_json, renumbered from its
-            // original v37→v38 to run after #1717's chain.
             40: () => this.migrateFromV40ToV41(),
-            // Upstream session receipts, renumbered from its original v38→v39
-            // to run after the renumbered push-prefs step.
             41: () => this.migrateFromV41ToV42(),
         }
 
@@ -1371,8 +1372,10 @@ export class Store {
 
     /** Blocked-agent session-list chrome (#1717): persist the last
      *  AGENT_NOTIFY_SUMMARY footer so the list can flag stuck agents without
-     *  re-reading messages. */
-    private migrateFromV37ToV38(): void {
+     *  re-reading messages. Appended after upstream's real v37→v38/v38→v39
+     *  (push-prefs, session receipts) rather than displacing them — see
+     *  SCHEMA_VERSION migration-ladder comment above. */
+    private migrateFromV39ToV40(): void {
         const columns = this.getSessionColumnNames()
         if (columns.size === 0) return
         if (!columns.has('last_notify_status')) {
@@ -1387,7 +1390,7 @@ export class Store {
     }
 
     /** Operator manual-unblock watermark + rationale (#1717). */
-    private migrateFromV38ToV39(): void {
+    private migrateFromV40ToV41(): void {
         const columns = this.getSessionColumnNames()
         if (columns.size === 0) return
         if (!columns.has('blocked_ack_at')) {
@@ -1401,7 +1404,7 @@ export class Store {
     /** Persisted clear boundary (#1717): an incoming footer older than the
      *  turn that cleared the last one has already been answered. Survives the
      *  turn ending and a restart, which `activeTurnStartedAt` does not. */
-    private migrateFromV39ToV40(): void {
+    private migrateFromV41ToV42(): void {
         const columns = this.getSessionColumnNames()
         if (columns.size === 0) return
         if (!columns.has('last_notify_cleared_at')) {
@@ -1580,11 +1583,11 @@ export class Store {
     }
 
     /**
-     * v40→v41: per-device push event filter JSON on `fcm_devices`. Renumbered
-     * from its original v37→v38 slot, which collided with #1717's own
-     * v37→v38 blocker-footer migration above.
+     * v37→v38: per-device push event filter JSON on `fcm_devices`. Upstream's
+     * own real slot — unchanged from main, kept first so a database already
+     * at v37 via plain upstream main runs it the same way here.
      */
-    private migrateFromV40ToV41(): void {
+    private migrateFromV37ToV38(): void {
         const cols = this.db.prepare('PRAGMA table_info(fcm_devices)').all() as Array<{ name: string }>
         if (cols.length === 0) return
         if (!cols.some((c) => c.name === 'preferences_json')) {
@@ -1593,13 +1596,12 @@ export class Store {
     }
 
     /**
-     * v41→v42: session receipts (the hub's promise to post a worker's reply
-     * back into the session that messaged it). Idempotent. Renumbered from
-     * its original v38→v39 slot, which collided with #1717's own
-     * v38→v39 blocked-ack migration above.
-     * Rollback: `DROP TABLE session_receipts; PRAGMA user_version = 41;`
+     * v38→v39: session receipts (the hub's promise to post a worker's reply
+     * back into the session that messaged it). Idempotent. Upstream's own
+     * real slot — unchanged from main, same reasoning as v37→v38 above.
+     * Rollback: `DROP TABLE session_receipts; PRAGMA user_version = 38;`
      */
-    private migrateFromV41ToV42(): void {
+    private migrateFromV38ToV39(): void {
         this.db.exec(SESSION_RECEIPTS_TABLE_SQL)
     }
 

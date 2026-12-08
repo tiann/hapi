@@ -7,10 +7,11 @@ import { SCHEMA_VERSION, Store } from './index'
 import { SESSION_RECEIPTS_TABLE_SQL } from './sessionReceipts'
 
 /**
- * v41→v42: session receipts. Every path that builds the schema — a fresh
+ * v38→v39: session receipts. Every path that builds the schema — a fresh
  * database, the step ladder, the shortcut that takes a v26 database forward —
- * has to end up with the table. Renumbered from its original v38→v39 slot,
- * which collided with #1717's own v38→v39 blocked-ack migration.
+ * has to end up with the table. Upstream's own real slot — unchanged from
+ * main, kept first so a database already at v38 via plain upstream main runs
+ * it the same way here (#1717's own schema is appended after, at v39+).
  */
 
 const tempDirs: string[] = []
@@ -23,7 +24,7 @@ afterEach(() => {
 })
 
 function tempDatabasePath(tag: string): string {
-    const dir = mkdtempSync(join(tmpdir(), `hapi-migration-v42-${tag}-`))
+    const dir = mkdtempSync(join(tmpdir(), `hapi-migration-v39-${tag}-`))
     tempDirs.push(dir)
     return join(dir, 'hapi.db')
 }
@@ -57,14 +58,14 @@ function internalDbOf(store: Store): Database {
     return (store as unknown as { db: Database }).db
 }
 
-describe('schema migration v41 to v42', () => {
-    it('adds the table and its indexes to a v41 database, and it works', () => {
-        const dbPath = tempDatabasePath('from-v41')
+describe('schema migration v38 to v39', () => {
+    it('adds the table and its indexes to a v38 database, and it works', () => {
+        const dbPath = tempDatabasePath('from-v38')
         new Store(dbPath).close()
         const old = new Database(dbPath)
-        dropReceiptTable(old, 41)
+        dropReceiptTable(old, 38)
         expect(objects(old, RECEIPT_OBJECTS)).toEqual([])
-        expect(userVersion(old)).toBe(41)
+        expect(userVersion(old)).toBe(38)
         old.close()
 
         const migrated = new Store(dbPath)
@@ -95,7 +96,7 @@ describe('schema migration v41 to v42', () => {
     it('is idempotent: a database that stopped mid-upgrade runs the step again and keeps its rows', () => {
         const store = new Store(':memory:')
         const receiptId = insertReceipt(store)
-        const step = (store as unknown as { migrateFromV41ToV42: () => void }).migrateFromV41ToV42.bind(store)
+        const step = (store as unknown as { migrateFromV38ToV39: () => void }).migrateFromV38ToV39.bind(store)
         step()
         step()
         const internalDb = internalDbOf(store)
