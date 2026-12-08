@@ -65,22 +65,28 @@ function getBinaryPath(platformName = platform, archName = arch) {
     return path.join(path.dirname(pkgPath), 'bin', binName);
 }
 
-function formatCommand(binPath, args) {
-    return [binPath, ...args].map((arg) => JSON.stringify(String(arg))).join(' ');
-}
-
 function normalizeExecError(error) {
     return {
         status: typeof error?.status === 'number' ? error.status : null,
         signal: typeof error?.signal === 'string' ? error.signal : null,
-        message: error?.message ? String(error.message) : null,
+        code: typeof error?.code === 'string' ? error.code : null,
     };
 }
 
+/**
+ * argv can carry secrets (tokens in flags, `job run -- <workload>` text), and
+ * Node's exec error message repeats the whole command line. Print only the
+ * binary path, why it failed, and its exit status or signal; the binary's own
+ * diagnostics already reached stderr through stdio: 'inherit'.
+ */
 function reportExecutionFailure(error, binPath, args, log = console.error) {
-    const { status, signal, message } = normalizeExecError(error);
+    const { status, signal, code } = normalizeExecError(error);
 
-    log(`Failed to execute: ${formatCommand(binPath, args)}`);
+    log(`Failed to execute: ${JSON.stringify(String(binPath))}`);
+
+    if (code) {
+        log(`Binary could not be started: ${code}.`);
+    }
 
     if (signal) {
         log(`Binary terminated by signal ${signal}.`);
@@ -88,10 +94,6 @@ function reportExecutionFailure(error, binPath, args, log = console.error) {
 
     if (status !== null) {
         log(`Binary exited with status ${status}.`);
-    }
-
-    if (message) {
-        log(message);
     }
 
     return { status, signal };
@@ -184,7 +186,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-    formatCommand,
     getPlatformKey,
     getBinaryPath,
     isSupportedPlatform,

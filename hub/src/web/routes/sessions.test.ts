@@ -499,6 +499,23 @@ describe('sessions routes', () => {
         expect(calls).toEqual([['session-1', 'Chosen', titleLocked], ['session-1', 'Chosen', titleLocked]])
     })
 
+    it('passes omitted titleLocked through as undefined (spawn/briefing rename must not invent a lock) (#372)', async () => {
+        // Contract: clients that PATCH { name } without titleLocked (spawnPeer,
+        // board briefing rename in web/src/router.tsx) must not have the route
+        // invent true. Store treat-omit-as-preserve then keeps the agent shot.
+        const calls: unknown[] = []
+        const { app } = createApp(createSession(), {
+            renameSession: async (...args) => { calls.push(args) }
+        })
+        const response = await app.request('/api/sessions/session-1', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'Briefing title from board spawn' })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([['session-1', 'Briefing title from board spawn', undefined]])
+    })
+
     it('rejects invalid lock values and missing-session title saves', async () => {
         const { app } = createApp(createSession())
         for (const suffix of ['', '/summary']) {
@@ -1165,6 +1182,57 @@ describe('sessions routes', () => {
         expect(applySessionConfigCalls).toEqual([])
     })
 
+    // The existing local-mode gate runs before the combined payload check, so a
+    // locally driven Codex session keeps its 409 even when effort is included.
+    it.each([null, 'high'])('rejects a model change with effort %s for a locally driven Codex session', async (effort) => {
+        const session = createSession({
+            agentState: {
+                controlledByUser: true,
+                requests: {},
+                completedRequests: {}
+            }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'gpt-5.5', effort })
+        })
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'Model selection can only be changed for remote Codex sessions'
+        })
+        expect(applySessionConfigCalls).toEqual([])
+    })
+
+    // Claude allows effort with the model, so the local-mode gate is reached
+    // after the combined payload check and still returns the Claude 409.
+    it('rejects a model change with effort for a locally driven Claude session', async () => {
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+            agentState: {
+                controlledByUser: true,
+                requests: {},
+                completedRequests: {}
+            }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'haiku', effort: null })
+        })
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'Model selection can only be changed for remote Claude sessions'
+        })
+        expect(applySessionConfigCalls).toEqual([])
+    })
+
     it('applies model changes for OpenCode sessions', async () => {
         const session = createSession({
             metadata: {
@@ -1295,6 +1363,107 @@ describe('sessions routes', () => {
         expect(applySessionConfigCalls).toEqual([])
     })
 
+    // A locally driven session's launcher only receives the model at spawn, so a
+    // later web switch is rejected before it is forwarded. concurrentClients (or
+    // a session that is not locally controlled) keeps the switch valid.
+    it.each([
+        ['claude', 'haiku', 'Model selection can only be changed for remote Claude sessions'],
+        ['kimi', 'kimi-k2', 'Model selection can only be changed for remote Kimi sessions'],
+        ['opencode', 'ollama/exaone:4.5-33b-q8', 'Model selection can only be changed for remote OpenCode sessions'],
+        ['copilot', 'gpt-5.5', 'Model selection can only be changed for remote Copilot sessions'],
+    ] as const)('rejects local model changes for %s sessions and allows shared or remote switches', async (flavor, model, message) => {
+        const metadata = { path: '/tmp/project', host: 'localhost', flavor }
+        const local = createSession({
+            metadata,
+            agentState: { controlledByUser: true, requests: {}, completedRequests: {} }
+        })
+        const localApp = createApp(local)
+        const localResponse = await localApp.app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model })
+        })
+        expect(localResponse.status).toBe(409)
+        expect(await localResponse.json()).toEqual({ error: message })
+        expect(localApp.applySessionConfigCalls).toEqual([])
+
+        const shared = createSession({
+            metadata: { ...metadata, capabilities: { concurrentClients: true } },
+            agentState: { controlledByUser: true, requests: {}, completedRequests: {} }
+        })
+        const sharedApp = createApp(shared)
+        const sharedResponse = await sharedApp.app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model })
+        })
+        expect(sharedResponse.status).toBe(200)
+        expect(sharedApp.applySessionConfigCalls).toEqual([['session-1', { model }]])
+
+        const remoteApp = createApp(createSession({ metadata }))
+        const remoteResponse = await remoteApp.app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model })
+        })
+        expect(remoteResponse.status).toBe(200)
+        expect(remoteApp.applySessionConfigCalls).toEqual([['session-1', { model }]])
+    })
+
+    // The effort flavor restriction is a payload check, so it is reported before
+    // the local-mode gate. An invalid combination keeps the 400 from a remote
+    // session, while a valid model-only switch still reaches the 409.
+    it.each([
+        ['kimi', 'kimi-k2', 'Model selection can only be changed for remote Kimi sessions'],
+        ['opencode', 'ollama/exaone:4.5-33b-q8', 'Model selection can only be changed for remote OpenCode sessions'],
+        ['copilot', 'gpt-5.5', 'Model selection can only be changed for remote Copilot sessions'],
+    ] as const)('validates the model payload before the local-mode gate for %s', async (flavor, model, message) => {
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor },
+            agentState: { controlledByUser: true, requests: {}, completedRequests: {} }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        for (const effort of [null, 'high']) {
+            const invalid = await app.request('/api/sessions/session-1/model', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ model, effort })
+            })
+            expect(invalid.status).toBe(400)
+            expect(await invalid.json()).toEqual({
+                error: 'Effort can only be sent with a model change for Claude and Antigravity sessions'
+            })
+        }
+
+        const valid = await app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model })
+        })
+        expect(valid.status).toBe(409)
+        expect(await valid.json()).toEqual({ error: message })
+        expect(applySessionConfigCalls).toEqual([])
+    })
+
+    it('rejects local model changes when the session has no flavor (treated as Claude)', async () => {
+        const local = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: undefined },
+            agentState: { controlledByUser: true, requests: {}, completedRequests: {} }
+        })
+        const { app, applySessionConfigCalls } = createApp(local)
+
+        const response = await app.request('/api/sessions/session-1/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'haiku' })
+        })
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({ error: 'Model selection can only be changed for remote Claude sessions' })
+        expect(applySessionConfigCalls).toEqual([])
+    })
+
     it('rejects effort changes for non-Claude sessions', async () => {
         const { app, applySessionConfigCalls } = createApp(createSession())
 
@@ -1377,6 +1546,69 @@ describe('sessions routes', () => {
         })
         expect(localResponse.status).toBe(409)
         expect(localApp.applySessionConfigCalls).toEqual([])
+    })
+
+    // Effort mirrors model: a locally driven launcher never receives a later
+    // effort change, while shared or remote sessions keep applying it.
+    it.each([
+        ['claude', 'max', 'Effort can only be changed for remote Claude sessions'],
+        ['kimi', 'high', 'Effort can only be changed for remote Kimi sessions'],
+        ['copilot', 'low', 'Effort can only be changed for remote Copilot sessions'],
+    ] as const)('rejects local effort changes for %s sessions and allows shared or remote changes', async (flavor, effort, message) => {
+        const metadata = { path: '/tmp/project', host: 'localhost', flavor }
+        const local = createSession({
+            metadata,
+            agentState: { controlledByUser: true, requests: {}, completedRequests: {} }
+        })
+        const localApp = createApp(local)
+        const localResponse = await localApp.app.request('/api/sessions/session-1/effort', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ effort })
+        })
+        expect(localResponse.status).toBe(409)
+        expect(await localResponse.json()).toEqual({ error: message })
+        expect(localApp.applySessionConfigCalls).toEqual([])
+
+        const shared = createSession({
+            metadata: { ...metadata, capabilities: { concurrentClients: true } },
+            agentState: { controlledByUser: true, requests: {}, completedRequests: {} }
+        })
+        const sharedApp = createApp(shared)
+        const sharedResponse = await sharedApp.app.request('/api/sessions/session-1/effort', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ effort })
+        })
+        expect(sharedResponse.status).toBe(200)
+        expect(sharedApp.applySessionConfigCalls).toEqual([['session-1', { effort }]])
+
+        const remoteApp = createApp(createSession({ metadata }))
+        const remoteResponse = await remoteApp.app.request('/api/sessions/session-1/effort', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ effort })
+        })
+        expect(remoteResponse.status).toBe(200)
+        expect(remoteApp.applySessionConfigCalls).toEqual([['session-1', { effort }]])
+    })
+
+    it('rejects local effort changes when the session has no flavor (treated as Claude)', async () => {
+        const local = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: undefined },
+            agentState: { controlledByUser: true, requests: {}, completedRequests: {} }
+        })
+        const { app, applySessionConfigCalls } = createApp(local)
+
+        const response = await app.request('/api/sessions/session-1/effort', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ effort: 'high' })
+        })
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({ error: 'Effort can only be changed for remote Claude sessions' })
+        expect(applySessionConfigCalls).toEqual([])
     })
 
     it('returns OpenCode reasoning effort options for active OpenCode sessions', async () => {
@@ -2847,4 +3079,100 @@ describe('sessions routes', () => {
         expect(row?.attachedJobUpdatedAt).toBeLessThan(watermark)
     })
 
+})
+
+describe('per-flavor model and effort config gates', () => {
+    type ConfigOp = 'model' | 'modelReasoningEffort' | 'effort'
+    type SessionState = 'remote' | 'local' | 'local-shared' | 'shared' | 'inactive'
+    type Expected = { status: number; error?: string }
+
+    const ROUTES: Record<ConfigOp, string> = {
+        model: '/model',
+        modelReasoningEffort: '/model-reasoning-effort',
+        effort: '/effort'
+    }
+    const BODIES: Record<ConfigOp, Record<string, unknown>> = {
+        model: { model: 'test-model' },
+        modelReasoningEffort: { modelReasoningEffort: 'high' },
+        effort: { effort: 'high' }
+    }
+    const FLAVORS = [
+        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor',
+        'gemini', 'grok', 'kimi', 'opencode', 'pi', 'unknown', null
+    ] as const
+    const MODEL_CHANGE = new Set<string | null>([
+        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi', null
+    ])
+    const EFFORT = new Set<string | null>([
+        'agy', 'claude', 'copilot', 'grok', 'kimi', 'pi', null
+    ])
+    const MRE = new Set<string | null>(['codex', 'opencode', 'dsh'])
+    const MODEL_LOCAL_MESSAGES: Record<string, string> = {
+        codex: 'Model selection can only be changed for remote Codex sessions',
+        cursor: 'Model selection can only be changed for remote Cursor sessions',
+        grok: 'Model selection can only be changed for remote Grok sessions',
+        claude: 'Model selection can only be changed for remote Claude sessions',
+        kimi: 'Model selection can only be changed for remote Kimi sessions',
+        opencode: 'Model selection can only be changed for remote OpenCode sessions',
+        copilot: 'Model selection can only be changed for remote Copilot sessions'
+    }
+    const EFFORT_LOCAL_MESSAGES: Record<string, string> = {
+        claude: 'Effort can only be changed for remote Claude sessions',
+        kimi: 'Effort can only be changed for remote Kimi sessions',
+        copilot: 'Effort can only be changed for remote Copilot sessions',
+        grok: 'Effort can only be changed for remote Grok sessions'
+    }
+
+    function expected(flavor: string | null, op: ConfigOp, state: SessionState): Expected {
+        if (state === 'inactive') return { status: 409, error: 'Session is inactive' }
+        const local = state === 'local'
+        if (op === 'model') {
+            if (!MODEL_CHANGE.has(flavor)) return { status: 400, error: 'Model selection is not supported for this session' }
+            // A session without a flavor is treated as Claude, so the Claude gate applies.
+            const message = local ? MODEL_LOCAL_MESSAGES[flavor ?? 'claude'] : undefined
+            return message ? { status: 409, error: message } : { status: 200 }
+        }
+        if (op === 'modelReasoningEffort') {
+            if (!MRE.has(flavor)) return { status: 400, error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions' }
+            return local
+                ? { status: 409, error: 'Model reasoning effort can only be changed for remote sessions' }
+                : { status: 200 }
+        }
+        if (!EFFORT.has(flavor)) return { status: 400, error: 'Effort selection is not supported for this session type' }
+        const effortMessage = local ? EFFORT_LOCAL_MESSAGES[flavor ?? 'claude'] : undefined
+        return effortMessage ? { status: 409, error: effortMessage } : { status: 200 }
+    }
+
+    function makeSession(flavor: string | null, state: SessionState): Session {
+        const controlledByUser = state === 'local' || state === 'local-shared'
+        const concurrentClients = state === 'local-shared' || state === 'shared'
+        return createSession({
+            active: state !== 'inactive',
+            metadata: { path: '/tmp/project', host: 'localhost', flavor },
+            agentState: { controlledByUser, requests: {}, completedRequests: {} },
+            ...(concurrentClients ? { metadata: { path: '/tmp/project', host: 'localhost', flavor, capabilities: { concurrentClients: true } } } : {})
+        })
+    }
+
+    for (const op of ['model', 'modelReasoningEffort', 'effort'] as const) {
+        for (const state of ['remote', 'local', 'local-shared', 'shared', 'inactive'] as const) {
+            it(`${op} / ${state}: pins status, message and apply call for every flavor`, async () => {
+                for (const flavor of FLAVORS) {
+                    const { app, applySessionConfigCalls } = createApp(makeSession(flavor, state))
+                    const response = await app.request(`/api/sessions/session-1${ROUTES[op]}`, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify(BODIES[op])
+                    })
+                    const want = expected(flavor, op, state)
+                    expect(response.status, `${op} flavor=${flavor} state=${state}`).toBe(want.status)
+                    const body = await response.json() as { error?: string; code?: string }
+                    if (want.error) expect(body.error, `${op} flavor=${flavor} state=${state}`).toBe(want.error)
+                    expect(applySessionConfigCalls, `${op} flavor=${flavor} state=${state}`).toEqual(
+                        want.status === 200 ? [['session-1', BODIES[op]]] : []
+                    )
+                }
+            })
+        }
+    }
 })

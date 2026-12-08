@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -93,7 +93,7 @@ describe('SessionList directory action', () => {
         expect(screen.getByRole('button', { name: 'Lock title against agent updates' })).toHaveAttribute('aria-pressed', 'true')
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'New human title' } })
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-        await waitFor(() => expect(renameSession).toHaveBeenCalledWith('list-locked', 'New human title', true))
+        await waitFor(() => expect(renameSession).toHaveBeenCalledWith('list-locked', 'New human title', undefined))
     })
 
     it('starts a new session with the project machine and directory', () => {
@@ -157,7 +157,7 @@ describe('SessionList directory action', () => {
         fireEvent.contextMenu(screen.getByTitle('/work/proj'))
         expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
-        expect(screen.getByText('Archive 2 sessions in "work/proj"?')).toBeInTheDocument()
+        expect(screen.getByText('Archive 2 sessions in "proj"?')).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
 
         await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(2))
@@ -771,6 +771,37 @@ describe('SessionList fork session action', () => {
 })
 
 describe('SessionList selection', () => {
+    it('moves the current page marker to the session the user opens', () => {
+        const sessions = ['First', 'Second'].map((name) => makeSession({
+            id: name,
+            active: true,
+            metadata: { path: '/work/selection', name: `${name} session` },
+        }))
+
+        function SelectableList() {
+            const [selectedSessionId, setSelectedSessionId] = useState(sessions[0].id)
+            return (
+                <SessionList
+                    sessions={sessions}
+                    selectedSessionId={selectedSessionId}
+                    onSelect={setSelectedSessionId}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={null}
+                />
+            )
+        }
+
+        renderWithProviders(<SelectableList />)
+        expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(/First session/)
+
+        fireEvent.click(screen.getByRole('button', { name: /Second session/ }))
+
+        expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(/Second session/)
+    })
+
     it('does not select the row that moves under the pointer during a live reorder', () => {
         const onSelect = vi.fn()
         const first = makeSession({
@@ -2304,7 +2335,7 @@ describe('SessionList search toggle', () => {
         expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
         expect(screen.getByRole('button', { name: SEARCH_LABEL })).toHaveFocus()
         // The filter no longer narrows the (collapsed again) project group.
-        expect(within(screen.getByTitle('/work/hapi')).getByText('(2)')).toBeInTheDocument()
+        expect(within(screen.getByTitle('/work/hapi')).getByText('2')).toBeInTheDocument()
     })
 
     it('keeps collapsed search chrome from sharing a shrink row with header actions (tiann/hapi#2039)', () => {

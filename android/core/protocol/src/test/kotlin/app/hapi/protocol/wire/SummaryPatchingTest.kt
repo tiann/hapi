@@ -73,8 +73,10 @@ class SummaryPatchingTest {
         val permissionOnly = AgentState(requests = mapOf("a" to request("Bash"), "b" to request("Edit")))
         assertEquals(listOf("permission"), SummaryPatching.computePendingRequestKinds(permissionOnly))
 
-        val inputOnly = AgentState(requests = mapOf("a" to request("AskUserQuestion")))
-        assertEquals(listOf("input"), SummaryPatching.computePendingRequestKinds(inputOnly))
+        for (tool in listOf("AskUserQuestion", "CursorAskQuestion", "cursor_ask_question", "CursorCreatePlan")) {
+            val inputOnly = AgentState(requests = mapOf("a" to request(tool)))
+            assertEquals(listOf("input"), SummaryPatching.computePendingRequestKinds(inputOnly), tool)
+        }
 
         // Input encountered first — canonical order is still permission,input.
         val both = AgentState(
@@ -186,6 +188,22 @@ class SummaryPatchingTest {
         assertEquals(2, summary.backgroundTaskCount)
         assertEquals(0, summary.futureScheduledMessageCount)
         assertNull(summary.nextScheduledAt)
+    }
+
+    @Test
+    fun `lastModelError decodes from hub metadata and reaches the list summary`() {
+        val metadata = HapiJson.decodeFromString(
+            SessionMetadata.serializer(),
+            """{"path":"/p","host":"h","lastModelError":{"eventId":"e1","kind":"timeout","transient":true,""" +
+                """"rawSnippet":"deadline","atTs":1,"priorAssistantClaimsDone":false,"lastUserMessage":"hi"}}"""
+        )
+        val error = metadata.lastModelError!!
+        assertTrue(error.canBridge)
+        assertFalse(error.copy(bridgeable = false).canBridge)
+        assertTrue(error.copy(bridgedForEventId = "e1").recovered)
+        val summary = SummaryPatching.toSessionSummaryMetadata(metadata)
+        assertEquals(error, summary?.lastModelError)
+        assertFalse(SummaryPatching.sameSessionSummaryMetadata(summary, summary?.copy(lastModelError = null)))
     }
 
     @Test

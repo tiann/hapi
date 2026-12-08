@@ -1,7 +1,7 @@
 import { ApiClient, ApiSessionClient } from '@/lib'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { AgentSessionBase } from '@/agent/sessionBase'
-import type { SessionModelReasoningEffort, SessionPermissionMode } from '@/api/types'
+import type { Metadata, SessionModelReasoningEffort, SessionPermissionMode } from '@/api/types'
 import type { DshMode } from './types'
 
 /** Remote-only HAPI session wrapper for the DSH ACP server. */
@@ -23,6 +23,8 @@ export class DshSession extends AgentSessionBase<DshMode> {
         messageQueue: MessageQueue2<DshMode>
         onModeChange: (mode: 'local' | 'remote') => void
         startedBy: 'runner' | 'terminal'
+        machineId: string
+        canConfirmNativeId: (confirmedId: string) => boolean
     }) {
         super({
             api: opts.api,
@@ -39,10 +41,17 @@ export class DshSession extends AgentSessionBase<DshMode> {
             sessionIdLabel: 'DeepSeek Harness ACP',
             // Current DSH ACP profiles persist sessions and resume them through
             // `session/resume`. Keep the native id separate from the HAPI row id.
-            applySessionIdToMetadata: (metadata, sessionId) => ({
-                ...metadata,
-                dshSessionId: sessionId
-            })
+            applySessionIdToMetadata: (metadata, sessionId) => {
+                const next: Metadata = { ...metadata, dshSessionId: sessionId }
+                // Only an ACP-confirmed id bound to this launch and machine may
+                // enter hub dedup; a fallback to another id must leave the row
+                // resumable but ineligible.
+                delete next.dshConfirmedNativeId
+                if (opts.machineId.length > 0 && opts.canConfirmNativeId(sessionId)) {
+                    next.dshConfirmedNativeId = { machineId: opts.machineId, sessionId }
+                }
+                return next
+            }
         })
         this.startedBy = opts.startedBy
     }

@@ -37,6 +37,7 @@ import { resolveSessionHeaderMachineLabel } from '@/components/SessionHeader'
 import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
+import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { getShareTurnReasoningLabel, selectShareTurnMetadata } from '@/lib/shareTurnMetadata'
 import { useTransientScrollbar } from '@/hooks/useTransientScrollbar'
 import { queryKeys } from '@/lib/query-keys'
@@ -1403,6 +1404,15 @@ export function HappyThread(props: {
                 pendingForwardAnchorRef.current = captureScrollAnchor(viewport)
             }
 
+            // A wrap anchor can reach the end of the viewport without the
+            // reader choosing to resume following the latest messages.
+            if (consumeCodeWrapScroll(viewport)) {
+                if (intent.isNearBottom && searchTargetHistoryLockRef.current) {
+                    requestForwardPageRef.current()
+                }
+                return
+            }
+
             const needsCoverage = needsViewportCoverageRef.current()
             if (!needsCoverage) {
                 // Older pages retain the oldest side of the bounded window.
@@ -1765,6 +1775,22 @@ export function HappyThread(props: {
             viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' })
         }
     }, [])
+
+    const isFollowingTail = useCallback(() => tailScrollInProgressRef.current
+        || (autoScrollEnabledRef.current && atBottomRef.current), [])
+
+    const codeWrapScroll = useMemo(() => ({
+        isFollowingTail,
+        onReflow: () => {
+            const viewport = viewportRef.current
+            if (!viewport) return
+            // Wrapping below the button can change the distance to the tail
+            // without moving scrollTop, so no scroll event will refresh this.
+            setShowScrollToBottom(
+                viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > AUTO_SCROLL_RESUME_THRESHOLD_PX
+            )
+        }
+    }), [isFollowingTail])
 
     const handleNestedScrollFollowChange = useCallback((followLatest: boolean) => {
         if (!followLatest) {
@@ -2585,6 +2611,69 @@ export function HappyThread(props: {
     ])
 
     useEffect(() => {
+        // Width changes (opening/resizing/closing the files panel, dragging the
+        // sidebar, resizing the window) rewrap every message, so the same
+        // scrollTop shows a different message. Row-level scroll anchoring is
+        // disabled (see index.css), and the tail-follow observer below only
+        // handles a viewport pinned to the bottom. Remember the first visible
+        // message while the user reads, and put it back after a width reflow.
+        const content = contentRef.current
+        const viewport = viewportRef.current
+        if (!content || !viewport || typeof ResizeObserver === 'undefined') {
+            return
+        }
+
+        // While the tail is followed the other observer pins the bottom, so
+        // skip the per-message scan.
+        // Besides the pixel offset, keep how far into the anchored message the
+        // viewport top sits: the message itself rewraps too, so a reader deep
+        // inside a long reply must land at the same relative spot in it.
+        const captureReadingAnchor = (): (ScrollAnchor & { height: number }) | null => {
+            if (isFollowingTail()) return null
+            const captured = captureScrollAnchor(viewport)
+            const element = captured ? document.getElementById(captured.id) : null
+            return captured && element ? { ...captured, height: element.getBoundingClientRect().height } : null
+        }
+        let anchor = captureReadingAnchor()
+        let lastWidth = content.getBoundingClientRect().width
+        let frame: number | null = null
+        const handleScroll = () => {
+            if (frame !== null) return
+            frame = requestAnimationFrame(() => {
+                frame = null
+                // Mid-drag, the width may already have changed again: leave the
+                // pre-reflow anchor for the observer to restore first.
+                if (content.getBoundingClientRect().width !== lastWidth) return
+                anchor = captureReadingAnchor()
+            })
+        }
+        viewport.addEventListener('scroll', handleScroll, { passive: true })
+
+        const observer = new ResizeObserver(() => {
+            const width = content.getBoundingClientRect().width
+            const widthChanged = width !== lastWidth
+            lastWidth = width
+            // A settled search result keeps its history lock, and its row is
+            // the visible anchor, so it stays in view through the reflow too.
+            if (widthChanged && anchor && !isFollowingTail() && !hasBlockingScrollRestore()) {
+                const element = document.getElementById(anchor.id)
+                const height = element?.getBoundingClientRect().height ?? 0
+                const topOffset = anchor.topOffset < 0 && anchor.height > 0 && height > 0
+                    ? anchor.topOffset * (height / anchor.height)
+                    : anchor.topOffset
+                restoreScrollAnchor(viewport, { id: anchor.id, topOffset })
+            }
+            anchor = captureReadingAnchor()
+        })
+        observer.observe(content)
+        return () => {
+            observer.disconnect()
+            viewport.removeEventListener('scroll', handleScroll)
+            if (frame !== null) cancelAnimationFrame(frame)
+        }
+    }, [hasBlockingScrollRestore, isFollowingTail])
+
+    useEffect(() => {
         const content = contentRef.current
         if (!content || typeof ResizeObserver === 'undefined') {
             return
@@ -2797,7 +2886,7 @@ export function HappyThread(props: {
     }, [props.session])
 
     return (
-        <HappyChatProvider value={{
+        <HappyChatProvider codeWrapScroll={codeWrapScroll} value={{
             api: props.api,
             sessionId: props.sessionId,
             metadata: props.metadata,

@@ -47,12 +47,59 @@ export function getEnvironmentInfo(): Record<string, any> {
     };
 }
 
+// settings.json is shared by the CLI and the hub. Only these fields are known to
+// hold no secrets; every other field, including ones added later, is masked.
+const DISPLAY_SAFE_SETTINGS = new Set([
+    'apiUrl',
+    'serverUrl',
+    'machineId',
+    'machineIdConfirmedByServer',
+    'runnerAutoStartWhenRunningHappy',
+    'telegramNotification',
+    'serverChanNotification',
+    'serverChanBackgroundOnly',
+    'listenHost',
+    'listenPort',
+    'publicUrl',
+    'corsOrigins',
+    'githubPrAwareness',
+    'androidPushMode',
+    'fcmServiceAccountPath',
+    'iosPushMode',
+    'iosPushRelayUrl',
+    'apnsKeyP8Path',
+    'apnsKeyId',
+    'apnsTeamId',
+    'apnsBundleId',
+    'apnsEnv',
+    'sessionSummaryContract',
+    'peerSpawnDefaults',
+    'sessionSummaryInChat',
+    'autoBridgeTransientModelErrors',
+    'translateInputByDefault',
+    'followUpDefault',
+    'elevenLabsMaxDurationSeconds'
+])
+
+const MASK = '***'
+
+function isUnset(value: unknown): boolean {
+    return value === undefined || value === null || value === ''
+}
+
 export function redactSettingsForDisplay(settings: Record<string, unknown>): Record<string, unknown> {
-    return {
-        ...settings,
-        cliApiToken: settings.cliApiToken ? '***' : undefined,
-        extraHeaders: settings.extraHeaders === undefined ? undefined : '***'
+    const display: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(settings)) {
+        if (DISPLAY_SAFE_SETTINGS.has(key)) {
+            display[key] = value
+        } else if (key === 'vapidKeys' && value && typeof value === 'object') {
+            const { publicKey, privateKey } = value as Record<string, unknown>
+            display[key] = { publicKey, privateKey: isUnset(privateKey) ? undefined : MASK }
+        } else if (!isUnset(value)) {
+            display[key] = MASK
+        }
     }
+    return display
 }
 
 function getLogFiles(logDir: string): { file: string, path: string, modified: Date }[] {
