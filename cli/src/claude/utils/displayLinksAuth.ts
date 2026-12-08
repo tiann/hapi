@@ -32,6 +32,47 @@ export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapi
     return token
 }
 
+export type DisplayLinksCredential =
+    | { ok: true; token: string }
+    | { ok: false; error: string }
+
+/**
+ * Load or create the session credential without throwing. Callers keep ordinary
+ * MCP / agent startup alive when `$HAPI_HOME/sessions` is unwritable, then
+ * surface `error` only when the operator tries to publish a link.
+ */
+export function resolveDisplayLinksCredential(
+    sessionId: string | null | undefined,
+    homeDir = resolveHapiHomeDir(),
+): DisplayLinksCredential {
+    if (typeof sessionId !== 'string' || !sessionId) {
+        return { ok: true, token: randomBytes(32).toString('hex') }
+    }
+    try {
+        return { ok: true, token: ensureDisplayLinksToken(sessionId, homeDir) }
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        return {
+            ok: false,
+            error: `display_links credential unavailable (${detail}). Fix write access under HAPI_HOME/sessions, then retry.`,
+        }
+    }
+}
+
+export function requireDisplayLinksCredentialToken(credential: DisplayLinksCredential): string {
+    if (!credential.ok) {
+        throw new DisplayLinksCredentialError(credential.error)
+    }
+    return credential.token
+}
+
+export class DisplayLinksCredentialError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = 'DisplayLinksCredentialError'
+    }
+}
+
 export function readDisplayLinksToken(sessionId: string, homeDir = resolveHapiHomeDir()): string | null {
     const path = displayLinksTokenPath(sessionId, homeDir)
     if (!existsSync(path)) return null

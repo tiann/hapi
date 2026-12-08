@@ -115,6 +115,18 @@ struct MessageFootersTests {
         #expect(turnShareText(blocks, anchorID: "missing") == nil)
     }
 
+    @Test func shareTextKeepsLinkCardWhenAnswerIsOnlyDisplayLinks() {
+        let href = "https://example.com/report"
+        let links = VisibleChatBlock.block(.displayLinks(DisplayLinksBlock(
+            id: "d1", localId: nil, createdAt: 0, invokedAt: nil,
+            urls: [DisplayLinkItem(href: href, title: "Q3 report")],
+            meta: nil
+        )))
+        let blocks = [user("u1", "show the report"), links]
+        #expect(turnShareText(blocks, anchorID: "d1") == "> show the report\n\nQ3 report\n\(href)")
+        #expect(buildMessageFooters(blocks)["d1"]?.copyText == "Q3 report\n\(href)")
+    }
+
     @Test func codexReviewCopyMatchesTheWebFormatter() {
         let review = CodexReview(
             findings: [

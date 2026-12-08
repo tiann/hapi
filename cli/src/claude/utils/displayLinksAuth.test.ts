@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { ensureDisplayLinksToken, readDisplayLinksToken } from './displayLinksAuth'
+import {
+    ensureDisplayLinksToken,
+    readDisplayLinksToken,
+    resolveDisplayLinksCredential,
+} from './displayLinksAuth'
 import { resolveHapiHomeDir } from '@/configuration'
 
 describe('display-links credential home', () => {
@@ -46,5 +50,19 @@ describe('display-links credential home', () => {
         // Must expand home — never leave a cwd-relative `~\.hapi` unresolved.
         expect(absolute).toBe(resolve(`${homedir()}\\.hapi`))
         expect(absolute.includes('~')).toBe(false)
+    })
+
+    it('reports credential setup failure without throwing', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-ro-'))
+        // Make sessions a file so mkdirSync(sessions/<id>) fails.
+        writeFileSync(join(root, 'sessions'), 'not-a-directory')
+        const credential = resolveDisplayLinksCredential(
+            '9f2c1a10-1111-2222-3333-444455556666',
+            root,
+        )
+        expect(credential.ok).toBe(false)
+        if (!credential.ok) {
+            expect(credential.error).toMatch(/credential unavailable/i)
+        }
     })
 })

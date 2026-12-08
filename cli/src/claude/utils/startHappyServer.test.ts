@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
+import { writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1391,6 +1392,49 @@ describe('startHappyServer display_links', () => {
             type: 'display-links',
             urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }],
         }))
+    })
+
+    it('keeps HappyServer startup alive when display-links credential storage fails', async () => {
+        const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
+        const previousHome = process.env.HAPI_HOME
+        const root = await mkdtemp(join(tmpdir(), 'hapi-dl-cred-fail-'))
+        try {
+            // sessions as a file → ensureDisplayLinksToken cannot mkdir the session dir.
+            writeFileSync(join(root, 'sessions'), 'not-a-directory')
+            process.env.HAPI_HOME = root
+            sendAgentMessage = vi.fn()
+            const sessionClient = {
+                sessionId: TEST_SESSION_ID,
+                getMetadata: () => ({ name: 'Links', path: '/tmp', flavor: 'opencode' }),
+                updateMetadata: vi.fn(),
+                sendAgentMessage,
+                sendClaudeSessionMessage: vi.fn(),
+            } as unknown as ApiSessionClient
+            const server = await startHappyServer(sessionClient, {
+                enableChangeTitle: false,
+                enableLinkPr: false,
+                enableDisplayLinks: false,
+                skillLookup: { workingDirectory: '/tmp', flavor: 'opencode' },
+            })
+            stopServer = server.stop
+            const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    urls: [{ href: 'https://example.com/x' }],
+                    sessionId: TEST_SESSION_ID,
+                }),
+            })
+            expect(res.status).toBe(400)
+            const body = await res.json() as { ok: boolean; error: string }
+            expect(body.ok).toBe(false)
+            expect(body.error).toMatch(/credential unavailable/i)
+            expect(sendAgentMessage).not.toHaveBeenCalled()
+        } finally {
+            if (previousHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = previousHome
+            await rm(root, { recursive: true, force: true })
+        }
     })
 
     it('starts a thin display-links loopback without MCP tools for local sessions', async () => {

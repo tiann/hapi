@@ -39,7 +39,9 @@ import {
     assertDisplayLinksTokenValue,
     DISPLAY_LINKS_MCP_AUTH_ARG,
     DisplayLinksUnauthorizedError,
-    ensureDisplayLinksToken,
+    requireDisplayLinksCredentialToken,
+    resolveDisplayLinksCredential,
+    type DisplayLinksCredential,
 } from '@/claude/utils/displayLinksAuth';
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -195,14 +197,16 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
     url: string
     stop: () => void
 }> {
-    const displayLinksToken = typeof client.sessionId === 'string' && client.sessionId
-        ? ensureDisplayLinksToken(client.sessionId)
-        : randomUUID().replace(/-/g, '');
+    const displayLinksCredential = resolveDisplayLinksCredential(client.sessionId)
+    if (!displayLinksCredential.ok) {
+        logger.debug('[display-links-loopback] Credential setup deferred:', displayLinksCredential.error)
+    }
     const server = createServer(async (req, res) => {
         try {
             const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
                 try {
+                    const displayLinksToken = requireDisplayLinksCredentialToken(displayLinksCredential)
                     assertDisplayLinksAuthorized(req, displayLinksToken);
                     const body = await readRequestJsonBody(req);
                     const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
@@ -314,7 +318,7 @@ function createHapiMcpServer(
     enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<string>,
-    displayLinksToken: string,
+    displayLinksCredential: DisplayLinksCredential,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
 ): {
     mcp: McpServer
@@ -770,6 +774,7 @@ function createHapiMcpServer(
                 );
 
                 try {
+                    const displayLinksToken = requireDisplayLinksCredentialToken(displayLinksCredential)
                     assertDisplayLinksTokenValue(args[DISPLAY_LINKS_MCP_AUTH_ARG], displayLinksToken);
                     const painted = paintDisplayLinks(client, args);
                     return {
@@ -1124,9 +1129,10 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const transports = new Map<string, StreamableHTTPServerTransport>();
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
-    const displayLinksToken = typeof client.sessionId === 'string' && client.sessionId
-        ? ensureDisplayLinksToken(client.sessionId)
-        : randomUUID().replace(/-/g, '');
+    const displayLinksCredential = resolveDisplayLinksCredential(client.sessionId)
+    if (!displayLinksCredential.ok) {
+        logger.debug('[hapiMCP] Display-links credential setup deferred:', displayLinksCredential.error)
+    }
 
     const syncLinkPrVisibility = async (): Promise<void> => {
         if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
@@ -1146,7 +1152,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enableDisplayLinks,
             options.workingDirectory,
             enabledTools,
-            displayLinksToken,
+            displayLinksCredential,
             options.onChangeTitle
         );
         if (setLinkPrVisible) {
@@ -1178,6 +1184,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             // MCP discovery for display_links stays Cursor-only via enableDisplayLinks.
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
                 try {
+                    const displayLinksToken = requireDisplayLinksCredentialToken(displayLinksCredential)
                     assertDisplayLinksAuthorized(req, displayLinksToken);
                     const body = await readRequestJsonBody(req);
                     const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
