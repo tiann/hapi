@@ -60,6 +60,12 @@ export interface Settings {
      * `metadata.translateInput` follow it. Default off.
      */
     translateInputByDefault?: boolean
+    /**
+     * When true (default), passive quota requests may probe the runners.
+     * When false, only an explicit `refresh` probes; passive polls return no
+     * quota data. Stops unattended CLI quota probes from running on their own.
+     */
+    agentQuotaAutoRefresh?: boolean
     /** Hub-wide delivery for `deliveryMode: 'default'` messages sent during a turn. Default steer. */
     followUpDefault?: 'queue' | 'steer'
     /**

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AgentQuotaAccount, AgentQuotaBucket, UsageSummaryBucket } from '@hapi/protocol/apiTypes'
-import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { AgentQuotaAccount, AgentQuotaBucket, UpdateHubSettingsRequest, UsageSummaryBucket } from '@hapi/protocol/apiTypes'
+import { SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
@@ -165,6 +165,27 @@ export default function SettingsUsagePage() {
     const [isRefreshingQuotas, setIsRefreshingQuotas] = useState(false)
     const [refreshQuotasError, setRefreshQuotasError] = useState<string | null>(null)
 
+    const hubSettingsQuery = useQuery({
+        queryKey: queryKeys.hubSettings,
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getHubSettings()
+        },
+        enabled: Boolean(api),
+        staleTime: 30_000,
+        retry: false
+    })
+
+    const hubSettingsMutation = useMutation({
+        mutationFn: async (patch: UpdateHubSettingsRequest) => {
+            if (!api) throw new Error('API unavailable')
+            return await api.updateHubSettings(patch)
+        },
+        onSuccess: (data) => {
+            queryClient.setQueryData(queryKeys.hubSettings, data)
+        }
+    })
+
     const query = useQuery({
         queryKey: queryKeys.usageSummary(range, timeZone),
         queryFn: async () => {
@@ -257,6 +278,21 @@ export default function SettingsUsagePage() {
 
     return (
         <SettingsPageContent description={t('settings.usage.description')}>
+            <SettingsSection title={t('settings.usage.autoRefresh.title')}>
+                <SettingsSwitch
+                    label={t('settings.usage.autoRefresh.label')}
+                    description={hubSettingsMutation.error instanceof Error
+                        && hubSettingsMutation.variables?.agentQuotaAutoRefresh !== undefined
+                        ? hubSettingsMutation.error.message
+                        : t('settings.usage.autoRefresh.desc')}
+                    checked={hubSettingsQuery.data?.agentQuotaAutoRefresh !== false}
+                    disabled={!hubSettingsQuery.data || hubSettingsMutation.isPending}
+                    onChange={(checked) => {
+                        if (hubSettingsMutation.isPending) return
+                        hubSettingsMutation.mutate({ agentQuotaAutoRefresh: checked })
+                    }}
+                />
+            </SettingsSection>
             <section>
                 <div className="mb-2 flex items-center justify-between gap-2">
                     <h2 className="text-base font-semibold text-[var(--app-fg)]">
@@ -271,6 +307,11 @@ export default function SettingsUsagePage() {
                         {isRefreshingQuotas ? t('settings.usage.quotas.refreshing') : t('settings.usage.quotas.refresh')}
                     </button>
                 </div>
+                {hubSettingsQuery.data?.agentQuotaAutoRefresh === false ? (
+                    <p className="mb-2 text-xs text-[var(--app-hint)]">
+                        {t('settings.usage.autoRefresh.offHint')}
+                    </p>
+                ) : null}
                 <div className="overflow-hidden rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] shadow-sm divide-y divide-[var(--app-divider)]">
                     {quotaErrorMessage ? (
                         <SettingsRow

@@ -9,10 +9,12 @@ import type { WebAppEnv } from '../middleware/auth'
 import type { Store } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
 import { getUsageSummary } from '../../sync/usageService'
+import { readAgentQuotaAutoRefreshEnabled } from '../../config/agentQuotaAutoRefresh'
 
 export function createUsageRoutes(
     store: Store,
-    getSyncEngine?: () => SyncEngine | null
+    getSyncEngine?: () => SyncEngine | null,
+    dataDir?: string
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -49,6 +51,7 @@ export function createUsageRoutes(
 
         const refreshQuery = c.req.query('refresh')
         const refresh = refreshQuery === '1' || refreshQuery === 'true'
+        const autoRefresh = dataDir ? await readAgentQuotaAutoRefreshEnabled(dataDir) : true
         const onlineMachines = engine.getOnlineMachinesByNamespace('default')
 
         const machines: UsageMachineQuotasEntry[] = await Promise.all(
@@ -62,6 +65,17 @@ export function createUsageRoutes(
                         machineId: machine.id,
                         machineName,
                         supported: false,
+                        accounts: [],
+                        fetchedAt: null
+                    }
+                }
+                // Automatic probing off: a passive poll must not start CLIs on
+                // the runner. Only an explicit refresh reaches the runners.
+                if (!autoRefresh && !refresh) {
+                    return {
+                        machineId: machine.id,
+                        machineName,
+                        supported: true,
                         accounts: [],
                         fetchedAt: null
                     }
