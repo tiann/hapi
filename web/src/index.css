@@ -569,10 +569,9 @@ html:has(.chat-scroll-y) #root {
     direction: ltr;
 }
 
-/* Keep fixed sidebar controls in line with the list rows, which start right
- * after the space reserved for the left scrollbar. */
+/* Match fixed sidebar controls to the space reserved for the left scrollbar. */
 .session-list-scrollbar-offset {
-    padding-left: 2px;
+    padding-left: 8px;
 }
 
 /* Desktop sidebar: use custom width from CSS variable.
