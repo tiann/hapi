@@ -85,10 +85,11 @@ export function isDisplayableHttpHref(href: string): boolean {
     if (typeof href !== 'string') return false
     if (href.length === 0 || href.length > MAX_DISPLAY_LINK_HREF_LENGTH) return false
     const trimmed = href.trim()
-    // Reject ASCII controls in the stored href. WHATWG strips tabs from ports
+    // Reject C0 + C1 controls in the stored href. WHATWG strips tabs from ports
     // (so publish would succeed) while java.net.URL rejects them (Android drops
-    // the card). Keep publication and client acceptance aligned.
-    if (/[\x00-\x1F\x7F]/.test(trimmed)) return false
+    // the card). C1 NEL (U+0085) survives JS `trim` but Foundation
+    // whitespacesAndNewlines removes it on iOS — reject so copy/tap stay aligned.
+    if (/[\x00-\x1F\x7F-\x9F]/.test(trimmed)) return false
     // Raw `\` is a path separator on web but percent-encoded on iOS — reject so
     // both clients tap the same destination.
     if (trimmed.includes('\\')) return false

@@ -40,9 +40,9 @@ private fun normalizeToolResultPermissions(value: JsonElement?): ToolResultPermi
 internal fun isDisplayableHttpHref(href: String): Boolean {
     val trimmed = href.trim()
     if (trimmed.isEmpty() || trimmed.length > 2048) return false
-    // Match shared: reject ASCII controls so tab-in-port hrefs never diverge
-    // between WHATWG publish and java.net.URL open.
-    if (trimmed.any { ch -> ch.code <= 0x1F || ch.code == 0x7F }) return false
+    // Match shared: reject C0 + C1 controls so tab-in-port / NEL (U+0085) hrefs
+    // never diverge between WHATWG publish, java.net.URL, and Foundation trim.
+    if (trimmed.any { ch -> ch.code <= 0x1F || ch.code in 0x7F..0x9F }) return false
     // Raw `\` diverges web vs iOS navigation — reject (shared parity).
     if (trimmed.contains('\\')) return false
     // Require a non-empty authority in the original href (`https://host/...`).

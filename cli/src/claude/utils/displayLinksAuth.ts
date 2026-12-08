@@ -1,5 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
+    constants as fsConstants,
+    copyFileSync,
     existsSync,
     linkSync,
     mkdirSync,
@@ -34,19 +36,19 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  *
  * Happy path: write complete bytes to a private temp, then `linkSync` into the
  * final path so readers never observe an empty or partial file (lock-free).
- * When hard links are unavailable, mint with `wx` of the complete buffer
- * (same first-writer-wins; EEXIST → adopt the peer).
+ * When hard links are unavailable, mint with COPYFILE_EXCL of a complete temp
+ * (first-writer-wins without an empty destination; EEXIST → adopt the peer).
  *
  * Empty credentials: no current writer can produce one (publish is
- * link-of-complete-temp or wx of the full buffer). An existing empty file is
- * therefore a legacy artifact. `purgeEmptyDisplayLinksToken` removes it once
- * at the single-owner session bootstrap (credential-source construction,
- * before publishers race). There is no concurrent recovery lock — safely
- * replacing an observed-empty inode under first-wins needs a mutex, and that
- * mutex re-grew the finding stream we deleted. If an empty file is somehow
- * still present at mint time, temp+rename-over is accepted as last-wins for
- * that vestigial path; worst case is cache-vs-disk divergence and a 401 with
- * an existing retry path.
+ * link-of-complete-temp or exclusive copy of a complete temp). An existing
+ * empty file is therefore a legacy artifact. `purgeEmptyDisplayLinksToken`
+ * removes it once at the single-owner session bootstrap (credential-source
+ * construction, before publishers race). There is no concurrent recovery
+ * lock — safely replacing an observed-empty inode under first-wins needs a
+ * mutex, and that mutex re-grew the finding stream we deleted. If an empty
+ * file is somehow still present at mint time, temp+rename-over is accepted as
+ * last-wins for that vestigial path; worst case is cache-vs-disk divergence
+ * and a 401 with an existing retry path.
  */
 
 function readPublishedDisplayLinksToken(path: string): string | null {
@@ -137,20 +139,34 @@ function replaceEmptyDisplayLinksTokenFile(path: string, token: string): string 
     return token
 }
 
-function publishViaWx(path: string, token: string): string {
+/**
+ * No-hard-link mint: copy a *complete* temp with COPYFILE_EXCL so the
+ * destination never appears empty between create and write (unlike `wx` +
+ * write). EEXIST → adopt peer; empty leftover → vestigial last-wins rename.
+ */
+function publishViaExclusiveCopy(path: string, token: string): string {
+    const tmp = writeCompleteTemp(path, token)
     try {
-        writeFileSync(path, `${token}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-        return token
-    } catch (error) {
-        const code = error && typeof error === 'object' && 'code' in error
-            ? (error as NodeJS.ErrnoException).code
-            : undefined
-        if (code === 'EEXIST') {
-            const peer = readPublishedDisplayLinksToken(path)
-            if (peer) return peer
-            return replaceEmptyDisplayLinksTokenFile(path, token)
+        try {
+            copyFileSync(tmp, path, fsConstants.COPYFILE_EXCL)
+            return token
+        } catch (error) {
+            const code = error && typeof error === 'object' && 'code' in error
+                ? (error as NodeJS.ErrnoException).code
+                : undefined
+            if (code === 'EEXIST') {
+                const peer = readPublishedDisplayLinksToken(path)
+                if (peer) return peer
+                return replaceEmptyDisplayLinksTokenFile(path, token)
+            }
+            throw error
         }
-        throw error
+    } finally {
+        try {
+            unlinkSync(tmp)
+        } catch {
+            // Best-effort temp cleanup.
+        }
     }
 }
 
@@ -167,7 +183,7 @@ export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapi
         if (peer) return peer
         return replaceEmptyDisplayLinksTokenFile(path, token)
     }
-    return publishViaWx(path, token)
+    return publishViaExclusiveCopy(path, token)
 }
 
 export type DisplayLinksCredential =

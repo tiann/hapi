@@ -22,7 +22,15 @@ func parseAgentTimestampMs(_ value: JSONValue?) -> Int? {
 
 /// Port of shared `isDisplayableHttpHref` (fail-closed; http/https only).
 func isDisplayableHttpHref(_ href: String) -> Bool {
-    let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Reject C0+C1 before Foundation trim — U+0085 (NEL) survives JS `trim` but
+    // is removed by `whitespacesAndNewlines`, which would desync copy/tap from web.
+    if href.unicodeScalars.contains(where: {
+        let value = $0.value
+        return value <= 0x1F || (value >= 0x7F && value <= 0x9F)
+    }) {
+        return false
+    }
+    let trimmed = href.jsTrimmed
     guard !trimmed.isEmpty, trimmed.count <= 2048 else { return false }
     // Validation copy only — keep original href bytes on DisplayLinkItem.
     // Foundation `URL(string:)` rejects unescaped spaces that `new URL()` (web) accepts.
@@ -37,17 +45,15 @@ func parseDisplayLinksInput(_ value: JSONValue?) -> [DisplayLinkItem] {
     var urls: [DisplayLinkItem] = []
     for item in items.prefix(20) {
         if let href = item.stringValue {
-            let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard isDisplayableHttpHref(trimmed) else { continue }
-            urls.append(DisplayLinkItem(href: trimmed))
+            guard isDisplayableHttpHref(href) else { continue }
+            urls.append(DisplayLinkItem(href: href.jsTrimmed))
             continue
         }
         guard let object = item.objectValue else { continue }
         let rawHref = asString(jsCoalesce(object["href"], object["url"]))
-        guard let href = rawHref?.trimmingCharacters(in: .whitespacesAndNewlines),
-              isDisplayableHttpHref(href) else { continue }
-        let title = asString(object["title"])?.trimmingCharacters(in: .whitespacesAndNewlines)
-        urls.append(DisplayLinkItem(href: href, title: (title?.isEmpty == false) ? title : nil))
+        guard let href = rawHref, isDisplayableHttpHref(href) else { continue }
+        let title = asString(object["title"])?.jsTrimmed
+        urls.append(DisplayLinkItem(href: href.jsTrimmed, title: (title?.isEmpty == false) ? title : nil))
     }
     return urls
 }

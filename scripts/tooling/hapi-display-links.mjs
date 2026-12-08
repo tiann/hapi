@@ -15,12 +15,13 @@
 
 import { randomBytes } from 'node:crypto'
 import {
+    constants,
+    copyFileSync,
     existsSync,
     linkSync,
     mkdirSync,
     readFileSync,
     renameSync,
-    rmSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs'
@@ -64,26 +65,6 @@ function readPublishedDisplayLinksToken(tokenPath) {
     if (!existsSync(tokenPath)) return null
     const existing = readFileSync(tokenPath, 'utf8').trim()
     return existing || null
-}
-
-/**
- * Single-owner legacy cleanup before this process mints. Matches CLI
- * purgeEmptyDisplayLinksToken — no concurrent recovery lock.
- */
-function purgeEmptyDisplayLinksTokenFile(tokenPath) {
-    try {
-        if (existsSync(tokenPath)) {
-            const existing = readFileSync(tokenPath, 'utf8').trim()
-            if (!existing) unlinkSync(tokenPath)
-        }
-    } catch {
-        // Best-effort.
-    }
-    try {
-        rmSync(`${tokenPath}.init`, { recursive: true, force: true })
-    } catch {
-        // Best-effort leftover-lock cleanup.
-    }
 }
 
 function writeCompleteTemp(tokenPath, token) {
@@ -138,17 +119,30 @@ function replaceEmptyTokenFile(tokenPath, token) {
     return token
 }
 
-function publishViaWx(tokenPath, token) {
+/**
+ * No-hard-link mint: COPYFILE_EXCL of a complete temp (no empty destination).
+ * Does not purge empties — that is single-owner bootstrap on the CLI side.
+ */
+function publishViaExclusiveCopy(tokenPath, token) {
+    const tmp = writeCompleteTemp(tokenPath, token)
     try {
-        writeFileSync(tokenPath, `${token}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-        return token
-    } catch (error) {
-        if (error?.code === 'EEXIST') {
-            const peer = readPublishedDisplayLinksToken(tokenPath)
-            if (peer) return peer
-            return replaceEmptyTokenFile(tokenPath, token)
+        try {
+            copyFileSync(tmp, tokenPath, constants.COPYFILE_EXCL)
+            return token
+        } catch (error) {
+            if (error?.code === 'EEXIST') {
+                const peer = readPublishedDisplayLinksToken(tokenPath)
+                if (peer) return peer
+                return replaceEmptyTokenFile(tokenPath, token)
+            }
+            throw error
         }
-        throw error
+    } finally {
+        try {
+            unlinkSync(tmp)
+        } catch {
+            // Best-effort temp cleanup.
+        }
     }
 }
 
@@ -157,11 +151,10 @@ function publishViaWx(tokenPath, token) {
  *
  * Exclusive link makes this first-writer-wins so the listener's cached token
  * always matches disk; last-wins is unsafe because the source caches.
- * Happy path is lock-free temp+linkSync (wx fallback when links unavailable).
- * Empty is purged once before mint; no concurrent init lock.
+ * Happy path is lock-free temp+linkSync (COPYFILE_EXCL when links unavailable).
+ * No concurrent init lock; helper does not purge empties on every invoke.
  */
 function ensureDisplayLinksTokenFile(tokenPath) {
-    purgeEmptyDisplayLinksTokenFile(tokenPath)
     const existing = readPublishedDisplayLinksToken(tokenPath)
     if (existing) return existing
     mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
@@ -173,7 +166,7 @@ function ensureDisplayLinksTokenFile(tokenPath) {
         if (peer) return peer
         return replaceEmptyTokenFile(tokenPath, token)
     }
-    return publishViaWx(tokenPath, token)
+    return publishViaExclusiveCopy(tokenPath, token)
 }
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])

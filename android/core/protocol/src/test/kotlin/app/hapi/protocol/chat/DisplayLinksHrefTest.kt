@@ -33,6 +33,7 @@ class DisplayLinksHrefTest {
         // WHATWG would strip the tab from the port; java.net.URL rejects it.
         assertFalse(isDisplayableHttpHref("https://example.com:8\t0/path"))
         assertFalse(isDisplayableHttpHref("https://example.com/a\nb"))
+        assertFalse(isDisplayableHttpHref("https://example.com/path\u0085"))
     }
 
     @Test

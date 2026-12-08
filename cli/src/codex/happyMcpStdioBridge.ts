@@ -71,6 +71,32 @@ const DEFAULT_TOOL_NAMES = [
   SESSION_WAITING_TOOL_NAME,
 ];
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/**
+ * display_links injects the session credential into the MCP request. Only a
+ * literal loopback HappyServer may receive it — never a configurable remote
+ * --url / HAPI_HTTP_MCP_URL.
+ */
+export function assertDisplayLinksBridgeLoopback(baseUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new Error('display-links MCP URL is invalid');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('display-links MCP URL must be http(s) on loopback');
+  }
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error('display-links MCP URL must be loopback (localhost / 127.0.0.1 / ::1)');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('display-links MCP URL must not contain embedded credentials');
+  }
+  return parsed;
+}
+
 function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string>; sessionId: string | null } {
   let url: string | null = null;
   let sessionId: string | null = null;
@@ -391,6 +417,20 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                 // token file cannot take change_title / display_image offline at
                 // boot, and restoring HAPI_HOME write access recovers without a
                 // session restart when the file was never created.
+                // Credential leaves this process only toward the session's
+                // loopback HappyServer — never a configurable remote --url.
+                try {
+                  assertDisplayLinksBridgeLoopback(baseUrl);
+                } catch (error) {
+                  const detail = error instanceof Error ? error.message : String(error);
+                  return {
+                    content: [{
+                      type: 'text' as const,
+                      text: `Failed to display links: ${detail}`,
+                    }],
+                    isError: true,
+                  };
+                }
                 let displayLinksAuthToken: string | null = null;
                 try {
                   displayLinksAuthToken = readDisplayLinksToken(bridgeSessionId)

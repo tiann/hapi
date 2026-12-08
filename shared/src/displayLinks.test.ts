@@ -73,6 +73,8 @@ describe('isDisplayableHttpHref', () => {
     it('rejects ASCII controls (tab-in-port WHATWG/Android divergence)', () => {
         expect(isDisplayableHttpHref('https://example.com:8\t0/path')).toBe(false)
         expect(isDisplayableHttpHref('https://example.com/a\nb')).toBe(false)
+        // C1 NEL survives JS trim but Foundation whitespacesAndNewlines strips it.
+        expect(isDisplayableHttpHref('https://example.com/path\u0085')).toBe(false)
     })
 
     it('rejects empty-authority extra-slash hrefs WHATWG would recover', () => {
