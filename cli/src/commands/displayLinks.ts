@@ -12,7 +12,8 @@ import type { CommandDefinition } from './types'
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
 const LOCAL_SESSION_ONLY_ERROR =
-    'display-links only supports the current local session; run it on the target runner'
+    'display-links only supports the current local session; run inside the target HAPI-wrapped session. '
+    + 'An explicit session prefix is only accepted when it matches the current $HAPI_SESSION_ID.'
 
 /**
  * hapiMcpUrl is loopback on the owning CLI. Opening it for another hub session
@@ -187,7 +188,8 @@ async function resolveSession(
         if (!hapiSessionId) {
             throw new Error(
                 'cannot self-resolve session: $HAPI_SESSION_ID is not set. '
-                + 'Pass an explicit <session-id-prefix>, or run inside a HAPI-wrapped agent session.'
+                + 'Run inside the target HAPI-wrapped session (self-target). '
+                + 'An explicit session prefix is only accepted when it matches the current $HAPI_SESSION_ID.'
             )
         }
         const session = await fetchSessionDetail(hapiSessionId, headers)

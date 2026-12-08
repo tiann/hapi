@@ -67,10 +67,56 @@ function readPublishedDisplayLinksToken(tokenPath) {
 }
 
 const INIT_LOCK_WAIT_MS = 5_000
+const INIT_LOCK_HOLDER = '.holder'
 
 function sleepMs(ms) {
     const buf = new Int32Array(new SharedArrayBuffer(4))
     Atomics.wait(buf, 0, 0, ms)
+}
+
+function processAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    try {
+        process.kill(pid, 0)
+        return true
+    } catch {
+        return false
+    }
+}
+
+function writeInitLockHolder(lockDir, holderToken) {
+    writeFileSync(join(lockDir, INIT_LOCK_HOLDER), `${process.pid}\n${holderToken}`, {
+        encoding: 'utf8',
+        mode: 0o600,
+        flag: 'wx',
+    })
+}
+
+function releaseInitLockDir(lockDir, holderToken) {
+    try {
+        const raw = readFileSync(join(lockDir, INIT_LOCK_HOLDER), 'utf8')
+        if (raw.split('\n')[1] !== holderToken) return
+        rmSync(lockDir, { recursive: true, force: true })
+    } catch {
+        // Missing or foreign — leave it.
+    }
+}
+
+function reclaimDeadInitLockDir(lockDir) {
+    try {
+        const raw = readFileSync(join(lockDir, INIT_LOCK_HOLDER), 'utf8')
+        const pid = Number.parseInt(raw.split('\n')[0] ?? '', 10)
+        if (processAlive(pid)) return false
+        rmSync(lockDir, { recursive: true, force: true })
+        return true
+    } catch {
+        try {
+            rmSync(lockDir, { recursive: true, force: true })
+            return true
+        } catch {
+            return false
+        }
+    }
 }
 
 function writeCompleteTemp(tokenPath, token) {
@@ -130,16 +176,16 @@ function replaceEmptyTokenFile(tokenPath, token) {
  * Exclusive link makes this first-writer-wins so the listener's cached token
  * always matches disk; last-wins is unsafe because the source caches.
  * Happy path is lock-free temp+linkSync. wx / empty recovery serializes on
- * `${path}.init` (no holder/reclaim hydra — waiters re-read; dead lock force-
- * removed once at deadline).
+ * `${path}.init` with a pid holder — waiters reclaim only when that pid is dead.
  */
 function mintUnderInitLock(tokenPath, token) {
     const lockDir = `${tokenPath}.init`
     const deadline = Date.now() + INIT_LOCK_WAIT_MS
-    let forcedStale = false
     while (true) {
         try {
             mkdirSync(lockDir)
+            const holderToken = randomBytes(16).toString('hex')
+            writeInitLockHolder(lockDir, holderToken)
             try {
                 const underLock = readPublishedDisplayLinksToken(tokenPath)
                 if (underLock) return underLock
@@ -164,26 +210,16 @@ function mintUnderInitLock(tokenPath, token) {
                     return replaceEmptyTokenFile(tokenPath, token)
                 }
             } finally {
-                try {
-                    rmSync(lockDir, { recursive: true, force: true })
-                } catch {
-                    // Best-effort unlock.
-                }
+                releaseInitLockDir(lockDir, holderToken)
             }
         } catch (error) {
             if (error?.code !== 'EEXIST') throw error
             const peer = readPublishedDisplayLinksToken(tokenPath)
             if (peer) return peer
+            reclaimDeadInitLockDir(lockDir)
             if (Date.now() >= deadline) {
-                if (!forcedStale) {
-                    forcedStale = true
-                    try {
-                        rmSync(lockDir, { recursive: true, force: true })
-                    } catch {
-                        // Retry mkdir below.
-                    }
-                    continue
-                }
+                const stillPeer = readPublishedDisplayLinksToken(tokenPath)
+                if (stillPeer) return stillPeer
                 throw new Error('timed out waiting for display-links credential init')
             }
             sleepMs(25)
@@ -207,7 +243,8 @@ function ensureDisplayLinksTokenFile(tokenPath) {
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
 const LOCAL_SESSION_ONLY_ERROR =
-    'display-links only supports the current local session; run it on the target runner'
+    'display-links only supports the current local session; run inside the target HAPI-wrapped session. '
+    + 'An explicit session prefix is only accepted when it matches the current $HAPI_SESSION_ID.'
 
 function assertLocalDisplayLinksTarget(sessionArg) {
     if (!sessionArg || SELF_TOKENS.has(sessionArg)) {
@@ -371,7 +408,8 @@ if (wantsSelf) {
     if (!hapiSessionId) {
         console.error(
             'cannot self-resolve session: $HAPI_SESSION_ID is not set. '
-            + 'Pass an explicit <session-id-prefix>, or run inside a HAPI-wrapped agent session.',
+            + 'Run inside the target HAPI-wrapped session (self-target). '
+            + 'An explicit session prefix is only accepted when it matches the current $HAPI_SESSION_ID.',
         )
         process.exit(4)
     }

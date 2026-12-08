@@ -144,6 +144,33 @@ describe('display-links credential home', () => {
         expect(readFileSync(join(root, 'sessions', sessionId, 'display-links.token'), 'utf8').trim()).toBe(a.stdout)
     })
 
+    it('does not steal an init lock from a live owner after the wait deadline', async () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-live-init-'))
+        const sessionId = 'eeeeeeee-ffff-0000-1111-222233334444'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
+        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+        const lockDir = `${path}.init`
+        mkdirSync(lockDir)
+        writeFileSync(join(lockDir, '.holder'), `${process.pid}\nlive-holder\n`, {
+            encoding: 'utf8',
+            mode: 0o600,
+            flag: 'wx',
+        })
+
+        const started = Date.now()
+        const credential = resolveDisplayLinksCredential(sessionId, root)
+        expect(Date.now() - started).toBeGreaterThanOrEqual(4_500)
+        expect(credential.ok).toBe(false)
+        if (!credential.ok) {
+            expect(credential.error).toMatch(/timed out|credential unavailable/i)
+        }
+        expect(existsSync(lockDir)).toBe(true)
+        expect(readFileSync(join(lockDir, '.holder'), 'utf8')).toContain('live-holder')
+        // Cleanup for afterEach.
+        rmSync(lockDir, { recursive: true, force: true })
+    }, 15_000)
+
     it('two processes recovering the same empty file converge on one live credential', () => {
         root = mkdtempSync(join(tmpdir(), 'hapi-home-empty-race-'))
         const sessionId = 'dddddddd-eeee-ffff-0000-111122223333'

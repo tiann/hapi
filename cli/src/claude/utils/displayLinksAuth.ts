@@ -37,9 +37,9 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  *
  * When hard links are unavailable (EXDEV/EPERM/ENOTSUP) or an empty legacy
  * file needs recovery, a narrow `${path}.init` mkdir lock serializes the
- * wx / rename-over path. That lock has no holder stamp and no stale reclaim
- * hydra — waiters re-read the published token; a dead lock is force-removed
- * once at the wait deadline.
+ * wx / rename-over path. The lock carries a pid+token holder: only the owner
+ * releases it, and waiters reclaim only when that pid is dead (never on a
+ * short deadline while the owner is still mid-rename).
  *
  * Empty-file recovery: no current same-filesystem (link) writer can produce
  * an empty credential. An existing empty file is therefore legacy (older
@@ -47,10 +47,59 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  */
 
 const INIT_LOCK_WAIT_MS = 5_000
+const INIT_LOCK_HOLDER = '.holder'
 
 function sleepMs(ms: number): void {
     const buf = new Int32Array(new SharedArrayBuffer(4))
     Atomics.wait(buf, 0, 0, ms)
+}
+
+function processAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    try {
+        process.kill(pid, 0)
+        return true
+    } catch {
+        return false
+    }
+}
+
+function writeInitLockHolder(lockDir: string, holderToken: string): void {
+    writeFileSync(join(lockDir, INIT_LOCK_HOLDER), `${process.pid}\n${holderToken}`, {
+        encoding: 'utf8',
+        mode: 0o600,
+        flag: 'wx',
+    })
+}
+
+function releaseInitLockDir(lockDir: string, holderToken: string): void {
+    try {
+        const raw = readFileSync(join(lockDir, INIT_LOCK_HOLDER), 'utf8')
+        const lines = raw.split('\n')
+        if (lines[1] !== holderToken) return
+        rmSync(lockDir, { recursive: true, force: true })
+    } catch {
+        // Missing or foreign — leave it.
+    }
+}
+
+/** Reclaim only when the recorded holder pid is dead. */
+function reclaimDeadInitLockDir(lockDir: string): boolean {
+    try {
+        const raw = readFileSync(join(lockDir, INIT_LOCK_HOLDER), 'utf8')
+        const pid = Number.parseInt(raw.split('\n')[0] ?? '', 10)
+        if (processAlive(pid)) return false
+        rmSync(lockDir, { recursive: true, force: true })
+        return true
+    } catch {
+        // Unreadable / already gone.
+        try {
+            rmSync(lockDir, { recursive: true, force: true })
+            return true
+        } catch {
+            return false
+        }
+    }
 }
 
 function readPublishedDisplayLinksToken(path: string): string | null {
@@ -112,15 +161,17 @@ function replaceEmptyDisplayLinksTokenFile(path: string, token: string): string 
 
 /**
  * Serialize wx fallback + empty recovery. Waiters adopt a published peer
- * token; a crashed lock dir is force-removed once at the deadline.
+ * token; a live owner's lock is never deleted — only a dead holder pid is
+ * reclaimed.
  */
 function mintUnderInitLock(path: string, token: string): string {
     const lockDir = `${path}.init`
     const deadline = Date.now() + INIT_LOCK_WAIT_MS
-    let forcedStale = false
     while (true) {
         try {
             mkdirSync(lockDir)
+            const holderToken = randomBytes(16).toString('hex')
+            writeInitLockHolder(lockDir, holderToken)
             try {
                 const underLock = readPublishedDisplayLinksToken(path)
                 if (underLock) return underLock
@@ -149,11 +200,7 @@ function mintUnderInitLock(path: string, token: string): string {
                     return replaceEmptyDisplayLinksTokenFile(path, token)
                 }
             } finally {
-                try {
-                    rmSync(lockDir, { recursive: true, force: true })
-                } catch {
-                    // Best-effort unlock.
-                }
+                releaseInitLockDir(lockDir, holderToken)
             }
         } catch (error) {
             const code = error && typeof error === 'object' && 'code' in error
@@ -162,16 +209,11 @@ function mintUnderInitLock(path: string, token: string): string {
             if (code !== 'EEXIST') throw error
             const peer = readPublishedDisplayLinksToken(path)
             if (peer) return peer
+            // Never yank a live owner's lock (empty-recovery rename race).
+            reclaimDeadInitLockDir(lockDir)
             if (Date.now() >= deadline) {
-                if (!forcedStale) {
-                    forcedStale = true
-                    try {
-                        rmSync(lockDir, { recursive: true, force: true })
-                    } catch {
-                        // Retry mkdir below.
-                    }
-                    continue
-                }
+                const stillPeer = readPublishedDisplayLinksToken(path)
+                if (stillPeer) return stillPeer
                 throw new Error('timed out waiting for display-links credential init')
             }
             sleepMs(25)
