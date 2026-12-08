@@ -31,6 +31,8 @@ export type CursorAcpBackendOptions = {
     addDirs?: readonly string[];
 };
 
+export const isSafeCursorWorktreeName = (name: string): boolean => SAFE_WORKTREE_NAME.test(name);
+
 /** `--worktree [name]` argv, shared by the ACP and local launchers. An unsafe name is never handed to Cursor; it picks its own. */
 export function cursorWorktreeArgs(worktree: boolean | string | undefined): string[] {
     if (worktree === undefined || worktree === false) return [];

@@ -2468,6 +2468,7 @@ function SessionChatInner(props: SessionChatProps) {
                         api={props.api}
                         machineId={props.session.metadata.machineId}
                         sourceAgent={props.session.metadata.flavor ?? 'claude'}
+                        sourceMetadata={props.session.metadata}
                         messageLocalId={branchPoint.messageLocalId}
                         messageId={branchPoint.messageId}
                         onClose={() => setBranchPoint(null)}

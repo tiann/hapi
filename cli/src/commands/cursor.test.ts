@@ -38,6 +38,10 @@ describe('parseCursorCommandArgs', () => {
         expect(opts.cursorAddDirs).toEqual(['../shared'])
     })
 
+    it('rejects an unsafe --cursor-worktree name that HAPI could not record', () => {
+        expect(() => parseCursorCommandArgs(['--cursor-worktree', 'bad/name'])).toThrow('Invalid --cursor-worktree name')
+    })
+
     it('names an unnamed --cursor-worktree so its path can be recorded', () => {
         expect(parseCursorCommandArgs(['--cursor-worktree', '--plan']).cursorWorktree).toMatch(/^hapi-[0-9a-f]{6}$/)
     })

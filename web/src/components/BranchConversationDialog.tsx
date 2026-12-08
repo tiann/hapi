@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { BranchConversationRequest } from '@hapi/protocol/apiTypes'
+import type { Metadata } from '@hapi/protocol/types'
 import type { ApiClient } from '@/api/client'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -13,12 +14,17 @@ export function BranchConversationDialog(props: {
     api: ApiClient
     machineId: string
     sourceAgent: string
+    sourceMetadata?: Pick<Metadata, 'path' | 'flavor' | 'worktree'> | null
     messageLocalId?: string
     messageId?: string
     onClose: () => void
     onSubmit: (options: BranchConversationRequest) => Promise<void>
 }) {
     const { t } = useTranslation()
+    // Same rule as the hub's branchConversation: only a Cursor worktree HAPI recorded moves the start directory.
+    const meta = props.sourceMetadata
+    const directory = meta?.flavor === 'cursor' && meta.worktree?.worktreePath && meta.worktree.basePath === meta.path
+        ? meta.worktree.worktreePath : meta?.path
     const [agent, setAgent] = useState<BranchConversationRequest['agent']>(
         props.sourceAgent === 'codex' || props.sourceAgent === 'cursor' ? props.sourceAgent : 'claude')
     const [model, setModel] = useState('')
@@ -98,6 +104,7 @@ export function BranchConversationDialog(props: {
                         <option value="worktree">{t('branch.worktree')}</option>
                     </SelectControl>
                 </label>
+                {directory ? <p className="break-all font-mono text-xs text-[var(--app-hint)]">{directory}</p> : null}
                 <p className="text-xs text-[var(--app-hint)]">{t('branch.filesNotice')}</p>
                 <label className="text-sm">{t('branch.instruction')}
                     <textarea aria-label={t('branch.instruction')} className={control} rows={4} value={instruction} maxLength={16000}

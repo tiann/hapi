@@ -6,6 +6,7 @@ import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
 import { Flavors } from '@hapi/protocol/modes'
 import type { PermissionModeOf } from '@hapi/protocol/types'
+import { isSafeCursorWorktreeName } from '@/cursor/utils/cursorAcpBackend'
 import { parseFlavorPermissionMode, permissionModeForFlag } from './agentCommandOptions'
 
 const CURSOR_PERMISSION_MODE_FLAGS = [
@@ -73,6 +74,9 @@ export function parseCursorCommandArgs(commandArgs: string[]): ParsedCursorComma
         } else if (arg === '--cursor-worktree') {
             const next = commandArgs[i + 1]
             if (next && !next.startsWith('-')) {
+                if (!isSafeCursorWorktreeName(next.trim())) {
+                    throw new Error('Invalid --cursor-worktree name: use letters, digits, ".", "_" and "-" (start with a letter or digit, no trailing ".", up to 100 characters)')
+                }
                 options.cursorWorktree = next
                 i += 1
             } else {

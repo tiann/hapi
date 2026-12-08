@@ -5,14 +5,15 @@ import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { BranchConversationDialog } from './BranchConversationDialog'
 
-function mount(onSubmit = vi.fn().mockResolvedValue(undefined), boundary: { messageLocalId?: string; messageId?: string } = { messageLocalId: 'turn-two' }) {
+function mount(onSubmit = vi.fn().mockResolvedValue(undefined), boundary: { messageLocalId?: string; messageId?: string } = { messageLocalId: 'turn-two' },
+    sourceMetadata?: React.ComponentProps<typeof BranchConversationDialog>['sourceMetadata']) {
     const api = {
         getMachineClaudeModels: vi.fn().mockResolvedValue({ success: true, availableModels: [{ value: 'claude-opus-test', displayName: 'Opus test' }] }),
         getMachineCodexModels: vi.fn().mockResolvedValue({ success: true, models: [{ id: 'codex-test', displayName: 'Codex test' }] }),
         getMachineCursorModels: vi.fn().mockResolvedValue({ success: true, availableModels: [{ modelId: 'composer-2', name: 'Composer 2' }] })
     } as unknown as ApiClient
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <I18nProvider><BranchConversationDialog api={api} machineId="machine" sourceAgent="claude"
+        <I18nProvider><BranchConversationDialog api={api} machineId="machine" sourceAgent="claude" sourceMetadata={sourceMetadata}
             {...boundary} onClose={vi.fn()} onSubmit={onSubmit} /></I18nProvider>
     </QueryClientProvider>)
     return { api, onSubmit }
@@ -22,6 +23,18 @@ afterEach(() => {
     vi.unstubAllGlobals()
 })
 describe('BranchConversationDialog', () => {
+    it('shows the directory a plain session branches into', () => {
+        mount(undefined, undefined, { path: '/repo', flavor: 'claude' })
+        expect(screen.getByText('/repo')).toBeInTheDocument()
+    })
+    it('shows the recorded worktree for a Cursor session, else the base checkout', () => {
+        const worktree = { basePath: '/repo', branch: 'w', name: 'w', worktreePath: '/home/u/.cursor/worktrees/repo/w', createdAt: 1 }
+        mount(undefined, undefined, { path: '/repo', flavor: 'cursor', worktree })
+        expect(screen.getByText('/home/u/.cursor/worktrees/repo/w')).toBeInTheDocument()
+        cleanup()
+        mount(undefined, undefined, { path: '/repo', flavor: 'cursor' })
+        expect(screen.getByText('/repo')).toBeInTheDocument()
+    })
     it('submits a terminal message id as the historical boundary', async () => {
         const onSubmit = vi.fn().mockResolvedValue(undefined)
         mount(onSubmit, { messageId: 'stored-turn' })
