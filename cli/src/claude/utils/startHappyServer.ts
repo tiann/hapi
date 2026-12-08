@@ -230,11 +230,16 @@ function createHapiMcpServer(
             if (!await client.flushMetadata()) {
                 return { success: false, error: 'Title update could not be confirmed by the Hub.' };
             }
-            // name_once auto-locks after a successful rename — that is success, not a
-            // refusal. Only fail when the hub rejected the write (name did not stick).
+            // Confirm the hub accepted the rename: locked-without-match (incl. missing
+            // name) still refuses, and a present mismatched name refuses even when the
+            // CLI's cached policy thought the session was unlocked (#2831).
             const afterWrite = client.getMetadata() as TitleLockMeta;
             if (isTitleEffectivelyLocked(afterWrite) && !sessionTitleMatches(afterWrite, normalized)) {
                 return { success: false, error: describeTitleLockRefusal(afterWrite) };
+            }
+            const afterName = typeof afterWrite?.name === 'string' ? afterWrite.name.trim() : ''
+            if (afterName.length > 0 && afterName !== normalized) {
+                return { success: false, error: 'Title update could not be confirmed by the Hub.' };
             }
             if (onChangeTitle) {
                 onChangeTitle(normalized);
@@ -244,6 +249,10 @@ function createHapiMcpServer(
                 const afterPrecedence = client.getMetadata() as TitleLockMeta;
                 if (isTitleEffectivelyLocked(afterPrecedence) && !sessionTitleMatches(afterPrecedence, normalized)) {
                     return { success: false, error: describeTitleLockRefusal(afterPrecedence) };
+                }
+                const precedenceName = typeof afterPrecedence?.name === 'string' ? afterPrecedence.name.trim() : ''
+                if (precedenceName.length > 0 && precedenceName !== normalized) {
+                    return { success: false, error: 'Title update could not be confirmed by the Hub.' };
                 }
             }
             return { success: true };

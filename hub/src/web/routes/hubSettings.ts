@@ -6,6 +6,7 @@ import {
     applyAgentTitlePolicyRuntime,
     normalizeAgentTitlePolicy
 } from '../../config/agentTitlePolicy'
+import { clearNameOnceTitleLocks } from '../../config/clearNameOnceTitleLocks'
 import {
     getSettingsFile,
     readSettingsOrThrowCached,
@@ -103,7 +104,6 @@ export function createHubSettingsRoutes(
             }
         }
         const settingsFile = getSettingsFile(dataDir)
-        const priorPolicy = agentTitlePolicyFromSettings(await readSettingsOrThrowCached(settingsFile))
         const response = await updateSettings(settingsFile, (current) => {
             const settings: Settings = { ...current }
             if (parsed.data.sessionSummaryContract !== undefined) {
@@ -135,20 +135,15 @@ export function createHubSettingsRoutes(
                 afterCommit: () => applyAgentTitlePolicyRuntime(result.agentTitlePolicy)
             }
         })
-        // Drop stale name_once padlocks so idle sessions and the web dialog match
-        // the write-guard / change_title effective lock (#2831).
-        if (priorPolicy === 'name_once' && response.agentTitlePolicy === 'allow_rename') {
+        // Idempotent: every allow_rename PUT (and startup) clears leftover name_once
+        // stamps so a crash between commit and cleanup cannot leave stale padlocks (#2831).
+        if (response.agentTitlePolicy === 'allow_rename') {
             const engine = getSyncEngine?.() ?? null
-            if (engine) {
-                for (const session of engine.getSessions()) {
-                    const meta = session.metadata as {
-                        titleLocked?: boolean
-                        titleLockSource?: string
-                    } | null | undefined
-                    if (meta?.titleLocked === true && meta.titleLockSource === 'name_once') {
-                        await engine.renameSession(session.id, undefined, false)
-                    }
-                }
+            if (engine && typeof engine.getSessions === 'function' && typeof engine.renameSession === 'function') {
+                await clearNameOnceTitleLocks(
+                    engine.getSessions(),
+                    (sessionId) => engine.renameSession(sessionId, undefined, false)
+                )
             }
         }
         c.header('Cache-Control', 'no-store')

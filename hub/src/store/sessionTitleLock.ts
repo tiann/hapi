@@ -90,14 +90,12 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
         // Preserve an existing stamp. Legacy rows without titleLockSource are
         // upstream #2072 user padlocks — do not rewrite them to name_once just
         // because the live policy flipped on (#372 cold review).
-        // Re-sending titleLocked:true on an already-locked name_once row (title-only
-        // rename dialog save) must not reclassify the source as user (#2831).
+        // Explicit titleLocked:true (padlock click) always records a user lock,
+        // even if a name_once stamp raced in first (#2831). Omitted titleLocked
+        // keeps the prior source.
         const priorSource = previous?.titleLockSource
-        const lockingNow = options?.allowTitleUpdate
-            && options?.titleLocked === true
-            && previous?.titleLocked !== true
         const source: 'user' | 'name_once' =
-            lockingNow
+            options?.allowTitleUpdate && options?.titleLocked === true
                 ? 'user'
                 : priorSource === 'name_once'
                     ? 'name_once'

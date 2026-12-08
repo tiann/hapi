@@ -93,7 +93,7 @@ describe('SessionList directory action', () => {
         expect(screen.getByRole('button', { name: 'Lock title against agent updates' })).toHaveAttribute('aria-pressed', 'true')
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'New human title' } })
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-        await waitFor(() => expect(renameSession).toHaveBeenCalledWith('list-locked', 'New human title', true))
+        await waitFor(() => expect(renameSession).toHaveBeenCalledWith('list-locked', 'New human title', undefined))
     })
 
     it('starts a new session with the project machine and directory', () => {

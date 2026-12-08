@@ -202,7 +202,7 @@ describe('name_once agent title policy', () => {
         })
     })
 
-    it('keeps name_once source when a title-only save re-sends titleLocked true', () => {
+    it('records an explicit padlock click as a user lock even over a raced name_once stamp', () => {
         setNameOnceTitlePolicyEnabled(true)
         const next = preserveSessionTitle(
             {
@@ -218,7 +218,7 @@ describe('name_once agent title policy', () => {
         expect(next).toMatchObject({
             name: 'Edited by user',
             titleLocked: true,
-            titleLockSource: 'name_once'
+            titleLockSource: 'user'
         })
     })
 

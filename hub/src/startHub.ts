@@ -6,6 +6,7 @@ import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
 import { readAgentTitlePolicy } from './config/agentTitlePolicy'
+import { clearNameOnceTitleLocks } from './config/clearNameOnceTitleLocks'
 import { getOrCreateHubId } from './config/hubId'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
@@ -220,6 +221,16 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
     // Accountable principal for A2A work-graph notify ingest (P3).
     syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
+    // Reconcile leftover name_once padlocks after an interrupted allow_rename switch (#2831).
+    if (agentTitlePolicy === 'allow_rename') {
+        const cleared = await clearNameOnceTitleLocks(
+            syncEngine.getSessions(),
+            (sessionId) => syncEngine!.renameSession(sessionId, undefined, false)
+        )
+        if (cleared > 0) {
+            console.log(`[Hub] Cleared ${cleared} stale name_once title lock(s)`)
+        }
+    }
 
     const androidPushConfig = resolveAndroidPushConfig(config)
     const notificationChannels: NotificationChannel[] = []
