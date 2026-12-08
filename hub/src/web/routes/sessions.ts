@@ -1158,11 +1158,8 @@ export function createSessionsRoutes(
             return c.json({ error: 'Session is inactive' }, 409)
         }
 
-        // Three-state (#2740): confirmUnverified archives only when Runner
-        // liveness is unknown (not when still_alive). Never bypasses live-work.
-        const confirmUnverified = c.req.query('confirmUnverified') === 'true'
         try {
-            await engine.archiveSession(sessionResult.sessionId, { confirmUnverified })
+            await engine.archiveSession(sessionResult.sessionId)
         } catch (error) {
             if (error instanceof ArchiveCleanupError) {
                 return c.json({ error: error.message, code: error.code }, error.status)

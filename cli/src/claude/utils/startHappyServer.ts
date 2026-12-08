@@ -318,9 +318,6 @@ function createHapiMcpServer(
 
     const archivePeerInputSchema: z.ZodTypeAny = z.object({
         sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
-        confirmUnverified: z.boolean().optional().describe(
-            'Archive the hub row only when Runner liveness is unknown (unreachable / no attempt answer). Never when still alive; never bypasses live-work refusal. Operator-accepted only.',
-        ),
     });
 
     async function displayInlineMedia(
@@ -805,12 +802,11 @@ function createHapiMcpServer(
             description: ARCHIVE_PEER_TOOL_DESCRIPTION,
             title: 'Archive Peer Session',
             inputSchema: archivePeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; confirmUnverified?: boolean }) => {
+        }, async (args: { sessionIdPrefix: string }) => {
             logger.debug('[hapiMCP] archive_peer:', args.sessionIdPrefix);
             try {
                 const result = await archivePeer({
                     sessionIdPrefix: args.sessionIdPrefix,
-                    confirmUnverified: args.confirmUnverified === true,
                 });
                 const verb = result.alreadyArchived ? 'Already archived' : 'Archived';
                 return {

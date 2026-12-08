@@ -9,7 +9,6 @@ import type { CommandDefinition } from './types'
 
 type ParsedArchivePeerArgs = {
     help: boolean
-    confirmUnverified: boolean
     sessionIdPrefix?: string
 }
 
@@ -18,7 +17,7 @@ function showHelp(): void {
 ${chalk.bold('hapi archive-peer')} - Soft stand-down (archive) another HAPI session
 
 ${chalk.bold('Usage:')}
-  hapi archive-peer <session-id-or-prefix> [--confirm-unverified]
+  hapi archive-peer <session-id-or-prefix>
 
 ${chalk.bold('Notes:')}
   Archive only — never hard-deletes. Prefer this (or MCP archive_peer) over JWT+curl.
@@ -26,9 +25,9 @@ ${chalk.bold('Notes:')}
   Hub refuses while live work is visible (thinking, open tools, background tasks,
   pending requests, metadata.waiting, or idleReconcileExempt) — stop the turn first.
   Verified Runner cleanup still applies after that; unconfirmed stop returns 409.
-  --confirm-unverified archives the hub row only when Runner liveness is unknown
-  (unreachable / no attempt-scoped answer). Refused when the Runner reports alive.
-  Never bypasses live-work refusal.
+  For a stalled Codex resume attempt, use Resume/Reopen (attempt-scoped recovery)
+  until the Runner confirms exit, then archive — there is no override that skips
+  verified cleanup.
   When a user cites [title](/sessions/<id>) or Copy-reference
   See session "…" (/sessions/<id>) for context, pass that <id> here.
   /sessions/<id> is a hub path - not a local filesystem path.
@@ -39,16 +38,12 @@ ${chalk.bold('Env:')}
 }
 
 export function parseArchivePeerArgs(args: string[]): ParsedArchivePeerArgs {
-    const result: ParsedArchivePeerArgs = { help: false, confirmUnverified: false }
+    const result: ParsedArchivePeerArgs = { help: false }
 
     for (let i = 0; i < args.length; i++) {
         const arg = args[i]!
         if (arg === '--help' || arg === '-h') {
             result.help = true
-            continue
-        }
-        if (arg === '--confirm-unverified') {
-            result.confirmUnverified = true
             continue
         }
         if (arg.startsWith('-')) {
@@ -80,7 +75,6 @@ export async function handleArchivePeerCommand(args: string[]): Promise<void> {
 
     const result = await archivePeer({
         sessionIdPrefix: parsed.sessionIdPrefix,
-        confirmUnverified: parsed.confirmUnverified,
         onProgress: (line) => console.log(`hapi archive-peer: ${line}`)
     })
 

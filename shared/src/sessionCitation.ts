@@ -47,7 +47,7 @@ export const ARCHIVE_PEER_TOOL_DESCRIPTION =
     'extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. ' +
     'Hub refuses while live work is visible (thinking, open tools, background tasks, pending requests, metadata.waiting, or idleReconcileExempt) — stop the turn first. ' +
     'Verified Runner cleanup still applies after that; unconfirmed stop returns 409. ' +
-    'Pass confirmUnverified=true only when Runner liveness is unknown (unreachable / no attempt-scoped answer) — never when the Runner reports still alive, and never to bypass live-work refusal.'
+    'For a stalled Codex resume, use Resume/Reopen (attempt-scoped recovery) until the Runner confirms exit — there is no archive override that skips verified cleanup.'
 
 /** MCP `spawn_peer` tool description. Remit is required; empty shell is failure. */
 export const SPAWN_PEER_TOOL_DESCRIPTION =

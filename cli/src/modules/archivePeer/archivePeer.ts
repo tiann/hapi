@@ -42,8 +42,6 @@ export class ArchivePeerError extends Error {
 
 export type ArchivePeerOptions = {
     sessionIdPrefix: string
-    /** Hub archive when Runner liveness is unknown — never when still_alive; never bypasses live-work. */
-    confirmUnverified?: boolean
     apiUrl?: string
     accessToken?: string
     http?: AxiosInstance
@@ -192,11 +190,9 @@ async function postArchive(
     jwt: string,
     sessionId: string,
     http: AxiosInstance,
-    confirmUnverified?: boolean
 ): Promise<{ alreadyArchived: boolean }> {
-    const query = confirmUnverified ? '?confirmUnverified=true' : ''
     const response = await http.post(
-        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/archive${query}`,
+        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/archive`,
         {},
         {
             headers: authHeaders(jwt),
@@ -246,15 +242,11 @@ export async function archivePeer(options: ArchivePeerOptions): Promise<ArchiveP
     onProgress?.(`resolved ${matched.id}  active=${matched.active}  name="${name}"`)
     onProgress?.('requesting archive...')
 
-    if (options.confirmUnverified) {
-        onProgress?.('confirmUnverified=true (hub archive only if Runner liveness unknown)')
-    }
     const { alreadyArchived } = await postArchive(
         apiUrl,
         jwt,
         matched.id,
         http,
-        options.confirmUnverified === true,
     )
     onProgress?.(alreadyArchived ? 'already archived' : 'archived')
 

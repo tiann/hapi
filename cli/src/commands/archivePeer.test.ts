@@ -6,15 +6,6 @@ describe('parseArchivePeerArgs', () => {
     it('parses positional session id prefix', () => {
         expect(parseArchivePeerArgs(['05d9f0f2'])).toEqual({
             help: false,
-            confirmUnverified: false,
-            sessionIdPrefix: '05d9f0f2'
-        })
-    })
-
-    it('parses --confirm-unverified', () => {
-        expect(parseArchivePeerArgs(['05d9f0f2', '--confirm-unverified'])).toEqual({
-            help: false,
-            confirmUnverified: true,
             sessionIdPrefix: '05d9f0f2'
         })
     })
