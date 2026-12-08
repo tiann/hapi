@@ -247,6 +247,9 @@ class AppGraph(context: Context) {
      * credentials yet.
      */
     private val pairingHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(app.hapi.data.net.Ipv4PreferredDns.INSTANCE)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -327,10 +330,17 @@ class AppGraph(context: Context) {
             // Roster is loaded: the registrar's first emission re-registers
             // every persisted hub (cheap upsert), then fresh pairings as added.
             deviceRegistrar.start()
-            hubRegistry.state
-                .map { it.activeHubUrl }
-                .distinctUntilChanged()
-                .collect { activeHubUrl -> swapActiveHub(activeHubUrl) }
+            var currentActiveUrl: String? = null
+            hubRegistry.state.collect { registryState ->
+                val nextActiveUrl = registryState.activeHubUrl
+                val fallbacks = nextActiveUrl?.let { registryState.fallbackUrlsFor(it) }.orEmpty()
+                if (nextActiveUrl != currentActiveUrl || (nextActiveUrl != null && mutableActiveHubGraph.value == null)) {
+                    currentActiveUrl = nextActiveUrl
+                    swapActiveHub(nextActiveUrl, fallbacks)
+                } else {
+                    mutableActiveHubGraph.value?.endpointRouter?.updateFallbacks(fallbacks)
+                }
+            }
         }
     }
 
@@ -348,16 +358,18 @@ class AppGraph(context: Context) {
     }
 
     /** Sequential by construction: only the [start] collector calls this. */
-    private suspend fun swapActiveHub(activeHubUrl: String?) {
+    private suspend fun swapActiveHub(activeHubUrl: String?, fallbackUrls: List<String> = emptyList()) {
         val previous = mutableActiveHubGraph.value
-        previous?.close()
         previous?.lastSeenStore?.flushPersistence()
+        previous?.messageWindows?.flush()
+        previous?.close()
         mutableActiveHubGraph.value = activeHubUrl?.let { hubUrl ->
             HubGraph(
                 hubUrl = hubUrl,
                 credentialStore = credentialStore,
                 authEvents = authEvents,
                 context = appContext,
+                fallbackUrls = fallbackUrls,
             ).also { graph ->
                 // A hub activated while backgrounded must not burn retries.
                 if (!isForeground) graph.setLifecycleForeground(false)

@@ -189,6 +189,8 @@ export const MetadataSchema = z.object({
     version: z.string().optional(),
     name: z.string().optional(),
     titleLocked: z.boolean().optional(),
+    /** #372: why the padlock is set — user toggle vs name_once policy auto-lock. */
+    titleLockSource: z.enum(['user', 'name_once']).optional(),
     os: z.string().optional(),
     // Set when the title was chosen via the hapi change_title MCP tool. ACP
     // native session-title sync must not overwrite it, including after

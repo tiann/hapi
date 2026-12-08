@@ -617,7 +617,17 @@ private fun ComposerAttachmentChip(
                 )
                 Text(
                     text = when (attachment.status) {
-                        ComposerAttachmentStatus.Uploading -> stringResource(R.string.chat_attachment_uploading)
+                        ComposerAttachmentStatus.Uploading -> {
+                            val progress = attachment.uploadProgress
+                            if (progress != null) {
+                                stringResource(
+                                    R.string.chat_attachment_uploading_percent,
+                                    (progress * 100f).toInt().coerceIn(0, 100),
+                                )
+                            } else {
+                                stringResource(R.string.chat_attachment_uploading)
+                            }
+                        }
                         ComposerAttachmentStatus.Failed -> stringResource(R.string.chat_attachment_failed_retry)
                         ComposerAttachmentStatus.Ready -> formatChipSize(attachment.sizeBytes)
                     },
@@ -670,7 +680,16 @@ private fun ChipThumb(attachment: ComposerAttachmentUi) {
             )
         }
         if (attachment.status == ComposerAttachmentStatus.Uploading) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            val progress = attachment.uploadProgress
+            if (progress != null && progress > 0f) {
+                CircularProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            }
         }
     }
 }
