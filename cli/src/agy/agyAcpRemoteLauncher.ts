@@ -1882,10 +1882,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             turn.unechoedSteers = turn.unechoedSteers.filter((entry) => entry.accept !== accept);
         };
         let written = false;
-        if (interrupted && !interrupted.answered && turn.unechoedSteers.length === 0 && !turn.promptEcho.echo) {
+        // An initial echo still missing its rest is ambiguous: its next chunk
+        // may be the prompt's remainder or this steer's text. Once the initial
+        // echo is complete (or never started), the lone written steer can be
+        // placed at the interrupted answer without that ambiguity.
+        const promptEchoPartial = !turn.promptEcho.done && !!turn.promptEcho.echo;
+        if (interrupted && !interrupted.answered && turn.unechoedSteers.length === 0 && !promptEchoPartial) {
             interrupted.interruptedBy = () => request.answered ? undefined : (flush) => {
                 if (!written || resolved || turn.unechoedSteers.length !== 1
-                    || turn.promptEcho.echo || this.turn !== turn || turn.aborted || this.backendLost) return;
+                    || (!turn.promptEcho.done && turn.promptEcho.echo)
+                    || this.turn !== turn || turn.aborted || this.backendLost) return;
                 flush();
                 placed = true;
                 session.client.emitAgySteerPlacement(localId, dispatchId, true);
