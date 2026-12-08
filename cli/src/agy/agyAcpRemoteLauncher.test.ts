@@ -138,8 +138,10 @@ class FakeAgyBackend {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
     setModeFailures: string[] = [];
+    setModeGate: Promise<void> | null = null;
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
+        if (this.setModeGate && modeId === 'auto') await this.setModeGate;
         if (this.setModeHangs.includes(modeId)) await new Promise<never>(() => {});
         if (this.setModeFailures.includes(modeId)) throw new Error('set_mode timed out');
     }
@@ -1116,6 +1118,25 @@ describe('AgyAcpRemoteLauncher', () => {
 
         expect(backend.modesBeforeSwap).toEqual([[]]);
         expect(backend.setModeCalls).toEqual(['auto', 'default']);
+    });
+
+    it('does not send a message that was stopped while the mode switch was pending', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let release!: () => void;
+        backend.setModeGate = new Promise<void>((resolve) => { release = resolve; });
+        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
+        await vi.waitFor(() => expect(client.rpcHandlerManager.handlers.has(RPC_METHODS.Abort)).toBe(true));
+
+        const aborted = client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
+        release();
+        await aborted;
+        queue.close();
+        await run;
+
+        expect(backend.prompts).toHaveLength(0);
     });
 
     it('stops a stalled agy when it does not leave auto in time', async () => {

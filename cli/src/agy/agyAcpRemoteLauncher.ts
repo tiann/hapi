@@ -1511,9 +1511,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // handler swap, so a command the wakeup starts during that wait is settled too.
             const live = this.usesLiveWakeupRendering();
             let modeReady = false;
+            // A Stop during the switch must not send the stopped message. A Stop that
+            // landed earlier (while the prompt waited to send) is still sent and cancelled.
+            const switchMode = async (): Promise<void> => {
+                const stoppedBefore = turn.aborted;
+                modeReady = await this.applyTurnMode(backend, acpSessionId, mode) && (stoppedBefore || !turn.aborted);
+            };
             const beginWindow = async (): Promise<void> => {
                 // After the pre-prompt drain: an earlier wakeup may still be running until then.
-                if (live) modeReady = await this.applyTurnMode(backend, acpSessionId, mode);
+                if (live) await switchMode();
                 const preSyncStepIndex = this.lastTranscriptStepIndex;
                 this.syncTranscriptCursor();
                 turnStartStepIndex = this.lastTranscriptStepIndex;
@@ -1567,9 +1573,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             try {
                 const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     // After the pre-prompt drain: an earlier wakeup may still be running until then.
-                    beforeHandlerSwap: live ? beginWindow : async () => {
-                        modeReady = await this.applyTurnMode(backend, acpSessionId, mode);
-                    },
+                    beforeHandlerSwap: live ? beginWindow : switchMode,
                     shouldSend: () => modeReady,
                     timing: {
                         onSent: () => {
