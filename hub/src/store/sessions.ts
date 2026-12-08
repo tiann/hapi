@@ -663,7 +663,8 @@ export function updateSessionAgentState(
     const prior = prepareCached(db, 'SELECT agent_state, metadata FROM sessions WHERE id = ? AND namespace = ?')
         .get(id, namespace) as { agent_state: string | null, metadata: string | null } | undefined
     const flavor = storedSessionFlavor(prior?.metadata)
-    const normalized = compactAnsweredRequestInputs(agentState ?? null, flavor)
+    const storedCompleted = storedCompletedRequests(safeJsonParse(prior?.agent_state ?? null))
+    const normalized = mergeStoredCompletedRequests(agentState ?? null, flavor, storedCompleted)
 
     const result = updateVersionedField({
         db,
@@ -685,13 +686,10 @@ export function updateSessionAgentState(
             touch_updated_at: hasNewAgentStateRequest(safeJsonParse(prior?.agent_state ?? null), normalized) ? 1 : 0
         }
     })
-    // The mismatch value is the stored state as some other writer left it;
-    // hand the caller the same compacted shape a successful write would keep,
-    // so adopting it does not reintroduce the cleared inputs. Same session,
-    // so the flavor read above applies.
-    if (result.result === 'version-mismatch') {
-        return { ...result, value: compactAnsweredRequestInputs(result.value, flavor) }
-    }
+    // On a version mismatch the value is the stored row's state as another
+    // writer left it. That writer compacted the entries it added, and an
+    // entry the row already had keeps its stored value, so the stored state
+    // is already the shape a successful write keeps: hand it back unchanged.
     return result
 }
 
@@ -755,12 +753,21 @@ const TRANSCRIPT_DUPLICATED_TOOLS: Record<'claude' | 'codex', ReadonlySet<string
  * resume` launches the target's own flavor, and hub reopen preserves the
  * stored metadata. A CLI reopen with --existing-session-id does write its
  * launch flavor though (the hub metadata merge adopts it), so after such a
- * reopen later whole-state writes and legacy-row reads compact under the new
- * flavor; entries already stored keep the shape they got when written.
+ * reopen a whole-state write compacts the entries that are new to the row
+ * under the new flavor; the entries the row already stored keep the shape
+ * they got when written.
  */
 function storedSessionFlavor(metadataJson: string | null | undefined): string | null {
     const metadata = safeJsonParse(metadataJson ?? null)
     return isPlainObject(metadata) && typeof metadata.flavor === 'string' ? metadata.flavor : null
+}
+
+/**
+ * The answered requests the stored row already has, keyed by request id.
+ */
+function storedCompletedRequests(storedAgentState: unknown): Record<string, unknown> | null {
+    if (!isPlainObject(storedAgentState) || !isPlainObject(storedAgentState.completedRequests)) return null
+    return storedAgentState.completedRequests
 }
 
 /**
@@ -783,6 +790,16 @@ function inputSurvivesCompaction(tool: string, flavor: string | null): boolean {
 }
 
 /**
+ * The copied input of one answered request, cleared when the session's
+ * flavor allows it.
+ */
+function compactAnsweredEntry(entry: unknown, flavor: string | null): unknown {
+    if (!isPlainObject(entry) || entry.arguments == null) return entry
+    if (typeof entry.tool !== 'string' || inputSurvivesCompaction(entry.tool, flavor)) return entry
+    return { ...entry, arguments: null }
+}
+
+/**
  * Compact the tool inputs copied into answered requests.
  *
  * Every answered permission or question stays in `completedRequests` for the
@@ -793,20 +810,55 @@ function inputSurvivesCompaction(tool: string, flavor: string | null): boolean {
  * stays, as `null`, because the shared schema requires it). What gets cleared
  * is decided per the session's flavor: see `inputSurvivesCompaction`. Pending
  * requests always keep their input: clients build the answer form from it.
+ *
+ * This compacts every entry it can, and is for rows that were written
+ * without compaction: the write path uses `mergeStoredCompletedRequests`,
+ * which leaves the entries a stored row already has alone.
  */
 export function compactAnsweredRequestInputs(agentState: unknown, flavor: string | null): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
     const completed = agentState.completedRequests
     if (!Object.values(completed).some((entry) => isPlainObject(entry) && entry.arguments != null)) return agentState
-    const keepsInput = (entry: unknown): boolean =>
-        isPlainObject(entry) && entry.arguments != null
-        && typeof entry.tool === 'string' && inputSurvivesCompaction(entry.tool, flavor)
     const compacted = Object.fromEntries(Object.entries(completed).map(([id, entry]) => [
         id,
-        keepsInput(entry) ? entry
-            : isPlainObject(entry) && entry.arguments != null ? { ...entry, arguments: null } : entry
+        compactAnsweredEntry(entry, flavor)
     ]))
     return { ...agentState, completedRequests: compacted }
+}
+
+/**
+ * Merge an incoming agent state with the answered requests the stored row
+ * already has.
+ *
+ * An entry the row already stored keeps exactly the stored value, compacted
+ * or not, whatever the incoming state carries: the stored row is the record
+ * of what the answer was, and a later write must not decide again what an
+ * answer holds. A flavor rewrite (a session reopened with another flavor)
+ * would otherwise apply the new flavor's rule to the older entries and clear
+ * an input only the stored row still has.
+ *
+ * Only the entries that are new to `completedRequests` are compacted, under
+ * the session's current flavor: see `inputSurvivesCompaction`.
+ */
+function mergeStoredCompletedRequests(
+    agentState: unknown,
+    flavor: string | null,
+    storedCompleted: Record<string, unknown> | null
+): unknown {
+    if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
+    const completed = agentState.completedRequests
+    const entries = Object.entries(completed)
+    const hasStoredEntry = storedCompleted !== null && Object.keys(storedCompleted).length > 0
+    if (!hasStoredEntry && !entries.some(([, entry]) => isPlainObject(entry) && entry.arguments != null)) {
+        return agentState
+    }
+    const merged = Object.fromEntries(entries.map(([id, entry]) => [
+        id,
+        storedCompleted !== null && Object.hasOwn(storedCompleted, id)
+            ? storedCompleted[id]
+            : compactAnsweredEntry(entry, flavor)
+    ]))
+    return { ...agentState, completedRequests: merged }
 }
 
 // Routine agent-state snapshots (usage, controlledByUser, request

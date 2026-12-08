@@ -1843,6 +1843,122 @@ describe('updateSessionAgentState: flavor-aware input compaction', () => {
     })
 })
 
+describe('updateSessionAgentState: answered inputs the stored row already has', () => {
+    const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
+    const answered = { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+
+    it('keeps an answered input the row already stored when the session flavor changes', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'flavor-rewrite-keeps-input',
+            { path: '/tmp/p', host: 'h', flavor: 'agy' },
+            null,
+            'default'
+        )
+        // agy keeps the copied input of an answered ACP question: its
+        // transcript row can carry no input at all.
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-form': answered }
+        }, session.agentStateVersion, 'default')
+
+        // The session is reopened with another flavor, which rewrites the
+        // stored metadata.
+        const metadataUpdate = store.sessions.updateSessionMetadata(
+            session.id,
+            { flavor: 'claude' },
+            session.metadataVersion,
+            'default'
+        )
+        expect(metadataUpdate.result).toBe('success')
+
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-form': answered }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: { 'call-form': answered }
+        })
+        store.close()
+    })
+
+    it('compacts an entry new to the completed requests in the same write', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'flavor-rewrite-compacts-new',
+            { path: '/tmp/p', host: 'h', flavor: 'agy' },
+            null,
+            'default'
+        )
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-form': answered }
+        }, session.agentStateVersion, 'default')
+        store.sessions.updateSessionMetadata(
+            session.id,
+            { flavor: 'claude' },
+            session.metadataVersion,
+            'default'
+        )
+
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-form': answered,
+                'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-form': answered,
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        store.close()
+    })
+
+    it('keeps an already compacted entry compacted when the CLI resends it with arguments', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'resent-compacted-entry',
+            { path: '/tmp/p', host: 'h', flavor: 'claude' },
+            null,
+            'default'
+        )
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }, session.agentStateVersion, 'default')
+
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        store.close()
+    })
+})
+
 describe('updateSessionAgentState: updated_at (#1855)', () => {
     it('only advances updated_at when a new permission request arrives', () => {
         const store = makeStore()

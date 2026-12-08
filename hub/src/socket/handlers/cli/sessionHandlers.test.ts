@@ -536,7 +536,7 @@ describe('cli session handlers', () => {
         expect((webUpdate?.data as { agentState?: { value: unknown } }).agentState?.value).toEqual(expected)
     })
 
-    it('compacts the agent state a version-mismatch ack hands back', () => {
+    it('hands back the state the row already stored on a version mismatch', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('mismatch-compact', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
         const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
@@ -568,12 +568,14 @@ describe('cli session handlers', () => {
             agentState: { completedRequests: {} }
         }, (response) => acks.push(response))
 
+        // The stored row keeps the entries it already has, so the ack hands
+        // them back unchanged: the shape a successful write would keep.
         expect(acks).toEqual([{
             result: 'version-mismatch',
             version: session.agentStateVersion,
             agentState: {
                 completedRequests: {
-                    'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' },
                     'call-asked': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
                 }
             }
