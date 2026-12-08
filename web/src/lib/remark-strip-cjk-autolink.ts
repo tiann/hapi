@@ -10,6 +10,8 @@ const CJK_PUNCT = /(?![\p{L}\p{M}\p{N}])[\u3000-\u303F\uFF01-\uFF0F\uFF1A-\uFF20
 // Keep bracket-only suffixes that may be part of the URL (#479/#486).
 const BRACKETS_ONLY = /^[（）［］｛｝＜＞〈〉《》「」『』【】〔〕〖〗〘〙〚〛｟｠｢｣]+$/
 const TRAILING_ASCII_PUNCT = /[*_~.,:;!?'"]+$/
+const TRAILING_CUSTOM_PUNCT = /[.,:;!?'"]+$/
+const BRACKET_PAIRS: Record<string, string> = { '（': '）', '［': '］', '｛': '｝', '＜': '＞', '〈': '〉', '《': '》', '「': '」', '『': '』', '【': '】', '〔': '〕', '〖': '〗', '〘': '〙', '〚': '〛', '｟': '｠', '｢': '｣' }
 
 interface MdastNode {
     type: string
@@ -17,6 +19,7 @@ interface MdastNode {
     value?: string
     children?: MdastNode[]
     position?: { start: { offset?: number } }
+    data?: { autolinkStart?: number }
 }
 
 function emphasisType(delimiter: string | undefined): 'strong' | 'emphasis' | 'delete' | undefined {
@@ -26,14 +29,42 @@ function emphasisType(delimiter: string | undefined): 'strong' | 'emphasis' | 'd
     return undefined
 }
 
-function visitLinks(node: MdastNode): void {
+function punctuationBoundary(url: string): number {
+    for (let i = 0; i < url.length; i++) {
+        if (!CJK_PUNCT.test(url[i])) continue
+        const closer = BRACKET_PAIRS[url[i]]
+        if (closer) {
+            let depth = 1
+            let end = i + 1
+            for (; end < url.length; end++) {
+                if (url[end] === url[i]) depth++
+                if (url[end] === closer && --depth === 0) break
+            }
+            if (depth === 0 && /^[/?#]/.test(url.slice(end + 1))) {
+                i = end
+                continue
+            }
+        }
+        return i
+    }
+    return -1
+}
+
+function unescapedOpening(source: string, start: number | undefined, opening: string): boolean {
+    if (start === undefined || source.slice(start - opening.length, start) !== opening) return false
+    let slashes = 0
+    for (let i = start - opening.length - 1; i >= 0 && source[i] === '\\'; i--) slashes++
+    return slashes % 2 === 0
+}
+
+function visitLinks(node: MdastNode, source?: string): void {
     const children = node.children
     if (!children) return
 
     for (let i = 0; i < children.length; i++) {
         const child = children[i]
         if (child.type !== 'link') {
-            visitLinks(child)
+            visitLinks(child, source)
             continue
         }
 
@@ -52,18 +83,27 @@ function visitLinks(node: MdastNode): void {
         const textStart = textChild.position?.start.offset
         if (linkStart !== undefined && textStart !== undefined && linkStart !== textStart) continue
 
-        const boundary = url.search(CJK_PUNCT)
+        const boundary = punctuationBoundary(url)
         if (boundary === -1) continue
 
-        const trimmed = url.slice(0, boundary).replace(TRAILING_ASCII_PUNCT, '')
+        const custom = !/^https?:\/\//i.test(url)
+        let trimmed = url.slice(0, boundary).replace(custom ? TRAILING_CUSTOM_PUNCT : TRAILING_ASCII_PUNCT, '')
+        const candidateTail = url.slice(0, boundary).match(/([*_~])\1*$/)?.[0]
         let tail = url.slice(trimmed.length)
 
         // Only pair entire, identical delimiter runs in adjacent siblings.
         const previous = children[i - 1]
         const previousText = previous?.type === 'text' ? previous.value : undefined
         const opening = previousText?.match(/([*_~])\1*$/)?.[0]
-        const closing = tail.match(/^([*_~])\1*/)?.[0]
-        const wrapper = opening === closing ? emphasisType(opening) : undefined
+        const closing = custom ? candidateTail : tail.match(/^([*_~])\1*/)?.[0]
+        const sourceStart = linkStart ?? child.data?.autolinkStart
+        const wrapper = opening === closing && opening
+            && (source === undefined || unescapedOpening(source, sourceStart, opening))
+            ? emphasisType(opening) : undefined
+        if (custom && wrapper && closing) {
+            trimmed = trimmed.slice(0, -closing.length)
+            tail = url.slice(trimmed.length)
+        }
 
         if (BRACKETS_ONLY.test(url.slice(boundary)) && !wrapper) continue
 
@@ -86,7 +126,7 @@ function visitLinks(node: MdastNode): void {
 }
 
 export default function remarkStripCjkAutolink() {
-    return (tree: MdastNode) => {
-        visitLinks(tree)
+    return (tree: MdastNode, file?: { value?: unknown }) => {
+        visitLinks(tree, file?.value === undefined ? undefined : String(file.value))
     }
 }

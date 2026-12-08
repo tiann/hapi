@@ -70,6 +70,8 @@ interface MdastNode {
     url?: string
     value?: string
     lang?: string
+    position?: { start: { offset?: number }; end: { offset?: number } }
+    data?: { autolinkStart?: number }
     children?: MdastNode[]
 }
 
@@ -82,7 +84,7 @@ interface MdastNode {
  *   - `link` / `linkReference` nodes — their children are not re-processed
  *     (existing links are left as-is).
  */
-function visitAndLinkify(node: MdastNode): void {
+function visitAndLinkify(node: MdastNode, source: string): void {
     if (!node.children) return
 
     const newChildren: MdastNode[] = []
@@ -100,13 +102,13 @@ function visitAndLinkify(node: MdastNode): void {
         }
 
         if (child.type === 'text' && typeof child.value === 'string') {
-            const segments = linkifyText(child.value)
+            const segments = linkifyText(child.value, source, child.position)
             newChildren.push(...segments)
             continue
         }
 
         // Recurse into other container nodes (e.g. paragraph, blockquote, list items).
-        visitAndLinkify(child)
+        visitAndLinkify(child, source)
         newChildren.push(child)
     }
 
@@ -117,9 +119,10 @@ function visitAndLinkify(node: MdastNode): void {
  * Split a raw text string around any `scheme://...` matches and return a
  * mixed array of text nodes and link nodes.
  */
-function linkifyText(text: string): MdastNode[] {
+function linkifyText(text: string, source: string, position?: MdastNode['position']): MdastNode[] {
     const result: MdastNode[] = []
     let lastIndex = 0
+    let sourceCursor = position?.start.offset
 
     // Reset the regex state (global flag carries state across calls).
     NON_HTTPS_URI_RE.lastIndex = 0
@@ -138,10 +141,16 @@ function linkifyText(text: string): MdastNode[] {
             result.push({ type: 'text', value: text.slice(lastIndex, matchStart) })
         }
 
+        const sourceStart = sourceCursor === undefined ? -1 : source.indexOf(rawUri, sourceCursor)
+        const sourceEnd = position?.end.offset
+        const located = sourceStart >= 0 && sourceEnd !== undefined && sourceStart + rawUri.length <= sourceEnd
+        if (located) sourceCursor = sourceStart + rawUri.length
+
         // The link node.
         result.push({
             type: 'link',
             url: stripped,
+            ...(located ? { data: { autolinkStart: sourceStart } } : {}),
             children: [{ type: 'text', value: stripped }],
         })
 
@@ -167,7 +176,7 @@ function linkifyText(text: string): MdastNode[] {
 }
 
 export default function remarkNonHttpsAutolink() {
-    return (tree: MdastNode) => {
-        visitAndLinkify(tree)
+    return (tree: MdastNode, file?: { value?: unknown }) => {
+        visitAndLinkify(tree, String(file?.value ?? ''))
     }
 }

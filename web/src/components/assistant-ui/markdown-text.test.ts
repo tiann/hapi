@@ -60,6 +60,29 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         expect(render(markdown)).toBe(expectedHtml)
     })
 
+    it('preserves balanced fullwidth brackets inside continuing paths', () => {
+        const url = 'https://example.com/資料（改訂版）/索引'
+        expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
+    })
+
+    it('preserves trailing underscores in custom protocol destinations', () => {
+        expect(render('editor://open?file=Notes_，')).toBe(
+            '<p><a href="editor://open?file=Notes_">editor://open?file=Notes_</a>，</p>'
+        )
+    })
+
+    it('keeps escaped opening delimiters literal', () => {
+        expect(render(String.raw`\*\*editor://open?file=Note**，后续`)).toBe(
+            '<p>**<a href="editor://open?file=Note**">editor://open?file=Note**</a>，后续</p>'
+        )
+    })
+
+    it('repairs unescaped custom protocol emphasis', () => {
+        expect(render('**editor://open?file=Note**，后续')).toBe(
+            '<p><strong><a href="editor://open?file=Note">editor://open?file=Note</a></strong>，后续</p>'
+        )
+    })
+
     it('leaves explicit links unchanged even when their label matches the URL', () => {
         expect(render('[http://a.b/x（说明）](http://a.b/x（说明）)')).toBe(
             '<p><a href="http://a.b/x%EF%BC%88%E8%AF%B4%E6%98%8E%EF%BC%89">http://a.b/x（说明）</a></p>'
@@ -135,7 +158,7 @@ function render(markdown: string, plugins: PluggableList = MARKDOWN_PLUGINS): st
         .use(plugins)
         .use(remarkRehype)
         .use(MARKDOWN_REHYPE_PLUGINS)
-    const tree = processor.runSync(processor.parse(markdown))
+    const tree = processor.runSync(processor.parse(markdown), markdown)
     return toHtml(tree as never)
 }
 
