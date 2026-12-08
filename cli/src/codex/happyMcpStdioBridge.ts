@@ -158,11 +158,15 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         { capabilities: {} }
       );
 
-      // Never follow redirects: display_links injects the session credential
-      // into the JSON body; a body-preserving redirect would ship it off-box.
-      const transport = new StreamableHTTPClientTransport(new URL(baseUrl), {
-        requestInit: { redirect: 'error' },
-      });
+      // Only when this bridge can inject a display-links credential: never
+      // follow redirects (a body-preserving 307/308 would ship the token
+      // off-box). Other bridges keep default transport redirect behavior so a
+      // documented --url 307 to its canonical path still works for change_title.
+      const mayPublishDisplayLinks = [...toolNames].some((name) => isDisplayLinksToolName(name));
+      const transport = new StreamableHTTPClientTransport(
+        new URL(baseUrl),
+        mayPublishDisplayLinks ? { requestInit: { redirect: 'error' } } : undefined,
+      );
       await client.connect(transport);
       httpClient = client;
       return client;
