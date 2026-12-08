@@ -23,6 +23,7 @@ import {
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
+import { normalizeDisplayedPeerTitle } from '@hapi/protocol/peerDisplayTitle'
 import { terminalText } from '@/modules/sessionJob/formatJobLine'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
@@ -727,9 +728,8 @@ export function resolvePeerSessionLabel(
         || meta?.promptTitle?.trim()
         || pathLabel
         || session.id.slice(0, 8)
-    // promptTitle / name can carry first-prompt VT/C0; strip before truncate so
-    // dense search rows and verbose ping-peer --list share the same safe label.
-    const collapsed = terminalText(raw).replace(/\s+/g, ' ').trim()
+    // Same normalize as hub sessionSearchMatch so displayed phrases stay findable.
+    const collapsed = normalizeDisplayedPeerTitle(raw)
     if (!collapsed) {
         return session.id.slice(0, 8)
     }

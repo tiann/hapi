@@ -196,6 +196,28 @@ describe('sessionSearchMatch', () => {
         expect(fields.path.toLowerCase()).not.toContain('hetzner')
     })
 
+    it('matches a sanitized displayed promptTitle from the formatter fixture', () => {
+        // Same dirty promptTitle as cli formatPeerSessionsList verbose sanitize test.
+        const dirty = 'Scout\u001b[31m hetzner\u001b[0m\u0007'
+        const session = createSession({
+            id: 'prompt-title-vt',
+            metadata: {
+                path: '/tmp/x',
+                host: 'localhost',
+                flavor: 'cursor',
+                cursorSessionId: 'cur-vt',
+                promptTitle: dirty
+            }
+        })
+        const fields = sessionSearchFields(session)
+        expect(fields.name).toBe('')
+        expect(fields.summaryText).toBe('')
+        expect(fields.promptTitle).toBe(dirty)
+        // Phrase agents copy from dense/list rows only exists after VT strip + collapse.
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('Scout hetzner'))).toBe(400)
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('hetzner'))).toBe(400)
+    })
+
     it('does not match promptTitle after a newer title replaces it', () => {
         const session = createSession({
             id: 'renamed-away-from-prompt',

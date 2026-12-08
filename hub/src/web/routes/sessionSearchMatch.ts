@@ -5,6 +5,7 @@
  */
 
 import { toSessionSummaryMetadata } from '@hapi/protocol'
+import { normalizeDisplayedPeerTitle } from '@hapi/protocol/peerDisplayTitle'
 import type { Session } from '../../sync/syncEngine'
 
 export type SessionSearchFields = {
@@ -44,11 +45,6 @@ function fieldContains(haystack: string, needle: string): boolean {
     return haystack.length > 0 && haystack.toLowerCase().includes(needle)
 }
 
-/** Match displayed titles: resolvePeerSessionLabel collapses runs of whitespace. */
-function collapseWhitespace(value: string): string {
-    return value.replace(/\s+/g, ' ').trim()
-}
-
 /**
  * Higher is better. Returns 0 when nothing matches.
  * Tie-break callers should use updatedAt after this score.
@@ -66,21 +62,21 @@ export function scoreSessionSearchMatch(session: Session, normalizedQuery: strin
     let score = 0
     // name / summary.text / promptTitle are the displayed-title paths
     // (getSessionTitle / resolvePeerSessionLabel). Score them equally so quiet
-    // Claude titles and first-prompt titles stay findable. Collapse whitespace
-    // to match what agents see in dense/list rows; paths and IDs stay literal.
-    const titleQuery = collapseWhitespace(normalizedQuery)
-    const nameHit = fieldContains(collapseWhitespace(fields.name), titleQuery)
-    const summaryHit = fieldContains(collapseWhitespace(fields.summaryText), titleQuery)
+    // Claude titles and first-prompt titles stay findable. Strip VT then collapse
+    // whitespace to match dense/list rows; paths and IDs stay literal.
+    const titleQuery = normalizeDisplayedPeerTitle(normalizedQuery)
+    const nameHit = fieldContains(normalizeDisplayedPeerTitle(fields.name), titleQuery)
+    const summaryHit = fieldContains(normalizeDisplayedPeerTitle(fields.summaryText), titleQuery)
     // promptTitle is only a display fallback (client contract / resolvePeerSessionLabel).
     // Once name or summary.text exists, do not leak matches from the original prompt.
     const promptTitleHit = !fields.name && !fields.summaryText
-        && fieldContains(collapseWhitespace(fields.promptTitle), titleQuery)
+        && fieldContains(normalizeDisplayedPeerTitle(fields.promptTitle), titleQuery)
     if (nameHit || summaryHit || promptTitleHit) {
         score = Math.max(score, SCORE_NAME)
     } else if (!fields.name && !fields.summaryText && !fields.promptTitle && fields.path) {
-        // Formatter falls back to basename(path) with collapsed whitespace.
+        // Formatter falls back to basename(path) with the same display normalize.
         const pathLabel = fields.path.split(/[\\/]/).filter(Boolean).pop() ?? ''
-        if (fieldContains(collapseWhitespace(pathLabel), titleQuery)) {
+        if (fieldContains(normalizeDisplayedPeerTitle(pathLabel), titleQuery)) {
             score = Math.max(score, SCORE_NAME)
         }
     }
