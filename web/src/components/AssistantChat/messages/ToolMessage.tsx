@@ -17,6 +17,7 @@ import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } fr
 import { ImagePreview } from '@/components/ImagePreview'
 import { FileIcon } from '@/components/FileIcon'
 import { useTranslation } from '@/lib/use-translation'
+import { useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
 import { inlineMediaLabelKey, isInlineAudioMimeType, isInlineImageMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
 
 function isToolCallBlock(value: unknown): value is ToolCallBlock {
@@ -63,6 +64,7 @@ function isDisplayLinksBlock(value: unknown): value is DisplayLinksBlock {
 /** Exported for display-links renderer tests. */
 export function DisplayLinksCard(props: { block: DisplayLinksBlock }) {
     const { t } = useTranslation()
+    const { openExternalLinksInNewTab } = useOpenExternalLinksInNewTab()
     return (
         <div
             data-testid="display-links-card"
@@ -88,12 +90,15 @@ export function DisplayLinksCard(props: { block: DisplayLinksBlock }) {
                             </li>
                         )
                     }
+                    // Settings > Display > Links: same preference as markdown external links.
+                    const target = openExternalLinksInNewTab ? '_blank' : undefined
+                    const rel = openExternalLinksInNewTab ? 'noopener noreferrer' : undefined
                     return (
                         <li key={rowKey} className="min-w-0">
                             <a
                                 href={url.href}
-                                target="_blank"
-                                rel="noopener noreferrer"
+                                target={target}
+                                rel={rel}
                                 data-testid="display-links-href"
                                 data-href={url.href}
                                 className="block rounded-xl bg-[var(--app-subtle-bg)] px-3 py-2 font-medium text-[var(--app-link)] underline decoration-[color:var(--app-link-muted)] underline-offset-3"

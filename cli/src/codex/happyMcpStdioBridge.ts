@@ -105,13 +105,6 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
     // to HAPI_SESSION_ID — a bare Cursor process loading a live overlay must
     // not advertise or load the target credential.
     const originSessionId = process.env.HAPI_CURSOR_ORIGIN_SESSION_ID?.trim() || null;
-    const originMatchesOverlay = Boolean(
-      originSessionId && bridgeSessionId && originSessionId === bridgeSessionId
-    );
-    // Load the display-links credential only after origin matches the overlay.
-    const displayLinksAuthToken = originMatchesOverlay && bridgeSessionId
-      ? readDisplayLinksToken(bridgeSessionId)
-      : null;
 
     // HAPI_DISABLE_PEER_TOOLS=1: drop peer tools even when explicitly listed,
     // so a wrapped agent cannot re-enable them via a stale --tools value.
@@ -393,6 +386,21 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                   );
                 }
                 assertBoundDisplayLinksSession(bridgeSessionId, args.sessionId);
+                // Read the credential only at call time so an unreadable token
+                // file cannot take change_title / display_image offline at boot.
+                let displayLinksAuthToken: string | null = null;
+                try {
+                  displayLinksAuthToken = readDisplayLinksToken(bridgeSessionId);
+                } catch (error) {
+                  const detail = error instanceof Error ? error.message : String(error);
+                  return {
+                    content: [{
+                      type: 'text' as const,
+                      text: `Failed to display links: display-links credential unreadable (${detail})`,
+                    }],
+                    isError: true,
+                  };
+                }
                 if (!displayLinksAuthToken) {
                   return {
                     content: [{

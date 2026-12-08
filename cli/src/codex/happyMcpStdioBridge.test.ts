@@ -65,7 +65,10 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         harness.tools.clear()
         harness.configs.clear()
         harness.callTool.mockClear()
-        vi.mocked(readDisplayLinksToken).mockClear()
+        vi.mocked(readDisplayLinksToken).mockReset()
+        vi.mocked(readDisplayLinksToken).mockImplementation((sessionId: string) => (
+            sessionId === '2acd2599-525c-4774-825f-09ce7802549d' ? 'test-display-links-token' : null
+        ))
         // Isolate from the wrapping HAPI chat identity so overlay-target tests
         // are not skipped by an originating-session mismatch.
         delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
@@ -164,6 +167,8 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             sessionId,
         ])
 
+        // Credential is loaded at call time, not during tool registration.
+        expect(readDisplayLinksToken).not.toHaveBeenCalled()
         const handler = harness.tools.get(toolName)
         const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
         await expect(handler?.({
@@ -173,6 +178,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             content: [{ type: 'text', text: 'forwarded' }],
             isError: false
         })
+        expect(readDisplayLinksToken).toHaveBeenCalledWith(sessionId)
         expect(harness.callTool).toHaveBeenCalledWith({
             name: toolName,
             arguments: {
@@ -181,6 +187,35 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 [DISPLAY_LINKS_MCP_AUTH_ARG]: 'test-display-links-token',
             }
         })
+    })
+
+    it('keeps other tools registered when the display-links token read throws', async () => {
+        const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = sessionId
+        vi.mocked(readDisplayLinksToken).mockImplementation(() => {
+            throw new Error('EACCES: permission denied')
+        })
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            `change_title,display_image,${toolName}`,
+            '--hapi-session-id',
+            sessionId,
+        ])
+        expect(harness.tools.has('change_title')).toBe(true)
+        expect(harness.tools.has('display_image')).toBe(true)
+        expect(harness.tools.has(toolName)).toBe(true)
+        const handler = harness.tools.get(toolName)
+        await expect(handler?.({
+            urls: [{ href: 'https://example.com/x' }],
+            sessionId,
+        })).resolves.toMatchObject({
+            isError: true,
+            content: [{ type: 'text', text: expect.stringMatching(/credential unreadable|EACCES/i) }],
+        })
+        expect(harness.callTool).not.toHaveBeenCalled()
     })
 
     it('registers only the bound session display_links name, not a sibling overlay name', async () => {

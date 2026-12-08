@@ -1452,12 +1452,13 @@ describe('startHappyServer display_links', () => {
             sendClaudeSessionMessage: vi.fn()
         } as unknown as ApiSessionClient
         const server = await startDisplayLinksLoopback(sessionClient)
-        stopServer = server.stop
+        expect(server).not.toBeNull()
+        stopServer = server!.stop
         expect(updateMetadata).toHaveBeenCalled()
         const token = readDisplayLinksToken(TEST_SESSION_ID)
         expect(token).toBeTruthy()
         const href = 'https://example.com/local'
-        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server!.url), {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -1473,8 +1474,33 @@ describe('startHappyServer display_links', () => {
             type: 'display-links',
             urls: [{ href }],
         }))
-        const mcpProbe = await fetch(server.url, { method: 'POST' })
+        const mcpProbe = await fetch(server!.url, { method: 'POST' })
         expect(mcpProbe.status).toBe(404)
+    })
+
+    it('returns null when the display-links loopback cannot bind', async () => {
+        const { Server } = await import('node:net')
+        const listenSpy = vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+            this: { emit: (event: string, err: Error) => boolean },
+        ) {
+            queueMicrotask(() => this.emit('error', Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' })))
+            return this as never
+        })
+        try {
+            sendAgentMessage = vi.fn()
+            const updateMetadata = vi.fn()
+            const sessionClient = {
+                sessionId: TEST_SESSION_ID,
+                getMetadata: () => ({ name: 'Local', path: '/tmp', flavor: 'cursor' }),
+                updateMetadata,
+                sendAgentMessage,
+                sendClaudeSessionMessage: vi.fn(),
+            } as unknown as ApiSessionClient
+            await expect(startDisplayLinksLoopback(sessionClient)).resolves.toBeNull()
+            expect(updateMetadata).not.toHaveBeenCalled()
+        } finally {
+            listenSpy.mockRestore()
+        }
     })
 
     it('refuses display_links when sessionId does not match the bound MCP session', async () => {

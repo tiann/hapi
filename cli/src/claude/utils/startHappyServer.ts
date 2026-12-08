@@ -196,7 +196,7 @@ async function readRequestJsonBody(req: IncomingMessage, maxBytes = DISPLAY_LINK
 export async function startDisplayLinksLoopback(client: ApiSessionClient): Promise<{
     url: string
     stop: () => void
-}> {
+} | null> {
     const displayLinksCredential = resolveDisplayLinksCredential(client.sessionId)
     if (!displayLinksCredential.ok) {
         logger.debug('[display-links-loopback] Credential setup deferred:', displayLinksCredential.error)
@@ -240,12 +240,29 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
         }
     });
 
-    const baseUrl = await new Promise<URL>((resolve) => {
-        server.listen(0, '127.0.0.1', () => {
-            const addr = server.address() as AddressInfo;
-            resolve(new URL(`http://127.0.0.1:${addr.port}`));
-        });
-    });
+    let baseUrl: URL
+    try {
+        baseUrl = await new Promise<URL>((resolve, reject) => {
+            const onError = (error: Error) => {
+                reject(error)
+            }
+            server.once('error', onError)
+            server.listen(0, '127.0.0.1', () => {
+                server.removeListener('error', onError)
+                const addr = server.address() as AddressInfo | null
+                if (!addr) {
+                    reject(new Error('display-links loopback bound without an address'))
+                    return
+                }
+                resolve(new URL(`http://127.0.0.1:${addr.port}`))
+            })
+        })
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logger.debug('[display-links-loopback] Bind failed; continuing without shell fallback:', message)
+        try { server.close() } catch { /* ignore */ }
+        return null
+    }
     const url = baseUrl.toString();
     // Dedicated field so HappyServer / remote bridges can overwrite hapiMcpUrl
     // without stranding shell callers after ownership handoff.

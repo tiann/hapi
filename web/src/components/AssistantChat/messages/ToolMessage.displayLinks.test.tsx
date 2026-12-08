@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { I18nProvider } from '@/lib/i18n-context'
 import { DisplayLinksCard } from '@/components/AssistantChat/messages/ToolMessage'
 import type { DisplayLinksBlock } from '@/chat/types'
+
+const STORAGE_KEY = 'hapi-open-external-links-in-new-tab'
 
 function renderCard(block: DisplayLinksBlock) {
     return render(
@@ -13,7 +15,12 @@ function renderCard(block: DisplayLinksBlock) {
 }
 
 describe('DisplayLinksCard', () => {
+    afterEach(() => {
+        localStorage.removeItem(STORAGE_KEY)
+    })
+
     it('paints the constructed href without reconstructing from prose', () => {
+        localStorage.setItem(STORAGE_KEY, 'true')
         const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
         renderCard({
             kind: 'display-links',
@@ -29,6 +36,22 @@ describe('DisplayLinksCard', () => {
         expect(link.getAttribute('href')).not.toContain('tian/hapi')
         expect(link).toHaveAttribute('target', '_blank')
         expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    })
+
+    it('keeps same-tab navigation when the external-link preference is off', () => {
+        localStorage.setItem(STORAGE_KEY, 'false')
+        const href = 'https://example.com/report'
+        renderCard({
+            kind: 'display-links',
+            id: 'block-same',
+            localId: null,
+            createdAt: 1,
+            urls: [{ href, title: 'Report' }],
+        })
+        const link = screen.getByRole('link', { name: /Report/ })
+        expect(link).toHaveAttribute('href', href)
+        expect(link).not.toHaveAttribute('target')
+        expect(link).not.toHaveAttribute('rel')
     })
 
     it('uses unique keys when two cards share an href with different titles', () => {

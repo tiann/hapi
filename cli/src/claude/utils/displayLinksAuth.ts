@@ -76,6 +76,7 @@ export class DisplayLinksCredentialError extends Error {
 export function readDisplayLinksToken(sessionId: string, homeDir = resolveHapiHomeDir()): string | null {
     const path = displayLinksTokenPath(sessionId, homeDir)
     if (!existsSync(path)) return null
+    // May throw on EACCES/EIO — callers that must not die at boot should catch.
     const token = readFileSync(path, 'utf8').trim()
     return token || null
 }
