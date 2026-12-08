@@ -177,6 +177,56 @@ struct SummaryPatchingTests {
         #expect(summary.nextScheduledAt == nil)
     }
 
+    @Test func summaryProjectionCarriesTheDedupIdentityApartFromTheShownId() {
+        // A row without a flavor shows the Antigravity id but deduplicates by Cursor.
+        let mixed = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path: "/p", host: "h", machineId: "m1", agySessionId: "agy", cursorSessionId: "cu")
+        )
+        #expect(mixed?.agentSessionId == "agy")
+        #expect(mixed?.nativeIdDedup == NativeIdDedupIdentity(field: "cursorSessionId", value: "cu", machineId: "m1"))
+        // Kimi ids are shown and resumed but never deduplicated.
+        let kimi = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path: "/p", host: "h", machineId: "m1", kimiSessionId: "k")
+        )
+        #expect(kimi?.agentSessionId == "k")
+        #expect(kimi?.nativeIdDedup == nil)
+        // Codex carries its runtime binding; an identity-only change is not render-irrelevant.
+        let bound = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path: "/p", host: "h", machineId: "m1", flavor: "codex", codexSessionId: "cx",
+                codexRuntime: CodexRuntimeBinding(bindingId: "binding-1"))
+        )
+        #expect(bound?.nativeIdDedup?.bindingId == "binding-1")
+        var unbound = bound
+        unbound?.nativeIdDedup?.bindingId = nil
+        #expect(!SummaryPatching.sameSessionSummaryMetadata(bound, unbound))
+    }
+
+    @Test func dedupKeysCompareFieldRawValueMachineAndBinding() {
+        let base = NativeIdDedupIdentity(field: "cursorSessionId", value: "thread", machineId: "runner:west")
+        var joined = base
+        joined.value = "west:thread"
+        joined.machineId = "runner"
+        #expect(NativeIdDedup.key(base) != NativeIdDedup.key(joined))
+        var padded = base
+        padded.value = " thread "
+        #expect(NativeIdDedup.key(base) != NativeIdDedup.key(padded))
+        var unscoped = base
+        unscoped.machineId = nil
+        #expect(NativeIdDedup.key(unscoped) == nil)
+        #expect(NativeIdDedup.key(NativeIdDedupIdentity(field: "geminiSessionId", value: "g")) != nil)
+        // Legacy rows use the hub order: Cursor before a stale Antigravity id, Pi included.
+        #expect(NativeIdDedup.resolve(SessionMetadata(path: "/p", host: "h", piSessionId: "pi"))?.field == "piSessionId")
+        #expect(NativeIdDedup.resolve(SessionMetadata(path: "/p", host: "h", kimiSessionId: "k")) == nil)
+    }
+
+    @Test func summaryWireDecodesTheIdentityAndToleratesItsAbsence() throws {
+        let json = #"{"path":"/p","nativeIdDedup":{"field":"codexSessionId","value":"cx","machineId":"m1"}}"#
+        let decoded = try JSONDecoder().decode(SessionSummaryMetadata.self, from: Data(json.utf8))
+        #expect(decoded.nativeIdDedup == NativeIdDedupIdentity(field: "codexSessionId", value: "cx", machineId: "m1"))
+        let absent = try JSONDecoder().decode(SessionSummaryMetadata.self, from: Data(#"{"path":"/p"}"#.utf8))
+        #expect(absent.nativeIdDedup == nil)
+    }
+
     @Test func agentSessionIdUsesOnlyKnownFlavorFieldLegacyChainOtherwise() {
         // Known flavor: other flavors' ids are ignored, blank collapses to nil.
         let claude = SummaryPatching.toSessionSummaryMetadata(

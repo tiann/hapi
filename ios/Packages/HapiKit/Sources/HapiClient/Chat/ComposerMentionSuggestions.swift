@@ -90,7 +90,7 @@ public enum ComposerMentionSuggestions {
         // Same native-session deduplication as web prepareSidebarSessions:
         // active → selected → global/project pin → updatedAt. Dedup BEFORE
         // content filtering so an empty live replacement hides its stale twin.
-        var keys: [String: Int] = [:]
+        var keys: [NativeIdDedupIdentity: Int] = [:]
         var candidates: [SessionSummary] = []
         func preferred(_ a: SessionSummary, to b: SessionSummary) -> Bool {
             if a.active != b.active { return a.active }
@@ -100,9 +100,10 @@ public enum ComposerMentionSuggestions {
             return a.updatedAt > b.updatedAt
         }
         for session in sessions {
-            let agentId = session.metadata?.agentSessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if agentId.isEmpty { candidates.append(session); continue }
-            let key = "\(session.metadata?.flavor ?? "unknown"):\(agentId)"
+            // Keyed by the hub-resolved identity, compared as the hub compares it.
+            guard let key = NativeIdDedup.key(session.metadata?.nativeIdDedup) else {
+                candidates.append(session); continue
+            }
             if let index = keys[key] {
                 if preferred(session, to: candidates[index]) { candidates[index] = session }
             } else {
