@@ -348,6 +348,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly killSettleMs: number;
     private readonly autoResetTimeoutMs: number;
     private cancelAutoReset: (() => void) | null = null;
+    private autoReset: Promise<void> | null = null;
     private readonly brainDir: string;
     private readonly reactivePollMs: number;
     private readonly reactiveTimings: AgyReactiveTimingConfig;
@@ -1302,7 +1303,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * session's current mode. If agy cannot confirm it left `auto`, it is
      * stopped; the next message starts it again.
      */
-    private async leaveAutoMode(): Promise<void> {
+    private leaveAutoMode(): Promise<void> {
+        // One reset per turn: the early one (when agy answers) and the turn's end share it.
+        return this.autoReset ??= this.resetAutoMode().finally(() => { this.autoReset = null; });
+    }
+
+    private async resetAutoMode(): Promise<void> {
         const backend = this.autoBackend;
         this.autoBackend = null;
         const acpSessionId = this.acpSessionId;
@@ -1589,6 +1595,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         onAnswered: () => {
                             turn.answeredAt = Date.now();
                             turn.answerMain();
+                            // Not in `auto` while late output drains. A steered turn keeps it until it ends.
+                            // Deferred so a failed prompt marks the backend lost first: no reset on a dead agy.
+                            setTimeout(() => {
+                                if (this.turn === turn && !turn.aborted && turn.steers.length === 0 && turn.steersTaken === 0) {
+                                    void this.leaveAutoMode().catch(() => {});
+                                }
+                            }, 0);
                         }
                     }
                 });

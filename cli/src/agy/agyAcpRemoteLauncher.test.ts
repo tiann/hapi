@@ -1139,6 +1139,20 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(backend.prompts).toHaveLength(0);
     });
 
+    it('leaves auto when agy answers, before late output drains', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.postResponseDrainMs = 400;
+        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [backend]);
+
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+        expect(backend.processingMessage).toBe(true);
+        queue.close();
+        await run;
+        expect(backend.setModeCalls).toEqual(['auto', 'default']);
+    });
+
     it('stops a stalled agy when it does not leave auto in time', async () => {
         const { session, queue, client } = makeSession();
         const first = new FakeAgyBackend();
