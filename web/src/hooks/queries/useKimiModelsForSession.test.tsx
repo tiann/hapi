@@ -34,7 +34,7 @@ describe('useKimiModelsForSession', () => {
         }), { wrapper: wrapper(queryClient) })
 
         await waitFor(() => expect(result.current.availableModels).toHaveLength(1))
-        expect(getSessionKimiModels).toHaveBeenCalledWith('session-1')
+        expect(getSessionKimiModels).toHaveBeenCalledWith('session-1', expect.objectContaining({ signal: expect.any(AbortSignal) }))
         expect(result.current.availableModels[0]).toEqual({
             modelId: 'GLM-5.3-flash',
             name: 'thehive / GLM-5.3-flash',

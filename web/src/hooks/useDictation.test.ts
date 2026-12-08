@@ -28,7 +28,7 @@ describe('failed voice draft recovery', () => {
         })
         await waitFor(() => expect(result.current.hydration.complete).toBe(true))
         act(() => result.current.setText(''))
-        expect(getDraft(sessionId)).toBe('follow-up restored after navigation')
+        expect(getDraft(sessionId)).toBe('')
 
         act(() => recoverFailedVoiceSend({
             mounted: false,

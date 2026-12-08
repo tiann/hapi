@@ -55,8 +55,8 @@ class FakeEventSource {
         this.onopen?.()
     }
 
-    simulateMessage(data: unknown): void {
-        this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent<string>)
+    simulateMessage(data: unknown, lastEventId?: string): void {
+        this.onmessage?.({ data: JSON.stringify(data), lastEventId: lastEventId ?? '' } as MessageEvent<string>)
     }
 }
 
@@ -94,7 +94,13 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         const { unmount } = renderUseSSE({ onDisconnect })
 
         expect(FakeEventSource.instances).toHaveLength(1)
-        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+        act(() => {
+            FakeEventSource.instances[0]?.simulateOpen()
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'connection-changed',
+                data: { status: 'connected', subscriptionId: 'sub-1', resume: 'ok' }
+            })
+        })
 
         // Silence for 70s: more than one 30s heartbeat missed, but below the
         // 90s watchdog threshold. A resume from background must not trust
@@ -116,7 +122,13 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         const onDisconnect = vi.fn()
         const { unmount } = renderUseSSE({ onDisconnect })
 
-        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+        act(() => {
+            FakeEventSource.instances[0]?.simulateOpen()
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'connection-changed',
+                data: { status: 'connected', subscriptionId: 'sub-1', resume: 'ok' }
+            })
+        })
         act(() => { vi.advanceTimersByTime(20_000) })
         act(() => { document.dispatchEvent(new Event('visibilitychange')) })
 
@@ -143,17 +155,301 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         unmount()
     })
 
-    it('does not time out a connection that opens promptly', () => {
+    it('does not time out a connection that completes the connection-changed handshake promptly', () => {
         const onDisconnect = vi.fn()
         const { unmount } = renderUseSSE({ onDisconnect })
 
-        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+        act(() => {
+            FakeEventSource.instances[0]?.simulateOpen()
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'connection-changed',
+                data: { status: 'connected', subscriptionId: 'sub-1', resume: 'ok' }
+            })
+        })
         act(() => { vi.advanceTimersByTime(30_000) })
 
         expect(onDisconnect).not.toHaveBeenCalled()
         expect(FakeEventSource.instances).toHaveLength(1)
 
         unmount()
+    })
+
+    it('abandons a connection that reaches onopen but stalls before the first connection-changed handshake', () => {
+        const onDisconnect = vi.fn()
+        const { unmount } = renderUseSSE({ onDisconnect })
+
+        act(() => { vi.advanceTimersByTime(1_000) })
+        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+
+        act(() => { vi.advanceTimersByTime(8_999) })
+        expect(onDisconnect).not.toHaveBeenCalled()
+        expect(FakeEventSource.instances[0]?.readyState).toBe(FakeEventSource.OPEN)
+
+        act(() => { vi.advanceTimersByTime(1) })
+        expect(onDisconnect).toHaveBeenCalledWith('connect-timeout')
+        expect(FakeEventSource.instances[0]?.readyState).toBe(FakeEventSource.CLOSED)
+
+        act(() => { vi.advanceTimersByTime(600) })
+        expect(FakeEventSource.instances).toHaveLength(2)
+
+        unmount()
+    })
+
+    it('keeps a live SSE connection open when token is renewed without disconnecting', () => {
+        const queryClient = new QueryClient()
+        const wrapper = ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children)
+
+        const hook = renderHook(({ token }: { token: string }) => useSSE({
+            enabled: true,
+            token,
+            baseUrl: 'http://hub.test',
+            subscription: { all: true },
+            onEvent: () => {},
+        }), { wrapper, initialProps: { token: 'token-v1' } })
+
+        expect(FakeEventSource.instances).toHaveLength(1)
+        const first = FakeEventSource.instances[0]!
+        act(() => {
+            first.simulateOpen()
+            first.simulateMessage({
+                type: 'connection-changed',
+                data: { status: 'connected', subscriptionId: 'sub-1', resume: 'gap' }
+            })
+        })
+
+        hook.rerender({ token: 'token-v2' })
+        expect(FakeEventSource.instances).toHaveLength(1)
+        expect(first.readyState).not.toBe(FakeEventSource.CLOSED)
+
+        hook.unmount()
+    })
+
+    it('awaits onAuthError refresh on closed error before scheduling reconnect with the fresh token', async () => {
+        const queryClient = new QueryClient()
+        const wrapper = ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children)
+
+        let resolveRefresh!: (token: string | null) => void
+        const onAuthError = vi.fn(() => new Promise<string | null>((resolve) => {
+            resolveRefresh = resolve
+        }))
+
+        const hook = renderHook(() => useSSE({
+            enabled: true,
+            token: 'expired-token',
+            baseUrl: 'http://hub.test',
+            subscription: { sessionId: 's-auth' },
+            onEvent: () => {},
+            onAuthError,
+        }), { wrapper })
+
+        expect(FakeEventSource.instances).toHaveLength(1)
+        const first = FakeEventSource.instances[0]!
+        act(() => {
+            first.readyState = FakeEventSource.CLOSED
+            first.onerror?.(new Event('error'))
+        })
+
+        expect(onAuthError).toHaveBeenCalledTimes(1)
+        await act(async () => {
+            vi.advanceTimersByTime(5_000)
+        })
+        expect(FakeEventSource.instances).toHaveLength(1)
+
+        await act(async () => {
+            resolveRefresh('refreshed-token-2')
+            await Promise.resolve()
+        })
+        await act(async () => {
+            vi.advanceTimersByTime(1_000)
+        })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        expect(FakeEventSource.instances[1]!.url).toContain('token=refreshed-token-2')
+
+        hook.unmount()
+    })
+
+    it('appends summaryOnly=1 when summaryOnly is true and omits it when false or unset', () => {
+        const queryClient = new QueryClient()
+        const wrapper = ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children)
+
+        const globalHook = renderHook(() => useSSE({
+            enabled: true,
+            token: 'test-token',
+            baseUrl: 'http://hub.test',
+            subscription: { all: true },
+            scope: 'global',
+            summaryOnly: true,
+            onEvent: () => {},
+        }), { wrapper })
+
+        const sessionHook = renderHook(() => useSSE({
+            enabled: true,
+            token: 'test-token',
+            baseUrl: 'http://hub.test',
+            subscription: { sessionId: 's-1' },
+            scope: 'full',
+            summaryOnly: false,
+            onEvent: () => {},
+        }), { wrapper })
+
+        expect(FakeEventSource.instances).toHaveLength(2)
+        const globalUrl = new URL(FakeEventSource.instances[0]!.url)
+        const sessionUrl = new URL(FakeEventSource.instances[1]!.url)
+        expect(globalUrl.searchParams.get('all')).toBe('true')
+        expect(globalUrl.searchParams.get('summaryOnly')).toBe('1')
+        expect(sessionUrl.searchParams.get('sessionId')).toBe('s-1')
+        expect(sessionUrl.searchParams.has('summaryOnly')).toBe(false)
+
+        globalHook.unmount()
+        sessionHook.unmount()
+    })
+
+    it('shares one global EventSource across tabs via Web Locks + BroadcastChannel and hands off on Leader unmount', async () => {
+        class TestBroadcastChannel {
+            static channels = new Map<string, Set<TestBroadcastChannel>>()
+            readonly name: string
+            onmessage: ((event: MessageEvent<unknown>) => void) | null = null
+            closed = false
+            constructor(name: string) {
+                this.name = name
+                let peers = TestBroadcastChannel.channels.get(name)
+                if (!peers) {
+                    peers = new Set()
+                    TestBroadcastChannel.channels.set(name, peers)
+                }
+                peers.add(this)
+            }
+            postMessage(data: unknown): void {
+                if (this.closed) return
+                for (const peer of [...(TestBroadcastChannel.channels.get(this.name) ?? [])]) {
+                    if (peer === this || peer.closed) continue
+                    peer.onmessage?.({ data } as MessageEvent<unknown>)
+                }
+            }
+            close(): void {
+                this.closed = true
+                TestBroadcastChannel.channels.get(this.name)?.delete(this)
+            }
+        }
+
+        const holders = new Map<string, number>()
+        const queues = new Map<string, Array<{ cb: (lock: Lock | null) => unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void; aborted: boolean }>>()
+        let seq = 0
+        const grant = (name: string, cb: (lock: Lock | null) => unknown): Promise<unknown> => {
+            const id = ++seq
+            holders.set(name, id)
+            const p = Promise.resolve().then(() => cb({ name, mode: 'exclusive' }))
+            void p.finally(() => {
+                if (holders.get(name) === id) {
+                    holders.delete(name)
+                    const q = queues.get(name)
+                    while (q && q.length > 0) {
+                        const next = q.shift()!
+                        if (next.aborted) continue
+                        void grant(name, next.cb).then(next.resolve, next.reject)
+                        break
+                    }
+                }
+            })
+            return p
+        }
+        const fakeLocks = {
+            request(name: string, optsOrCb: LockOptions | ((lock: Lock | null) => unknown), maybeCb?: (lock: Lock | null) => unknown) {
+                const opts: LockOptions = typeof optsOrCb === 'function' ? {} : optsOrCb
+                const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb!
+                if (opts.ifAvailable) {
+                    if (holders.has(name)) return Promise.resolve().then(() => cb(null))
+                    return grant(name, cb)
+                }
+                if (!holders.has(name)) return grant(name, cb)
+                return new Promise((resolve, reject) => {
+                    const entry = { cb, resolve, reject, aborted: false }
+                    let q = queues.get(name)
+                    if (!q) { q = []; queues.set(name, q) }
+                    q.push(entry)
+                    opts.signal?.addEventListener('abort', () => {
+                        entry.aborted = true
+                        reject(new DOMException('aborted', 'AbortError'))
+                    }, { once: true })
+                })
+            }
+        }
+
+        vi.stubGlobal('BroadcastChannel', TestBroadcastChannel)
+        Object.defineProperty(navigator, 'locks', { value: fakeLocks, configurable: true })
+
+        try {
+            const qc1 = new QueryClient()
+            const qc2 = new QueryClient()
+            const wrap = (client: QueryClient) => ({ children }: { children: ReactNode }) =>
+                createElement(QueryClientProvider, { client }, children)
+
+            const events2: string[] = []
+            const tab1 = renderHook(() => useSSE({
+                enabled: true,
+                token: 'tok',
+                baseUrl: 'http://hub.test',
+                subscription: { all: true },
+                scope: 'global',
+                summaryOnly: true,
+                onEvent: () => {},
+            }), { wrapper: wrap(qc1) })
+
+            await act(async () => {
+                for (let i = 0; i < 6; i++) await Promise.resolve()
+            })
+            expect(FakeEventSource.instances).toHaveLength(1)
+            expect(tab1.result.current.isSharedFollower).toBe(false)
+
+            const tab2 = renderHook(() => useSSE({
+                enabled: true,
+                token: 'tok',
+                baseUrl: 'http://hub.test',
+                subscription: { all: true },
+                scope: 'global',
+                summaryOnly: true,
+                onEvent: (e) => events2.push(e.type),
+            }), { wrapper: wrap(qc2) })
+
+            await act(async () => {
+                for (let i = 0; i < 6; i++) await Promise.resolve()
+            })
+
+            expect(FakeEventSource.instances).toHaveLength(1)
+            expect(tab2.result.current.isSharedFollower).toBe(true)
+
+            act(() => {
+                FakeEventSource.instances[0]!.simulateOpen()
+                FakeEventSource.instances[0]!.simulateMessage({
+                    type: 'connection-changed',
+                    data: { status: 'connected', subscriptionId: 'sub-leader', resume: 'ok' }
+                })
+                FakeEventSource.instances[0]!.simulateMessage({
+                    type: 'session-updated',
+                    sessionId: 's-shared',
+                    data: { thinking: true }
+                }, 'evt-shared-7')
+            })
+            expect(tab2.result.current.subscriptionId).toBe('sub-leader')
+            expect(events2).toContain('session-updated')
+
+            await act(async () => {
+                tab1.unmount()
+                for (let i = 0; i < 8; i++) await Promise.resolve()
+            })
+
+            expect(tab2.result.current.isSharedFollower).toBe(false)
+            expect(FakeEventSource.instances).toHaveLength(2)
+            expect(new URL(FakeEventSource.instances[1]!.url).searchParams.get('lastEventId')).toBe('evt-shared-7')
+
+            tab2.unmount()
+        } finally {
+            TestBroadcastChannel.channels.clear()
+            delete (navigator as unknown as { locks?: unknown }).locks
+        }
     })
 
     it('abandons a hung reconnect attempt even after a prior reconnect request', () => {

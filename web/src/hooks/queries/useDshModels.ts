@@ -21,9 +21,9 @@ export function useDshModelsForMachine(args: {
         queryKey: args.machineId
             ? queryKeys.machineDshModels(args.machineId)
             : ['machine-dsh-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!args.api || !args.machineId) throw new Error('DSH models target unavailable')
-            return await args.api.getMachineDshModels(args.machineId)
+            return await args.api.getMachineDshModels(args.machineId, { signal })
         },
         enabled,
         staleTime: 60_000,
@@ -51,9 +51,9 @@ export function useDshModelsForSession(args: {
         queryKey: args.sessionId
             ? queryKeys.sessionDshModels(args.sessionId)
             : ['session-dsh-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!args.api || !args.sessionId) throw new Error('DSH session unavailable')
-            return await args.api.getSessionDshModels(args.sessionId)
+            return await args.api.getSessionDshModels(args.sessionId, { signal })
         },
         enabled,
         staleTime: 30_000,

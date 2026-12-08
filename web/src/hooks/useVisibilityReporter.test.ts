@@ -130,4 +130,31 @@ describe('useVisibilityReporter', () => {
             visibility: 'hidden',
         })
     })
+
+    it('reports hidden on pagehide even without a preceding visibilitychange', async () => {
+        const api = {
+            setVisibility: vi.fn().mockResolvedValue(undefined),
+        } as unknown as ApiClient
+
+        setVisibilityState('visible')
+        renderHook(() => useVisibilityReporter({ api, subscriptionId: 'sub-pagehide' }))
+
+        await act(async () => {
+            await Promise.resolve()
+        })
+
+        expect(api.setVisibility).toHaveBeenCalledWith({
+            subscriptionId: 'sub-pagehide',
+            visibility: 'visible',
+        })
+
+        act(() => {
+            window.dispatchEvent(new Event('pagehide'))
+        })
+
+        expect(api.setVisibility).toHaveBeenLastCalledWith({
+            subscriptionId: 'sub-pagehide',
+            visibility: 'hidden',
+        })
+    })
 })

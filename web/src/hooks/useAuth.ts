@@ -89,7 +89,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
     retryConnection: () => void
     cancelRecovery: () => void
     bind: (accessToken: string) => Promise<void>
-    handleSseClosed: () => void
+    handleSseClosed: () => Promise<string | null>
 } {
     const [session, setSession] = useState<{
         token: string
@@ -129,6 +129,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         hardFail?: boolean
         force?: boolean
         expectedEpoch?: number
+        keepalive?: boolean
     }): Promise<string | null> => {
         const epoch = authEpochRef.current
         if (options?.expectedEpoch !== undefined && options.expectedEpoch !== epoch) {
@@ -164,7 +165,10 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AUTH_REQUEST_TIMEOUT_MS)
             try {
                 const client = new ApiClient('', { baseUrl })
-                const auth = await client.authenticate(getAuthPayload(currentSource), { signal: controller.signal })
+                const auth = await client.authenticate(getAuthPayload(currentSource), {
+                    signal: controller.signal,
+                    ...(options?.keepalive ? { keepalive: true } : {})
+                })
                 if (controller.signal.aborted) throw controller.signal.reason
                 if (authEpochRef.current !== epoch) {
                     return null
@@ -317,7 +321,11 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         return new ApiClient(tokenRef.current ?? '', {
             baseUrl,
             getToken: () => (authEpochRef.current === clientEpoch ? tokenRef.current : null),
-            onUnauthorized: () => refreshAuth({ force: true, expectedEpoch: clientEpoch })
+            onUnauthorized: (opts) => refreshAuth({
+                force: true,
+                expectedEpoch: clientEpoch,
+                keepalive: opts?.keepalive
+            })
         })
     }, [baseUrl, refreshAuth, hasToken])
 
@@ -447,26 +455,25 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         }
     }, [authSource, refreshAuth])
 
-    const handleSseClosed = useCallback(() => {
+    const handleSseClosed = useCallback(async (): Promise<string | null> => {
         if (!authSourceRef.current || !tokenRef.current) {
-            return
+            return null
         }
         const now = Date.now()
         if (transientFailureCountRef.current > 0) {
             if (now < nextTransientRetryAtRef.current) {
-                return
+                return null
             }
-            void refreshAuth({ force: true })
-            return
+            return await refreshAuth({ force: true })
         }
         const expMs = decodeJwtExpMs(tokenRef.current)
         if (expMs !== null && expMs - now <= 60_000) {
-            void refreshAuth({ force: true })
-            return
+            return await refreshAuth({ force: true })
         }
         if (now - lastRefreshAttemptRef.current >= 15_000) {
-            void refreshAuth({ force: true })
+            return await refreshAuth({ force: true })
         }
+        return tokenRef.current
     }, [refreshAuth])
 
     const retryConnection = useCallback(() => {

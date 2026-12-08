@@ -22,11 +22,11 @@ export function useCopilotModelsForCwd(args: {
         queryKey: machineId && trimmedCwd
             ? queryKeys.machineCopilotModelsForCwd(machineId, trimmedCwd)
             : ['machine-copilot-models', 'unknown', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !machineId || !trimmedCwd) {
                 throw new Error('Copilot models target unavailable')
             }
-            return await api.getMachineCopilotModelsForCwd(machineId, trimmedCwd)
+            return await api.getMachineCopilotModelsForCwd(machineId, trimmedCwd, { signal })
         },
         enabled,
         staleTime: 60_000,

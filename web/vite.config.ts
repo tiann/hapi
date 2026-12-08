@@ -47,16 +47,29 @@ function getVendorChunkName(id: string): string | undefined {
     const grammar = id.match(/\/node_modules\/@shikijs\/(?:langs|themes)\/dist\/([^/]+)\.mjs$/)
     if (grammar) return `shiki-${grammar[1]}`
 
-    if (id.includes('/node_modules/@xterm/')) {
-        return 'vendor-terminal'
+    // Keep the React runtime in its own eager chunk so route-level splitting
+    // does not pull feature chunks into the entry preload closure.
+    if (
+        id.includes('/node_modules/react/')
+        || id.includes('/node_modules/react-dom/')
+        || id.includes('/node_modules/scheduler/')
+    ) {
+        return 'vendor-react'
     }
 
+    // Shared UI primitives used by both the entry shell and lazy routes.
     if (
-        id.includes('/node_modules/@assistant-ui/')
-        || id.includes('/node_modules/remark-gfm/')
-        || id.includes('/node_modules/hast-util-to-jsx-runtime/')
+        id.includes('/node_modules/@radix-ui/')
+        || id.includes('/node_modules/qrcode/')
+        || id.includes('/node_modules/class-variance-authority/')
+        || id.includes('/node_modules/clsx/')
+        || id.includes('/node_modules/tailwind-merge/')
     ) {
-        return 'vendor-assistant'
+        return 'vendor-ui'
+    }
+
+    if (id.includes('/node_modules/@xterm/')) {
+        return 'vendor-terminal'
     }
 
     if (id.includes('/node_modules/@elevenlabs/react/')) {
@@ -222,7 +235,8 @@ export default defineConfig({
                 }
             },
             injectManifest: {
-                globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+                // Exclude legacy `.woff` fonts (modern PWA browsers use `.woff2`).
+                globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
                 // KaTeX fonts keep their stable filenames across releases, so
                 // they must NOT match the default dontCacheBustURLsMatching
                 // (/^assets\//): Workbox then gives each font a content-hash
@@ -230,8 +244,83 @@ export default defineConfig({
                 // upgrade gets a new precache key that refreshes existing
                 // installations instead of surviving worker updates forever.
                 dontCacheBustURLsMatching: /^assets\/(?!fonts\/)/,
-                // Optional syntax grammars are cached after use, not during PWA installation.
-                globIgnores: ['**/shiki-*.js'],
+                // Keep SW install lean on weak networks: exclude heavy on-demand
+                // chunks (syntax grammars, Mermaid/Cytoscape/Wardley diagrams,
+                // html2canvas, Voice SDK, Terminal/xterm, secondary locales,
+                // and legacy .woff fonts — retaining .woff2) — all excluded
+                // assets are cached via CacheFirst on first use in src/sw.ts.
+                globIgnores: [
+                    '**/shiki-*.js',
+                    '**/vendor-voice-*.js',
+                    '**/vendor-terminal-*.js',
+                    '**/vendor-terminal-*.css',
+                    '**/html2canvas*.js',
+                    '**/mermaid*.js',
+                    '**/cytoscape*.js',
+                    '**/wardley*.js',
+                    '**/cose-bilkent*.js',
+                    '**/dagre*.js',
+                    '**/elk*.js',
+                    '**/graph-*.js',
+                    '**/sankey*.js',
+                    '**/treemap*.js',
+                    '**/mindmap*.js',
+                    '**/timeline*.js',
+                    '**/xychart*.js',
+                    '**/quadrant*.js',
+                    '**/kanban*.js',
+                    '**/packet*.js',
+                    '**/radar*.js',
+                    '**/journey*.js',
+                    '**/requirement*.js',
+                    '**/*Diagram*.js',
+                    '**/diagram-*.js',
+                    '**/chunk-*.js',
+                    '**/arc-*.js',
+                    '**/linear-*.js',
+                    '**/ordinal-*.js',
+                    '**/min-*.js',
+                    '**/init-*.js',
+                    '**/clone-*.js',
+                    '**/channel-*.js',
+                    '**/defaultLocale-*.js',
+                    '**/_baseUniq-*.js',
+                    '**/ru-*.js',
+                    '**/ja-*.js',
+                    '**/voice*.js',
+                    '**/Voice*.js',
+                    '**/RealtimeVoice*.js',
+                    '**/QwenVoice*.js',
+                    '**/GeminiLiveVoice*.js',
+                    '**/audioPlayer*.js',
+                    '**/useVoice*.js',
+                    '**/terminal*.js',
+                    '**/Terminal*.js',
+                    '**/AgentTerminal*.js',
+                    '**/QuickKeys*.js',
+                    '**/useTerminalFontSize*.js',
+                    '**/ShareTurn*.js',
+                    '**/Mermaid*.js',
+                    '**/MarkdownRenderer-*.js',
+                    '**/SessionChat-*.js',
+                    '**/useConciseChatMode-*.js',
+                    '**/grokModels-*.js',
+                    '**/files-*.js',
+                    '**/file-*.js',
+                    '**/WorkspaceBrowser-*.js',
+                    '**/Settings*.js',
+                    '**/machines-*.js',
+                    '**/storage-*.js',
+                    '**/usage-*.js',
+                    '**/display-*.js',
+                    '**/general-*.js',
+                    '**/chat-*.js',
+                    '**/about-*.js',
+                    '**/shortcuts-*.js',
+                    '**/layout-*.js',
+                    '**/katex*.woff',
+                    '**/KaTeX_*.woff',
+                ],
                 // The SPA entry contains the complete multi-agent control surface.
                 // Keep it available offline after adding Pi history import instead
                 // of silently dropping the entry chunk from the PWA precache.

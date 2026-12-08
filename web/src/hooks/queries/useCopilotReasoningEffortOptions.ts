@@ -17,9 +17,9 @@ export function useCopilotReasoningEffortOptions(args: {
 }): GrokReasoningEffortOption[] {
     const query = useQuery({
         queryKey: queryKeys.sessionCopilotReasoningEffortOptions(args.sessionId, args.model ?? null),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!args.api) throw new Error('Copilot session unavailable')
-            return await args.api.getSessionCopilotReasoningEffortOptions(args.sessionId)
+            return await args.api.getSessionCopilotReasoningEffortOptions(args.sessionId, { signal })
         },
         enabled: Boolean(args.enabled && args.api),
         staleTime: 30_000,

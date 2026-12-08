@@ -35,9 +35,9 @@ export function useSessionInputTranslation(
     const available = features?.inputTranslation?.available === true
     const hubSettingsQuery = useQuery({
         queryKey: queryKeys.hubSettings,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) throw new Error('API unavailable')
-            return await api.getHubSettings()
+            return await api.getHubSettings({ signal })
         },
         enabled: Boolean(api) && available,
         staleTime: 30_000,

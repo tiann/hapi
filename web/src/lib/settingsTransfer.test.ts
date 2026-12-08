@@ -17,6 +17,7 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi.push.disabled',
     'hapi.push.vapidKey',
     'hapi-sidebar-width',
+    'hapi:chunk-preload-reload-at', // device-local chunk reload throttle timestamp (lib/lazyWithRetry.ts)
     // Trust grant: an imported file must not be able to allow link schemes
     'hapi-allowed-schemes',
     // Data, drafts, history, last-used values

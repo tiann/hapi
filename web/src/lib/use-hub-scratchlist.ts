@@ -187,11 +187,11 @@ export function useHubScratchlist(
 
     const query = useQuery<ScratchlistResponse>({
         queryKey,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId) {
                 return { entries: [] }
             }
-            return await api.getScratchlist(sessionId)
+            return await api.getScratchlist(sessionId, { signal })
         },
         enabled,
         // 30s - matches `useSession` cache freshness so cross-tab SSE

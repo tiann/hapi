@@ -167,9 +167,9 @@ export default function SettingsUsagePage() {
 
     const query = useQuery({
         queryKey: queryKeys.usageSummary(range, timeZone),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) throw new Error('API unavailable')
-            return await api.getUsageSummary(range, timeZone)
+            return await api.getUsageSummary(range, timeZone, { signal })
         },
         enabled: Boolean(api),
         staleTime: 30_000,
@@ -179,10 +179,10 @@ export default function SettingsUsagePage() {
 
     const quotasQuery = useQuery({
         queryKey: queryKeys.usageQuotas,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) throw new Error('API unavailable')
             setRefreshQuotasError(null)
-            return await api.getUsageQuotas(false)
+            return await api.getUsageQuotas(false, { signal })
         },
         enabled: Boolean(api),
         staleTime: 60_000,

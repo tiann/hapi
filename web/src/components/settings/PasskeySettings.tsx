@@ -52,7 +52,7 @@ export function PasskeySettings() {
 
     const { data, isLoading } = useQuery({
         queryKey: queryKeys.passkeys,
-        queryFn: () => api.listPasskeys()
+        queryFn: ({ signal }) => api.listPasskeys({ signal })
     })
 
     const add = useMutation({

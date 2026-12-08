@@ -1006,7 +1006,7 @@ function SessionFileImage(props: ComponentPropsWithoutRef<'img'> & { sessionId: 
     const entry = directory.entries.find((candidate) => candidate.name === path.slice(slash + 1))
     const query = useQuery({
         queryKey: queryKeys.sessionFile(sessionId, path),
-        queryFn: async () => await api.readSessionFile(sessionId, path),
+        queryFn: async ({ signal }) => await api.readSessionFile(sessionId, path, undefined, { signal }),
         enabled: Boolean(mimeType) && entry?.type === 'file' && (entry.size ?? Infinity) <= MAX_MARKDOWN_IMAGE_BYTES,
     })
     const src = query.data?.success && query.data.content && mimeType

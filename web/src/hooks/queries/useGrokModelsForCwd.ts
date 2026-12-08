@@ -23,11 +23,11 @@ export function useGrokModelsForCwd(args: {
         queryKey: machineId && trimmedCwd
             ? queryKeys.machineGrokModelsForCwd(machineId, trimmedCwd)
             : ['machine-grok-models', 'unknown', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !machineId || !trimmedCwd) {
                 throw new Error('Grok models target unavailable')
             }
-            return await api.getMachineGrokModelsForCwd(machineId, trimmedCwd)
+            return await api.getMachineGrokModelsForCwd(machineId, trimmedCwd, { signal })
         },
         enabled,
         staleTime: 60_000,

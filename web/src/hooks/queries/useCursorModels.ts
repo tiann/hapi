@@ -21,14 +21,14 @@ export function useCursorModels(args: {
         queryKey: sessionId
             ? queryKeys.sessionCursorModels(sessionId)
             : ['session-cursor-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (!sessionId) {
                 throw new Error('Cursor models target unavailable')
             }
-            return await api.getSessionCursorModels(sessionId)
+            return await api.getSessionCursorModels(sessionId, { signal })
         },
         enabled,
         staleTime: 60_000,

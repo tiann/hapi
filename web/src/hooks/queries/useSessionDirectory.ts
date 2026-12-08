@@ -19,12 +19,12 @@ export function useSessionDirectory(
 
     const query = useQuery({
         queryKey: queryKeys.sessionDirectory(resolvedSessionId, path),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
 
-            const response = await api.listSessionDirectory(sessionId, path)
+            const response = await api.listSessionDirectory(sessionId, path, { signal })
             if (!response.success) {
                 return { entries: [], error: response.error ?? 'Failed to list directory' }
             }

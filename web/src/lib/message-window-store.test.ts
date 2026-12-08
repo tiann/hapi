@@ -513,7 +513,7 @@ it('fetches one older context page before first paint when the cold page is tool
             beforeAt: 1_000,
             beforeSeq: 1,
             limit: 200
-        })
+        }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual([
             'older',
             ...latestMessages.map((message) => message.id)
@@ -1531,7 +1531,7 @@ describe('history view and older pagination', () => {
             beforeAt: 3,
             beforeSeq: 3,
             limit: 200
-        })
+        }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages).toHaveLength(VISIBLE_WINDOW_SIZE + 2)
     })
 
@@ -2460,7 +2460,7 @@ describe('search-target message context', () => {
         tailResponse.resolve(latestResponse([latest], { epoch: 7 }))
         await syncing
         await expect(loading).resolves.toBe(true)
-        expect(getMessageContext).toHaveBeenCalledWith(id, 'target')
+        expect(getMessageContext).toHaveBeenCalledWith(id, 'target', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     })
 
     it('waits for an active tail reconciliation before loading the searched context', async () => {
@@ -2490,7 +2490,7 @@ describe('search-target message context', () => {
         tailResponse.resolve(latestResponse([latest], { epoch: 7 }))
         await syncing
         await expect(loading).resolves.toBe(true)
-        expect(getMessageContext).toHaveBeenCalledWith(id, 'target')
+        expect(getMessageContext).toHaveBeenCalledWith(id, 'target', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     })
 
     it('loads a bounded context, enters history mode, and preserves the latest reset boundary', async () => {
@@ -2517,7 +2517,7 @@ describe('search-target message context', () => {
 
         await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
 
-        expect(getMessageContext).toHaveBeenCalledWith(id, 'target')
+        expect(getMessageContext).toHaveBeenCalledWith(id, 'target', expect.objectContaining({ signal: expect.any(AbortSignal) }))
         expect(getMessageWindowState(id)).toMatchObject({
             messages: [before, target, after],
             hasMore: true,
@@ -2553,7 +2553,7 @@ describe('search-target message context', () => {
         api.getMessageContext = getMessageContext
 
         const loading = loadMessageContext(api, id, target.id)
-        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, target.id))
+        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, target.id, expect.objectContaining({ signal: expect.any(AbortSignal) })))
 
         markMessagesConsumed(id, ['queued-local'], 5_000)
         ingestIncomingMessages(id, [concurrent])
@@ -2593,7 +2593,7 @@ describe('search-target message context', () => {
         api.getMessageContext = getMessageContext
 
         await expect(loadMessageContext(api, id, 'tool-call:call-1')).resolves.toBe(true)
-        expect(getMessageContext).toHaveBeenCalledWith(id, 'tool-call:call-1')
+        expect(getMessageContext).toHaveBeenCalledWith(id, 'tool-call:call-1', expect.objectContaining({ signal: expect.any(AbortSignal) }))
         expect(getMessageWindowState(id).messages).toContainEqual(expect.objectContaining({ id: target.id }))
     })
 
@@ -3785,6 +3785,78 @@ describe('gap recovery', () => {
             expect(sessionStorage.getItem(`hapi:message-window:v2:${unhydratedId}`)).not.toBeNull()
         } finally {
             parseSpy.mockRestore()
+            vi.useRealTimers()
+        }
+    })
+})
+
+describe('history pagination timeout and structured pageLoadError', () => {
+    it('times out stalled fetchOlderMessages after 20s, aborts its signal, and exposes pageLoadError for retry', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('older-timeout')
+            let capturedSignal: AbortSignal | undefined
+            const getMessages = vi.fn()
+                .mockResolvedValueOnce(latestResponse([makeAgentMessage({ id: 'm-2', seq: 2, at: 2_000 })], {
+                    epoch: 1,
+                    hasMore: true,
+                    nextBeforeAt: 2_000,
+                    nextBeforeSeq: 2,
+                }))
+                .mockImplementationOnce((_sid: string, _opts: unknown, signal?: AbortSignal) => {
+                    capturedSignal = signal
+                    return new Promise<MessagesResponse>(() => {})
+                })
+                .mockResolvedValueOnce({
+                    messages: [makeAgentMessage({ id: 'm-1', seq: 1, at: 1_000 })],
+                    page: {
+                        epoch: 1,
+                        hasMore: false,
+                        nextBeforeAt: 1_000,
+                        nextBeforeSeq: 1,
+                        snapshotHeadAt: 2_000,
+                        snapshotHeadSeq: 2,
+                    }
+                })
+            const api = createApi(getMessages)
+            await syncTailMessages(api, id)
+
+            const pending = fetchOlderMessages(api, id)
+            await vi.advanceTimersByTimeAsync(20_000)
+            const outcome = await pending
+
+            expect(outcome.kind).toBe('failed')
+            expect(capturedSignal?.aborted).toBe(true)
+            expect(getMessageWindowState(id).pageLoadError).toEqual({ kind: 'older' })
+            expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+
+            // Retry succeeds and clears pageLoadError
+            const retryOutcome = await fetchOlderMessages(api, id)
+            expect(retryOutcome.kind).toBe('applied')
+            expect(getMessageWindowState(id).pageLoadError).toBeNull()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('times out stalled fetchNewerMessages and loadMessageContext after 20s and records kind', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('newer-context-timeout')
+            let ctxSignal: AbortSignal | undefined
+            const getMessageContext = vi.fn((_sid: string, _mid: string, opts?: { signal?: AbortSignal }) => {
+                ctxSignal = opts?.signal
+                return new Promise<MessageContextResponse>(() => {})
+            })
+            const api = createApi(vi.fn(async () => latestResponse([])))
+            api.getMessageContext = getMessageContext
+
+            const ctxPromise = loadMessageContext(api, id, 'msg-target')
+            await vi.advanceTimersByTimeAsync(20_000)
+            expect(await ctxPromise).toBe(false)
+            expect(ctxSignal?.aborted).toBe(true)
+            expect(getMessageWindowState(id).pageLoadError).toEqual({ kind: 'context', targetMessageId: 'msg-target' })
+        } finally {
             vi.useRealTimers()
         }
     })

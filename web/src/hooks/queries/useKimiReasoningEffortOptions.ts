@@ -17,9 +17,9 @@ export function useKimiReasoningEffortOptions(args: {
 }): GrokReasoningEffortOption[] {
     const query = useQuery({
         queryKey: queryKeys.sessionKimiReasoningEffortOptions(args.sessionId, args.model ?? null),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!args.api) throw new Error('Kimi session unavailable')
-            return await args.api.getSessionKimiReasoningEffortOptions(args.sessionId)
+            return await args.api.getSessionKimiReasoningEffortOptions(args.sessionId, { signal })
         },
         enabled: Boolean(args.enabled && args.api),
         staleTime: 30_000,

@@ -119,7 +119,7 @@ export function NewSession(props: {
     const { getRecentPaths, addRecentPath, getLastUsedMachineId, setLastUsedMachineId } = useRecentPaths()
     const hubSettingsQuery = useQuery({
         queryKey: queryKeys.hubSettings,
-        queryFn: async () => props.api.getHubSettings(),
+        queryFn: async ({ signal }) => props.api.getHubSettings({ signal }),
         staleTime: 30_000,
         retry: false
     })

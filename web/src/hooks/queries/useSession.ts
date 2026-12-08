@@ -33,11 +33,11 @@ export function useSession(api: ApiClient | null, sessionId: string | null): {
     const resolvedSessionId = sessionId ?? 'unknown'
     const query = useQuery({
         queryKey: queryKeys.session(resolvedSessionId),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            const response = await readSessionWithLiveUpdates(queryClient, sessionId, () => api.getSession(sessionId))
+            const response = await readSessionWithLiveUpdates(queryClient, sessionId, () => api.getSession(sessionId, { signal }))
             const current = queryClient.getQueryData<{ session: Session }>(queryKeys.session(sessionId))?.session
             return { ...response, session: { ...response.session,
                 ...(current && current.metadataVersion > response.session.metadataVersion

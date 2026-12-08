@@ -18,9 +18,9 @@ export function useGrokModels(args: {
         queryKey: args.sessionId
             ? queryKeys.sessionGrokModels(args.sessionId)
             : ['session-grok-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!args.api || !args.sessionId) throw new Error('Grok session unavailable')
-            return await args.api.getSessionGrokModels(args.sessionId)
+            return await args.api.getSessionGrokModels(args.sessionId, { signal })
         },
         enabled,
         staleTime: 30_000,

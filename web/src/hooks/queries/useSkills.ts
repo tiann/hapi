@@ -20,11 +20,11 @@ export function useSkills(
 
     const query = useQuery({
         queryKey: queryKeys.skills(resolvedSessionId),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            const response = await api.getSkills(sessionId)
+            const response = await api.getSkills(sessionId, { signal })
             if (!response.success) {
                 throw new Error(response.error ?? 'Failed to load skills')
             }

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Manager, type Socket } from 'socket.io-client'
 
+export const AGENT_TERMINAL_RECONNECT_MAX_DELAY_MS = 30_000
+
 type AgentTerminalConnectionState =
     | { status: 'idle' }
     | { status: 'connecting' }
@@ -11,11 +13,22 @@ type UseAgentTerminalSocketOptions = {
     baseUrl: string
     token: string
     sessionId: string
+    /** Optional auth refresh hook invoked when `connect_error` signals 401 / expired credentials. */
+    onAuthError?: () => Promise<string | null>
 }
 
 type TerminalOutputPayload = {
     terminalId: string
     data: string
+}
+
+function isTerminalAuthError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error ?? '')
+    return /\b401\b|unauthorized|expired|invalid token|jwt/i.test(message)
+}
+
+function isDocumentHidden(): boolean {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden'
 }
 
 export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): {
@@ -30,10 +43,15 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
 } {
     const [state, setState] = useState<AgentTerminalConnectionState>({ status: 'idle' })
     const socketRef = useRef<Socket | null>(null)
+    const managerRef = useRef<Manager | null>(null)
     const outputHandlerRef = useRef<(data: string) => void>(() => {})
     const sessionIdRef = useRef(options.sessionId)
     const tokenRef = useRef(options.token)
     const baseUrlRef = useRef(options.baseUrl)
+    const onAuthErrorRef = useRef(options.onAuthError)
+    onAuthErrorRef.current = options.onAuthError
+    const pausedForBackgroundRef = useRef(false)
+    const refreshingAuthRef = useRef(false)
     // Whether the viewer currently wants the PTY streamed. Connecting alone must
     // NOT subscribe — SessionChat mounts this hidden for every PTY session, and
     // an unconditional subscribe-on-connect would stream the high-frequency raw
@@ -58,12 +76,59 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
             }
             return
         }
+        // Keep the live PTY connection intact across routine JWT renewals;
+        // update `socket.auth` so any future reconnect presents the fresh token.
         socket.auth = { token: options.token }
-        if (socket.connected) {
-            socket.disconnect()
+    }, [options.token])
+
+    useEffect(() => {
+        if (typeof document === 'undefined' || typeof window === 'undefined') {
+            return
+        }
+        const setManagerReconnection = (enabled: boolean) => {
+            const opts = managerRef.current?.opts
+            if (opts) {
+                opts.reconnection = enabled
+            }
+        }
+        const handleVisibilityChange = () => {
+            const socket = socketRef.current
+            if (!socket) return
+            if (isDocumentHidden()) {
+                if (!socket.connected) {
+                    pausedForBackgroundRef.current = true
+                    setManagerReconnection(false)
+                    socket.disconnect()
+                }
+                return
+            }
+            if (pausedForBackgroundRef.current || !socket.connected) {
+                pausedForBackgroundRef.current = false
+                setManagerReconnection(true)
+                if (!socket.connected && tokenRef.current) {
+                    socket.auth = { token: tokenRef.current }
+                    setState({ status: 'connecting' })
+                    socket.connect()
+                }
+            }
+        }
+        const handleOnline = () => {
+            if (isDocumentHidden()) return
+            const socket = socketRef.current
+            if (!socket || socket.connected || !tokenRef.current) return
+            pausedForBackgroundRef.current = false
+            setManagerReconnection(true)
+            socket.auth = { token: tokenRef.current }
+            setState({ status: 'connecting' })
             socket.connect()
         }
-    }, [options.token])
+        document.addEventListener('visibilitychange', handleVisibilityChange)
+        window.addEventListener('online', handleOnline)
+        return () => {
+            document.removeEventListener('visibilitychange', handleVisibilityChange)
+            window.removeEventListener('online', handleOnline)
+        }
+    }, [])
 
     const connect = useCallback(() => {
         const token = tokenRef.current
@@ -77,9 +142,14 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
         if (socketRef.current) {
             const socket = socketRef.current
             socket.auth = { token }
+            pausedForBackgroundRef.current = false
+            if (managerRef.current?.opts) {
+                managerRef.current.opts.reconnection = true
+            }
             if (socket.connected) {
                 setState({ status: 'connected' })
             } else {
+                setState({ status: 'connecting' })
                 socket.connect()
             }
             return
@@ -90,7 +160,7 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
             reconnection: true,
             reconnectionAttempts: Infinity,
             reconnectionDelay: 1000,
-            reconnectionDelayMax: 5000,
+            reconnectionDelayMax: AGENT_TERMINAL_RECONNECT_MAX_DELAY_MS,
             transports: ['polling', 'websocket'],
             // Once a websocket upgrade has succeeded, reconnects go straight
             // to websocket instead of repeating the HTTP long-polling
@@ -100,17 +170,35 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
             rememberUpgrade: true,
             autoConnect: false
         })
+        managerRef.current = manager
         const socket = manager.socket('/terminal', {
             auth: { token }
         })
 
         socketRef.current = socket
+        pausedForBackgroundRef.current = false
         setState({ status: 'connecting' })
 
+        if (typeof manager.on === 'function') {
+            manager.on('reconnect_attempt', () => {
+                if (socketRef.current !== socket) return
+                if (isDocumentHidden()) {
+                    pausedForBackgroundRef.current = true
+                    if (manager.opts) manager.opts.reconnection = false
+                    socket.disconnect()
+                    return
+                }
+                socket.auth = { token: tokenRef.current }
+                setState({ status: 'connecting' })
+            })
+        }
+
         socket.on('connect', () => {
-            // Re-subscribe across reconnects only if the viewer still wants it.
-            if (subscribedRef.current) {
-                socket.emit('agent-terminal:subscribe', { sessionId })
+            // Re-subscribe across reconnects only if the viewer still wants it,
+            // reading the latest sessionId via ref rather than a stale closure.
+            const currentSessionId = sessionIdRef.current
+            if (subscribedRef.current && currentSessionId) {
+                socket.emit('agent-terminal:subscribe', { sessionId: currentSessionId })
             }
             setState({ status: 'connected' })
         })
@@ -125,11 +213,50 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
         socket.on('connect_error', (error) => {
             const message = error instanceof Error ? error.message : 'Connection error'
             setState({ status: 'error', error: message })
+
+            if (isDocumentHidden()) {
+                pausedForBackgroundRef.current = true
+                if (manager.opts) manager.opts.reconnection = false
+                socket.disconnect()
+                return
+            }
+
+            if (isTerminalAuthError(error) && onAuthErrorRef.current && !refreshingAuthRef.current) {
+                refreshingAuthRef.current = true
+                if (manager.opts) manager.opts.reconnection = false
+                void onAuthErrorRef.current()
+                    .then((refreshed) => {
+                        if (socketRef.current !== socket) return
+                        if (typeof refreshed === 'string' && refreshed) {
+                            tokenRef.current = refreshed
+                            socket.auth = { token: refreshed }
+                        }
+                        if (!isDocumentHidden() && tokenRef.current) {
+                            if (manager.opts) manager.opts.reconnection = true
+                            setState({ status: 'connecting' })
+                            socket.connect()
+                        } else {
+                            pausedForBackgroundRef.current = true
+                        }
+                    })
+                    .catch(() => {})
+                    .finally(() => {
+                        refreshingAuthRef.current = false
+                    })
+            }
         })
 
         socket.on('disconnect', (reason) => {
             if (reason === 'io client disconnect') {
-                setState({ status: 'idle' })
+                if (!pausedForBackgroundRef.current) {
+                    setState({ status: 'idle' })
+                }
+                return
+            }
+            if (isDocumentHidden()) {
+                pausedForBackgroundRef.current = true
+                if (manager.opts) manager.opts.reconnection = false
+                socket.disconnect()
                 return
             }
             setState({ status: 'error', error: `Disconnected: ${reason}` })
@@ -140,12 +267,18 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
 
     const disconnect = useCallback(() => {
         const socket = socketRef.current
+        const manager = managerRef.current
+        pausedForBackgroundRef.current = false
         if (!socket) {
             return
+        }
+        if (typeof manager?.removeAllListeners === 'function') {
+            manager.removeAllListeners()
         }
         socket.removeAllListeners()
         socket.disconnect()
         socketRef.current = null
+        managerRef.current = null
         setState({ status: 'idle' })
     }, [])
 

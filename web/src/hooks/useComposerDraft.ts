@@ -223,18 +223,23 @@ export function useComposerDraft(
 
         // A real top-level page navigation (see the doc comment above) doesn't
         // guarantee this effect's own cleanup runs before the state is gone —
-        // save proactively whenever the page is hidden, not only on unmount.
+        // save proactively whenever the page is hidden or unloading, not only on unmount.
         const handleVisibilityChange = () => {
             if (document.visibilityState === 'hidden') {
                 persistNow()
             }
         }
+        const handlePageHide = () => {
+            persistNow()
+        }
         document.addEventListener('visibilitychange', handleVisibilityChange)
+        window.addEventListener('pagehide', handlePageHide)
 
         return () => {
             disposed = true
             cancelAnimationFrame(frame)
             document.removeEventListener('visibilitychange', handleVisibilityChange)
+            window.removeEventListener('pagehide', handlePageHide)
             persistNow()
             draftReadyRef.current = false
             attachmentsReadyRef.current = false
@@ -245,6 +250,11 @@ export function useComposerDraft(
         const previous = textRevisionRef.current
         if (sessionId && previous.sessionId === sessionId && previous.text !== composerText) {
             markDraftEdited(sessionId)
+            // Persist live typing via composer-drafts' 500ms debounced localStorage
+            // writer so mobile PWA process kills do not lose in-progress prompts.
+            if (draftReadyRef.current && !composerDraftWasHandedOff(sessionId)) {
+                saveDraft(sessionId, composerText)
+            }
         }
         textRevisionRef.current = { sessionId, text: composerText }
     }, [sessionId, composerText])

@@ -18,9 +18,9 @@ export function useKimiModelsForSession(args: {
         queryKey: args.sessionId
             ? queryKeys.sessionKimiModels(args.sessionId)
             : ['session-kimi-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!args.api || !args.sessionId) throw new Error('Kimi session unavailable')
-            return await args.api.getSessionKimiModels(args.sessionId)
+            return await args.api.getSessionKimiModels(args.sessionId, { signal })
         },
         enabled,
         staleTime: 30_000,

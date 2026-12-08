@@ -19,14 +19,14 @@ export function useOpencodeModelVariants(args: {
 
     const query = useQuery({
         queryKey: [...queryKeys.machineOpencodeModelVariants(machineId ?? 'unknown'), cwd ?? null],
-        queryFn: async (): Promise<OpencodeModelVariantsResponse> => {
+        queryFn: async ({ signal }): Promise<OpencodeModelVariantsResponse> => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (!machineId) {
                 throw new Error('OpenCode model variants target unavailable')
             }
-            return await api.getMachineOpencodeModelVariants(machineId, cwd)
+            return await api.getMachineOpencodeModelVariants(machineId, cwd, { signal })
         },
         enabled,
         staleTime: 5 * 60_000,

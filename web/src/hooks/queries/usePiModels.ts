@@ -20,14 +20,14 @@ export function usePiModels(args: {
         queryKey: sessionId
             ? queryKeys.sessionPiModels(sessionId)
             : ['session-pi-models', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (!sessionId) {
                 throw new Error('Pi models target unavailable')
             }
-            return await api.callPiEndpoint<PiModelsResponse>(sessionId, 'models')
+            return await api.callPiEndpoint<PiModelsResponse>(sessionId, 'models', { signal })
         },
         enabled,
         staleTime: 60_000,

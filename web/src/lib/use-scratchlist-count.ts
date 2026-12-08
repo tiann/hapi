@@ -19,9 +19,9 @@ import { queryKeys } from '@/lib/query-keys'
 export function useScratchlistCount(sessionId: string, api: ApiClient | null): number {
     const query = useQuery<{ entries: Array<unknown> }>({
         queryKey: queryKeys.scratchlist(sessionId),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) return { entries: [] }
-            return await api.getScratchlist(sessionId)
+            return await api.getScratchlist(sessionId, { signal })
         },
         enabled: Boolean(api && sessionId),
         staleTime: 30_000,

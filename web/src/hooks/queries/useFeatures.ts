@@ -21,11 +21,11 @@ export function useFeatures(api: ApiClient | null): {
 } {
     const query = useQuery({
         queryKey: queryKeys.features,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
-            return await api.getFeatures()
+            return await api.getFeatures({ signal })
         },
         enabled: Boolean(api),
         staleTime: 30_000,

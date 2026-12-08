@@ -21,12 +21,12 @@ export function useCodexModels(args: {
 
     const machineQuery = useQuery({
         queryKey: queryKeys.machineCodexModels(machineId ?? 'unknown'),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (machineId) {
-                return await api.getMachineCodexModels(machineId)
+                return await api.getMachineCodexModels(machineId, { signal })
             }
             throw new Error('Codex models target unavailable')
         },
@@ -48,16 +48,16 @@ export function useCodexModels(args: {
     )
     const sessionQuery = useQuery({
         queryKey: queryKeys.sessionCodexModels(sessionId ?? 'unknown'),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api || !sessionId) {
                 throw new Error('API unavailable')
             }
             try {
-                return await api.getSessionCodexModels(sessionId)
+                return await api.getSessionCodexModels(sessionId, { signal })
             } catch (error) {
                 if (preferSession && machineId && error instanceof ApiError
                     && error.code === RPC_TARGET_MISSING_ERROR_CODE) {
-                    return await api.getMachineCodexModels(machineId)
+                    return await api.getMachineCodexModels(machineId, { signal })
                 }
                 throw error
             }

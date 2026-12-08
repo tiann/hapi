@@ -23,14 +23,14 @@ export function useOpencodeModelsForCwd(args: {
         queryKey: machineId && trimmedCwd
             ? queryKeys.machineOpencodeModelsForCwd(machineId, trimmedCwd)
             : ['machine-opencode-models', 'unknown', 'unknown'] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (!machineId || !trimmedCwd) {
                 throw new Error('OpenCode models target unavailable')
             }
-            return await api.getMachineOpencodeModelsForCwd(machineId, trimmedCwd)
+            return await api.getMachineOpencodeModelsForCwd(machineId, trimmedCwd, { signal })
         },
         enabled,
         staleTime: 60_000,

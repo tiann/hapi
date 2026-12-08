@@ -474,4 +474,24 @@ describe('useComposerDraft', () => {
         expect(screen.getByTestId('attachment-race')).toHaveTextContent('failed-send text|false')
     })
 
+    it('saves draft on pagehide without unmounting and persists live edits after hydration', async () => {
+        mockGetDraft.mockReturnValue('')
+        const setText = vi.fn()
+
+        const { rerender } = renderHook(
+            ({ text }) => useComposerDraft('session-1', text, [], true, setText, vi.fn()),
+            { initialProps: { text: '' } },
+        )
+
+        await act(async () => flushRAF())
+        rerender({ text: 'live edit' })
+        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'live edit')
+
+        mockSaveDraft.mockClear()
+        window.dispatchEvent(new Event('pagehide'))
+
+        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'live edit')
+        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [])
+    })
+
 })
