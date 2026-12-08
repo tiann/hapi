@@ -62,6 +62,24 @@ export function displayLinkScheme(href: string): string | null {
     return value.slice(0, colonIndex).replace(/[\x00-\x1F\x7F\s]/g, '').toLowerCase()
 }
 
+/** True when `value` has no unpaired UTF-16 surrogates (iOS Foundation-safe). */
+export function isWellFormedDisplayText(value: string): boolean {
+    if (typeof value.isWellFormed === 'function') {
+        return value.isWellFormed()
+    }
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i)
+        if (code >= 0xD800 && code <= 0xDBFF) {
+            const next = value.charCodeAt(i + 1)
+            if (!(next >= 0xDC00 && next <= 0xDFFF)) return false
+            i++
+            continue
+        }
+        if (code >= 0xDC00 && code <= 0xDFFF) return false
+    }
+    return true
+}
+
 export function isDisplayableHttpHref(href: string): boolean {
     if (typeof href !== 'string') return false
     if (href.length === 0 || href.length > MAX_DISPLAY_LINK_HREF_LENGTH) return false
@@ -70,10 +88,13 @@ export function isDisplayableHttpHref(href: string): boolean {
     // (so publish would succeed) while java.net.URL rejects them (Android drops
     // the card). Keep publication and client acceptance aligned.
     if (/[\x00-\x1F\x7F]/.test(trimmed)) return false
-    // Require an explicit http(s) authority (`https://host/...`). Same-scheme
-    // relatives like `https:example.com/report` parse in WHATWG without a host
-    // and the browser resolves them under the HAPI origin (404).
-    if (!/^https?:\/\//i.test(trimmed)) return false
+    // Preserve exact href bytes — unpaired surrogates must not reach hub/iOS JSON.
+    if (!isWellFormedDisplayText(trimmed)) return false
+    // Require a non-empty authority in the *original* href (`https://host/...`).
+    // `https:///example.com` passes a bare `https://` prefix and WHATWG recovers
+    // a host, but java.net.URL sees an empty host and Android drops the card.
+    // Same-scheme relatives like `https:example.com/report` also fail here.
+    if (!/^https?:\/\/[^/\s?#]+/i.test(trimmed)) return false
     const scheme = displayLinkScheme(trimmed)
     if (scheme === null) return false
     if (DENY_SCHEMES.has(scheme)) return false
@@ -108,6 +129,8 @@ function normalizeTitle(title: unknown): string | undefined {
     if (typeof title !== 'string') return undefined
     const trimmed = title.trim()
     if (!trimmed) return undefined
+    // Reject lone surrogates before truncation — JS JSON keeps them, Foundation cannot.
+    if (!isWellFormedDisplayText(trimmed)) return undefined
     const truncated = truncateDisplayLinkTitle(trimmed)
     return truncated || undefined
 }

@@ -31,4 +31,9 @@ class DisplayLinksHrefTest {
     fun rejectsSameSchemeRelativeWithoutAuthority() {
         assertFalse(isDisplayableHttpHref("https:example.com/report"))
     }
+
+    @Test
+    fun rejectsEmptyAuthorityExtraSlash() {
+        assertFalse(isDisplayableHttpHref("https:///example.com/report"))
+    }
 }

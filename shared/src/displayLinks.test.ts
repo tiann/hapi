@@ -66,6 +66,15 @@ describe('isDisplayableHttpHref', () => {
         expect(isDisplayableHttpHref('https://example.com:8\t0/path')).toBe(false)
         expect(isDisplayableHttpHref('https://example.com/a\nb')).toBe(false)
     })
+
+    it('rejects empty-authority extra-slash hrefs WHATWG would recover', () => {
+        expect(isDisplayableHttpHref('https:///example.com/report')).toBe(false)
+        expect(isDisplayableHttpHref('http:///example.com')).toBe(false)
+    })
+
+    it('rejects unpaired UTF-16 surrogates in hrefs', () => {
+        expect(isDisplayableHttpHref('https://example.com/\uD800')).toBe(false)
+    })
 })
 
 describe('parseDisplayLinksInput', () => {
@@ -229,5 +238,14 @@ describe('truncateDisplayLinkTitle', () => {
         expect(() => JSON.parse(JSON.stringify({ title: truncated }))).not.toThrow()
         const parsed = parseDisplayLink({ href: 'https://example.com', title })
         expect(parsed?.title).toBe(truncated)
+    })
+
+    it('omits titles that contain unpaired UTF-16 surrogates', () => {
+        const parsed = parseDisplayLink({
+            href: 'https://example.com',
+            title: 'ok\uD800bad',
+        })
+        expect(parsed).toEqual({ href: 'https://example.com' })
+        expect(parsed).not.toHaveProperty('title')
     })
 })
