@@ -467,6 +467,39 @@ class SessionExportMarkdownTest {
         assertFalse("## Scratchlist" in markdown)
     }
 
+    // ------------------------------------------------------- display-links --
+
+    @Test
+    fun `display-links export keeps full href with optional title like web`() {
+        val longHref = "https://example.com/" + "x".repeat(300)
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl1", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl",
+                        "urls": [
+                          { "href": "https://example.com/public", "title": "Public" },
+                          { "href": "$longHref" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: Public (https://example.com/public)" in markdown)
+        assertTrue("- Link: $longHref" in markdown)
+        assertFalse("- Links:" in markdown)
+    }
+
     // ------------------------------------------------------------- timestamps --
 
     @Test

@@ -32,6 +32,36 @@ export function assertLocalDisplayLinksTarget(
     throw new Error(LOCAL_SESSION_ONLY_ERROR)
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
+function isLoopbackHostname(hostname: string): boolean {
+    return LOOPBACK_HOSTS.has(hostname.toLowerCase())
+}
+
+/**
+ * Publishing posts the session display-links token. Metadata can name any URL;
+ * only literal loopback HTTP(S) bases are allowed, and fetch must not follow
+ * redirects off-box.
+ */
+export function assertDisplayLinksPaintBase(paintBase: string): URL {
+    let parsed: URL
+    try {
+        parsed = new URL(paintBase)
+    } catch {
+        throw new Error('display-links paint URL is invalid')
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('display-links paint URL must be http(s) on loopback')
+    }
+    if (!isLoopbackHostname(parsed.hostname)) {
+        throw new Error('display-links paint URL must be loopback (localhost / 127.0.0.1 / ::1)')
+    }
+    if (parsed.username || parsed.password) {
+        throw new Error('display-links paint URL must not contain embedded credentials')
+    }
+    return parsed
+}
+
 type ParsedDisplayLinksArgs = {
     help: boolean
     sessionArg: string | null
@@ -42,6 +72,10 @@ type ParsedDisplayLinksArgs = {
 export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
     if (args.includes('--help') || args.includes('-h')) {
         return { help: true, sessionArg: null, href: '' }
+    }
+
+    if (args.some((arg) => arg === '--href' || arg.startsWith('--href='))) {
+        throw new Error('href is positional; usage: hapi display-links [<session>|self] <href> [title]')
     }
 
     if (args.length === 0) {
@@ -223,17 +257,19 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     if (!paintBase) {
         throw new Error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
     }
+    const paintOrigin = assertDisplayLinksPaintBase(paintBase)
 
     const sessionId = typeof session.id === 'string' ? session.id : 'unknown'
     const localToken = readDisplayLinksToken(sessionId)
     if (!localToken) {
         throw new Error('session has no local display-links token (restart session CLI)')
     }
-    const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintBase).toString()
+    const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintOrigin).toString()
     console.error(`hapi display-links: session=${sessionId} local=${localUrl}`)
 
     const res = await fetch(localUrl, {
         method: 'POST',
+        redirect: 'error',
         headers: {
             'Content-Type': 'application/json',
             [DISPLAY_LINKS_TOKEN_HEADER]: localToken,

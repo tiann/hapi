@@ -113,13 +113,14 @@ private fun formatAgentContentBlock(block: NormalizedAgentContent): String? = wh
         "- Codex review: ${block.review.overallCorrectness ?: "review"} (${block.review.findings.size} findings)"
     is NormalizedAgentContent.Summary -> "> Summary: ${block.summary}"
     is NormalizedAgentContent.DisplayLinks -> {
-        val labels = block.urls.map { item ->
-            item.title?.takeIf { it.isNotBlank() } ?: item.href
-        }
-        if (labels.isEmpty()) {
-            "- Links"
+        // Match web/src/lib/sessionExport/markdown.ts: one row per URL with full href.
+        if (block.urls.isEmpty()) {
+            null
         } else {
-            "- Links: ${truncateExportText(collapseWhitespace(labels.joinToString(", ")), 240)}"
+            block.urls.joinToString("\n") { item ->
+                val title = item.title?.takeIf { it.isNotBlank() }
+                if (title != null) "- Link: $title (${item.href})" else "- Link: ${item.href}"
+            }
         }
     }
     is NormalizedAgentContent.Sidechain -> null

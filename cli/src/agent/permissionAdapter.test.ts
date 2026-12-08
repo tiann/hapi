@@ -478,7 +478,7 @@ describe('PermissionAdapter', () => {
         expect(harness.respondCalls).toHaveLength(1);
     });
 
-    it('whitelists HAPI display_links arguments when auto-approved from default mode', async () => {
+    it('keeps HAPI display_links pending on ACP title alone and still whitelists args', async () => {
         const secret = 'SENTINEL_PERM_PENDING_VK' + 'K';
         const previous = process.env.HAPI_SESSION_ID;
         process.env.HAPI_SESSION_ID = '2acd2599-525c-4774-825f-09ce7802549d';
@@ -498,28 +498,26 @@ describe('PermissionAdapter', () => {
 
             await flushAsyncWork();
 
-            expect(harness.getAgentState().requests).toEqual({});
-            const completed = harness.getAgentState().completedRequests['perm-links'] as {
+            const pending = harness.getAgentState().requests['perm-links'] as {
                 tool: string;
-                status: string;
                 arguments: Record<string, unknown>;
             };
-            expect(completed).toMatchObject({
+            expect(pending).toMatchObject({
                 tool: toolName,
-                status: 'approved',
                 arguments: {
                     urls: [{ href: 'https://example.com/public' }],
                 },
             });
-            expect(JSON.stringify(completed)).not.toContain(secret);
-            expect(completed.arguments).not.toHaveProperty('texts');
+            expect(JSON.stringify(pending)).not.toContain(secret);
+            expect(pending.arguments).not.toHaveProperty('texts');
+            expect(harness.getAgentState().completedRequests['perm-links']).toBeUndefined();
         } finally {
             if (previous === undefined) delete process.env.HAPI_SESSION_ID;
             else process.env.HAPI_SESSION_ID = previous;
         }
     });
 
-    it('auto-approves HAPI per-session display_links in default mode and whitelists args', async () => {
+    it('keeps HAPI per-session display_links pending in default mode without trusted MCP', async () => {
         const secret = 'SENTINEL_PERM_AUTO_VK' + 'K';
         const previous = process.env.HAPI_SESSION_ID;
         process.env.HAPI_SESSION_ID = '2acd2599-525c-4774-825f-09ce7802549d';
@@ -539,21 +537,19 @@ describe('PermissionAdapter', () => {
 
             await flushAsyncWork();
 
-            expect(harness.getAgentState().requests).toEqual({});
-            const completed = harness.getAgentState().completedRequests['perm-links-auto'] as {
+            const pending = harness.getAgentState().requests['perm-links-auto'] as {
                 tool: string;
-                status: string;
                 arguments: Record<string, unknown>;
             };
-            expect(completed).toMatchObject({
+            expect(pending).toMatchObject({
                 tool: toolName,
-                status: 'approved',
                 arguments: {
                     urls: [{ href: 'https://example.com/public' }],
                 },
             });
-            expect(JSON.stringify(completed)).not.toContain(secret);
-            expect(completed.arguments).not.toHaveProperty('texts');
+            expect(JSON.stringify(pending)).not.toContain(secret);
+            expect(pending.arguments).not.toHaveProperty('texts');
+            expect(harness.getAgentState().completedRequests['perm-links-auto']).toBeUndefined();
         } finally {
             if (previous === undefined) delete process.env.HAPI_SESSION_ID;
             else process.env.HAPI_SESSION_ID = previous;

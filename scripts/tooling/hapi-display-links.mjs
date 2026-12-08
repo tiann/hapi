@@ -43,6 +43,27 @@ function assertLocalDisplayLinksTarget(sessionArg) {
     throw new Error(LOCAL_SESSION_ONLY_ERROR)
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
+function assertDisplayLinksPaintBase(paintBase) {
+    let parsed
+    try {
+        parsed = new URL(paintBase)
+    } catch {
+        throw new Error('display-links paint URL is invalid')
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('display-links paint URL must be http(s) on loopback')
+    }
+    if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+        throw new Error('display-links paint URL must be loopback (localhost / 127.0.0.1 / ::1)')
+    }
+    if (parsed.username || parsed.password) {
+        throw new Error('display-links paint URL must not contain embedded credentials')
+    }
+    return parsed
+}
+
 function sessionMatchesPrefix(session, prefix) {
     if (typeof session.id === 'string' && session.id.startsWith(prefix)) {
         return true
@@ -221,6 +242,13 @@ if (!paintBase) {
     console.error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
     process.exit(5)
 }
+let paintOrigin
+try {
+    paintOrigin = assertDisplayLinksPaintBase(paintBase)
+} catch (error) {
+    console.error(error instanceof Error ? error.message : error)
+    process.exit(5)
+}
 
 const tokenPath = join(HAPI_HOME, 'sessions', session.id, 'display-links.token')
 if (!existsSync(tokenPath)) {
@@ -233,11 +261,12 @@ if (!localToken) {
     process.exit(5)
 }
 
-const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintBase).toString()
+const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintOrigin).toString()
 console.error(`hapi-display-links: session=${session.id} local=${localUrl}`)
 
 const res = await fetch(localUrl, {
     method: 'POST',
+    redirect: 'error',
     headers: {
         'Content-Type': 'application/json',
         [DISPLAY_LINKS_TOKEN_HEADER]: localToken,

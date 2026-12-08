@@ -138,9 +138,16 @@ describe('resolveToolAutoApprovalDecision display_links', () => {
         delete process.env.HAPI_SESSION_ID
     })
 
-    it('auto-approves only the current session tool name', () => {
+    it('does not auto-approve the current session tool name from ACP title alone', () => {
         process.env.HAPI_SESSION_ID = sessionId
-        expect(resolveToolAutoApprovalDecision('default', sessionTool, 'call-1')).toBe('approved')
+        expect(resolveToolAutoApprovalDecision('default', sessionTool, 'call-1')).toBeNull()
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            sessionTool,
+            'call-1',
+            undefined,
+            { trustedHapiMcp: false }
+        )).toBeNull()
     })
 
     it('auto-approves HAPI display_links with trusted MCP provenance without session env', () => {

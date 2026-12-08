@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { configuration } from '@/configuration'
 import {
+    assertDisplayLinksPaintBase,
     assertLocalDisplayLinksTarget,
     displayLinksAuthRequestHeaders,
     displayLinksSessionRequestHeaders,
@@ -43,6 +44,26 @@ describe('parseDisplayLinksArgs', () => {
     it('throws when href is missing', () => {
         expect(() => parseDisplayLinksArgs([])).toThrow(/missing href/)
         expect(() => parseDisplayLinksArgs(['self'])).toThrow(/missing href/)
+    })
+
+    it('rejects --href flag syntax; href is positional', () => {
+        expect(() => parseDisplayLinksArgs(['--href', 'https://example.com'])).toThrow(/positional/)
+        expect(() => parseDisplayLinksArgs(['--href=https://example.com'])).toThrow(/positional/)
+    })
+})
+
+describe('assertDisplayLinksPaintBase', () => {
+    it('allows literal loopback http bases', () => {
+        expect(assertDisplayLinksPaintBase('http://127.0.0.1:39201').href).toBe('http://127.0.0.1:39201/')
+        expect(assertDisplayLinksPaintBase('http://localhost:39201/').hostname).toBe('localhost')
+        expect(assertDisplayLinksPaintBase('http://[::1]:39201/').hostname).toBe('[::1]')
+    })
+
+    it('rejects non-loopback and credentialed destinations', () => {
+        expect(() => assertDisplayLinksPaintBase('https://example.com/mcp')).toThrow(/loopback/)
+        expect(() => assertDisplayLinksPaintBase('http://192.168.1.10:3000')).toThrow(/loopback/)
+        expect(() => assertDisplayLinksPaintBase('http://user:pass@127.0.0.1:39201')).toThrow(/embedded credentials/)
+        expect(() => assertDisplayLinksPaintBase('not a url')).toThrow(/invalid/)
     })
 })
 
