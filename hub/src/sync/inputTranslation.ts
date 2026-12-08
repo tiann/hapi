@@ -149,9 +149,12 @@ export type InputTranslationResult =
     | { translated: false; text: string; reason?: string }
 
 export class InputTranslationService {
-    // (sessionId, localId) → result, so an idempotent retry of the same POST
-    // does not pay for (or get a different) second translation.
-    private readonly cache = new Map<string, InputTranslationResult>()
+    // (sessionId, localId) → the text that was translated and its result, so an
+    // idempotent retry of the same POST does not pay for (or get a different)
+    // second translation. The text is part of the identity: a prompt can come
+    // back under the same localId with other text (a session-task prompt that a
+    // pause pulled back and an edit changed), and that is a new translation.
+    private readonly cache = new Map<string, { text: string; result: InputTranslationResult }>()
 
     constructor(private readonly provider: InputTranslationProvider | null) {}
 
@@ -163,12 +166,12 @@ export class InputTranslationService {
         if (!this.provider || !needsTranslation(text)) return { translated: false, text }
         if (cacheKey) {
             const cached = this.cache.get(cacheKey)
-            if (cached) return cached
+            if (cached && cached.text === text) return cached.result
         }
 
         const result = await this.translateUncached(this.provider, text)
         if (cacheKey && result.translated) {
-            this.cache.set(cacheKey, result)
+            this.cache.set(cacheKey, { text, result })
             if (this.cache.size > INPUT_TRANSLATION_CACHE_LIMIT) {
                 const oldest = this.cache.keys().next().value
                 if (oldest !== undefined) this.cache.delete(oldest)

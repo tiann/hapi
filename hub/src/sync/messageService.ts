@@ -11,7 +11,7 @@ import {
     isRedundantGoalStatusEventContent,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, isSessionReceiptMessageLocalId } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX, isSessionReceiptMessageLocalId } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -20,13 +20,43 @@ import type {
 } from '@hapi/protocol/apiTypes'
 import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
-import type { Store, CancelQueuedMessageResult } from '../store'
+import type { Store, CancelQueuedMessageOptions, CancelQueuedMessageResult } from '../store'
 import { EventPublisher } from './eventPublisher'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import type { InputTranslationService } from './inputTranslation'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
+
+/** What the CLI answered a cancel-queued-message request with (`MessageService.requestCliCancelAck`). */
+export type CliCancelAckResult = 'removed' | 'in-flight' | 'indeterminate' | 'consumed' | 'not-found' | 'timeout'
+
+/** How long a cancel waits for the CLI's answer unless the caller asks for more. */
+export const CANCEL_PROBE_DEFAULT_MS = 500
+
+export type SendMessagePayload = {
+    text: string
+    localId?: string | null
+    attachments?: AttachmentMetadata[]
+    sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
+    scheduledAt?: number | null
+    deliveryMode?: MessageDeliveryMode
+}
+
+/** Where `sendMessage` put the row, and whether this call inserted it (a replayed localId reuses its row). */
+export type SendMessageResult = { actualSessionId: string; createdAt: number; inserted: boolean }
+
+export type SendMessageOptions = {
+    /**
+     * Consulted once the prompt is prepared (after any input translation and
+     * its turn in the session's send chain) and immediately before the row is
+     * inserted and emitted. A sender whose reason to send may have ended while
+     * the prompt was prepared (the session-task runner, between its look at the
+     * task and the insert) returns false to withdraw it: nothing is inserted,
+     * nothing is emitted, and the result is null.
+     */
+    stillWanted?: () => boolean
+}
 
 // Search jumps only need a compact render window around the hit. Keeping this
 // bounded to 41 rows avoids transferring large historical attachments and
@@ -598,10 +628,18 @@ export class MessageService {
         }))
     }
 
+    /**
+     * Cancel a queued message. The row is deleted only once the CLI confirms
+     * it dropped its copy (`probeTimeoutMs` says how long the hub waits for
+     * that answer), or when there is no CLI socket in the room to ask — the
+     * latter result carries `unconfirmed: true`.
+     */
     async cancelQueuedMessage(
         sessionId: string,
-        messageId: string
+        messageId: string,
+        options: CancelQueuedMessageOptions = {}
     ): Promise<CancelQueuedMessageResult> {
+        const probeTimeoutMs = options.probeTimeoutMs ?? CANCEL_PROBE_DEFAULT_MS
         // Phase 1: look up the row WITHOUT deleting it.
         // This lets us ask the CLI first and only DELETE if the CLI confirms removal.
         const lookup = this.store.messages.lookupQueuedMessage(sessionId, messageId)
@@ -645,7 +683,7 @@ export class MessageService {
         // A live dispatch is not cancellable by timeout. Convert it to the
         // durable unknown state and require a second explicit resolution.
         if (isDispatching) {
-            const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+            const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, probeTimeoutMs)
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
             }
@@ -670,7 +708,7 @@ export class MessageService {
             const roomName = `session:${sessionId}`
             const cliCount = this.io.of('/cli').adapter.rooms.get(roomName)?.size ?? 0
             const ackResult = cliCount > 0
-                ? await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+                ? await this.requestCliCancelAck(sessionId, localId, messageId, probeTimeoutMs)
                 : 'timeout' as const
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
@@ -690,7 +728,9 @@ export class MessageService {
                 return { status: 'busy', localId }
             }
             this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId })
-            return { status: 'cancelled', localId }
+            // With no CLI in the room nobody confirmed the discard: a wrapper that is alive with
+            // its socket down may still hold the prompt (the task cancel keeps asking about it).
+            return { status: 'cancelled', localId, ...(cliCount === 0 ? { unconfirmed: true as const } : {}) }
         }
 
         // Phase 2b: future-scheduled messages were never emitted to the CLI, so they
@@ -720,7 +760,9 @@ export class MessageService {
         // Phase 2a: if no CLI socket is currently in the session room, the CLI is
         // offline and there is nobody to ack with.  Delete the row immediately so a
         // later CLI reconnect cannot pick it up via seq-backfill and re-enqueue the
-        // cancelled message.
+        // cancelled message. The result says the cancel was not confirmed: a
+        // wrapper that is alive with its socket down still holds the prompt in
+        // its own memory and may feed it to the agent when the agent is free.
         //
         // TOCTOU note: deleteQueuedMessageById already has an invoked_at IS NULL guard,
         // so if a CLI socket joins between the cliCount read and the DELETE and wins the
@@ -745,7 +787,7 @@ export class MessageService {
                 })
                 return recheck
             }
-            // Row is gone (absent) — clean cancel.
+            // Row is gone (absent) — clean cancel, but nobody confirmed the CLI's copy.
             this.forgetScheduledMatureNotified([localId])
             this.publisher.emit({
                 type: 'message-cancelled',
@@ -753,10 +795,10 @@ export class MessageService {
                 messageId,
                 localId,
             })
-            return { status: 'cancelled', localId }
+            return { status: 'cancelled', localId, unconfirmed: true }
         }
 
-        const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+        const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, probeTimeoutMs)
 
         if (ackResult === 'consumed') {
             return this.recordConsumedAcknowledgement(sessionId, localId)
@@ -898,6 +940,11 @@ export class MessageService {
         }
     }
 
+    /** Whether a CLI socket is in the session's room: somebody who can be asked about a queued prompt. */
+    hasCliSocket(sessionId: string): boolean {
+        return (this.io.of('/cli').adapter.rooms.get(`session:${sessionId}`)?.size ?? 0) > 0
+    }
+
     /**
      * Ask the CLI (via socket.io ack) whether it removed the in-memory queue item.
      * Returns 'removed', 'not-found', or 'timeout'.
@@ -905,13 +952,17 @@ export class MessageService {
      * Re-uses the existing 'update' event channel with a cancel-queued-message body,
      * matching the ack pattern already used by rpcGateway
      * (socket.timeout(ms).emitWithAck / BroadcastOperator.timeout(ms).emit + ack cb).
+     *
+     * Public for the hub's follow-up of a cancelled task prompt whose row is
+     * gone already: the question is then only whether the CLI still holds a
+     * copy (`SyncEngine.probeCancelledPrompt`).
      */
-    private requestCliCancelAck(
+    requestCliCancelAck(
         sessionId: string,
         localId: string,
         messageId: string,
         timeoutMs: number
-    ): Promise<'removed' | 'in-flight' | 'indeterminate' | 'consumed' | 'not-found' | 'timeout'> {
+    ): Promise<CliCancelAckResult> {
         return new Promise((resolve) => {
             const room = this.io.of('/cli').to(`session:${sessionId}`)
             // socket.io v4 BroadcastOperator: .timeout(ms).emit(event, data, ackCb)
@@ -963,17 +1014,17 @@ export class MessageService {
         })
     }
 
+    async sendMessage(sessionId: string, payload: SendMessagePayload): Promise<SendMessageResult>
     async sendMessage(
         sessionId: string,
-        payload: {
-            text: string
-            localId?: string | null
-            attachments?: AttachmentMetadata[]
-            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
-            scheduledAt?: number | null
-            deliveryMode?: MessageDeliveryMode
-        }
-    ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
+        payload: SendMessagePayload,
+        options: { stillWanted?: () => boolean }
+    ): Promise<SendMessageResult | null>
+    async sendMessage(
+        sessionId: string,
+        payload: SendMessagePayload,
+        options: SendMessageOptions = {}
+    ): Promise<SendMessageResult | null> {
         const metadata = this.store.sessions.getSession(sessionId)?.metadata
         // An explicit per-session choice wins; otherwise the hub-wide default
         // decides (read inside the chain so it cannot reorder prompts).
@@ -983,6 +1034,7 @@ export class MessageService {
         const mayTranslate = explicit
             ?? (this.inputTranslation?.available === true && this.readTranslateInputDefault !== undefined)
         if (!mayTranslate && !this.translationSendChains.has(sessionId)) {
+            if (options.stillWanted?.() === false) return null
             return await this.sendMessageNow(sessionId, payload)
         }
 
@@ -992,6 +1044,8 @@ export class MessageService {
             const translation = translateInput && this.shouldTranslate(payload)
                 ? await this.inputTranslation!.translate(payload.text, payload.localId ? `${sessionId}:${payload.localId}` : null)
                 : null
+            // The prompt is prepared; a sender that may have lost its reason to send meanwhile is asked before anything is inserted or emitted.
+            if (options.stillWanted?.() === false) return null
             return await this.sendMessageNow(
                 sessionId,
                 translation?.translated ? { ...payload, text: translation.text } : payload,
@@ -1164,6 +1218,9 @@ export class MessageService {
      * prompt — sweeping them would strand the batch continuation (#1489 / #1424).
      * Replies the hub posts on a receipt (`hapi-receipt:`) are skipped as well: a
      * receipt is delivered once, so one swept here would be lost for good.
+     * Session-task prompts (`hapi-task:`) are skipped for the same reason: the
+     * task scheduler steps a task forward only on that real ACK, and resumes
+     * the session to get one.
      *
      * Returns the list of localIds that were stamped and the invokedAt timestamp,
      * or null if no messages needed sweeping.
@@ -1179,6 +1236,7 @@ export class MessageService {
                 typeof id === 'string'
                 && !id.startsWith(PEER_MESSAGE_LOCAL_ID_PREFIX)
                 && !id.startsWith(JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX)
+                && !id.startsWith(SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX)
                 && !isSessionReceiptMessageLocalId(id)
             )
         if (localIds.length === 0) return null
@@ -1249,14 +1307,18 @@ export class MessageService {
      * each tick until the CLI acks it, which is the correct behaviour for hub
      * restart scenarios (pitfall #2 guard).
      *
+     * Returns the ids of the sessions a message was emitted to; the engine
+     * resumes the inactive ones so the message reaches an agent.
+     *
      * Race window with cancel: this tick widens the cancel race to 5 s for
      * scheduled messages (vs near-zero for immediate-queued ones). If the CLI
      * has already shift()-ed the row when cancel arrives, a non-positive cancel
      * ACK leaves the row indeterminate; only an explicit consumed ACK stamps it
      * invoked. See messageService.test.ts "cancel × mature race". */
-    releaseMatureScheduledMessages(now: number, skipSessionIds?: ReadonlySet<string>): void {
+    releaseMatureScheduledMessages(now: number, skipSessionIds?: ReadonlySet<string>): string[] {
         const mature = this.store.messages.getMatureScheduledMessages(now)
         const maturedSessionIds = new Set<string>()
+        const releasedSessionIds = new Set<string>()
         const deliveryGateBySession = new Map<string, boolean>()
         for (const msg of mature) {
             let deliveryGated = deliveryGateBySession.get(msg.sessionId)
@@ -1289,11 +1351,13 @@ export class MessageService {
                 }
             }
             this.io.of('/cli').to(`session:${msg.sessionId}`).emit('update', update)
+            releasedSessionIds.add(msg.sessionId)
             // NOTE: do NOT call markMessagesInvoked here (pitfall #2).
             // CLI ack (messages-consumed) will handle invoked_at stamping.
         }
         for (const sessionId of maturedSessionIds) {
             this.publisher.emit({ type: 'scheduled-matured', sessionId })
         }
+        return [...releasedSessionIds]
     }
 }
