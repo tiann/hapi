@@ -1,4 +1,5 @@
 import HapiProtocol
+import HapiUI
 import SwiftUI
 
 /// Port of web `DisplayLinksCard`: tappable http(s) URL rows with Copy.
@@ -6,6 +7,8 @@ struct DisplayLinksBlockView: View {
     let block: DisplayLinksBlock
 
     @Environment(\.hapiPasteboard) private var pasteboard
+    /// Same path as markdown links — HTTP confirmation + in-app HTTPS on iOS.
+    @Environment(\.hapiOpenURL) private var hapiOpenURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -15,7 +18,9 @@ struct DisplayLinksBlockView: View {
             ForEach(Array(block.urls.enumerated()), id: \.offset) { index, url in
                 if let link = displayableHttpURL(from: url.href) {
                     HStack(alignment: .center, spacing: 8) {
-                        Link(destination: link) {
+                        Button {
+                            hapiOpenURL(link)
+                        } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(url.title?.isEmpty == false ? url.title! : url.href)
                                     .font(.body.weight(.medium))
@@ -31,6 +36,9 @@ struct DisplayLinksBlockView: View {
                             .padding(10)
                             .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(url.title?.isEmpty == false ? url.title! : url.href)
+                        .accessibilityIdentifier("display-links-open-\(index)")
                         Button {
                             let href = url.href
                             let pasteboard = pasteboard
