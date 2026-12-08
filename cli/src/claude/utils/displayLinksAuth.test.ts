@@ -131,6 +131,21 @@ describe('display-links credential home', () => {
         expect(readFileSync(path, 'utf8').trim()).toBe(token)
     })
 
+    it('authorizes a disk replacement after the listener cached the first token', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-auth-refresh-'))
+        const sessionId = 'eeeeeeee-ffff-0000-1111-222233334444'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
+        const source = createDisplayLinksCredentialSource(sessionId, root)
+        const first = source.getToken()
+        const replacement = 'bb'.repeat(32)
+        writeFileSync(path, `${replacement}\n`, { encoding: 'utf8', mode: 0o600 })
+        // Publisher reread disk and sends replacement; listener must refresh once.
+        expect(() => source.authorizeProvided(replacement)).not.toThrow()
+        expect(source.getToken()).toBe(replacement)
+        expect(() => source.authorizeProvided(first)).toThrow(/unauthorized/i)
+    })
+
     it('two processes minting the same missing file share one live credential', async () => {
         root = mkdtempSync(join(tmpdir(), 'hapi-home-race2-'))
         const sessionId = 'cccccccc-dddd-eeee-ffff-000011112222'

@@ -36,8 +36,6 @@ import {
 } from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
-    assertDisplayLinksAuthorized,
-    assertDisplayLinksTokenValue,
     DISPLAY_LINKS_MCP_AUTH_ARG,
     DisplayLinksUnauthorizedError,
     createDisplayLinksCredentialSource,
@@ -233,8 +231,7 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
             const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
                 try {
-                    const displayLinksToken = displayLinksCredentials.getToken()
-                    assertDisplayLinksAuthorized(req, displayLinksToken);
+                    displayLinksCredentials.authorizeRequest(req);
                     const body = await readRequestJsonBody(req);
                     const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
                     const painted = paintDisplayLinks(client, {
@@ -362,7 +359,7 @@ function createHapiMcpServer(
     enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<string>,
-    getDisplayLinksToken: () => string,
+    authorizeDisplayLinksToken: (provided: unknown) => void,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
 ): {
     mcp: McpServer
@@ -831,8 +828,7 @@ function createHapiMcpServer(
                 );
 
                 try {
-                    const displayLinksToken = getDisplayLinksToken()
-                    assertDisplayLinksTokenValue(args[DISPLAY_LINKS_MCP_AUTH_ARG], displayLinksToken);
+                    authorizeDisplayLinksToken(args[DISPLAY_LINKS_MCP_AUTH_ARG]);
                     const painted = paintDisplayLinks(client, args);
                     return {
                         content: [
@@ -1210,7 +1206,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enableDisplayLinks,
             options.workingDirectory,
             enabledTools,
-            () => displayLinksCredentials.getToken(),
+            (provided) => displayLinksCredentials.authorizeProvided(provided),
             options.onChangeTitle
         );
         if (setLinkPrVisible) {
@@ -1242,8 +1238,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             // MCP discovery for display_links stays Cursor-only via enableDisplayLinks.
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
                 try {
-                    const displayLinksToken = displayLinksCredentials.getToken()
-                    assertDisplayLinksAuthorized(req, displayLinksToken);
+                    displayLinksCredentials.authorizeRequest(req);
                     const body = await readRequestJsonBody(req);
                     const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
                     const painted = paintDisplayLinks(client, {

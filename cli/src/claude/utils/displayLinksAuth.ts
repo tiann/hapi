@@ -203,6 +203,10 @@ export function requireDisplayLinksCredentialToken(credential: DisplayLinksCrede
  *
  * Construction is the single-owner moment: purge any legacy empty credential
  * before the listener accepts publishers.
+ *
+ * Auth compares the cache first; on mismatch, re-read disk once and adopt the
+ * published value. That keeps no-hard-link last-wins recoverable (one 401 then
+ * success) without an init lock — publishers already reread disk each call.
  */
 export function createDisplayLinksCredentialSource(
     sessionId: string | null | undefined,
@@ -211,11 +215,41 @@ export function createDisplayLinksCredentialSource(
     /** Warm / log once at startup without permanently caching a failure. */
     peekStartup(): DisplayLinksCredential
     getToken(): string
+    /** HTTP POST /display-links — header vs cache, one disk refresh on mismatch. */
+    authorizeRequest(req: IncomingMessage): void
+    /** MCP tool arg vs cache, one disk refresh on mismatch. */
+    authorizeProvided(provided: unknown): void
 } {
     if (typeof sessionId === 'string' && sessionId) {
         purgeEmptyDisplayLinksToken(sessionId, homeDir)
     }
     let cachedToken: string | null = null
+
+    const loadToken = (): string => {
+        if (cachedToken) return cachedToken
+        const result = resolveDisplayLinksCredential(sessionId, homeDir)
+        if (result.ok) {
+            cachedToken = result.token
+            return cachedToken
+        }
+        throw new DisplayLinksCredentialError(result.error)
+    }
+
+    const authorizeString = (provided: string | null): void => {
+        const expected = loadToken()
+        if (provided && tokensEqual(provided, expected)) return
+        // No-hard-link last-wins can replace the file after we cached. Re-read
+        // once so the documented 401 retry path recovers without an init lock.
+        if (typeof sessionId === 'string' && sessionId) {
+            const fromDisk = readDisplayLinksToken(sessionId, homeDir)
+            if (fromDisk && provided && tokensEqual(provided, fromDisk)) {
+                cachedToken = fromDisk
+                return
+            }
+        }
+        throw new DisplayLinksUnauthorizedError()
+    }
+
     return {
         peekStartup() {
             if (cachedToken) return { ok: true, token: cachedToken }
@@ -223,14 +257,12 @@ export function createDisplayLinksCredentialSource(
             if (result.ok) cachedToken = result.token
             return result
         },
-        getToken() {
-            if (cachedToken) return cachedToken
-            const result = resolveDisplayLinksCredential(sessionId, homeDir)
-            if (result.ok) {
-                cachedToken = result.token
-                return cachedToken
-            }
-            throw new DisplayLinksCredentialError(result.error)
+        getToken: loadToken,
+        authorizeRequest(req: IncomingMessage) {
+            authorizeString(readDisplayLinksRequestToken(req))
+        },
+        authorizeProvided(provided: unknown) {
+            authorizeString(typeof provided === 'string' ? provided : null)
         },
     }
 }
