@@ -16,8 +16,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { resolveDisplayLinksHubBase } from './hapi-display-links-hub.mjs'
 
-const HAPI_HOST = process.env.HAPI_HOST ?? process.env.HAPI_API_URL ?? 'http://localhost:3006'
+const HAPI_HOST = resolveDisplayLinksHubBase()
 
 /** Match cli/src/utils/proxyEnv.ts — hub may use HTTP_PROXY; loopback paint must not. */
 function ensureLoopbackProxyBypass(env = process.env) {

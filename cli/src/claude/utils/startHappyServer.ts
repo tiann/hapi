@@ -39,9 +39,7 @@ import {
     assertDisplayLinksTokenValue,
     DISPLAY_LINKS_MCP_AUTH_ARG,
     DisplayLinksUnauthorizedError,
-    requireDisplayLinksCredentialToken,
-    resolveDisplayLinksCredential,
-    type DisplayLinksCredential,
+    createDisplayLinksCredentialSource,
 } from '@/claude/utils/displayLinksAuth';
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -197,16 +195,17 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
     url: string
     stop: () => void
 } | null> {
-    const displayLinksCredential = resolveDisplayLinksCredential(client.sessionId)
-    if (!displayLinksCredential.ok) {
-        logger.debug('[display-links-loopback] Credential setup deferred:', displayLinksCredential.error)
+    const displayLinksCredentials = createDisplayLinksCredentialSource(client.sessionId)
+    const startupCredential = displayLinksCredentials.peekStartup()
+    if (!startupCredential.ok) {
+        logger.debug('[display-links-loopback] Credential setup deferred:', startupCredential.error)
     }
     const server = createServer(async (req, res) => {
         try {
             const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
                 try {
-                    const displayLinksToken = requireDisplayLinksCredentialToken(displayLinksCredential)
+                    const displayLinksToken = displayLinksCredentials.getToken()
                     assertDisplayLinksAuthorized(req, displayLinksToken);
                     const body = await readRequestJsonBody(req);
                     const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
@@ -335,7 +334,7 @@ function createHapiMcpServer(
     enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<string>,
-    displayLinksCredential: DisplayLinksCredential,
+    getDisplayLinksToken: () => string,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
 ): {
     mcp: McpServer
@@ -791,7 +790,7 @@ function createHapiMcpServer(
                 );
 
                 try {
-                    const displayLinksToken = requireDisplayLinksCredentialToken(displayLinksCredential)
+                    const displayLinksToken = getDisplayLinksToken()
                     assertDisplayLinksTokenValue(args[DISPLAY_LINKS_MCP_AUTH_ARG], displayLinksToken);
                     const painted = paintDisplayLinks(client, args);
                     return {
@@ -1146,9 +1145,10 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const transports = new Map<string, StreamableHTTPServerTransport>();
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
-    const displayLinksCredential = resolveDisplayLinksCredential(client.sessionId)
-    if (!displayLinksCredential.ok) {
-        logger.debug('[hapiMCP] Display-links credential setup deferred:', displayLinksCredential.error)
+    const displayLinksCredentials = createDisplayLinksCredentialSource(client.sessionId)
+    const startupCredential = displayLinksCredentials.peekStartup()
+    if (!startupCredential.ok) {
+        logger.debug('[hapiMCP] Display-links credential setup deferred:', startupCredential.error)
     }
 
     const syncLinkPrVisibility = async (): Promise<void> => {
@@ -1169,7 +1169,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enableDisplayLinks,
             options.workingDirectory,
             enabledTools,
-            displayLinksCredential,
+            () => displayLinksCredentials.getToken(),
             options.onChangeTitle
         );
         if (setLinkPrVisible) {
@@ -1201,7 +1201,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             // MCP discovery for display_links stays Cursor-only via enableDisplayLinks.
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
                 try {
-                    const displayLinksToken = requireDisplayLinksCredentialToken(displayLinksCredential)
+                    const displayLinksToken = displayLinksCredentials.getToken()
                     assertDisplayLinksAuthorized(req, displayLinksToken);
                     const body = await readRequestJsonBody(req);
                     const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};

@@ -79,6 +79,18 @@ function formatToolInput(name: string, input: unknown): string {
     return text ? ` — ${truncate(text.replace(/\s+/g, ' '), 160)}` : ''
 }
 
+/** Explicit Markdown link so spaced hrefs stay one destination (autolink stops at space). */
+export function formatDisplayLinkMarkdown(url: { href: string; title?: string }): string {
+    const labelRaw = (url.title?.trim() || url.href)
+    const label = labelRaw
+        .replace(/\\/g, '\\\\')
+        .replace(/\[/g, '\\[')
+        .replace(/\]/g, '\\]')
+    // encodeURI turns spaces into %20 while keeping :/?# intact for already-valid hrefs.
+    const destination = encodeURI(url.href)
+    return `[${label}](${destination})`
+}
+
 function formatAgentContentBlock(block: NormalizedAgentContent): string | null {
     switch (block.type) {
         case 'text':
@@ -95,7 +107,7 @@ function formatAgentContentBlock(block: NormalizedAgentContent): string | null {
         case 'generated-image':
             return `- Generated image: ${block.fileName}`
         case 'display-links': {
-            const links = block.urls.map((url) => `- Link: ${url.title ? `${url.title} (${url.href})` : url.href}`)
+            const links = block.urls.map((url) => `- Link: ${formatDisplayLinkMarkdown(url)}`)
             return links.join('\n') || null
         }
         case 'codex-review':

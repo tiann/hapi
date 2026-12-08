@@ -176,6 +176,7 @@ describe('serializeSessionMarkdown', () => {
 
     it('exports display-links URL rows in markdown', () => {
         const href = 'https://example.com/public'
+        const spaced = 'https://example.com/report Q3.pdf'
         const markdown = serializeSessionMarkdown(makeExport([
             {
                 id: 'links-1',
@@ -191,15 +192,19 @@ describe('serializeSessionMarkdown', () => {
                         data: {
                             type: 'display-links',
                             id: 'dl-1',
-                            urls: [{ href, title: 'Public' }],
+                            urls: [
+                                { href, title: 'Public' },
+                                { href: spaced, title: 'Q3' },
+                            ],
                         }
                     }
                 }
             }
         ]))
 
-        expect(markdown).toContain('Public')
-        expect(markdown).toContain(href)
+        expect(markdown).toContain('[Public](https://example.com/public)')
+        expect(markdown).toContain('[Q3](https://example.com/report%20Q3.pdf)')
+        expect(markdown).not.toContain('report Q3.pdf)')
         expect(markdown).not.toContain('Exact-copy')
     })
 

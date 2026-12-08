@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
+    createDisplayLinksCredentialSource,
     ensureDisplayLinksToken,
     readDisplayLinksToken,
     resolveDisplayLinksCredential,
@@ -64,5 +65,22 @@ describe('display-links credential home', () => {
         if (!credential.ok) {
             expect(credential.error).toMatch(/credential unavailable/i)
         }
+    })
+
+    it('retries credential setup after access is restored without caching the failure', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-retry-'))
+        const sessionsFile = join(root, 'sessions')
+        writeFileSync(sessionsFile, 'not-a-directory')
+        const sessionId = '9f2c1a10-1111-2222-3333-444455556666'
+        const source = createDisplayLinksCredentialSource(sessionId, root)
+        expect(source.peekStartup().ok).toBe(false)
+        expect(() => source.getToken()).toThrow(/credential unavailable/i)
+
+        // Restore write access: replace the blocking file with a real directory.
+        rmSync(sessionsFile, { force: true })
+        mkdirSync(sessionsFile, { recursive: true })
+        const token = source.getToken()
+        expect(token).toMatch(/^[0-9a-f]{64}$/)
+        expect(source.getToken()).toBe(token)
     })
 })

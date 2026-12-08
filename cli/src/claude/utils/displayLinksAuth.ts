@@ -66,6 +66,38 @@ export function requireDisplayLinksCredentialToken(credential: DisplayLinksCrede
     return credential.token
 }
 
+/**
+ * Cache a successful token; retry failed lookups on each publish so restoring
+ * HAPI_HOME/sessions write access does not require restarting the agent.
+ */
+export function createDisplayLinksCredentialSource(
+    sessionId: string | null | undefined,
+    homeDir = resolveHapiHomeDir(),
+): {
+    /** Warm / log once at startup without permanently caching a failure. */
+    peekStartup(): DisplayLinksCredential
+    getToken(): string
+} {
+    let cachedToken: string | null = null
+    return {
+        peekStartup() {
+            if (cachedToken) return { ok: true, token: cachedToken }
+            const result = resolveDisplayLinksCredential(sessionId, homeDir)
+            if (result.ok) cachedToken = result.token
+            return result
+        },
+        getToken() {
+            if (cachedToken) return cachedToken
+            const result = resolveDisplayLinksCredential(sessionId, homeDir)
+            if (result.ok) {
+                cachedToken = result.token
+                return cachedToken
+            }
+            throw new DisplayLinksCredentialError(result.error)
+        },
+    }
+}
+
 export class DisplayLinksCredentialError extends Error {
     constructor(message: string) {
         super(message)

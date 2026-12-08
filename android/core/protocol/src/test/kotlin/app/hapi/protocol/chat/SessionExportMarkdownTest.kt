@@ -495,9 +495,38 @@ class SessionExportMarkdownTest {
             """.trimIndent(),
         )
         val markdown = serializeSessionMarkdown(export)
-        assertTrue("- Link: Public (https://example.com/public)" in markdown)
-        assertTrue("- Link: $longHref" in markdown)
+        assertTrue("- Link: [Public](https://example.com/public)" in markdown)
+        assertTrue("- Link: [$longHref]($longHref)" in markdown)
         assertFalse("- Links:" in markdown)
+    }
+
+    @Test
+    fun `display-links export encodes spaces so the destination stays clickable`() {
+        val spaced = "https://example.com/report Q3.pdf"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl2", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl2",
+                        "urls": [
+                          { "href": "$spaced", "title": "Q3" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [Q3](https://example.com/report%20Q3.pdf)" in markdown)
+        assertFalse("report Q3.pdf)" in markdown)
     }
 
     // ------------------------------------------------------------- timestamps --

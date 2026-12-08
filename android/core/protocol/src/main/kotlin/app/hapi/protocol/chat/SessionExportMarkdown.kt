@@ -24,6 +24,26 @@ private fun getSessionTitle(export: SessionExport): String {
     return export.session.id.take(8)
 }
 
+/** Port of web `formatDisplayLinkMarkdown` — explicit link + encodeURI-style dest. */
+internal fun formatDisplayLinkMarkdown(href: String, title: String?): String {
+    val labelRaw = title?.takeIf { it.isNotBlank() } ?: href
+    val label = labelRaw
+        .replace("\\", "\\\\")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+    return "[$label](${encodeUriLikeJs(href)})"
+}
+
+/** Minimal JS `encodeURI` stand-in: keep URI delimiters, percent-encode the rest (incl. space). */
+private fun encodeUriLikeJs(href: String): String = buildString(href.length + 8) {
+    for (ch in href) {
+        val keep = ch.isLetterOrDigit() ||
+            ";,/?:@&=+\$-_.!~*'()#".indexOf(ch) >= 0
+        if (keep) append(ch)
+        else append('%').append(ch.code.toString(16).uppercase().padStart(2, '0'))
+    }
+}
+
 private fun escapeYamlString(value: String): String = value
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
@@ -113,13 +133,12 @@ private fun formatAgentContentBlock(block: NormalizedAgentContent): String? = wh
         "- Codex review: ${block.review.overallCorrectness ?: "review"} (${block.review.findings.size} findings)"
     is NormalizedAgentContent.Summary -> "> Summary: ${block.summary}"
     is NormalizedAgentContent.DisplayLinks -> {
-        // Match web/src/lib/sessionExport/markdown.ts: one row per URL with full href.
+        // Match web/src/lib/sessionExport/markdown.ts: explicit links so spaces stay clickable.
         if (block.urls.isEmpty()) {
             null
         } else {
             block.urls.joinToString("\n") { item ->
-                val title = item.title?.takeIf { it.isNotBlank() }
-                if (title != null) "- Link: $title (${item.href})" else "- Link: ${item.href}"
+                "- Link: ${formatDisplayLinkMarkdown(item.href, item.title)}"
             }
         }
     }
