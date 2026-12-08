@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
-import { createGitRoutes } from './git'
+import { createGitRoutes, type GeneratedImageCacheOptions } from './git'
 
-function buildApp(engine: Partial<SyncEngine>): Hono<WebAppEnv> {
+function buildApp(
+    engine: Partial<SyncEngine>,
+    options?: { generatedImageCache?: GeneratedImageCacheOptions }
+): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     app.use('*', async (c, next) => {
         c.set('namespace', 'default')
         await next()
     })
-    app.route('/api', createGitRoutes(() => engine as SyncEngine))
+    app.route('/api', createGitRoutes(() => engine as SyncEngine, options))
     return app
 }
 
@@ -80,6 +84,143 @@ describe('generated images route', () => {
         const file = await buildApp(engine).request('/api/sessions/session-1/generated-images/file-1')
         expect(file.headers.get('content-disposition')).toStartWith('attachment;')
         expect(file.headers.get('content-type')).toContain('application/octet-stream')
+    })
+
+    it('maps RPC timeout failures to 504 rpc_timeout instead of 404', async () => {
+        const session = { id: 'session-1', namespace: 'default', active: true } as unknown as Session
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'session-1', session }),
+            readGeneratedImage: async () => {
+                throw new Error('operation has timed out')
+            }
+        } as unknown as Partial<SyncEngine>
+
+        const response = await buildApp(engine).request('/api/sessions/session-1/generated-images/img-timeout')
+
+        expect(response.status).toBe(504)
+        expect(await response.json()).toEqual({
+            error: 'Image fetch timed out',
+            code: 'rpc_timeout'
+        })
+    })
+
+    it('maps RpcTargetMissingError and offline failures to 503 rpc_target_missing instead of 404', async () => {
+        const session = { id: 'session-1', namespace: 'default', active: true } as unknown as Session
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'session-1', session }),
+            readGeneratedImage: async () => {
+                throw new RpcTargetMissingError('session-1:readGeneratedImage', 'socket-disconnected')
+            }
+        } as unknown as Partial<SyncEngine>
+
+        const response = await buildApp(engine).request('/api/sessions/session-1/generated-images/img-offline')
+
+        expect(response.status).toBe(503)
+        expect(await response.json()).toMatchObject({
+            code: 'rpc_target_missing'
+        })
+    })
+
+    it('returns 404 only when the generated image is explicitly missing and 502 for other read errors', async () => {
+        const session = { id: 'session-1', namespace: 'default', active: true } as unknown as Session
+        const notFoundEngine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'session-1', session }),
+            readGeneratedImage: async () => ({
+                success: false,
+                error: 'Generated image not found'
+            })
+        } as unknown as Partial<SyncEngine>
+
+        const notFound = await buildApp(notFoundEngine).request('/api/sessions/session-1/generated-images/img-missing')
+        expect(notFound.status).toBe(404)
+
+        const ioErrorEngine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'session-1', session }),
+            readGeneratedImage: async () => ({
+                success: false,
+                error: 'Failed to decode generated image buffer'
+            })
+        } as unknown as Partial<SyncEngine>
+
+        const ioError = await buildApp(ioErrorEngine).request('/api/sessions/session-1/generated-images/img-io')
+        expect(ioError.status).toBe(502)
+
+        const thrownErrorEngine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'session-1', session }),
+            readGeneratedImage: async () => {
+                throw new Error('Unexpected stream corruption')
+            }
+        } as unknown as Partial<SyncEngine>
+
+        const thrownError = await buildApp(thrownErrorEngine).request('/api/sessions/session-1/generated-images/img-corrupt')
+        expect(thrownError.status).toBe(502)
+    })
+
+    it('caches successful generated image responses in a short-TTL LRU keyed by sessionId + imageId', async () => {
+        let now = 1_000_000
+        let rpcCalls = 0
+        const payloads = new Map<string, string>([
+            ['session-1:img-a', Buffer.from('aaaa').toString('base64')],
+            ['session-1:img-b', Buffer.from('bbbb').toString('base64')],
+            ['session-1:img-c', Buffer.from('cccc').toString('base64')],
+            ['session-2:img-a', Buffer.from('2222').toString('base64')],
+        ])
+        const engine = {
+            resolveSessionAccess: (sessionId: string) => ({
+                ok: true as const,
+                sessionId,
+                session: { id: sessionId, namespace: 'default', active: true } as unknown as Session
+            }),
+            readGeneratedImage: async (sessionId: string, imageId: string) => {
+                rpcCalls += 1
+                return {
+                    success: true,
+                    content: payloads.get(`${sessionId}:${imageId}`),
+                    mimeType: 'image/png',
+                    fileName: `${imageId}.png`
+                }
+            }
+        } as unknown as Partial<SyncEngine>
+
+        const app = buildApp(engine, {
+            generatedImageCache: {
+                maxEntries: 2,
+                maxBytes: 16,
+                ttlMs: 60_000,
+                now: () => now
+            }
+        })
+
+        // First fetch hits RPC.
+        const first = await app.request('/api/sessions/session-1/generated-images/img-a')
+        expect(first.status).toBe(200)
+        expect(await first.text()).toBe('aaaa')
+        expect(rpcCalls).toBe(1)
+
+        // Repeat fetch within TTL hits memory cache with zero RPC.
+        const second = await app.request('/api/sessions/session-1/generated-images/img-a')
+        expect(second.status).toBe(200)
+        expect(await second.text()).toBe('aaaa')
+        expect(second.headers.get('content-type')).toBe('image/png')
+        expect(second.headers.get('etag')).toBe('"img-a"')
+        expect(rpcCalls).toBe(1)
+
+        // Same imageId under another session is cached separately.
+        const otherSession = await app.request('/api/sessions/session-2/generated-images/img-a')
+        expect(otherSession.status).toBe(200)
+        expect(await otherSession.text()).toBe('2222')
+        expect(rpcCalls).toBe(2)
+
+        // Adding a third distinct entry evicts the least-recently-used entry (session-1:img-a).
+        await app.request('/api/sessions/session-1/generated-images/img-b')
+        expect(rpcCalls).toBe(3)
+        await app.request('/api/sessions/session-1/generated-images/img-a')
+        expect(rpcCalls).toBe(4)
+
+        // After TTL elapses, cache entry expires and triggers a fresh RPC.
+        now += 60_001
+        await app.request('/api/sessions/session-1/generated-images/img-a')
+        expect(rpcCalls).toBe(5)
     })
 })
 

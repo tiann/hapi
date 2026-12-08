@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { isWildcardSearch, matchesSearchQuery, toSearchGlob } from '@hapi/protocol'
 import { z } from 'zod'
+import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
@@ -177,6 +178,97 @@ async function runRpc<T>(fn: () => Promise<T>): Promise<T | { success: false; er
 
 // Generated-image bytes for a given id never change, so they are cached for a year as immutable.
 const GENERATED_IMAGE_CACHE_CONTROL = 'private, max-age=31536000, immutable'
+const GENERATED_IMAGE_CACHE_MAX_ENTRIES = 64
+const GENERATED_IMAGE_CACHE_MAX_BYTES = 16 * 1024 * 1024
+const GENERATED_IMAGE_CACHE_TTL_MS = 60_000
+
+const RPC_TIMEOUT_MESSAGE_RE = /\b(?:rpc[_\s-]?timeout|timed?\s*out|timeout)\b/i
+const RPC_OFFLINE_MESSAGE_RE = /\b(?:rpc_target_missing|not\s+registered|socket\s+disconnected|offline|unreachable|not\s+connected)\b/i
+const NOT_FOUND_MESSAGE_RE = /\b(?:not\s+found|no\s+such|enoent|does\s+not\s+exist|missing)\b/i
+
+interface CachedGeneratedImage {
+    bytes: Uint8Array<ArrayBuffer>
+    mimeType: string
+    fileName: string
+    disposition: 'inline' | 'attachment'
+    expiresAt: number
+}
+
+export interface GeneratedImageCacheOptions {
+    maxEntries?: number
+    maxBytes?: number
+    ttlMs?: number
+    now?: () => number
+}
+
+class GeneratedImageLruCache {
+    private readonly entries = new Map<string, CachedGeneratedImage>()
+    private totalBytes = 0
+    private readonly maxEntries: number
+    private readonly maxBytes: number
+    private readonly ttlMs: number
+    private readonly now: () => number
+
+    constructor(options: GeneratedImageCacheOptions = {}) {
+        this.maxEntries = options.maxEntries ?? GENERATED_IMAGE_CACHE_MAX_ENTRIES
+        this.maxBytes = options.maxBytes ?? GENERATED_IMAGE_CACHE_MAX_BYTES
+        this.ttlMs = options.ttlMs ?? GENERATED_IMAGE_CACHE_TTL_MS
+        this.now = options.now ?? Date.now
+    }
+
+    get(key: string): CachedGeneratedImage | undefined {
+        const entry = this.entries.get(key)
+        if (!entry) {
+            return undefined
+        }
+        if (entry.expiresAt <= this.now()) {
+            this.delete(key)
+            return undefined
+        }
+        // Refresh LRU recency.
+        this.entries.delete(key)
+        this.entries.set(key, entry)
+        return entry
+    }
+
+    set(key: string, value: Omit<CachedGeneratedImage, 'expiresAt'>): void {
+        if (this.maxEntries <= 0 || this.maxBytes <= 0 || this.ttlMs <= 0) {
+            return
+        }
+        const size = value.bytes.byteLength
+        if (size > this.maxBytes) {
+            return
+        }
+        this.delete(key)
+        const now = this.now()
+        this.pruneExpired(now)
+        while (this.entries.size >= this.maxEntries || this.totalBytes + size > this.maxBytes) {
+            const oldestKey = this.entries.keys().next().value
+            if (oldestKey === undefined) break
+            this.delete(oldestKey)
+        }
+        this.entries.set(key, {
+            ...value,
+            expiresAt: now + this.ttlMs
+        })
+        this.totalBytes += size
+    }
+
+    private delete(key: string): void {
+        const existing = this.entries.get(key)
+        if (!existing) return
+        this.entries.delete(key)
+        this.totalBytes -= existing.bytes.byteLength
+    }
+
+    private pruneExpired(now: number): void {
+        for (const [key, entry] of this.entries) {
+            if (entry.expiresAt <= now) {
+                this.delete(key)
+            }
+        }
+    }
+}
 
 // Weak comparison of an If-None-Match header against our ETag (handles lists, `*`, and W/ prefixes).
 function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
@@ -190,8 +282,12 @@ function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
     })
 }
 
-export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
+export function createGitRoutes(
+    getSyncEngine: () => SyncEngine | null,
+    options: { generatedImageCache?: GeneratedImageCacheOptions } = {}
+): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
+    const generatedImageCache = new GeneratedImageLruCache(options.generatedImageCache)
 
     app.get('/sessions/:id/git-status', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
@@ -320,22 +416,62 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
             })
         }
 
-        const result = await runRpc(() => engine.readGeneratedImage(sessionResult.sessionId, parsed.data.imageId))
+        const cacheKey = `${sessionResult.sessionId}:${parsed.data.imageId}`
+        const cached = generatedImageCache.get(cacheKey)
+        if (cached) {
+            return c.body(cached.bytes, 200, {
+                'Content-Type': cached.mimeType,
+                'Content-Disposition': `${cached.disposition}; filename="${encodeURIComponent(cached.fileName)}"`,
+                'X-Content-Type-Options': 'nosniff',
+                'Cache-Control': GENERATED_IMAGE_CACHE_CONTROL,
+                ETag: etag
+            })
+        }
+
+        let result: Awaited<ReturnType<SyncEngine['readGeneratedImage']>>
+        try {
+            result = await engine.readGeneratedImage(sessionResult.sessionId, parsed.data.imageId)
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            if ((error instanceof Error && error.name === 'RpcTimeoutError') || RPC_TIMEOUT_MESSAGE_RE.test(message)) {
+                return c.json({ error: 'Image fetch timed out', code: 'rpc_timeout' }, 504)
+            }
+            if (error instanceof RpcTargetMissingError || RPC_OFFLINE_MESSAGE_RE.test(message)) {
+                return c.json({ error: message || 'Session CLI is offline', code: 'rpc_target_missing' }, 503)
+            }
+            if (NOT_FOUND_MESSAGE_RE.test(message)) {
+                return c.json({ success: false, error: message }, 404)
+            }
+            return c.json({ error: message || 'Failed to fetch generated image' }, 502)
+        }
+
         if (!result.success || !result.content) {
-            return c.json({ success: false, error: result.error ?? 'Generated image not found' }, 404)
+            const errorMessage = result.error ?? ''
+            if (RPC_TIMEOUT_MESSAGE_RE.test(errorMessage)) {
+                return c.json({ error: 'Image fetch timed out', code: 'rpc_timeout' }, 504)
+            }
+            if (RPC_OFFLINE_MESSAGE_RE.test(errorMessage)) {
+                return c.json({ error: errorMessage, code: 'rpc_target_missing' }, 503)
+            }
+            if (!errorMessage || NOT_FOUND_MESSAGE_RE.test(errorMessage)) {
+                return c.json({ success: false, error: errorMessage || 'Generated image not found' }, 404)
+            }
+            return c.json({ success: false, error: errorMessage }, 502)
         }
 
         const bytes = Uint8Array.from(Buffer.from(result.content, 'base64'))
         const mimeType = result.mimeType ?? 'application/octet-stream'
+        const fileName = result.fileName ?? 'generated-media'
         const disposition = !result.mimeType || mimeType.startsWith('image/') || mimeType.startsWith('video/') || mimeType.startsWith('audio/')
             ? 'inline'
             : 'attachment'
+        generatedImageCache.set(cacheKey, { bytes, mimeType, fileName, disposition })
         // Generated images are content-addressed by an immutable random id, so the bytes for a
         // given id never change. Cache aggressively so remounts/scroll/session reopen don't
         // re-run the full HTTP -> socket.io RPC -> base64 round-trip every time (issue #927).
         return c.body(bytes, 200, {
             'Content-Type': mimeType,
-            'Content-Disposition': `${disposition}; filename="${encodeURIComponent(result.fileName ?? 'generated-media')}"`,
+            'Content-Disposition': `${disposition}; filename="${encodeURIComponent(fileName)}"`,
             'X-Content-Type-Options': 'nosniff',
             'Cache-Control': GENERATED_IMAGE_CACHE_CONTROL,
             ETag: etag

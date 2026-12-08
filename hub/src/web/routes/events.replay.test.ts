@@ -180,4 +180,47 @@ describe('GET /api/events replay', () => {
         expect(subscriptionId).toBeTruthy()
         expect(manager.hasSubscription(subscriptionId!)).toBe(false)
     })
+
+    it('sets X-Accel-Buffering: no on both plain and gzip-compressed SSE responses', async () => {
+        const manager = new SSEManager(0, new VisibilityTracker())
+        const app = buildApp(manager)
+
+        const plain = await app.request('/api/events?all=true')
+        expect(plain.headers.get('x-accel-buffering')).toBe('no')
+        await collectFrames(plain, 1)
+
+        const gzipped = await app.request('/api/events?all=true', {
+            headers: { 'Accept-Encoding': 'gzip' }
+        })
+        expect(gzipped.headers.get('x-accel-buffering')).toBe('no')
+        expect(gzipped.headers.get('content-encoding')).toBe('gzip')
+        await gzipped.body?.cancel().catch(() => {})
+    })
+
+    it('parses summaryOnly=1 on /api/events to skip regular message-received payloads', async () => {
+        const manager = new SSEManager(0, new VisibilityTracker())
+        const app = buildApp(manager)
+
+        const res = await openStream(app, '&summaryOnly=1')
+        await new Promise((r) => setTimeout(r, 20))
+        manager.broadcast({
+            type: 'message-received',
+            sessionId: 's1',
+            namespace: 'ns-test',
+            message: { id: 'm-regular', seq: 1, localId: null, content: { role: 'agent', content: { type: 'text', text: 'skip me' } }, createdAt: 1 }
+        })
+        manager.broadcast({
+            type: 'message-received',
+            sessionId: 's1',
+            namespace: 'ns-test',
+            message: { id: 'm-sched', seq: 2, localId: null, scheduledAt: 123456, content: { role: 'user', content: { type: 'text', text: 'scheduled' } }, createdAt: 2 }
+        })
+        manager.broadcast({ type: 'session-updated', sessionId: 's1', namespace: 'ns-test' })
+
+        const frames = await collectFrames(res, 3)
+        expect(frames[0]?.data.type).toBe('connection-changed')
+        expect(frames[1]?.data.type).toBe('message-received')
+        expect((frames[1]?.data.message as { id?: string }).id).toBe('m-sched')
+        expect(frames[2]?.data.type).toBe('session-updated')
+    })
 })

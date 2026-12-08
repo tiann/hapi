@@ -19,6 +19,7 @@ import { readPeerSpawnDefaults } from '../../config/peerSpawnDefaults'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
+import { jsonWithWeakEtag } from '../weakEtag'
 import { requireMachine } from './guards'
 import {
     QueryUsageRequestSchema,
@@ -84,7 +85,7 @@ export function createMachinesRoutes(
 
         const namespace = c.get('namespace')
         const machines = engine.getOnlineMachinesByNamespace(namespace)
-        return c.json({ machines })
+        return jsonWithWeakEtag(c, { machines })
     })
 
     app.get('/machines/:id/usage-query/settings', async (c) => {

@@ -8,6 +8,7 @@ import { createConfiguration } from '../configuration'
 import { Store } from '../store'
 import type { EmbeddedWebAsset } from './embeddedAssets'
 import { createWebApp } from './server'
+import { StaticCompressionCache, negotiateStaticEncodings } from './staticCompression'
 
 const JWT_SECRET = new Uint8Array(randomBytes(32))
 
@@ -104,7 +105,7 @@ function buildApp(mode: 'embeddedAssetMap' | 'distDir') {
 }
 
 describe.each(['embeddedAssetMap', 'distDir'] as const)('web static asset serving (%s)', (mode) => {
-    it('gzips HTML, JS, CSS, manifest, sw.js, and SPA fallback when client accepts gzip', async () => {
+    it('gzips HTML, JS, CSS, manifest, sw.js, and SPA fallback when client accepts gzip only', async () => {
         const app = buildApp(mode)
         const cases: Array<{ path: string; expected: string }> = [
             { path: '/', expected: HTML_BODY },
@@ -117,7 +118,7 @@ describe.each(['embeddedAssetMap', 'distDir'] as const)('web static asset servin
 
         for (const testCase of cases) {
             const res = await app.request(testCase.path, {
-                headers: { 'Accept-Encoding': 'gzip, br' }
+                headers: { 'Accept-Encoding': 'gzip' }
             })
             expect(res.status).toBe(200)
             expect(res.headers.get('Content-Encoding')).toBe('gzip')
@@ -126,6 +127,106 @@ describe.each(['embeddedAssetMap', 'distDir'] as const)('web static asset servin
             const compressed = Buffer.from(await res.arrayBuffer())
             expect(compressed.byteLength).toBeLessThan(Buffer.byteLength(testCase.expected))
             expect(zlib.gunzipSync(compressed).toString('utf8')).toBe(testCase.expected)
+            if (testCase.path.startsWith('/assets/')) {
+                expect(res.headers.get('Content-Length')).toBe(String(compressed.byteLength))
+            }
+        }
+    })
+
+    it('serves cached Brotli with exact Content-Length for immutable /assets/* when client accepts br', async () => {
+        const app = buildApp(mode)
+        for (const testCase of [
+            { path: '/assets/index-test.js', expected: JS_BODY },
+            { path: '/assets/index-test.css', expected: CSS_BODY }
+        ]) {
+            const first = await app.request(testCase.path, {
+                headers: { 'Accept-Encoding': 'gzip, br' }
+            })
+            expect(first.status).toBe(200)
+            expect(first.headers.get('Content-Encoding')).toBe('br')
+            expect((first.headers.get('Vary') ?? '').toLowerCase()).toContain('accept-encoding')
+            const firstBytes = Buffer.from(await first.arrayBuffer())
+            expect(first.headers.get('Content-Length')).toBe(String(firstBytes.byteLength))
+            expect(firstBytes.byteLength).toBeLessThan(Buffer.byteLength(testCase.expected))
+            expect(zlib.brotliDecompressSync(firstBytes).toString('utf8')).toBe(testCase.expected)
+
+            // Second request hits the in-memory cache and returns identical bytes + exact Content-Length.
+            const second = await app.request(testCase.path, {
+                headers: { 'Accept-Encoding': 'br' }
+            })
+            expect(second.status).toBe(200)
+            expect(second.headers.get('Content-Encoding')).toBe('br')
+            const secondBytes = Buffer.from(await second.arrayBuffer())
+            expect(second.headers.get('Content-Length')).toBe(String(firstBytes.byteLength))
+            expect(secondBytes).toEqual(firstBytes)
+
+            // HEAD returns exact Content-Length with empty body.
+            const head = await app.request(testCase.path, {
+                method: 'HEAD',
+                headers: { 'Accept-Encoding': 'br' }
+            })
+            expect(head.status).toBe(200)
+            expect(head.headers.get('Content-Encoding')).toBe('br')
+            expect(head.headers.get('Content-Length')).toBe(String(firstBytes.byteLength))
+            expect((await head.arrayBuffer()).byteLength).toBe(0)
+        }
+    })
+
+    it('prefers pre-compressed .br and .gz sidecars when present alongside immutable /assets/*', async () => {
+        const sidecarDir = mkdtempSync(join(tmpdir(), 'hapi-web-sidecar-'))
+        try {
+            const indexPath = join(sidecarDir, 'index.html')
+            const assetsDir = join(sidecarDir, 'assets')
+            mkdirSync(assetsDir, { recursive: true })
+            writeFileSync(indexPath, HTML_BODY)
+
+            const rawJsPath = join(assetsDir, 'bundle-pre.js')
+            const brJsPath = `${rawJsPath}.br`
+            const gzJsPath = `${rawJsPath}.gz`
+            const customBrPayload = zlib.brotliCompressSync(Buffer.from('// precompressed-br-sidecar\n' + JS_BODY))
+            const customGzPayload = zlib.gzipSync(Buffer.from('// precompressed-gz-sidecar\n' + JS_BODY))
+            writeFileSync(rawJsPath, JS_BODY)
+            writeFileSync(brJsPath, customBrPayload)
+            writeFileSync(gzJsPath, customGzPayload)
+
+            const map = new Map<string, EmbeddedWebAsset>([
+                ['/index.html', { path: '/index.html', sourcePath: indexPath, mimeType: 'text/html; charset=utf-8' }],
+                ['/assets/bundle-pre.js', { path: '/assets/bundle-pre.js', sourcePath: rawJsPath, mimeType: 'text/javascript; charset=utf-8' }],
+                ['/assets/bundle-pre.js.br', { path: '/assets/bundle-pre.js.br', sourcePath: brJsPath, mimeType: 'application/octet-stream' }],
+                ['/assets/bundle-pre.js.gz', { path: '/assets/bundle-pre.js.gz', sourcePath: gzJsPath, mimeType: 'application/octet-stream' }]
+            ])
+
+            const app = createWebApp({
+                getSyncEngine: () => null,
+                getSseManager: () => null,
+                getVisibilityTracker: () => null,
+                jwtSecret: JWT_SECRET,
+                store: newStore(),
+                vapidPublicKey: 'test-vapid-public-key',
+                embeddedAssetMap: mode === 'embeddedAssetMap' ? map : null,
+                distDir: mode === 'distDir' ? sidecarDir : undefined
+            })
+
+            const brRes = await app.request('/assets/bundle-pre.js', {
+                headers: { 'Accept-Encoding': 'gzip, br' }
+            })
+            expect(brRes.status).toBe(200)
+            expect(brRes.headers.get('Content-Encoding')).toBe('br')
+            expect(brRes.headers.get('Content-Length')).toBe(String(customBrPayload.byteLength))
+            expect((brRes.headers.get('Vary') ?? '').toLowerCase()).toContain('accept-encoding')
+            expect(zlib.brotliDecompressSync(Buffer.from(await brRes.arrayBuffer())).toString('utf8'))
+                .toBe('// precompressed-br-sidecar\n' + JS_BODY)
+
+            const gzRes = await app.request('/assets/bundle-pre.js', {
+                headers: { 'Accept-Encoding': 'br;q=0, gzip;q=1' }
+            })
+            expect(gzRes.status).toBe(200)
+            expect(gzRes.headers.get('Content-Encoding')).toBe('gzip')
+            expect(gzRes.headers.get('Content-Length')).toBe(String(customGzPayload.byteLength))
+            expect(zlib.gunzipSync(Buffer.from(await gzRes.arrayBuffer())).toString('utf8'))
+                .toBe('// precompressed-gz-sidecar\n' + JS_BODY)
+        } finally {
+            rmSync(sidecarDir, { recursive: true, force: true })
         }
     })
 
@@ -197,5 +298,70 @@ describe.each(['embeddedAssetMap', 'distDir'] as const)('web static asset servin
             expect(spaRoute.headers.get('Content-Type')).toContain('text/html')
             expect(spaRoute.headers.get('Cache-Control')).toBe('no-cache')
         }
+    })
+})
+
+describe('CORS preflight maxAge and ETag headers', () => {
+    it('returns Access-Control-Max-Age: 86400, allows if-none-match, and exposes ETag on /health and /api/*', async () => {
+        const app = createWebApp({
+            getSyncEngine: () => null,
+            getSseManager: () => null,
+            getVisibilityTracker: () => null,
+            jwtSecret: JWT_SECRET,
+            store: newStore(),
+            vapidPublicKey: 'test-vapid-public-key',
+            corsOrigins: ['https://hub.example.com'],
+            embeddedAssetMap
+        })
+
+        for (const path of ['/health', '/api/sessions', '/api/machines']) {
+            const res = await app.request(path, {
+                method: 'OPTIONS',
+                headers: {
+                    Origin: 'https://hub.example.com',
+                    'Access-Control-Request-Method': 'GET',
+                    'Access-Control-Request-Headers': 'authorization, if-none-match'
+                }
+            })
+            expect(res.status).toBe(204)
+            expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://hub.example.com')
+            expect(res.headers.get('Access-Control-Max-Age')).toBe('86400')
+            expect((res.headers.get('Access-Control-Allow-Headers') ?? '').toLowerCase()).toContain('if-none-match')
+        }
+
+        const healthGet = await app.request('/health', {
+            headers: { Origin: 'https://hub.example.com' }
+        })
+        expect(healthGet.status).toBe(200)
+        expect((healthGet.headers.get('Access-Control-Expose-Headers') ?? '').toLowerCase()).toContain('etag')
+    })
+})
+
+describe('StaticCompressionCache & Accept-Encoding negotiation', () => {
+    it('negotiates br and gzip with q-value precedence', () => {
+        expect(negotiateStaticEncodings(undefined)).toEqual([])
+        expect(negotiateStaticEncodings('gzip, br')).toEqual(['br', 'gzip'])
+        expect(negotiateStaticEncodings('gzip;q=1.0, br;q=0.5')).toEqual(['gzip', 'br'])
+        expect(negotiateStaticEncodings('br;q=0, gzip;q=0.8')).toEqual(['gzip'])
+        expect(negotiateStaticEncodings('*;q=1, br;q=0, gzip;q=0')).toEqual([])
+        expect(negotiateStaticEncodings('*')).toEqual(['br', 'gzip'])
+    })
+
+    it('evicts least-recently-used entries to stay within the configured byte cap', () => {
+        const cache = new StaticCompressionCache({ maxBytes: 100, maxEntryBytes: 60 })
+        cache.set('a', new Uint8Array(40))
+        cache.set('b', new Uint8Array(40))
+        expect(cache.bytes).toBe(80)
+        // Touch 'a' so 'b' becomes LRU.
+        expect(cache.get('a')).not.toBeNull()
+        cache.set('c', new Uint8Array(40))
+        expect(cache.get('b')).toBeNull()
+        expect(cache.get('a')).not.toBeNull()
+        expect(cache.get('c')).not.toBeNull()
+        expect(cache.bytes).toBe(80)
+        // Oversized entry exceeding maxEntryBytes is skipped.
+        cache.set('huge', new Uint8Array(70))
+        expect(cache.get('huge')).toBeNull()
+        expect(cache.bytes).toBe(80)
     })
 })

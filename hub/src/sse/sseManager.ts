@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { getLiveReasoningStreamId, getTextLiveStreamId } from '@hapi/protocol/messages'
+import { stripLargeInlineImagePreview } from '../sync/attachmentPreviews'
 import type { SyncEvent } from '../sync/syncEngine'
 import type { VisibilityState } from '../visibility/visibilityTracker'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -7,6 +9,7 @@ export type SSESubscription = {
     id: string
     namespace: string
     all: boolean
+    summaryOnly?: boolean
     sessionId: string | null
     machineId: string | null
 }
@@ -40,6 +43,66 @@ const EVENT_BUFFER_CAPACITY = 256
  * cursors resync via REST like they always did.
  */
 const EVENT_BUFFER_MAX_BYTES = 2 * 1024 * 1024
+/** Single-frame write timeout while draining a connection's pending queue. */
+const DEFAULT_DRAIN_WRITE_TIMEOUT_MS = 15_000
+
+type RingEntry = {
+    seq: number
+    event: SyncEvent
+    serialized: string
+    bytes: number
+    snapshotKey: string | null
+}
+
+/**
+ * Identity of the live stream a message-received event snapshots, or null for
+ * every other event. Streaming agents re-send the whole growing buffer under
+ * a stable stream id every few hundred milliseconds; every snapshot but the
+ * newest of a stream is dead weight on replay/backlogged paths because a newer
+ * snapshot is a strict superset.
+ */
+function liveSnapshotStreamKey(event: SyncEvent): string | null {
+    if (event.type !== 'message-received') {
+        return null
+    }
+    const content = event.message?.content
+    const textStreamId = getTextLiveStreamId(content)
+    if (textStreamId !== null) {
+        return `${event.sessionId}\u0000text\u0000${textStreamId}`
+    }
+    const reasoningStreamId = getLiveReasoningStreamId(content)
+    if (reasoningStreamId !== null) {
+        return `${event.sessionId}\u0000reasoning\u0000${reasoningStreamId}`
+    }
+    return null
+}
+
+/** Drop superseded live-stream snapshots from a batch, keeping the newest per stream. */
+function foldSnapshotBatch<T extends { event: SyncEvent }>(items: T[]): T[] {
+    if (items.length < 2) {
+        return items
+    }
+    const newestPerStream = new Map<string, number>()
+    for (let i = 0; i < items.length; i++) {
+        const key = liveSnapshotStreamKey(items[i]!.event)
+        if (key !== null) {
+            newestPerStream.set(key, i)
+        }
+    }
+    if (newestPerStream.size === 0) {
+        return items
+    }
+    let dropped = false
+    const kept = items.filter((item, index) => {
+        const key = liveSnapshotStreamKey(item.event)
+        if (key === null || newestPerStream.get(key) === index) {
+            return true
+        }
+        dropped = true
+        return false
+    })
+    return dropped ? kept : items
+}
 
 export class SSEManager {
     private readonly connections: Map<string, SSEConnection> = new Map()
@@ -57,19 +120,30 @@ export class SSEManager {
      */
     private readonly epoch = randomUUID().slice(0, 8)
     private nextSeq = 1
-    private readonly eventBuffer: Array<{ seq: number; event: SyncEvent; serialized: string; bytes: number }> = []
+    private readonly eventBuffer: RingEntry[] = []
     private eventBufferBytes = 0
+    /** Highest seq evicted from the ring due to capacity or byte-budget overflow. */
+    private lastEvictedSeq = 0
+    /** Latest live-snapshot ring entry per stream key for O(1) in-place folding. */
+    private readonly liveSnapshotEntries = new Map<string, RingEntry>()
     private readonly namespaceTags = new Map<string, string>()
+    private readonly drainWriteTimeoutMs: number
 
-    constructor(heartbeatMs = 30_000, visibilityTracker: VisibilityTracker) {
+    constructor(
+        heartbeatMs = 30_000,
+        visibilityTracker: VisibilityTracker,
+        options: { drainWriteTimeoutMs?: number } = {}
+    ) {
         this.heartbeatMs = heartbeatMs
         this.visibilityTracker = visibilityTracker
+        this.drainWriteTimeoutMs = options.drainWriteTimeoutMs ?? DEFAULT_DRAIN_WRITE_TIMEOUT_MS
     }
 
     subscribe(options: {
         id: string
         namespace: string
         all?: boolean
+        summaryOnly?: boolean
         sessionId?: string | null
         machineId?: string | null
         visibility?: VisibilityState
@@ -83,6 +157,7 @@ export class SSEManager {
             id: options.id,
             namespace: options.namespace,
             all: Boolean(options.all),
+            summaryOnly: Boolean(options.summaryOnly),
             sessionId: options.sessionId ?? null,
             machineId: options.machineId ?? null,
             send: options.send,
@@ -112,6 +187,7 @@ export class SSEManager {
             id: subscription.id,
             namespace: subscription.namespace,
             all: subscription.all,
+            summaryOnly: subscription.summaryOnly,
             sessionId: subscription.sessionId,
             machineId: subscription.machineId,
             resume,
@@ -130,7 +206,12 @@ export class SSEManager {
             return
         }
         while (connection.pending) {
-            const batch = connection.pending.splice(0)
+            if (!this.hasSubscription(connection.id)) {
+                connection.pending = null
+                connection.pendingBytes = 0
+                return
+            }
+            const batch = foldSnapshotBatch(connection.pending.splice(0))
             connection.pendingBytes = 0
             if (batch.length === 0) {
                 // No await between this check and the assignment, so no
@@ -139,14 +220,46 @@ export class SSEManager {
                 break
             }
             for (const item of batch) {
+                if (!this.hasSubscription(connection.id)) {
+                    connection.pending = null
+                    connection.pendingBytes = 0
+                    return
+                }
                 try {
-                    await connection.send(item.event, item.eventId, item.serialized)
+                    await this.awaitDrainWrite(connection.send(item.event, item.eventId, item.serialized))
                 } catch {
-                    this.unsubscribe(connection.id)
+                    connection.pending = null
+                    connection.pendingBytes = 0
+                    if (this.hasSubscription(connection.id)) {
+                        this.unsubscribe(connection.id)
+                        connection.close?.()
+                    }
                     return
                 }
             }
         }
+    }
+
+    private awaitDrainWrite(result: void | Promise<void>): void | Promise<void> {
+        if (!result || this.drainWriteTimeoutMs <= 0) {
+            return result
+        }
+        return new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => {
+                reject(new Error(`SSE drainPending write timed out after ${this.drainWriteTimeoutMs}ms`))
+            }, this.drainWriteTimeoutMs)
+            timer.unref?.()
+            Promise.resolve(result).then(
+                () => {
+                    clearTimeout(timer)
+                    resolve()
+                },
+                (error) => {
+                    clearTimeout(timer)
+                    reject(error)
+                }
+            )
+        })
     }
 
     private namespaceTag(namespace: string): string {
@@ -181,8 +294,7 @@ export class SSEManager {
         if (!Number.isSafeInteger(seq) || seq < 1 || seq >= this.nextSeq) {
             return { resume: 'gap', replay: [] }
         }
-        const oldestBuffered = this.eventBuffer[0]?.seq ?? this.nextSeq
-        if (seq < oldestBuffered - 1) {
+        if (seq < this.lastEvictedSeq) {
             // Events between the cursor and the buffer were evicted.
             return { resume: 'gap', replay: [] }
         }
@@ -199,10 +311,32 @@ export class SSEManager {
         return { resume: 'ok', replay }
     }
 
-    private recordEvent(event: SyncEvent, serialized: string): number {
+    private recordEvent(event: SyncEvent, serialized: string, snapshotKey: string | null): number {
         const seq = this.nextSeq++
+
+        // In-place ring folding: if an earlier live snapshot for the same
+        // stream is still in the replay ring, remove it before appending the
+        // newest snapshot at the tail. Because `lastEvictedSeq` only advances
+        // on capacity/byte eviction, folding never causes a false gap and
+        // preserves ascending seq order in the ring.
+        if (snapshotKey !== null) {
+            const existing = this.liveSnapshotEntries.get(snapshotKey)
+            if (existing) {
+                const idx = this.eventBuffer.indexOf(existing)
+                if (idx !== -1) {
+                    this.eventBuffer.splice(idx, 1)
+                    this.eventBufferBytes -= existing.bytes
+                }
+                this.liveSnapshotEntries.delete(snapshotKey)
+            }
+        }
+
         const bytes = serialized.length
-        this.eventBuffer.push({ seq, event, serialized, bytes })
+        const entry: RingEntry = { seq, event, serialized, bytes, snapshotKey }
+        this.eventBuffer.push(entry)
+        if (snapshotKey !== null) {
+            this.liveSnapshotEntries.set(snapshotKey, entry)
+        }
         this.eventBufferBytes += bytes
         while (
             this.eventBuffer.length > EVENT_BUFFER_CAPACITY
@@ -210,6 +344,12 @@ export class SSEManager {
         ) {
             const evicted = this.eventBuffer.shift()
             if (evicted) {
+                if (evicted.seq > this.lastEvictedSeq) {
+                    this.lastEvictedSeq = evicted.seq
+                }
+                if (evicted.snapshotKey !== null && this.liveSnapshotEntries.get(evicted.snapshotKey) === evicted) {
+                    this.liveSnapshotEntries.delete(evicted.snapshotKey)
+                }
                 this.eventBufferBytes -= evicted.bytes
             }
         }
@@ -265,11 +405,19 @@ export class SSEManager {
     }
 
     broadcast(event: SyncEvent): void {
-        const serialized = JSON.stringify(event)
-        const seq = this.recordEvent(event, serialized)
+        let broadcastEvent = event
+        if (event.type === 'message-received' && event.message) {
+            const strippedMessage = stripLargeInlineImagePreview(event.message)
+            if (strippedMessage !== event.message) {
+                broadcastEvent = { ...event, message: strippedMessage }
+            }
+        }
+        const serialized = JSON.stringify(broadcastEvent)
+        const snapshotKey = liveSnapshotStreamKey(broadcastEvent)
+        const seq = this.recordEvent(broadcastEvent, serialized, snapshotKey)
         const eventBytes = serialized.length * 2
         for (const connection of this.connections.values()) {
-            if (!this.shouldSend(connection, event)) {
+            if (!this.shouldSend(connection, broadcastEvent)) {
                 continue
             }
 
@@ -282,7 +430,7 @@ export class SSEManager {
                     connection.close?.()
                     continue
                 }
-                connection.pending.push({ event, eventId, serialized })
+                connection.pending.push({ event: broadcastEvent, eventId, serialized })
                 connection.pendingBytes += eventBytes
                 continue
             }
@@ -293,7 +441,7 @@ export class SSEManager {
                 continue
             }
             try {
-                const result = connection.send(event, eventId, serialized)
+                const result = connection.send(broadcastEvent, eventId, serialized)
                 if (result) {
                     connection.inflight++
                     connection.inflightBytes += eventBytes
@@ -324,9 +472,22 @@ export class SSEManager {
 
         this.heartbeatTimer = setInterval(() => {
             for (const connection of this.connections.values()) {
-                void Promise.resolve(connection.sendHeartbeat()).catch(() => {
-                    this.unsubscribe(connection.id)
-                })
+                try {
+                    const result = connection.sendHeartbeat()
+                    if (result) {
+                        void Promise.resolve(result).catch(() => {
+                            if (this.hasSubscription(connection.id)) {
+                                this.unsubscribe(connection.id)
+                                connection.close?.()
+                            }
+                        })
+                    }
+                } catch {
+                    if (this.hasSubscription(connection.id)) {
+                        this.unsubscribe(connection.id)
+                        connection.close?.()
+                    }
+                }
             }
         }, this.heartbeatMs)
     }
@@ -348,7 +509,20 @@ export class SSEManager {
             }
         }
 
-        if (event.type === 'message-received' || event.type === 'scheduled-matured') {
+        if (event.type === 'message-received') {
+            if (connection.sessionId === event.sessionId) {
+                return true
+            }
+            if (connection.all) {
+                if (connection.summaryOnly) {
+                    return event.message?.scheduledAt != null
+                }
+                return true
+            }
+            return false
+        }
+
+        if (event.type === 'scheduled-matured') {
             return connection.all || connection.sessionId === event.sessionId
         }
 
