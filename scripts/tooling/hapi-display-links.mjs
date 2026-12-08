@@ -112,7 +112,18 @@ function ensureDisplayLinksTokenFile(tokenPath) {
             try {
                 const age = Date.now() - statSync(lockDir).mtimeMs
                 if (age > TOKEN_LOCK_STALE_MS) {
-                    rmSync(lockDir, { recursive: true, force: true })
+                    // Rename-away is exclusive — match CLI displayLinksAuth.
+                    const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
+                    try {
+                        renameSync(lockDir, tomb)
+                        try {
+                            rmSync(tomb, { recursive: true, force: true })
+                        } catch {
+                            // Best-effort tomb cleanup.
+                        }
+                    } catch {
+                        // Another reclaimer moved it first — retry acquire.
+                    }
                     continue
                 }
             } catch {

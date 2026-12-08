@@ -599,6 +599,36 @@ class SessionExportMarkdownTest {
         assertFalse("Release notes\n\nQ3" in markdown)
     }
 
+    @Test
+    fun `display-links export escapes angle brackets in titles so they stay literal`() {
+        val href = "https://example.com/card"
+        val title = "<https://example.org/info>"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl5", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl5",
+                        "urls": [
+                          { "href": "$href", "title": "$title" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [\\<https://example.org/info\\>](<$href>)" in markdown)
+        assertFalse("[$title](<$href>)" in markdown)
+    }
+
     // ------------------------------------------------------------- timestamps --
 
     @Test

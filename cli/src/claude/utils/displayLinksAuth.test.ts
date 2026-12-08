@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
     createDisplayLinksCredentialSource,
     ensureDisplayLinksToken,
@@ -126,6 +126,41 @@ describe('display-links credential home', () => {
         })
         const a = run()
         const b = run()
+        expect(a.status, `a stderr: ${a.stderr}`).toBe(0)
+        expect(b.status, `b stderr: ${b.stderr}`).toBe(0)
+        expect(a.stdout).toMatch(/^[0-9a-f]{64}$/)
+        expect(b.stdout).toBe(a.stdout)
+        expect(readFileSync(path, 'utf8').trim()).toBe(a.stdout)
+    })
+
+    it('two processes reclaiming the same stale lock share one live credential', async () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-stale-lock-'))
+        const sessionId = 'dddddddd-eeee-ffff-0000-111122223333'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
+        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+        const lockDir = `${path}.lock`
+        mkdirSync(lockDir)
+        const past = new Date(Date.now() - 60_000)
+        utimesSync(lockDir, past, past)
+
+        const modulePath = resolve(__dirname, 'displayLinksAuth.ts')
+        const worker = `
+            import { ensureDisplayLinksToken } from ${JSON.stringify(modulePath)};
+            process.stdout.write(ensureDisplayLinksToken(${JSON.stringify(sessionId)}, ${JSON.stringify(root)}));
+        `
+        const run = () => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolvePromise) => {
+            const child = spawn('bun', ['-e', worker], {
+                env: { ...process.env },
+            })
+            let stdout = ''
+            let stderr = ''
+            child.stdout.on('data', (chunk) => { stdout += String(chunk) })
+            child.stderr.on('data', (chunk) => { stderr += String(chunk) })
+            child.on('close', (status) => resolvePromise({ status, stdout, stderr }))
+        })
+
+        const [a, b] = await Promise.all([run(), run()])
         expect(a.status, `a stderr: ${a.stderr}`).toBe(0)
         expect(b.status, `b stderr: ${b.stderr}`).toBe(0)
         expect(a.stdout).toMatch(/^[0-9a-f]{64}$/)

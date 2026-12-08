@@ -66,7 +66,20 @@ function withDisplayLinksTokenLock<T>(path: string, fn: () => T): T {
             try {
                 const age = Date.now() - statSync(lockDir).mtimeMs
                 if (age > TOKEN_LOCK_STALE_MS) {
-                    rmSync(lockDir, { recursive: true, force: true })
+                    // Rename-away is exclusive: only one reclaimer wins. A plain
+                    // rmSync would let a second waiter delete a fresh lock the
+                    // winner just acquired, then both publish different tokens.
+                    const tomb = `${lockDir}.stale-${process.pid}-${randomBytes(6).toString('hex')}`
+                    try {
+                        renameSync(lockDir, tomb)
+                        try {
+                            rmSync(tomb, { recursive: true, force: true })
+                        } catch {
+                            // Best-effort tomb cleanup.
+                        }
+                    } catch {
+                        // Another reclaimer moved it first — retry acquire.
+                    }
                     continue
                 }
             } catch {

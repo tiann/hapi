@@ -1,10 +1,49 @@
 /**
- * Match CLI `configuration.apiUrl`: HAPI_API_URL or implicit localhost.
+ * Match CLI `initializeApiUrl` / `configuration.apiUrl`:
+ * HAPI_API_URL → settings.apiUrl → settings.serverUrl → localhost.
  * Do not honor HAPI_HOST — a stale helper env must not send the current CLI
  * access token to another hub when the wrapper left HAPI_API_URL unset.
  */
-export function resolveDisplayLinksHubBase(env = process.env) {
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+function resolveSettingsPath(env = process.env, settingsPath) {
+    if (typeof settingsPath === 'string' && settingsPath.trim()) {
+        return settingsPath.trim()
+    }
+    const fromEnv = env.HAPI_SETTINGS?.trim()
+    if (fromEnv) return fromEnv
+    const homeOverride = env.HAPI_HOME?.trim()
+    const home = homeOverride
+        ? homeOverride.replace(/^~(?=$|[\\/])/, homedir())
+        : join(homedir(), '.hapi')
+    return join(home, 'settings.json')
+}
+
+function readHubFromSettings(settingsPath) {
+    try {
+        const settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
+        if (typeof settings?.apiUrl === 'string' && settings.apiUrl.trim()) {
+            return settings.apiUrl.trim()
+        }
+        if (typeof settings?.serverUrl === 'string' && settings.serverUrl.trim()) {
+            return settings.serverUrl.trim()
+        }
+    } catch {
+        // Missing or malformed settings — fall through to default.
+    }
+    return null
+}
+
+/**
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {{ settingsPath?: string }} [options]
+ */
+export function resolveDisplayLinksHubBase(env = process.env, options = {}) {
     const fromApi = env.HAPI_API_URL?.trim()
     if (fromApi) return fromApi
+    const fromSettings = readHubFromSettings(resolveSettingsPath(env, options.settingsPath))
+    if (fromSettings) return fromSettings
     return 'http://localhost:3006'
 }

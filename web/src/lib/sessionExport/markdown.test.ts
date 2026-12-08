@@ -274,6 +274,36 @@ describe('serializeSessionMarkdown', () => {
         expect(link?.url).toBe(href)
     })
 
+    it('keeps angle-bracket titles literal so they are not nested autolinks', () => {
+        const href = 'https://example.com/card'
+        const title = '<https://example.org/info>'
+        const markdown = formatDisplayLinkMarkdown({ href, title })
+        expect(markdown).toBe('[\\<https://example.org/info\\>](<https://example.com/card>)')
+
+        type MdNode = {
+            type: string
+            url?: string
+            value?: string
+            children?: MdNode[]
+        }
+        const tree = unified().use(remarkParse).parse(markdown) as MdNode
+        const links: MdNode[] = []
+        const visit = (node: MdNode) => {
+            if (node.type === 'link' || node.type === 'linkReference') links.push(node)
+            for (const child of node.children ?? []) visit(child)
+        }
+        visit(tree)
+        expect(links).toHaveLength(1)
+        expect(links[0]?.url).toBe(href)
+        const labelText = (links[0]?.children ?? [])
+            .map((child) => (child.type === 'text' ? child.value ?? '' : ''))
+            .join('')
+        expect(labelText).toBe(title)
+        // Title URL stays visible text; only the card href is a link destination.
+        expect(links.every((link) => link.url === href)).toBe(true)
+        expect(links.some((link) => link.url?.includes('example.org'))).toBe(false)
+    })
+
     it('whitelists HAPI per-session display_links tool-call input in export markdown', () => {
         const junk = 'SENTINEL_TOOLCALL_VK' + 'K'
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
