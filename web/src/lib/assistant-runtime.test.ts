@@ -239,6 +239,39 @@ describe('buildSourceMessageIdsByBlock', () => {
         expect(sourceIdsByBlock.get(target)).toEqual(['raw-target', 'raw-target-stream-update'])
         expect(sourceIdsByBlock.get(user)).toEqual(['user-1'])
     })
+
+    it('keeps one array instance for an unchanged group across updates', () => {
+        const finishedA = agentText('msg-a:text', { sourceMessageIds: ['msg-a'] })
+        const finishedB = agentText('msg-b:text')
+        const finishedUser = userText('user-1')
+        const cache = new WeakMap<VisibleChatBlock, string[]>()
+
+        const before = buildSourceMessageIdsByBlock(
+            [finishedA, finishedB, finishedUser],
+            cache
+        )
+        // A later turn streams after the finished group: the finished blocks
+        // keep their references while the block list grows.
+        const after = buildSourceMessageIdsByBlock(
+            [finishedA, finishedB, finishedUser, userText('user-2'), agentText('msg-c:text')],
+            cache
+        )
+
+        expect(after.get(finishedA)).toBe(before.get(finishedA))
+        expect(after.get(finishedB)).toBe(before.get(finishedB))
+        expect(after.get(finishedA)).toEqual(['msg-a', 'msg-b'])
+    })
+
+    it('builds a fresh group array when the group grows', () => {
+        const first = agentText('msg-a:text')
+        const cache = new WeakMap<VisibleChatBlock, string[]>()
+
+        const before = buildSourceMessageIdsByBlock([first], cache)
+        const after = buildSourceMessageIdsByBlock([first, agentText('msg-b:text')], cache)
+
+        expect(after.get(first)).not.toBe(before.get(first))
+        expect(after.get(first)).toEqual(['msg-a', 'msg-b'])
+    })
 })
 
 describe('findLatestCompletedBoundaryId', () => {

@@ -538,12 +538,39 @@ function mergeUniqueMessageIds(target: string[], ids: readonly string[]): void {
 }
 
 /**
+ * Returns the previously built array for a response group when its ordered
+ * ids are unchanged, keeping one array instance per stable group so
+ * per-block wrapper reuse checks can compare by identity instead of
+ * rescanning the entries on every block-list rebuild.
+ */
+function reuseUnchangedGroupSourceIds(
+    cache: WeakMap<VisibleChatBlock, string[]> | undefined,
+    groupStart: VisibleChatBlock,
+    mergedIds: string[]
+): string[] {
+    if (!cache) return mergedIds
+    const previous = cache.get(groupStart)
+    if (
+        previous
+        && previous.length === mergedIds.length
+        && previous.every((id, index) => id === mergedIds[index])
+    ) {
+        return previous
+    }
+    cache.set(groupStart, mergedIds)
+    return mergedIds
+}
+
+/**
  * Assistant-ui joins adjacent assistant messages into one rendered card.
  * Preserve the raw ids represented by that whole group on the first card so
- * a search hit can still locate the card after the join.
+ * a search hit can still locate the card after the join. The optional cache
+ * keeps one array instance per response group across block-list rebuilds
+ * while a group's ordered ids stay the same.
  */
 export function buildSourceMessageIdsByBlock(
-    blocks: readonly VisibleChatBlock[]
+    blocks: readonly VisibleChatBlock[],
+    groupSourceIdsCache?: WeakMap<VisibleChatBlock, string[]>
 ): Map<VisibleChatBlock, string[]> {
     const sourceIdsByBlock = new Map<VisibleChatBlock, string[]>()
 
@@ -561,10 +588,11 @@ export function buildSourceMessageIdsByBlock(
             cursor += 1
         }
 
-        const sourceIds: string[] = []
+        const mergedIds: string[] = []
         for (const groupBlock of group) {
-            mergeUniqueMessageIds(sourceIds, getSourceMessageIdsForBlock(groupBlock))
+            mergeUniqueMessageIds(mergedIds, getSourceMessageIdsForBlock(groupBlock))
         }
+        const sourceIds = reuseUnchangedGroupSourceIds(groupSourceIdsCache, block, mergedIds)
         for (const groupBlock of group) {
             sourceIdsByBlock.set(groupBlock, sourceIds)
         }
@@ -1072,9 +1100,13 @@ export function useHappyRuntime(props: {
 
     // Compute response-group derived values once per block list so the
     // wrapper assignment below can carry them on each block's wrapper. The
-    // aggregate is keyed by the group's first visible block id.
+    // aggregate is keyed by the group's first visible block id. The cache
+    // keeps one source-id array instance per unchanged group so the wrapper
+    // reuse check compares arrays by identity instead of rescanning their
+    // entries for every block in the group.
+    const groupSourceIdsCacheRef = useRef(new WeakMap<VisibleChatBlock, string[]>())
     const sourceMessageIdsByBlock = useMemo(
-        () => buildSourceMessageIdsByBlock(props.blocks),
+        () => buildSourceMessageIdsByBlock(props.blocks, groupSourceIdsCacheRef.current),
         [props.blocks]
     )
 
