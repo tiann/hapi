@@ -1,4 +1,4 @@
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, mergeClaudeSessionIdHistory, mergeReadState, resolveNativeIdForDedup, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
@@ -3165,16 +3165,23 @@ export class SessionCache {
                 })
                 const targetId = candidates[0].id
                 const targetNamespace = candidates[0].session.namespace
+                // The full raw identity (field, value, machine, binding) every
+                // candidate shares, read before any merge awaits.
+                const plannedIdentity = resolveNativeIdDedupIdentity(candidates[0].session.metadata)
 
                 for (const { id } of candidates.slice(1)) {
                     if (id === targetId) continue
-                    if (agentId.field === getNativeSessionIdField('dsh')) {
-                        // An earlier merge awaited disk I/O. Re-read the cached
-                        // rows before moving another transcript: either row may
-                        // have been reopened with a different confirmation.
-                        const liveTarget = this.sessions.get(targetId)
-                        const liveCandidate = this.sessions.get(id)
-                        if (!liveTarget?.metadata || !liveCandidate?.metadata) continue
+                    // An earlier merge awaited disk I/O. Re-read the cached rows
+                    // before moving another transcript: either row may have been
+                    // reopened or have published a different native id since.
+                    const liveTarget = this.sessions.get(targetId)
+                    const liveCandidate = this.sessions.get(id)
+                    if (!liveTarget?.metadata || !liveCandidate?.metadata) continue
+                    if (agentId.field !== getNativeSessionIdField('dsh')) {
+                        if (plannedIdentity === null) continue
+                        if (!isSameNativeIdDedupIdentity(resolveNativeIdDedupIdentity(liveTarget.metadata), plannedIdentity)) continue
+                        if (!isSameNativeIdDedupIdentity(resolveNativeIdDedupIdentity(liveCandidate.metadata), plannedIdentity)) continue
+                    } else {
                         if (agentId.machineId === undefined) continue
                         const liveIdentity = { machineId: agentId.machineId, sessionId: agentId.value }
                         if (!matchesConfirmedDshIdentity(liveTarget.metadata, liveIdentity)) continue
