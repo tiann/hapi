@@ -114,17 +114,51 @@ function releaseInitLockFile(lockPath: string, holderToken: string): void {
     }
 }
 
-/** Reclaim only when the recorded holder pid is dead. */
+/**
+ * Reclaim only when the recorded holder pid is dead. Rename the lock aside
+ * first, then verify the moved bytes still match the dead observation so a
+ * second waiter cannot unlink a successor's live lock.
+ */
 function reclaimDeadInitLockFile(lockPath: string): boolean {
+    let observed: string
     try {
-        const raw = readFileSync(lockPath, 'utf8')
-        const pid = Number.parseInt(raw.split('\n')[0] ?? '', 10)
-        if (processAlive(pid)) return false
-        unlinkSync(lockPath)
-        return true
+        observed = readFileSync(lockPath, 'utf8')
     } catch {
         return false
     }
+    const pid = Number.parseInt(observed.split('\n')[0] ?? '', 10)
+    if (processAlive(pid)) return false
+    const tomb = `${lockPath}.dead-${process.pid}-${randomBytes(4).toString('hex')}`
+    try {
+        renameSync(lockPath, tomb)
+    } catch {
+        return false
+    }
+    let moved: string
+    try {
+        moved = readFileSync(tomb, 'utf8')
+    } catch {
+        return false
+    }
+    if (moved !== observed) {
+        // Renamed a successor's lock — restore if the path is free.
+        try {
+            renameSync(tomb, lockPath)
+        } catch {
+            try {
+                unlinkSync(tomb)
+            } catch {
+                // Best-effort.
+            }
+        }
+        return false
+    }
+    try {
+        unlinkSync(tomb)
+    } catch {
+        // Best-effort tomb cleanup.
+    }
+    return true
 }
 
 function readPublishedDisplayLinksToken(path: string): string | null {

@@ -197,4 +197,58 @@ describe('display-links credential home', () => {
         expect([a.stdout, b.stdout]).toContain(onDisk)
         expect(existsSync(`${path}.lock`)).toBe(false)
     })
+
+    it('two waiters reclaiming the same dead init lock converge without yanking a live successor', async () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-dead-reclaim-'))
+        const sessionId = 'ffffffff-0000-1111-2222-333344445555'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
+        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+        const lockPath = `${path}.init`
+        const zombie = spawn('bun', ['-e', 'setTimeout(() => {}, 60_000)'], {
+            stdio: 'ignore',
+            detached: true,
+        })
+        const deadPid = zombie.pid
+        expect(typeof deadPid).toBe('number')
+        zombie.kill('SIGKILL')
+        await new Promise<void>((resolvePromise) => {
+            zombie.once('exit', () => resolvePromise())
+        })
+        writeFileSync(lockPath, `${deadPid}\ndead-holder\n`, {
+            encoding: 'utf8',
+            mode: 0o600,
+            flag: 'wx',
+        })
+
+        const barrier = join(root, 'go')
+        const modulePath = resolve(__dirname, 'displayLinksAuth.ts')
+        const worker = `
+            import { existsSync } from 'node:fs';
+            import { ensureDisplayLinksToken } from ${JSON.stringify(modulePath)};
+            const deadline = Date.now() + 5000;
+            while (!existsSync(${JSON.stringify(barrier)}) && Date.now() < deadline) {
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+            }
+            process.stdout.write(ensureDisplayLinksToken(${JSON.stringify(sessionId)}, ${JSON.stringify(root)}));
+        `
+        const run = () => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolvePromise) => {
+            const child = spawn('bun', ['-e', worker], { env: { ...process.env } })
+            let stdout = ''
+            let stderr = ''
+            child.stdout.on('data', (chunk) => { stdout += String(chunk) })
+            child.stderr.on('data', (chunk) => { stderr += String(chunk) })
+            child.on('close', (status) => resolvePromise({ status, stdout, stderr }))
+        })
+        const pending = Promise.all([run(), run()])
+        await new Promise((r) => setTimeout(r, 50))
+        writeFileSync(barrier, 'go')
+        const [a, b] = await pending
+        expect(a.status, `a stderr: ${a.stderr}`).toBe(0)
+        expect(b.status, `b stderr: ${b.stderr}`).toBe(0)
+        expect(a.stdout).toMatch(/^[0-9a-f]{64}$/)
+        expect(b.stdout).toBe(a.stdout)
+        expect(readFileSync(path, 'utf8').trim()).toBe(a.stdout)
+        expect(existsSync(lockPath)).toBe(false)
+    }, 15_000)
 })
