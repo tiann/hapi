@@ -2400,6 +2400,31 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         await run;
     });
 
+    it('holds an unechoed answered steer when the transport closes before a later steer replies', async () => {
+        const backend = new FakeAgyBackend();
+        backend.setModeFailures = ['default'];
+        const { queue, client, run, release } = await heldTurn(backend, { permissionMode: 'always-proceed' });
+        queue.push('one', { permissionMode: 'always-proceed' }, 'steer-1');
+        await steerRpc(client)({ localId: 'steer-1' });
+        queue.push('two', { permissionMode: 'always-proceed' }, 'steer-2');
+        await steerRpc(client)({ localId: 'steer-2' });
+        release();
+        // The first steer is answered without an echo.
+        backend.steerCompletions[0]!.resolve('end_turn');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        backend.alive = false;
+        backend.steerCompletions[1]!.answer();
+        await vi.waitFor(() => expect(backend.disconnected).toBe(true));
+        backend.steerCompletions[1]!.reject(indeterminate());
+
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalledWith(['steer-1'], { steered: true });
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1']);
+        queue.close();
+        await run;
+    });
+
     it('holds a steer when agy dies after the interrupted request returned', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, release } = await heldTurn(backend);

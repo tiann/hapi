@@ -1346,7 +1346,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (!this.backendLost && error !== stopped) {
                 this.reportTurnError(`Failed to take Antigravity out of auto mode; stopping it: ${errorMessage(error)}`);
             }
-            if (!this.backendLost && error !== stopped) this.autoResetLost = true;
+            // A dead transport is not a reset-only failure: replies still settling may be lost with it.
+            if (!this.backendLost && error !== stopped && backend.isTransportAlive()) this.autoResetLost = true;
             this.backendLost = true;
             this.reactiveWakeupAbort?.abort();
             await this.retireBackend(backend);
