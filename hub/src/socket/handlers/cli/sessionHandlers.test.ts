@@ -112,6 +112,56 @@ it.each(['confirmed', 'disconnect', 'restart', 'stop', 'retry'] as const)(
     }
 )
 
+it('keeps a steer dispatch past a short session idle timeout until settlement or disconnect', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-idle-'))
+    const events: SyncEvent[] = []
+    const store = new Store(join(folder, 'hub.db'))
+    const sid = store.sessions.getOrCreateSession('agy-idle-timeout', { flavor: 'agy' }, null, 'default').id
+    const socket = new FakeSocket()
+    const previousIdle = process.env.HAPI_SESSION_IDLE_TIMEOUT_MS
+    process.env.HAPI_SESSION_IDLE_TIMEOUT_MS = '10'
+    try {
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+            emitAccessError() {}, onWebappEvent: event => events.push(event)
+        })
+        const row = store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'reply' } })
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        const beforePlacement = Date.now()
+        socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer', dispatchId: 'dispatch', placed: true })
+
+        // The turn keeps running well past the short idle setting; the
+        // dispatch must not expire behind the running tool.
+        await new Promise((resolve) => setTimeout(resolve, 80))
+        expect(events.filter(event => event.type === 'agy-steer-placement' && event.placed === false)).toEqual([])
+
+        socket.trigger('messages-consumed', ack)
+        const invokedAt = store.messages.getMessageById(sid, row.id)?.invokedAt
+        // Confirmed at the placement stamp (first write wins), not re-stamped
+        // at the late confirmation time.
+        expect(invokedAt).toBeGreaterThanOrEqual(beforePlacement)
+        expect(events).toContainEqual({ type: 'messages-consumed', sessionId: sid, localIds: ['steer'], invokedAt: invokedAt!, steered: true })
+
+        // Connection loss still settles a live dispatch.
+        const second = { sid, localIds: ['steer-2'], dispatchId: 'dispatch-2', steered: true }
+        store.messages.addMessage(sid, { role: 'user', text: 'steer-2' }, 'steer-2')
+        socket.trigger('messages-steer-state', { ...second, state: 'dispatching' })
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer-2', dispatchId: 'dispatch-2', placed: true })
+        socket.trigger('disconnect', undefined)
+        expect(events.filter(event => event.type === 'agy-steer-placement' && event.placed === false)).toEqual([
+            { type: 'agy-steer-placement', sessionId: sid, localId: 'steer-2', dispatchId: 'dispatch-2', messageId: expect.any(String), placed: false }
+        ])
+    } finally {
+        if (previousIdle === undefined) delete process.env.HAPI_SESSION_IDLE_TIMEOUT_MS
+        else process.env.HAPI_SESSION_IDLE_TIMEOUT_MS = previousIdle
+        socket.trigger('disconnect', undefined)
+        store.close()
+        rmSync(folder, { recursive: true, force: true })
+    }
+})
+
 it('does not rebroadcast stored messages and retains repeated consumption acknowledgements', () => {
     const store = new Store(':memory:')
     const session = store.sessions.getOrCreateSession('dedupe-replay', {}, null, 'default')

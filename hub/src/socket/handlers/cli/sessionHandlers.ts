@@ -16,9 +16,17 @@ import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
 import { cliMetadataWaitingValid } from '../../../sync/waitingMetadataPolicy'
-import { DEFAULT_SESSION_IDLE_TIMEOUT_MS, resolveSessionIdleTimeoutMs } from '../../../sync/sessionIdle'
 
 export { cliMetadataWaitingValid }
+
+/**
+ * Last-resort bound for a steer dispatch the CLI never settles and whose
+ * socket never drops. Normal lifetime ends at settlement (consumed,
+ * indeterminate, requeue) or connection loss; it must not follow
+ * `HAPI_SESSION_IDLE_TIMEOUT_MS`, which a short idle setting would turn into
+ * an expiry while the steered turn is still running.
+ */
+const STEER_DISPATCH_ORPHAN_TTL_MS = 24 * 60 * 60 * 1000
 
 function gateExternalRefs(metadata: unknown): unknown {
     let awarenessEnabled = false
@@ -658,11 +666,10 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                     const lookup = store.messages.lookupQueuedMessage(data.sid, localId)
                     if (lookup.status === 'dispatching' && lookup.localId === localId) {
                         const key = JSON.stringify([data.sid, localId])
-                        const ttl = Math.min(resolveSessionIdleTimeoutMs() || DEFAULT_SESSION_IDLE_TIMEOUT_MS, 2 ** 31 - 1)
-                        const timer = setTimeout(() => forgetDispatch(key), ttl)
+                        const timer = setTimeout(() => forgetDispatch(key), STEER_DISPATCH_ORPHAN_TTL_MS)
                         timer.unref()
                         dispatchId = data.dispatchId
-                        const dispatch = { sid: data.sid, localId, dispatchId, messageId: lookup.resolvedId, timer, expiresAt: Date.now() + ttl }
+                        const dispatch = { sid: data.sid, localId, dispatchId, messageId: lookup.resolvedId, timer, expiresAt: Date.now() + STEER_DISPATCH_ORPHAN_TTL_MS }
                         dispatches.set(key, dispatch)
                         store.messages.liveSteerDispatches.set(key, dispatch)
                     }
