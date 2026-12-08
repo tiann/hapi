@@ -4002,32 +4002,19 @@ export class SyncEngine {
             }
 
             if (pendingResume?.machineId) {
-                // Unconfirmed resume: read-only session status on the pending
-                // Runner only. Never send bare sessionId StopSession here —
-                // that archives/closes a live Codex root before the safety
-                // decision (#2740 Approach). Do not query the previous host's
-                // PID on this machine either — absence there is not exit
-                // evidence. Refuse protected work before any RPC.
+                // Unconfirmed Codex resume: the logical session id is shared by
+                // successive launches. An older inactive binding can make
+                // STATUS-<sid> look "stopped" while the pending child is still
+                // starting, and a subsequent KillSession/StopSession would hit
+                // the new generation (#2740 Approach). Fail closed for the
+                // whole pending window — resume completion or a failed spawn
+                // (childStarted=false) clears the reservation; do not archive
+                // through it. Still refuse protected work with the working
+                // hint, and never probe the previous host's PID on this machine.
                 if (blocksHardArchive(liveBeforeStop)) {
                     throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
                 }
-                let sessionEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
-                try {
-                    // STATUS-<logicalId> (no wrapper pid): scan every runtime
-                    // for an active binding; never kills (#2740).
-                    sessionEvidence = await stopRunner(
-                        pendingResume.machineId,
-                        `STATUS-${sessionId}`,
-                    )
-                } catch {
-                    throw new ArchiveCleanupError('unavailable')
-                }
-                assertInactiveBindingUnchanged(pendingResume.machineId, probeHostPid)
-                if (sessionEvidence === 'already_gone' || sessionEvidence === 'stopped') {
-                    // Pending Runner confirms no live binding for this session.
-                } else {
-                    throw refuseUnconfirmedOrWorking(liveBeforeStop)
-                }
+                throw new ArchiveCleanupError('unconfirmed')
             } else if (reportedMachineId && probeHostPid !== undefined) {
                 // PID + reporting machine paired. Markerless probe (never tree-kill).
                 let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' | 'runner-free'
