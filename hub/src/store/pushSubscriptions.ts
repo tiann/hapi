@@ -39,6 +39,7 @@ export function addPushSubscription(
 ): void {
     const now = Date.now()
     db.transaction(() => {
+        // Concurrent enrollments settle last-writer-wins: a stale in-flight request may retire the newer enrollment until that account re-enrolls.
         if (subscription.cfAccessEmail) {
             // A browser holds one Access identity at a time and its push
             // subscription follows it: re-enrolling the same browser
