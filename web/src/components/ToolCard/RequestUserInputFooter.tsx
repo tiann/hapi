@@ -1,7 +1,7 @@
 import { getPermissionDecisionAcknowledgement, type PermissionDecisionResponse } from '@hapi/protocol/apiTypes'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CODEX_ASYNC_QUESTION_REQUEST_PREFIX, CODEX_QUESTION_REISSUED } from '@hapi/protocol/rpcMethods'
-import { ApiError, type ApiClient } from '@/api/client'
+import { ApiError, apiErrorMessage, type ApiClient } from '@/api/client'
 import type { ChatToolCall } from '@/chat/types'
 import { useCodexQuestionSubmission, type CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
 import { Badge } from '@/components/ui/badge'
@@ -136,7 +136,9 @@ function RequestUserInputForm(props: RequestUserInputFooterProps) {
                 props.onDone()
             }
             haptic.notification('error')
-            setError(e instanceof Error ? e.message : t('dialog.error.default'))
+            // Show the hub's unwrapped reason (e.g. a 422 rejection), not the
+            // raw `HTTP <status>: <body>` envelope the client puts in message.
+            setError(apiErrorMessage(e, t('dialog.error.default')))
         }
     }
 

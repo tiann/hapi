@@ -209,6 +209,20 @@ describe('Codex question receipts in the session chat', () => {
         expect(transcript().queryByRole('button', { name: 'Submit' })).not.toBeInTheDocument()
     })
 
+    it('shows the in-flight 422 reason without the HTTP envelope and keeps the form open', async () => {
+        const { transcript, submit } = setup()
+        shell.api.approvePermission.mockRejectedValueOnce(new ApiError(
+            'HTTP 422 Unprocessable Entity: {"error":"Question already submitted or unavailable"}',
+            422,
+            'Question already submitted or unavailable',
+            '{"error":"Question already submitted or unavailable"}'
+        ))
+        await submit()
+        await waitFor(() => expect(transcript().getByText('Question already submitted or unavailable')).toBeVisible())
+        expect(transcript().queryByText(/HTTP 422/)).not.toBeInTheDocument()
+        expect(transcript().getByRole('button', { name: 'Submit' })).toBeVisible()
+    })
+
     it('opens and focuses an answered panel card from a pending-request deep link', async () => {
         const { update, submit, transcript, onInitialPendingRequestConsumed } = setup()
         await submit()
@@ -329,7 +343,9 @@ describe('Codex question receipts in the session chat', () => {
         expect(transcript().getByRole('button', { name: 'Submit' })).toBeEnabled()
         expect(transcript().queryByText('Answer sent. Waiting for the agent.')).not.toBeInTheDocument()
 
-        shell.api.approvePermission.mockRejectedValueOnce(new ApiError('Request not found', 404))
+        shell.api.approvePermission.mockRejectedValueOnce(new ApiError(
+            'HTTP 404 Not Found: {"error":"Request not found"}', 404, 'Request not found', '{"error":"Request not found"}'
+        ))
         await submit()
         await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(2))
         expect(transcript().getByText('Request not found')).toBeVisible()
@@ -345,7 +361,9 @@ describe('Codex question receipts in the session chat', () => {
 
     it('keeps the answer editable after a server error', async () => {
         const { transcript, submit, onRefresh } = setup()
-        shell.api.approvePermission.mockRejectedValueOnce(new ApiError('Server error', 500))
+        shell.api.approvePermission.mockRejectedValueOnce(new ApiError(
+            'HTTP 500 Internal Server Error: {"error":"Server error"}', 500, 'Server error', '{"error":"Server error"}'
+        ))
         await submit()
         expect(await transcript().findByText('Server error')).toBeVisible()
         expect(transcript().getByRole('textbox')).toHaveValue('Web')
