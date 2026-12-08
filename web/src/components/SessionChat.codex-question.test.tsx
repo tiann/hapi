@@ -238,6 +238,19 @@ describe('Codex question receipts in the session chat', () => {
         expect(transcript().queryByText('no longer active')).not.toBeInTheDocument()
     })
 
+    it('closes the form on the session guard 404 when the session is gone', async () => {
+        const { transcript, submit, onRefresh } = setup()
+        // The body and code mirror what the hub's session guard answers for
+        // a deleted session (hub/src/web/routes/guards.ts).
+        shell.api.approvePermission.mockRejectedValueOnce(new ApiError(
+            'HTTP 404 Not Found: {"error":"Session not found"}', 404, 'Session not found', '{"error":"Session not found"}'
+        ))
+        await submit()
+        await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce())
+        expect(transcript().queryByRole('textbox')).not.toBeInTheDocument()
+        expect(transcript().queryByRole('button', { name: 'Submit' })).not.toBeInTheDocument()
+    })
+
     it('keeps the form and draft when a proxy 404 carries no hub body', async () => {
         const { transcript, submit, onRefresh } = setup()
         shell.api.approvePermission.mockRejectedValueOnce(proxyRequestNotFound())
