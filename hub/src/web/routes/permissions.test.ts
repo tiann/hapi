@@ -236,6 +236,33 @@ describe('permissions routes (tiann/hapi#1735)', () => {
         expect((await answer()).status).toBe(422)
     })
 
+    it('surfaces distinct 422 reasons for a duplicate in-flight answer, a missing answer, and an unknown rejection', async () => {
+        const id = `${CODEX_ASYNC_QUESTION_REQUEST_PREFIX}test`
+        const session = createSession('codex')
+        session.agentState = { requests: { [id]: { tool: 'request_user_input', arguments: { isBlocking: false } } } }
+        let reason = 'Question already submitted or unavailable'
+        const socket = { timeout: () => ({ emitWithAck: async () => JSON.stringify({ error: reason }) }) }
+        const io = { of: () => ({ sockets: new Map([['socket-1', socket]]) }) } as unknown as Server
+        const registry = { getSocketIdForMethod: () => 'socket-1' } as unknown as RpcRegistry
+        const gateway = new RpcGateway(io, registry)
+        const app = createApp({ session, approvePermission: gateway.approvePermission.bind(gateway) })
+        const answer = () => app.request(`/api/sessions/session-1/permissions/${encodeURIComponent(id)}/approve`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ answers: { q: ['Web'] } })
+        })
+
+        for (const [runnerReason, expected] of [
+            ['Question already submitted or unavailable', 'Question already submitted or unavailable'],
+            ['An answer is required', 'An answer is required'],
+            ['Native input failed', 'The agent rejected the answer']
+        ]) {
+            reason = runnerReason
+            const response = await answer()
+            expect(response.status).toBe(422)
+            expect(await response.json()).toEqual({ error: expected })
+        }
+    })
+
     it('returns 409 when the CLI no longer has the request pending on approve', async () => {
         const app = createApp({
             approvePermission: async () => { throw new PermissionRequestNotFoundError('request-1') }

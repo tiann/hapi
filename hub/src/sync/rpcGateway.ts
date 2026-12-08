@@ -121,9 +121,14 @@ export class PermissionRequestNotFoundError extends Error {
     }
 }
 
+// The runner rejects with these reasons in cli/src/codex/shared/asyncQuestions.ts;
+// a duplicate submission and an empty answer are not generic rejections.
+const CODEX_QUESTION_ALREADY_SUBMITTED = 'Question already submitted or unavailable'
+const CODEX_QUESTION_ANSWER_REQUIRED = 'An answer is required'
+
 export class PermissionDecisionRejectedError extends Error {
-    constructor(action: 'answer' | 'dismissal') {
-        super(`The agent rejected the ${action}`)
+    constructor(action: 'answer' | 'dismissal', reason?: string) {
+        super(reason ?? `The agent rejected the ${action}`)
         this.name = 'PermissionDecisionRejectedError'
     }
 }
@@ -150,6 +155,9 @@ function assertPermissionDecisionAccepted(requestId: string, response: unknown, 
         // Older runners report an already consumed question with this message.
         if (response.error === 'Request already resolved or submitted') {
             throw new PermissionRequestNotFoundError(requestId)
+        }
+        if (response.error === CODEX_QUESTION_ALREADY_SUBMITTED || response.error === CODEX_QUESTION_ANSWER_REQUIRED) {
+            throw new PermissionDecisionRejectedError(action, response.error)
         }
         throw new PermissionDecisionRejectedError(action)
     }
