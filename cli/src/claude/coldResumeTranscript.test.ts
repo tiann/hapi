@@ -243,6 +243,102 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         ], { sessionId: SESSION_ID, cwd: CWD })
         expect(lines).toEqual([])
     })
+
+    it('does not advance lastLeaf through sidechain rows', () => {
+        const mainUser = '11111111-1111-1111-1111-111111111111'
+        const mainAsst = '22222222-2222-2222-2222-222222222222'
+        const sideUser = '33333333-3333-3333-3333-333333333333'
+        const sideAsst = '44444444-4444-4444-4444-444444444444'
+        const nextUser = '55555555-5555-5555-5555-555555555555'
+        const nextAsst = '66666666-6666-6666-6666-666666666666'
+
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('main', 1), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: mainAsst, parentUuid: mainUser, isSidechain: false,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'main' }] }
+                }, 2),
+                seq: 2
+            },
+            {
+                ...hubRaw({
+                    type: 'user', uuid: sideUser, parentUuid: mainAsst, isSidechain: true,
+                    message: { role: 'user', content: 'sub prompt' }
+                }, 3),
+                seq: 3
+            },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: sideAsst, parentUuid: sideUser, isSidechain: true,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'sub' }] }
+                }, 4),
+                seq: 4
+            },
+            { ...hubUser('after-sidechain', 5), seq: 5 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: nextAsst, parentUuid: nextUser, isSidechain: false,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'next' }] }
+                }, 6),
+                seq: 6
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        const next = lines.find((line) => 'uuid' in line && line.uuid === nextUser)
+        expect(next).toMatchObject({ type: 'user', parentUuid: mainAsst, message: { content: 'after-sidechain' } })
+    })
+
+    it('skips local-only /plan mode switches from pending hub users', () => {
+        const userUuid = '11111111-1111-1111-1111-111111111111'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('/plan', 1), seq: 1 },
+            { ...hubUser('real prompt', 2), seq: 2 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: assistantUuid, parentUuid: userUuid,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
+                }, 3),
+                seq: 3
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines[0]).toMatchObject({
+            type: 'user',
+            uuid: userUuid,
+            message: { content: 'real prompt' }
+        })
+    })
+
+    it('replaces stripped base64 image blocks with a textual placeholder', () => {
+        const toolUser = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            {
+                ...hubRaw({
+                    type: 'user',
+                    uuid: toolUser,
+                    parentUuid: null,
+                    message: {
+                        role: 'user',
+                        content: [{
+                            type: 'tool_result',
+                            tool_use_id: 't1',
+                            content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png' } }]
+                        }]
+                    }
+                }, 1),
+                seq: 1
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        const content = (lines[0] as { message: { content: unknown[] } }).message.content
+        const toolResult = content[0] as { content: Array<{ type: string; text?: string }> }
+        expect(toolResult.content[0]).toMatchObject({
+            type: 'text',
+            text: expect.stringContaining('image payload was stripped')
+        })
+    })
 })
 
 describe('fetchAllHubMessagesForColdResume', () => {

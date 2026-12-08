@@ -338,7 +338,7 @@ export class ApiClient {
      */
     async listCliSessionMessages(
         sessionId: string,
-        opts: { afterSeq: number; limit?: number }
+        opts: { afterSeq: number; limit?: number; signal?: AbortSignal }
     ): Promise<Array<{ id: string; seq: number; createdAt: number; content: unknown; localId?: string | null }>> {
         const response = await axios.get(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/messages`,
@@ -348,7 +348,8 @@ export class ApiClient {
                     ...(opts.limit !== undefined ? { limit: opts.limit } : {})
                 },
                 headers: this.authHeaders(),
-                timeout: 60_000
+                timeout: 60_000,
+                signal: opts.signal
             }
         )
         const parsed = CliMessagesResponseSchema.safeParse(response.data)

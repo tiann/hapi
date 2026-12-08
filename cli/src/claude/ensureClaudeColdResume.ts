@@ -17,13 +17,19 @@ export async function ensureClaudeColdResumeFromApi(
         hapiSessionId: string
         agentSessionId: string
         workingDirectory: string
+        signal?: AbortSignal
     }
 ): Promise<EnsureClaudeColdResumeResult> {
     return ensureClaudeTranscriptFromHub({
         agentSessionId: opts.agentSessionId,
         workingDirectory: opts.workingDirectory,
+        signal: opts.signal,
         fetchMessages: async (afterSeq, limit) => {
-            const page = await api.listCliSessionMessages(opts.hapiSessionId, { afterSeq, limit })
+            const page = await api.listCliSessionMessages(opts.hapiSessionId, {
+                afterSeq,
+                limit,
+                signal: opts.signal
+            })
             return page.map((message) => ({
                 seq: message.seq,
                 createdAt: message.createdAt,
@@ -33,18 +39,28 @@ export async function ensureClaudeColdResumeFromApi(
     })
 }
 
-async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-        return await Promise.race([
-            promise,
-            new Promise<T>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
-            })
-        ])
-    } finally {
-        if (timer) clearTimeout(timer)
+function rejectWhenAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) {
+        const reason = signal.reason
+        return Promise.reject(reason instanceof Error ? reason : new Error('cold-resume reconstitution aborted'))
     }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+            const reason = signal.reason
+            reject(reason instanceof Error ? reason : new Error('cold-resume reconstitution aborted'))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        promise.then(
+            (value) => {
+                signal.removeEventListener('abort', onAbort)
+                resolve(value)
+            },
+            (error) => {
+                signal.removeEventListener('abort', onAbort)
+                reject(error)
+            }
+        )
+    })
 }
 
 /**
@@ -54,6 +70,9 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
  * Failures are soft: a slow or unreachable hub must never block launch. The
  * explicit `hapi claude --resume` path calls `ensureClaudeColdResumeFromApi`
  * directly and can still hard-fail when reconstitution is required.
+ *
+ * Timed-out fetches are aborted so a late write cannot overwrite a transcript
+ * that a later launch attempt already reconstituted and Claude is appending to.
  */
 export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
     api: Pick<ApiClient, 'listCliSessionMessages'>
@@ -67,15 +86,19 @@ export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
         return { status: 'present' }
     }
     const timeoutMs = opts.timeoutMs ?? COLD_RESUME_LAUNCH_TIMEOUT_MS
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+        controller.abort(new Error(`cold-resume reconstitution timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
     try {
-        const result = await withTimeout(
+        const result = await rejectWhenAborted(
             ensureClaudeColdResumeFromApi(opts.api, {
                 hapiSessionId: opts.hapiSessionId,
                 agentSessionId: opts.agentSessionId,
-                workingDirectory: opts.workingDirectory
+                workingDirectory: opts.workingDirectory,
+                signal: controller.signal
             }),
-            timeoutMs,
-            'cold-resume reconstitution'
+            controller.signal
         )
         if (result.status === 'reconstituted') {
             logger.debug(
@@ -91,5 +114,7 @@ export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
             status: 'unavailable',
             reason: error instanceof Error ? error.message : 'unknown error'
         }
+    } finally {
+        clearTimeout(timer)
     }
 }

@@ -30,6 +30,17 @@ function isInterruptMarker(message: RawJSONLines): boolean {
 }
 
 export async function claudeLocalLauncher(session: Session): Promise<'switch' | 'exit'> {
+    // Restore a missing transcript before the scanner seeds its cursor. Writing
+    // after start() would make the next scan forward reconstituted history as
+    // brand-new hub messages (no localId / no uuid dedupe on the socket path).
+    const { maybeReconstituteClaudeTranscriptBeforeLaunch } = await import('./ensureClaudeColdResume');
+    await maybeReconstituteClaudeTranscriptBeforeLaunch({
+        api: session.api,
+        hapiSessionId: session.client.sessionId,
+        agentSessionId: session.sessionId,
+        workingDirectory: session.path
+    });
+
     const toolResultImages = new ClaudeToolResultImages();
 
     // Create scanner
@@ -107,13 +118,6 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
                 args: session.claudeArgs
             });
             try {
-                const { maybeReconstituteClaudeTranscriptBeforeLaunch } = await import('./ensureClaudeColdResume');
-                await maybeReconstituteClaudeTranscriptBeforeLaunch({
-                    api: session.api,
-                    hapiSessionId: session.client.sessionId,
-                    agentSessionId: session.sessionId,
-                    workingDirectory: session.path
-                });
                 await claudeLocal({
                     path: session.path,
                     sessionId: session.sessionId,
