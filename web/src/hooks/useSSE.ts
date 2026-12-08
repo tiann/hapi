@@ -8,6 +8,7 @@ import {
     computePendingRequestsCount,
     computeTodoProgress,
     isObject,
+    isSameNativeIdDedupIdentity,
     toSessionSummary,
     toSessionSummaryMetadata
 } from '@hapi/protocol'
@@ -118,6 +119,9 @@ export function sameSessionSummaryMetadata(
         && current.summary?.text === next.summary?.text
         && current.flavor === next.flavor
         && current.agentSessionId === next.agentSessionId
+        // The list deduplicates by this identity; its binding or source field
+        // can change while the shown id stays the same.
+        && isSameNativeIdDedupIdentity(current.nativeIdDedup ?? null, next.nativeIdDedup ?? null)
         && current.lifecycleState === next.lifecycleState
         && current.conversationHistory?.forkCurrent === next.conversationHistory?.forkCurrent
         && current.conversationHistory?.forkAtMessage === next.conversationHistory?.forkAtMessage

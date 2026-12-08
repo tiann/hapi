@@ -1,7 +1,7 @@
 import type { AgentState, AttachedJob, ExternalRef, Metadata, Session, TodoItem, WorktreeMetadata } from './schemas'
 import type { SessionReadState } from './sessionReadState'
 import type { ConversationHistoryCapabilities } from './conversationHistory'
-import { getLegacyNativeIdFieldsInDisplayOrder, getNativeSessionId, isKnownFlavor } from './flavors'
+import { getLegacyNativeIdFieldsInDisplayOrder, getNativeSessionId, isKnownFlavor, resolveNativeIdDedupIdentity, type NativeIdDedupIdentity } from './flavors'
 
 export type ForkSessionSummary = {
     text: string
@@ -67,7 +67,15 @@ export type SessionSummaryMetadata = {
     worktree?: WorktreeMetadata
     /** Leader of this session's group; absent for leaders and ungrouped sessions. */
     groupLeaderId?: string
+    /** Native id shown and resumed; for a row without a known flavor its source field is not kept. */
     agentSessionId?: string
+    /**
+     * Raw native id identity the hub deduplicates this row by, resolved from
+     * full metadata. Absent for Kimi, DSH and rows without an id: clients
+     * never collapse those. The hub merges confirmed DSH duplicates itself,
+     * and clients show both rows until it does.
+     */
+    nativeIdDedup?: NativeIdDedupIdentity
     codexImportedAt?: number | null
     lifecycleState?: string
     /** Structured contribution links (GitHub PRs, …). tiann/hapi#1160. */
@@ -247,6 +255,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         worktree: metadata.worktree,
         groupLeaderId: metadata.groupLeaderId,
         agentSessionId: getSummaryAgentSessionId(metadata),
+        nativeIdDedup: resolveNativeIdDedupIdentity(metadata) ?? undefined,
         codexImportedAt: metadata.codexImportedAt,
         lifecycleState: metadata.lifecycleState,
         externalRefs: metadata.externalRefs,

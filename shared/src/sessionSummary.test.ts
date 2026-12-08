@@ -131,6 +131,24 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBeUndefined()
     })
 
+    it('carries the hub dedup identity resolved from full metadata, apart from the shown id', () => {
+        const summaryOf = (metadata: Partial<NonNullable<Session['metadata']>>) =>
+            toSessionSummary(makeSession({ metadata: { path: '/proj', host: 'local', machineId: 'm1', ...metadata } })).metadata
+
+        expect(summaryOf({ flavor: 'codex', codexSessionId: 'cx-1' })?.nativeIdDedup)
+            .toEqual({ field: 'codexSessionId', value: 'cx-1', machineId: 'm1', bindingId: null })
+        // A row without a flavor shows the Antigravity id but deduplicates by Cursor.
+        const mixed = summaryOf({ cursorSessionId: 'cu-1', agySessionId: 'agy-1' })
+        expect(mixed?.agentSessionId).toBe('agy-1')
+        expect(mixed?.nativeIdDedup).toEqual({ field: 'cursorSessionId', value: 'cu-1', machineId: 'm1', bindingId: null })
+        // Kimi and DSH ids are shown and resumed but carry no client dedup identity.
+        for (const metadata of [{ kimiSessionId: 'k-1' }, { dshSessionId: 'd-1' }, { flavor: 'kimi', kimiSessionId: 'k-1' }, { flavor: 'dsh', dshSessionId: 'd-1' }]) {
+            const summary = summaryOf(metadata)
+            expect(summary?.agentSessionId).toBeDefined()
+            expect(summary?.nativeIdDedup).toBeUndefined()
+        }
+    })
+
     it.each([
         undefined,
         'custom',

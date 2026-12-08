@@ -26,6 +26,14 @@ describe('session summary metadata equality', () => {
             { ...base, conversationHistory: { forkCurrent: true } },
         )).toBe(true)
     })
+
+    it('detects a dedup identity change that keeps the shown id', () => {
+        const identity = { field: 'codexSessionId', value: 'thread-1', machineId: 'm1', bindingId: null } as const
+        const base = { path: '/p', machineId: 'm1', flavor: 'codex', agentSessionId: 'thread-1', nativeIdDedup: identity }
+        expect(sameSessionSummaryMetadata(base, { ...base, nativeIdDedup: { ...identity } })).toBe(true)
+        expect(sameSessionSummaryMetadata(base, { ...base, nativeIdDedup: { ...identity, bindingId: 'binding-1' } })).toBe(false)
+        expect(sameSessionSummaryMetadata(base, { ...base, nativeIdDedup: undefined })).toBe(false)
+    })
 })
 
 class FakeEventSource {

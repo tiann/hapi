@@ -668,7 +668,6 @@ function getNativeIdDedupFieldsForFlavor(flavor: string | null | undefined): rea
 
 type NativeIdMetadata = Partial<Record<NativeSessionIdField, string>> & {
     flavor?: string | null
-    agentSessionId?: string
 }
 
 /** Resolves the key and value a row is deduplicated by when its id is merged by raw value. */
@@ -676,18 +675,9 @@ export function resolveNativeIdForDedup(
     metadata: NativeIdMetadata | null | undefined
 ): { field: NativeSessionIdField; value: string } | null {
     if (!metadata) return null
-    const fields = getNativeIdDedupFieldsForFlavor(metadata.flavor)
-    for (const field of fields) {
+    for (const field of getNativeIdDedupFieldsForFlavor(metadata.flavor)) {
         const value = metadata[field]
         if (typeof value === 'string' && value.length > 0) return { field, value }
-    }
-    // Summaries carry only the flattened id. For a known flavor it belongs to
-    // the declared field. For an unknown flavor the source field is not known,
-    // so the first legacy field (machine-scoped) is assumed: a caller then keeps
-    // such rows apart without a machine id rather than hiding one.
-    const agentSessionId = metadata.agentSessionId
-    if (fields.length > 0 && typeof agentSessionId === 'string' && agentSessionId.length > 0) {
-        return { field: fields[0], value: agentSessionId }
     }
     return null
 }

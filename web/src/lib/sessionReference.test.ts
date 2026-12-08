@@ -348,6 +348,7 @@ describe('matchSessionsForMention', () => {
                 flavor: 'cursor',
                 machineId: 'm1',
                 agentSessionId: 'shared-acp-thread',
+                nativeIdDedup: { field: 'cursorSessionId', value: 'shared-acp-thread', machineId: 'm1', bindingId: null },
                 lifecycleState: 'running',
             },
         })
@@ -360,6 +361,7 @@ describe('matchSessionsForMention', () => {
                 flavor: 'cursor',
                 machineId: 'm1',
                 agentSessionId: 'shared-acp-thread',
+                nativeIdDedup: { field: 'cursorSessionId', value: 'shared-acp-thread', machineId: 'm1', bindingId: null },
                 lifecycleState: 'archived',
             },
         })

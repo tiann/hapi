@@ -156,8 +156,7 @@ import {
     DEFAULT_PR_CHIP_DISPLAY,
     getPrimaryGithubPrRef,
     isMachineScopedNativeIdField,
-    resolveGithubPrChipDisplay,
-    resolveNativeIdForDedup
+    resolveGithubPrChipDisplay
 } from '@hapi/protocol'
 import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/SessionPrChip'
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
@@ -431,22 +430,20 @@ export const UNKNOWN_MACHINE_ID = '__unknown__'
 export const GROUP_SESSION_PREVIEW_LIMIT = DEFAULT_SESSION_PREVIEW_LIMIT
 
 export function getSessionDedupKey(session: SessionSummary): string | null {
-    // Collapse only ids the hub merges by raw native id. Rows of a flavor with
-    // another dedup policy, or none, stay separate as they do in the hub.
-    const resolved = resolveNativeIdForDedup(session.metadata)
-    if (!resolved) return null
-    const agentId = resolved.value.trim()
+    // Collapse only rows the hub would merge, by the identity the hub resolved
+    // from full metadata. The flattened agentSessionId loses which field it
+    // came from, so it cannot tell whether a row is eligible.
+    const identity = session.metadata?.nativeIdDedup
+    if (!identity) return null
+    const agentId = identity.value.trim()
     if (!agentId) return null
     const flavor = session.metadata?.flavor ?? 'unknown'
     // These native ids live in one machine's local store, and the hub keeps
     // sessions recorded on different machines apart: hiding one behind the
-    // other would make an imported session look deleted. For a row without a
-    // known flavor the summary cannot tell which field the id came from, so it
-    // is treated as machine-scoped.
-    if (isMachineScopedNativeIdField(resolved.field)) {
-        const machineId = session.metadata?.machineId
-        return typeof machineId === 'string' && machineId.length > 0
-            ? `${flavor}:${machineId}:${agentId}`
+    // other would make an imported session look deleted.
+    if (isMachineScopedNativeIdField(identity.field)) {
+        return identity.machineId !== null
+            ? `${flavor}:${identity.machineId}:${agentId}`
             : null
     }
     return `${flavor}:${agentId}`

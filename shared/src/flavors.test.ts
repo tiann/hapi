@@ -229,8 +229,7 @@ describe('resolveNativeIdForDedup', () => {
         const metadata = {
             flavor: 'codex',
             codexSessionId: 'cx-1',
-            claudeSessionId: 'cl-1',
-            agentSessionId: 'flattened'
+            claudeSessionId: 'cl-1'
         }
         expect(resolveNativeIdForDedup(metadata)).toEqual({ field: 'codexSessionId', value: 'cx-1' })
     })
@@ -242,8 +241,8 @@ describe('resolveNativeIdForDedup', () => {
     })
 
     test('a known flavor that is not merged by raw id resolves nothing', () => {
-        expect(resolveNativeIdForDedup({ flavor: 'kimi', kimiSessionId: 'k-1', agentSessionId: 'k-1' })).toBeNull()
-        expect(resolveNativeIdForDedup({ flavor: 'dsh', dshSessionId: 'd-1', agentSessionId: 'd-1' })).toBeNull()
+        expect(resolveNativeIdForDedup({ flavor: 'kimi', kimiSessionId: 'k-1' })).toBeNull()
+        expect(resolveNativeIdForDedup({ flavor: 'dsh', dshSessionId: 'd-1' })).toBeNull()
     })
 
     test('unknown, null and missing flavors read the hub legacy dedup order', () => {
@@ -276,15 +275,7 @@ describe('resolveNativeIdForDedup', () => {
         expect(resolveNativeIdForDedup({ dshSessionId: 'd-legacy' })).toBeNull()
     })
 
-    test('a summary row with only agentSessionId resolves to the declared or first legacy field', () => {
-        expect(resolveNativeIdForDedup({ flavor: 'codex', agentSessionId: 'flat-1' }))
-            .toEqual({ field: 'codexSessionId', value: 'flat-1' })
-        expect(resolveNativeIdForDedup({ agentSessionId: 'flat-2' }))
-            .toEqual({ field: 'codexSessionId', value: 'flat-2' })
-    })
-
     test('ignores empty ids and missing metadata', () => {
-        expect(resolveNativeIdForDedup({ flavor: 'codex', codexSessionId: '', agentSessionId: '' })).toBeNull()
         expect(resolveNativeIdForDedup({ flavor: 'codex', codexSessionId: '' })).toBeNull()
         expect(resolveNativeIdForDedup(null)).toBeNull()
         expect(resolveNativeIdForDedup(undefined)).toBeNull()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { toSessionSummary, type Session } from '@hapi/protocol'
+import { getNativeSessionIdField, toSessionSummary, toSessionSummaryMetadata, type Session } from '@hapi/protocol'
 import type { SessionSummary } from '@/types/api'
 import { sessionIsUnread } from '@/lib/sessionAttention'
 import {
@@ -52,6 +52,13 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
         effort: null,
         ...overrides
     }
+}
+
+/** Summary metadata as the hub builds it from a row holding `nativeId` in its flavor's field (Codex's when it has no flavor). */
+function summaryMetadata(fields: { path: string; machineId?: string; flavor?: string; nativeId: string }): SessionSummary['metadata'] {
+    const { nativeId, ...rest } = fields
+    const field = getNativeSessionIdField(fields.flavor) ?? 'codexSessionId'
+    return toSessionSummaryMetadata({ host: 'localhost', ...rest, [field]: nativeId })
 }
 
 describe('getWorktreeSessionLabel', () => {
@@ -123,8 +130,8 @@ describe('shouldShowPinnedDivider', () => {
 describe('deduplicateSessionsByAgentId', () => {
     it('deduplicates sessions with the same agentSessionId', () => {
         const sessions = [
-            makeSession({ id: 'a', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 100 }),
-            makeSession({ id: 'b', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 200 })
+            makeSession({ id: 'a', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 100 }),
+            makeSession({ id: 'b', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 200 })
         ]
         const result = deduplicateSessionsByAgentId(sessions)
         expect(result).toHaveLength(1)
@@ -134,9 +141,9 @@ describe('deduplicateSessionsByAgentId', () => {
     it('keeps machine-local agent ids recorded on different machines apart', () => {
         for (const flavor of ['codex']) {
             const sessions = [
-                makeSession({ id: `${flavor}-a`, metadata: { path: '/p', agentSessionId: 'native-1', flavor, machineId: 'machine-a' }, updatedAt: 100 }),
-                makeSession({ id: `${flavor}-b`, metadata: { path: '/p', agentSessionId: 'native-1', flavor, machineId: 'machine-b' }, updatedAt: 200 }),
-                makeSession({ id: `${flavor}-b2`, metadata: { path: '/p', agentSessionId: 'native-1', flavor, machineId: 'machine-b' }, updatedAt: 300 })
+                makeSession({ id: `${flavor}-a`, metadata: summaryMetadata({ path: '/p', nativeId: 'native-1', flavor, machineId: 'machine-a' }), updatedAt: 100 }),
+                makeSession({ id: `${flavor}-b`, metadata: summaryMetadata({ path: '/p', nativeId: 'native-1', flavor, machineId: 'machine-b' }), updatedAt: 200 }),
+                makeSession({ id: `${flavor}-b2`, metadata: summaryMetadata({ path: '/p', nativeId: 'native-1', flavor, machineId: 'machine-b' }), updatedAt: 300 })
             ]
             expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id).sort())
                 .toEqual([`${flavor}-a`, `${flavor}-b2`])
@@ -145,14 +152,14 @@ describe('deduplicateSessionsByAgentId', () => {
 
     it('keeps machine-scoped rows without a machine id separate', () => {
         const sessions = [
-            makeSession({ id: 'a', metadata: { path: '/p', agentSessionId: 'native-1', flavor: 'codex' }, updatedAt: 100 }),
-            makeSession({ id: 'b', metadata: { path: '/p', agentSessionId: 'native-1', flavor: 'codex' }, updatedAt: 200 })
+            makeSession({ id: 'a', metadata: summaryMetadata({ path: '/p', nativeId: 'native-1', flavor: 'codex' }), updatedAt: 100 }),
+            makeSession({ id: 'b', metadata: summaryMetadata({ path: '/p', nativeId: 'native-1', flavor: 'codex' }), updatedAt: 200 })
         ]
         expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id).sort()).toEqual(['a', 'b'])
     })
 
     it('keeps DSH summaries with the same resume id visible until the hub deduplicates them', () => {
-        const metadata = { path: '/p', flavor: 'dsh', machineId: 'm1', agentSessionId: 'native-dsh' }
+        const metadata = summaryMetadata({ path: '/p', flavor: 'dsh', machineId: 'm1', nativeId: 'native-dsh' })
         const sessions = [
             makeSession({ id: 'dsh-a', metadata, updatedAt: 100 }),
             makeSession({ id: 'dsh-b', metadata, updatedAt: 200 })
@@ -162,13 +169,46 @@ describe('deduplicateSessionsByAgentId', () => {
     })
 
     it('keeps Kimi summaries with the same resume id visible because the hub never merges them', () => {
-        const metadata = { path: '/p', flavor: 'kimi', machineId: 'm1', agentSessionId: 'native-kimi' }
+        const metadata = summaryMetadata({ path: '/p', flavor: 'kimi', machineId: 'm1', nativeId: 'native-kimi' })
         const sessions = [
             makeSession({ id: 'kimi-a', metadata, updatedAt: 100 }),
             makeSession({ id: 'kimi-b', metadata, updatedAt: 200 })
         ]
 
         expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id)).toEqual(['kimi-a', 'kimi-b'])
+    })
+
+    it('keeps flavorless rows with only the same Kimi or DSH id visible because the hub never merges them', () => {
+        const summary = (id: string, metadata: Session['metadata'], updatedAt: number): SessionSummary => toSessionSummary({
+            id,
+            namespace: 'default',
+            seq: 1,
+            createdAt: 0,
+            active: false,
+            activeAt: 0,
+            updatedAt,
+            metadata,
+            metadataVersion: 1,
+            agentState: null,
+            agentStateVersion: 0,
+            thinking: false,
+            thinkingAt: 0,
+            model: null,
+            modelReasoningEffort: null,
+            effort: null,
+            serviceTier: null
+        })
+        for (const [label, nativeId] of [['kimi', { kimiSessionId: 'kimi-shared' }], ['dsh', { dshSessionId: 'dsh-shared' }]] as const) {
+            const metadata = { path: '/p', host: 'localhost', machineId: 'm1', ...nativeId }
+            const sessions = [summary(`${label}-a`, metadata, 100), summary(`${label}-b`, metadata, 200)]
+
+            // The summary still shows and resumes the id; only dedup ignores it.
+            expect(sessions[0].metadata?.agentSessionId).toBe(`${label}-shared`)
+            expect(deduplicateSessionsByAgentId(sessions).map(session => session.id).sort())
+                .toEqual([`${label}-a`, `${label}-b`])
+            expect(prepareSidebarSessions(sessions).map(session => session.id).sort())
+                .toEqual([`${label}-a`, `${label}-b`])
+        }
     })
 
     it('shows both flavorless rows with the same claudeSessionId and no machine id', () => {
@@ -201,8 +241,8 @@ describe('deduplicateSessionsByAgentId', () => {
 
     it('keeps active session over inactive duplicate', () => {
         const sessions = [
-            makeSession({ id: 'a', active: true, metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 100 }),
-            makeSession({ id: 'b', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 200 })
+            makeSession({ id: 'a', active: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 100 }),
+            makeSession({ id: 'b', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 200 })
         ]
         const result = deduplicateSessionsByAgentId(sessions)
         expect(result).toHaveLength(1)
@@ -214,13 +254,13 @@ describe('deduplicateSessionsByAgentId', () => {
             makeSession({
                 id: 'winner-active',
                 active: true,
-                metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1', flavor: 'codex' },
+                metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1', flavor: 'codex' }),
                 updatedAt: 300,
             }),
             makeSession({
                 id: 'job-loser',
                 active: false,
-                metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1', flavor: 'codex' },
+                metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1', flavor: 'codex' }),
                 updatedAt: 100,
                 attachedJob: {
                     key: 'beets',
@@ -238,9 +278,9 @@ describe('deduplicateSessionsByAgentId', () => {
 
     it('keeps every live Claude duplicate visible (hub does not merge two live rows)', () => {
         const sessions = [
-            makeSession({ id: 'runner', active: true, metadata: { path: '/p', machineId: 'm1', agentSessionId: 'claude-1', flavor: 'claude' }, updatedAt: 100 }),
-            makeSession({ id: 'terminal', active: true, metadata: { path: '/p', machineId: 'm1', agentSessionId: 'claude-1', flavor: 'claude' }, updatedAt: 200 }),
-            makeSession({ id: 'old', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'claude-1', flavor: 'claude' }, updatedAt: 300 })
+            makeSession({ id: 'runner', active: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'claude-1', flavor: 'claude' }), updatedAt: 100 }),
+            makeSession({ id: 'terminal', active: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'claude-1', flavor: 'claude' }), updatedAt: 200 }),
+            makeSession({ id: 'old', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'claude-1', flavor: 'claude' }), updatedAt: 300 })
         ]
         const result = deduplicateSessionsByAgentId(sessions)
         expect(result.map((s) => s.id)).toEqual(['terminal', 'runner'])
@@ -248,16 +288,16 @@ describe('deduplicateSessionsByAgentId', () => {
 
     it('still collapses live Codex duplicates', () => {
         const sessions = [
-            makeSession({ id: 'a', active: true, metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1', flavor: 'codex' }, updatedAt: 100 }),
-            makeSession({ id: 'b', active: true, metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1', flavor: 'codex' }, updatedAt: 200 })
+            makeSession({ id: 'a', active: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1', flavor: 'codex' }), updatedAt: 100 }),
+            makeSession({ id: 'b', active: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1', flavor: 'codex' }), updatedAt: 200 })
         ]
         expect(deduplicateSessionsByAgentId(sessions).map((s) => s.id)).toEqual(['b'])
     })
 
     it('prefers selected session among inactive duplicates', () => {
         const sessions = [
-            makeSession({ id: 'a', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 100 }),
-            makeSession({ id: 'b', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 200 })
+            makeSession({ id: 'a', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 100 }),
+            makeSession({ id: 'b', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 200 })
         ]
         const result = deduplicateSessionsByAgentId(sessions, 'a')
         expect(result).toHaveLength(1)
@@ -266,8 +306,8 @@ describe('deduplicateSessionsByAgentId', () => {
 
     it('preserves a pinned session when deduplicating by recency', () => {
         const sessions = [
-            makeSession({ id: 'pinned', pinned: true, metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 100 }),
-            makeSession({ id: 'recent', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 200 })
+            makeSession({ id: 'pinned', pinned: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 100 }),
+            makeSession({ id: 'recent', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 200 })
         ]
         const result = deduplicateSessionsByAgentId(sessions)
         expect(result).toHaveLength(1)
@@ -276,8 +316,8 @@ describe('deduplicateSessionsByAgentId', () => {
 
     it('keeps the selected inactive session ahead of a pinned duplicate', () => {
         const sessions = [
-            makeSession({ id: 'selected', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 100 }),
-            makeSession({ id: 'pinned', pinned: true, metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 200 })
+            makeSession({ id: 'selected', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 100 }),
+            makeSession({ id: 'pinned', pinned: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 200 })
         ]
         const result = deduplicateSessionsByAgentId(sessions, 'selected')
         expect(result).toHaveLength(1)
@@ -286,8 +326,8 @@ describe('deduplicateSessionsByAgentId', () => {
 
     it('active always wins over selected inactive', () => {
         const sessions = [
-            makeSession({ id: 'a', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 200 }),
-            makeSession({ id: 'b', active: true, metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 100 })
+            makeSession({ id: 'a', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 200 }),
+            makeSession({ id: 'b', active: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 100 })
         ]
         const result = deduplicateSessionsByAgentId(sessions, 'a')
         expect(result).toHaveLength(1)
@@ -297,7 +337,7 @@ describe('deduplicateSessionsByAgentId', () => {
     it('passes through sessions without agentSessionId', () => {
         const sessions = [
             makeSession({ id: 'a', metadata: { path: '/p' } }),
-            makeSession({ id: 'b', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' } }),
+            makeSession({ id: 'b', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }) }),
             makeSession({ id: 'c', metadata: null })
         ]
         const result = deduplicateSessionsByAgentId(sessions)
@@ -309,12 +349,12 @@ describe('deduplicateSessionsByAgentId', () => {
             makeSession({
                 id: 'a',
                 active: true,
-                metadata: { path: '/p', machineId: 'm1', flavor: 'cursor', agentSessionId: 'acp-thread-1' },
+                metadata: summaryMetadata({ path: '/p', machineId: 'm1', flavor: 'cursor', nativeId: 'acp-thread-1' }),
                 updatedAt: 100
             }),
             makeSession({
                 id: 'b',
-                metadata: { path: '/p', machineId: 'm1', flavor: 'cursor', agentSessionId: 'acp-thread-1' },
+                metadata: summaryMetadata({ path: '/p', machineId: 'm1', flavor: 'cursor', nativeId: 'acp-thread-1' }),
                 updatedAt: 200
             })
         ]
@@ -325,10 +365,10 @@ describe('deduplicateSessionsByAgentId', () => {
 
     it('deduplicates independently across different agentSessionIds', () => {
         const sessions = [
-            makeSession({ id: 'a', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 100 }),
-            makeSession({ id: 'b', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-1' }, updatedAt: 200 }),
-            makeSession({ id: 'c', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-2' }, updatedAt: 100 }),
-            makeSession({ id: 'd', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'thread-2' }, updatedAt: 200 })
+            makeSession({ id: 'a', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 100 }),
+            makeSession({ id: 'b', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1' }), updatedAt: 200 }),
+            makeSession({ id: 'c', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-2' }), updatedAt: 100 }),
+            makeSession({ id: 'd', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-2' }), updatedAt: 200 })
         ]
         const result = deduplicateSessionsByAgentId(sessions)
         expect(result).toHaveLength(2)
@@ -339,12 +379,12 @@ describe('deduplicateSessionsByAgentId', () => {
         const sessions = [
             makeSession({
                 id: 'codex',
-                metadata: { path: '/p', machineId: 'm1', flavor: 'codex', agentSessionId: 'stale-shared-id' },
+                metadata: summaryMetadata({ path: '/p', machineId: 'm1', flavor: 'codex', nativeId: 'stale-shared-id' }),
                 updatedAt: 100
             }),
             makeSession({
                 id: 'cursor',
-                metadata: { path: '/p', machineId: 'm1', flavor: 'cursor', agentSessionId: 'stale-shared-id' },
+                metadata: summaryMetadata({ path: '/p', machineId: 'm1', flavor: 'cursor', nativeId: 'stale-shared-id' }),
                 updatedAt: 200
             })
         ]
@@ -355,8 +395,8 @@ describe('deduplicateSessionsByAgentId', () => {
 
     it('does not collapse a machine-scoped row without a machine id into a scoped row', () => {
         const sessions = [
-            makeSession({ id: 'scoped', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'native-1', flavor: 'codex' }, updatedAt: 100 }),
-            makeSession({ id: 'unscoped', metadata: { path: '/p', agentSessionId: 'native-1', flavor: 'codex' }, updatedAt: 200 })
+            makeSession({ id: 'scoped', metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'native-1', flavor: 'codex' }), updatedAt: 100 }),
+            makeSession({ id: 'unscoped', metadata: summaryMetadata({ path: '/p', nativeId: 'native-1', flavor: 'codex' }), updatedAt: 200 })
         ]
         expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id).sort()).toEqual(['scoped', 'unscoped'])
     })
@@ -469,12 +509,12 @@ describe('prepareSidebarSessions', () => {
             makeSession({ id: 'stub', metadata: { path: '/work/hapi' } }),
             makeSession({
                 id: 'older',
-                metadata: { path: '/work/hapi', machineId: 'm1', agentSessionId: 'thread-1' },
+                metadata: summaryMetadata({ path: '/work/hapi', machineId: 'm1', nativeId: 'thread-1' }),
                 updatedAt: 100
             }),
             makeSession({
                 id: 'newer',
-                metadata: { path: '/work/hapi', machineId: 'm1', agentSessionId: 'thread-1' },
+                metadata: summaryMetadata({ path: '/work/hapi', machineId: 'm1', nativeId: 'thread-1' }),
                 updatedAt: 200
             })
         ]
