@@ -1092,6 +1092,16 @@ describe('formatPeerSessionsList', () => {
         expect(text).not.toMatch(/\u001b|\u0007/)
         expect(text).toContain("No peer sessions matched query 'Scout hetzner'.")
     })
+
+    it('sanitizes emptyMessage at the list writer even if a caller forgets the helper', async () => {
+        const { formatPeerSessionsList } = await import('./pingPeer')
+        const text = formatPeerSessionsList([], {
+            dense: true,
+            emptyMessage: "No peer sessions matched query 'Scout\u001b[31m x\u001b[0m\u0007'."
+        })
+        expect(text).not.toMatch(/\u001b|\u0007/)
+        expect(text).toContain("No peer sessions matched query 'Scout x'.")
+    })
 })
 
 describe('listPeerSessions auth failures', () => {

@@ -23,7 +23,7 @@ import {
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
-import { normalizeDisplayedPeerTitle } from '@hapi/protocol/peerDisplayTitle'
+import { normalizeDisplayedPeerTitle, stripTerminalControls } from '@hapi/protocol/peerDisplayTitle'
 import { terminalText } from '@/modules/sessionJob/formatJobLine'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
@@ -751,6 +751,19 @@ export function formatSearchPeersEmptyMessage(query: string): string {
     return `No peer sessions matched query '${safe}'.`
 }
 
+/**
+ * Peer list/search stdout + MCP text leave through formatPeerSessionsList.
+ * Strip VT/C0 per line at that boundary so a future emptyMessage / field path
+ * cannot echo raw controls even if a caller forgets the helper. Broader
+ * peer-tool surfaces: tiann/hapi#2835.
+ */
+function sanitizePeerDiscoveryOutput(text: string): string {
+    return text
+        .split('\n')
+        .map((line) => stripTerminalControls(line))
+        .join('\n')
+}
+
 const PEER_LIST_FOOTER =
     'Directory, not a recipient list: message only peers tied to your task; ' +
     'inspect_peer an unfamiliar peer before messaging it, and never broadcast.'
@@ -774,11 +787,13 @@ export function formatPeerSessionsList(
         : sessions
     if (filtered.length === 0) {
         if (options.emptyMessage) {
-            return options.emptyMessage
+            return sanitizePeerDiscoveryOutput(options.emptyMessage)
         }
-        return options.includeInactive
-            ? 'No peer sessions found on this hub/namespace.'
-            : 'No active peer sessions found on this hub/namespace.'
+        return sanitizePeerDiscoveryOutput(
+            options.includeInactive
+                ? 'No peer sessions found on this hub/namespace.'
+                : 'No active peer sessions found on this hub/namespace.'
+        )
     }
     const ordered = options.preserveOrder
         ? filtered
@@ -802,7 +817,7 @@ export function formatPeerSessionsList(
         } else if (omitted > 0) {
             rows.push(`…+${omitted}`)
         }
-        return rows.join('\n')
+        return sanitizePeerDiscoveryOutput(rows.join('\n'))
     }
     const callerMachineId = caller?.metadata?.machineId ?? null
     const callerPath = caller?.metadata?.path ?? null
@@ -825,7 +840,7 @@ export function formatPeerSessionsList(
         rows.push(`  … ${omitted} more (narrow with inspect_peer / ping_peer by id)`)
     }
     rows.push(PEER_LIST_FOOTER)
-    return rows.join('\n')
+    return sanitizePeerDiscoveryOutput(rows.join('\n'))
 }
 
 type SteeringIneligibility = 'inactive' | 'unsupported' | 'local' | 'idle'
