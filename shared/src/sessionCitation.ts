@@ -35,6 +35,20 @@ export const PEER_IDENTITY_UUID_RULE =
     + 'Copy [title](/sessions/<uuid>) from the handoff or inspect_peer / search_peers - '
     + 'UUID is identity; rename is a non-event.'
 
+/**
+ * MCP `archive_peer` tool description (soft stand-down twin of spawn_peer).
+ * Honest about verified cleanup: live-work refuses before stop RPCs; idle
+ * peers still go through Runner confirmation (#2020 reframe).
+ */
+export const ARCHIVE_PEER_TOOL_DESCRIPTION =
+    'Soft-archive another HAPI session (Peer Done / idle stand-down). Resolves by session id prefix, then POSTs /api/sessions/:id/archive on the same hub/namespace. ' +
+    'Archive only — never hard-deletes. Prefer this (or `hapi archive-peer`) over reinventing JWT+curl. ' +
+    'When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session "…" (/sessions/<id>) for context, or a bare /sessions/<id>, ' +
+    'extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. ' +
+    'Hub refuses while live work is visible (thinking, open tools, background tasks, pending requests, metadata.waiting, or idleReconcileExempt) — stop the turn first. ' +
+    'Verified Runner cleanup still applies after that; unconfirmed stop returns 409. ' +
+    'For a stalled Codex resume, use Resume/Reopen (attempt-scoped recovery) until the Runner confirms exit — there is no archive override that skips verified cleanup.'
+
 /** MCP `spawn_peer` tool description. Remit is required; empty shell is failure. */
 export const SPAWN_PEER_TOOL_DESCRIPTION =
     'Spawn a new HAPI session and deliver a required first user message (the remit). ' +

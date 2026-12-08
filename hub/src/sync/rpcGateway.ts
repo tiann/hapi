@@ -329,7 +329,9 @@ export class RpcGateway {
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
         reservedSessionId?: string,
         /** Claude: resume the spawned child truncated to this entry uuid. */
-        resumeSessionAt?: string
+        resumeSessionAt?: string,
+        /** Codex resume attempt id — Runner registers before fork (#2740). */
+        resumeAttemptId?: string
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -367,7 +369,8 @@ export class RpcGateway {
                     copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
-                    resumeSessionAt
+                    resumeSessionAt,
+                    resumeAttemptId,
                 },
                 agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )

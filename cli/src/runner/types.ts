@@ -15,6 +15,8 @@ export interface TrackedSession {
   happySessionId?: string;
   /** HAPI row requested for this process generation before its webhook arrives. */
   requestedHappySessionId?: string;
+  /** Hub Codex resume attempt id for this process generation (#2740). */
+  resumeAttemptId?: string;
   happySessionMetadataFromLocalWebhook?: Metadata;
   pid: number;
   childProcess?: ChildProcess;

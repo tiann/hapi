@@ -433,4 +433,23 @@ describe('summary derivation helpers', () => {
         })
         expect(summary?.conversationHistory).toEqual({ forkCurrent: true, forkAtMessage: true })
     })
+
+    it('projects waiting and idleReconcileExempt for archive eligibility in list summaries', () => {
+        const withWaiting = toSessionSummaryMetadata({
+            path: '/p',
+            host: 'h',
+            waiting: { since: 42, reason: 'CI' },
+            idleReconcileExempt: true,
+        })
+        expect(withWaiting?.waiting).toEqual({ since: 42, reason: 'CI' })
+        expect(withWaiting?.idleReconcileExempt).toBe(true)
+
+        const clearedWaiting = toSessionSummaryMetadata({
+            path: '/p',
+            host: 'h',
+            waiting: null,
+        })
+        expect(clearedWaiting?.waiting).toBeNull()
+        expect(clearedWaiting?.idleReconcileExempt).toBeUndefined()
+    })
 })

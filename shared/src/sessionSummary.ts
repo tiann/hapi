@@ -72,6 +72,12 @@ export type SessionSummaryMetadata = {
     agentSessionId?: string
     codexImportedAt?: number | null
     lifecycleState?: string
+    /**
+     * Archive eligibility signals (#2020). Projected so list/SSE clients can
+     * hide Archive without a detail fetch — hub refuses while either is set.
+     */
+    idleReconcileExempt?: boolean
+    waiting?: { since: number; reason?: string } | null
     /** Structured contribution links (GitHub PRs, …). tiann/hapi#1160. */
     externalRefs?: ExternalRef[]
     conversationHistory?: ConversationHistoryCapabilities
@@ -274,6 +280,15 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         agentSessionId: getSummaryAgentSessionId(metadata),
         codexImportedAt: metadata.codexImportedAt,
         lifecycleState: metadata.lifecycleState,
+        idleReconcileExempt: metadata.idleReconcileExempt === true ? true : undefined,
+        waiting: metadata.waiting && typeof metadata.waiting === 'object'
+            ? {
+                since: metadata.waiting.since,
+                ...(metadata.waiting.reason !== undefined ? { reason: metadata.waiting.reason } : {}),
+            }
+            : metadata.waiting === null
+                ? null
+                : undefined,
         externalRefs: metadata.externalRefs,
         conversationHistory: metadata.capabilities?.conversationHistory,
         hapiMcpUrl: metadata.hapiMcpUrl ?? undefined,

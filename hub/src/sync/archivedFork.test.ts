@@ -72,7 +72,11 @@ describe('archived Codex fork coordination', () => {
             f.rpc.spawnSession = async () => ({ type: 'error', message: 'startup unconfirmed' })
             const result = await f.engine.resumeSession(f.source.id, 'ns')
             expect(result).toMatchObject({ type: 'error', rollbackSafe: false })
-            expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toEqual({ machineId: f.machineId, nativeSessionId: 'native-source' })
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toMatchObject({
+                machineId: f.machineId,
+                nativeSessionId: 'native-source',
+                attemptId: expect.any(String),
+            })
             const current = f.store.sessions.getSession(f.source.id)!
             f.store.sessions.updateSessionMetadata(f.source.id, { path: '/work', host: 'test' }, current.metadataVersion, 'ns')
             ;(f.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(f.source.id)
@@ -104,6 +108,30 @@ describe('archived Codex fork coordination', () => {
             await restarted.resumeSession(f.source.id, 'ns')
             expect(restarted.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
         } finally { restarted?.stop(); f.engine.stop() }
+    })
+
+    it('resume retry stops a timed-out attempt that is still alive without bare session StopSession (#2740)', async () => {
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'startup unconfirmed' })
+            await f.engine.resumeSession(f.source.id, 'ns')
+            const attemptId = f.engine.getSession(f.source.id)?.metadata?.codexResumePending?.attemptId
+            expect(attemptId).toEqual(expect.any(String))
+            const stopIds: string[] = []
+            f.rpc.stopRunnerSession = async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                if (sid.startsWith('STATUS-ATTEMPT-')) return 'still_alive'
+                if (sid.startsWith('ATTEMPT-')) return 'stopped'
+                return 'still_alive'
+            }
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'confirmed refusal', childStarted: false })
+            await f.engine.resumeSession(f.source.id, 'ns')
+            expect(stopIds).toEqual([
+                `STATUS-ATTEMPT-${attemptId}`,
+                `ATTEMPT-${attemptId}`,
+            ])
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
+        } finally { f.engine.stop() }
     })
 
     it('releases confirmed pre-start failure immediately and permits an archived fork', async () => {

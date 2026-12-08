@@ -26,7 +26,7 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         tag: string,
         machineId?: string,
         hostPid?: number,
-        opts?: { startedBy?: 'runner' | 'terminal'; startedFromRunner?: boolean; flavor?: 'claude' | 'opencode' }
+        opts?: { startedBy?: 'runner' | 'terminal'; startedFromRunner?: boolean; flavor?: 'claude' | 'opencode' | 'codex' }
     ): string {
         const startedBy = opts?.startedBy ?? 'runner'
         const created = cache().getOrCreateSession(
@@ -306,6 +306,744 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         await engine.archiveSession(sessionId)
         expect(timeoutMs).toBeGreaterThan(30_000)
         expect(timeoutMs).toBeLessThanOrEqual(90_000)
+    })
+
+    it('refuses archive before Kill when thinking (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-thinking-block', 'machine-x')
+        cache().getSession(sessionId)!.thinking = true
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'already_gone'
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('refuses archive before Kill when derivedToolWork (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-derived-tools-block', 'machine-x')
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.derivedToolWork = true
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(killCalls).toBe(0)
+    })
+
+    it('refuses archive before Kill when idleReconcileExempt (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-exempt-block', 'machine-x')
+        const live = cache().getSession(sessionId)!
+        live.thinking = false
+        live.backgroundTaskCount = 0
+        const current = cache().getSession(sessionId)!
+        const metadata = { ...current.metadata!, idleReconcileExempt: true }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(killCalls).toBe(0)
+    })
+
+    it('refuses archive before Kill when waiting on external work (#2020 / #2616)', async () => {
+        const sessionId = insertActiveSession('sess-waiting-ci', 'machine-x')
+        const live = cache().getSession(sessionId)!
+        live.thinking = false
+        live.backgroundTaskCount = 0
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            waiting: { since: Date.now(), reason: 'watch CI on tip' },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(killCalls).toBe(0)
+    })
+
+    it('archives inactive waiting rows after a dead hostPid probe (#2020 crash recovery)', async () => {
+        const sessionId = insertActiveSession('sess-inactive-stale-waiting', 'machine-x', 4242)
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            waiting: { since: Date.now() - 60_000, reason: 'stale after crash' },
+            hostPid: 4242,
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        const stopIds: string[] = []
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'already_gone'
+            }
+
+        await engine.archiveSession(sessionId)
+
+        expect(stopIds[0]).toBe('PID-4242')
+        expect(killCalls).toBe(1)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('refuses inactive quiet rows when the markerless hostPid probe is unknown (#2020)', async () => {
+        // Runner returns unknown for a live PID probed without a start marker
+        // (not still_alive) — heartbeat-expired workers look like this.
+        const sessionId = insertActiveSession('sess-inactive-live-after-expiry', 'machine-x', 5252)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'unknown'
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(killCalls).toBe(0)
+    })
+
+    it('refuses inactive waiting without hostPid instead of probing (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-inactive-waiting-no-pid', 'machine-x')
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            waiting: { since: Date.now() - 60_000, reason: 'CI' },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect((error as ArchiveCleanupError).message).toMatch(/metadata\.waiting/)
+        expect(killCalls).toBe(0)
+    })
+
+    it('refuses quiet inactive rows when the hostPid probe throws (#2020)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-inactive-probe-throw',
+            'machine-x',
+            8080,
+        )
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new RunnerStopRpcError(false, new Error('no runner')) }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unavailable')
+        expect(killCalls).toBe(0)
+    })
+
+    it('archives finished Codex roots via STATUS evidence while siblings keep the wrapper (#2020)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-inactive-codex-sibling',
+            'machine-x',
+            6060,
+            { flavor: 'codex' },
+        )
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        const stopIds: string[] = []
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                if (sid.startsWith('PID-')) return 'unknown'
+                if (sid.startsWith('STATUS-')) return 'stopped'
+                return 'already_gone'
+            }
+
+        await engine.archiveSession(sessionId)
+
+        expect(stopIds[0]).toBe('PID-6060')
+        expect(stopIds[1]).toBe(`STATUS-6060:${sessionId}`)
+        expect(killCalls).toBe(1)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('refuses terminal with recorded hostPid unconditionally (#2740 split)', async () => {
+        // Scope split: terminal+hostPid archive needs a system-wide archived-
+        // metadata chokepoint (Hub + CLI writers). Until that lands, refuse
+        // rather than archive against incomplete exit evidence.
+        const sessionId = insertActiveSession(
+            'sess-inactive-terminal-hostpid-quiet',
+            'machine-x',
+            8080,
+            { startedBy: 'terminal' },
+        )
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        let killCalls = 0
+        let stopCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { stopCalls++; return 'already_gone' }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(killCalls).toBe(0)
+        expect(stopCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('refuses active quiet terminal with recorded hostPid (#2740 split)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-active-terminal-hostpid',
+            'machine-x',
+            8081,
+            { startedBy: 'terminal' },
+        )
+        cache().getSession(sessionId)!.active = true
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        let killCalls = 0
+        let stopCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { stopCalls++; return 'still_alive' }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(killCalls).toBe(0)
+        expect(stopCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('lets quiet inactive terminal rows archive without hostPid when no Runner (#2020 / #1911)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-inactive-terminal-no-pid',
+            'machine-x',
+            undefined,
+            { startedBy: 'terminal' },
+        )
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new RunnerStopRpcError(false, new Error('no runner')) }
+
+        await engine.archiveSession(sessionId)
+
+        expect(killCalls).toBe(1)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('refuses mid-turn terminal disconnect after heartbeat expiry without Runner (#2020)', async () => {
+        // Expiry clears thinking/tools; expiredWhileWorking must still block
+        // Runner-free KillSession until idle/end evidence or reconnect.
+        const sessionId = insertActiveSession(
+            'sess-expired-while-working-no-runner',
+            'machine-x',
+            undefined,
+            { startedBy: 'terminal' },
+        )
+        const baseTime = Date.now()
+        const originalDateNow = Date.now
+        Date.now = () => baseTime
+        try {
+            cache().handleSessionAlive({ sid: sessionId, time: baseTime, thinking: true })
+            const expired = cache().expireInactive(baseTime + 300_001)
+            expect(expired).toEqual([sessionId])
+            expect(cache().getSession(sessionId)?.metadata?.expiredWhileWorking).toBe(true)
+            expect(cache().getSession(sessionId)?.thinking).toBe(false)
+
+            let killCalls = 0
+            ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+                async () => { killCalls++; return {} }
+            ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+                async () => { throw new RunnerStopRpcError(false, new Error('no runner')) }
+
+            const error = await engine.archiveSession(sessionId).catch(error => error)
+            expect(error).toBeInstanceOf(ArchiveCleanupError)
+            expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+            expect(killCalls).toBe(0)
+            expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+        } finally {
+            Date.now = originalDateNow
+        }
+    })
+
+    it('refuses expiredWhileWorking terminal with hostPid even when PID is gone (#2740 split)', async () => {
+        // Terminal+hostPid archive is out of #2020 scope until the archived-
+        // metadata chokepoint lands — refuse even with affirmative PID exit.
+        const sessionId = insertActiveSession(
+            'sess-expired-while-working-dead-pid',
+            'machine-x',
+            7171,
+            { startedBy: 'terminal' },
+        )
+        const current = cache().getSession(sessionId)!
+        const update = store.sessions.updateSessionMetadata(
+            sessionId,
+            { ...current.metadata!, expiredWhileWorking: true, hostPid: 7171 },
+            current.metadataVersion,
+            NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        let stopCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { stopCalls++; return 'already_gone' }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(killCalls).toBe(0)
+        expect(stopCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('clears expiredWhileWorking when the session becomes active again (#2020)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-expired-while-working-clear',
+            undefined,
+            undefined,
+            { startedBy: 'terminal' },
+        )
+        const baseTime = Date.now()
+        const originalDateNow = Date.now
+        Date.now = () => baseTime
+        try {
+            cache().handleSessionAlive({ sid: sessionId, time: baseTime, thinking: true })
+            expect(cache().expireInactive(baseTime + 300_001)).toEqual([sessionId])
+            expect(cache().getSession(sessionId)?.metadata?.expiredWhileWorking).toBe(true)
+
+            Date.now = () => baseTime + 301_000
+            cache().handleSessionAlive({ sid: sessionId, time: baseTime + 301_000, thinking: false })
+            expect(cache().getSession(sessionId)?.active).toBe(true)
+            expect(cache().getSession(sessionId)?.metadata?.expiredWhileWorking).not.toBe(true)
+        } finally {
+            Date.now = originalDateNow
+        }
+    })
+
+    it('archive never sends destructive ATTEMPT- stop during pending preflight (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-no-attempt-stop', 'machine-old', 4242)
+        const attemptId = '44444444-4444-4444-8444-444444444444'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'still_alive'
+            }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(stopIds.some(id => id.startsWith('ATTEMPT-') && !id.startsWith('STATUS-ATTEMPT-'))).toBe(false)
+    })
+
+    it('refuses archive while a Codex resume attempt is still starting (#2020 / #2740)', async () => {
+        // Attempt-scoped STATUS must outrank an older inactive binding: a
+        // still_alive / unknown attempt refuses before KillSession/StopSession.
+        const sessionId = insertActiveSession('sess-pending-resume-machine', 'machine-old', 4242)
+        const attemptId = '11111111-1111-4111-8111-111111111111'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        const stopIds: string[] = []
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                // Inactive-binding-shaped reply must not authorize cleanup.
+                if (sid === `STATUS-ATTEMPT-${attemptId}`) return 'still_alive'
+                return 'stopped'
+            }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending?.attemptId)
+            .toBe(attemptId)
+    })
+
+    it('archives after the pending resume attempt reports verified exit (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-resume-gone', 'machine-old', 4242)
+        const attemptId = '22222222-2222-4222-8222-222222222222'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            startedBy: 'runner' as const,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => ({})
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                if (sid.startsWith('STATUS-ATTEMPT-')) return 'already_gone'
+                return 'unknown'
+            }
+
+        await engine.archiveSession(sessionId)
+        expect(stopIds[0]).toBe(`STATUS-ATTEMPT-${attemptId}`)
+        expect(stopIds.every(id => id.startsWith('STATUS-ATTEMPT-') || id.startsWith('PID-'))).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeUndefined()
+    })
+
+    it('refuses pending resume with protected work before any Runner RPC (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-resume-working', 'machine-old', 4242)
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            expiredWhileWorking: true,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId: '33333333-3333-4333-8333-333333333333',
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let stopCalls = 0
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { stopCalls++; return 'stopped' }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(stopCalls).toBe(0)
+        expect(killCalls).toBe(0)
+    })
+
+    it('refuses legacy pending resume without attemptId (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-resume-legacy', 'machine-old', 4242)
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: { machineId: 'machine-pending', nativeSessionId: 'native-1' },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let stopCalls = 0
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { stopCalls++; return 'already_gone' }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(stopCalls).toBe(0)
+    })
+
+    it('refuses pending resume when STATUS-ATTEMPT reports still_alive (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-still-alive', 'machine-old', 4242)
+        const attemptId = '55555555-5555-4555-8555-555555555555'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'still_alive'
+            }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeDefined()
+    })
+
+    it('refuses quiet ACTIVE pending resume before KillSession (#2740 round 16)', async () => {
+        // STATUS-ATTEMPT must run regardless of active — quiet active pending
+        // used to skip the inactive-only preflight and hit KillSession first.
+        const sessionId = insertActiveSession('sess-pending-active-still-alive', 'machine-old', 4242)
+        const attemptId = '99999999-9999-4999-8999-999999999999'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            startedBy: 'runner' as const,
+            startedFromRunner: true,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'still_alive'
+            }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending?.attemptId)
+            .toBe(attemptId)
+    })
+
+    it('refuses pending resume when STATUS-ATTEMPT returns unknown (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-unknown', 'machine-old', 4242)
+        const attemptId = '77777777-7777-4777-8777-777777777777'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'unknown'
+            }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeDefined()
+    })
+
+    it('refuses pending resume when STATUS-ATTEMPT RPC is unreachable (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-unreachable', 'machine-old', 4242)
+        const attemptId = '88888888-8888-4888-8888-888888888888'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new Error('runner offline') }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unavailable')
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeDefined()
+    })
+
+    it('refuses archived shared roots when hostPid probe is unknown (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-archived-shared-unknown-pid', 'machine-x', 9090)
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            waiting: { since: Date.now() - 60_000, reason: 'stale' },
+            hostPid: 9090,
+            lifecycleState: 'archived' as const,
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'unknown'
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(killCalls).toBe(0)
     })
 
     it('does not archive when the runner confirms still_alive after KillSession miss', async () => {

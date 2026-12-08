@@ -45,21 +45,39 @@ export function resolveSessionIdleTimeoutMs(
  * these signals are set — not that the session is safe to reap. A session can
  * be alive while waiting on CI, a vendor, or a peer reply with none of the
  * original three turn signals; callers that destroy state must not promote a
- * false result into a liveness verdict (tiann/hapi#2020). Prefer consulting
- * `metadata.waiting` / `idleReconcileExempt` as well when the action is
- * irreversible.
+ * false result into a liveness verdict (tiann/hapi#2020). Use
+ * `blocksHardArchive` for irreversible Archive / Kill paths so
+ * `idleReconcileExempt` is honoured too.
  */
 export function hasLiveWork(session: Session): boolean {
     if (session.thinking) return true
+    // Open tool calls the web row already paints as working (#2020 Major).
+    if (session.derivedToolWork === true) return true
     if ((session.backgroundTaskCount ?? 0) > 0) return true
     // A permission / input request waiting on the operator is real state the
     // agent is blocked on, not an abandoned socket.
     const requests = session.agentState?.requests
     if (requests && Object.keys(requests).length > 0) return true
-    // Externally blocked work distinct from turn-scoped thinking (#2020).
+    // Externally blocked work distinct from turn-scoped thinking (#2020 / #2616).
     const waiting = session.metadata?.waiting
     if (waiting && typeof waiting === 'object') return true
     return false
+}
+
+/**
+ * Refuse hard Archive / KillSession before stop RPCs (#2020).
+ *
+ * Broader than `hasLiveWork`: honours `idleReconcileExempt` (already used by
+ * reversible keepalive-idle reconcile) so holding-pen / CI-watching peers the
+ * operator opted out of idle reconcile are not Kill'd either. Also honours
+ * `expiredWhileWorking` — heartbeat expiry clears turn UI flags but must not
+ * authorize KillSession on a disconnected session last seen mid-work until
+ * the session is active again or Runner proves process exit.
+ */
+export function blocksHardArchive(session: Session): boolean {
+    if (session.metadata?.idleReconcileExempt === true) return true
+    if (session.metadata?.expiredWhileWorking === true) return true
+    return hasLiveWork(session)
 }
 
 /**

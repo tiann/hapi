@@ -91,6 +91,7 @@ import {
 } from './rpcGateway'
 import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
+import { blocksHardArchive } from './sessionIdle'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
@@ -2696,8 +2697,57 @@ export class SyncEngine {
             this.writeCodexResumePending(session.id, session.namespace, undefined)
             return true
         }
-        const stopped = await this.rpcGateway.stopRunnerSession(pending.machineId, session.id)
-        if (stopped !== 'stopped' && stopped !== 'already_gone') return false
+        // Attempt-scoped recovery (#2740): read-only STATUS first; if the
+        // attempt is still alive and the Hub row is still unready, stop that
+        // attempt only (never bare sessionId — that can hit a replacement).
+        let stopped: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+        if (pending.attemptId) {
+            try {
+                stopped = await this.rpcGateway.stopRunnerSession(
+                    pending.machineId,
+                    `STATUS-ATTEMPT-${pending.attemptId}`,
+                )
+            } catch {
+                return false
+            }
+            if (stopped !== 'already_gone') {
+                const live = this.sessionCache.getSession(session.id) ?? session
+                if (
+                    live.active
+                    && this.sessionReadyIds.has(live.id)
+                    && live.metadata?.codexSessionId === pending.nativeSessionId
+                ) {
+                    this.writeCodexResumePending(session.id, session.namespace, undefined)
+                    return true
+                }
+                // Still unready — explicit retry stop for this attempt only.
+                if (
+                    live.metadata?.codexResumePending?.attemptId !== pending.attemptId
+                    || live.metadata?.codexResumePending?.machineId !== pending.machineId
+                ) {
+                    return false
+                }
+                try {
+                    stopped = await this.rpcGateway.stopRunnerSession(
+                        pending.machineId,
+                        `ATTEMPT-${pending.attemptId}`,
+                    )
+                } catch {
+                    return false
+                }
+                if (stopped !== 'stopped' && stopped !== 'already_gone') return false
+                const afterStop = this.sessionCache.getSession(session.id)
+                if (
+                    afterStop?.metadata?.codexResumePending?.attemptId
+                    && afterStop.metadata.codexResumePending.attemptId !== pending.attemptId
+                ) {
+                    return false
+                }
+            }
+        } else {
+            stopped = await this.rpcGateway.stopRunnerSession(pending.machineId, session.id)
+            if (stopped !== 'stopped' && stopped !== 'already_gone') return false
+        }
         if (this.sessionCache.getSession(session.id)?.active) this.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'error' })
         this.writeCodexResumePending(session.id, session.namespace, undefined)
         return true
@@ -4062,6 +4112,186 @@ export class SyncEngine {
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
         }
+        // tiann/hapi#2020 live-work / exempt guard.
+        // Active: refuse before any stop RPC (hinted by waiting / exempt / turn).
+        // Inactive: heartbeat expiry can clear turn UI flags while the OS child
+        // is still alive — never Kill/Stop without affirmative session-end
+        // evidence. expireInactive latches expiredWhileWorking so a mid-turn
+        // disconnect that loses thinking/tools still blocksHardArchive until
+        // reconnect or Runner proves exit.
+        //
+        // PID pairing: hostPid is only meaningful on the machine that reported
+        // it (metadata.machineId). Never probe that number on a different
+        // host — a pending Codex resume records its target before spawn and
+        // leaves the previous hostPid in place (#2740 Approach).
+        //
+        // Quiet terminal (#1911 / #2740 split): Runner-free KillSession archive
+        // remains only when there is no recorded hostPid. A terminal session
+        // that recorded hostPid is refused unconditionally in this PR — Hub and
+        // CLI still have separate archived-metadata writers, so a generation-
+        // scoped exit chokepoint is follow-up work (not #2020's archive_peer
+        // surface). Working / expiredWhileWorking terminals still refuse via
+        // blocksHardArchive without verified exit evidence.
+        const liveBeforeStop = this.sessionCache.getSession(sessionId)
+        const archiveWorkingHint = (session: NonNullable<typeof liveBeforeStop>) => (
+            session.metadata?.idleReconcileExempt === true
+                ? 'exempt' as const
+                : session.metadata?.waiting && typeof session.metadata.waiting === 'object'
+                    ? 'waiting' as const
+                    : 'turn' as const
+        )
+        const refuseUnconfirmedOrWorking = (session: NonNullable<typeof liveBeforeStop>) => (
+            blocksHardArchive(session)
+                ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(session))
+                : new ArchiveCleanupError('unconfirmed')
+        )
+        if (liveBeforeStop?.active === true && blocksHardArchive(liveBeforeStop)) {
+            throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+        }
+        // Active or inactive: terminal + recorded hostPid → refuse. "Was active
+        // when archive began" is not exit evidence; PID verification must not
+        // be inactive-only (#2740 Approach round 15).
+        if (liveBeforeStop) {
+            const refuseMeta = liveBeforeStop.metadata
+            const refuseRunnerOwned = Boolean(refuseMeta?.codexResumePending)
+                || refuseMeta?.startedBy === 'runner'
+                || refuseMeta?.startedFromRunner === true
+            const recordedHostPid = typeof refuseMeta?.hostPid === 'number' && refuseMeta.hostPid > 0
+            if (
+                refuseMeta?.startedBy === 'terminal'
+                && !refuseRunnerOwned
+                && recordedHostPid
+            ) {
+                throw new ArchiveCleanupError('unconfirmed')
+            }
+        }
+        // Pending Codex attempt: STATUS-ATTEMPT before any destructive RPC,
+        // whether the row is active or inactive (#2740 Approach round 16).
+        // "Quiet active" pending launches used to skip the inactive-only
+        // preflight and reach KillSession first. Reservation stays when exit
+        // is unconfirmed — Resume/Reopen recovery terminates attempts.
+        if (liveBeforeStop) {
+            const pendingResume = liveBeforeStop.metadata?.codexResumePending
+            if (pendingResume?.machineId) {
+                if (blocksHardArchive(liveBeforeStop)) {
+                    throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                }
+                const attemptId = pendingResume.attemptId
+                if (!attemptId) {
+                    throw new ArchiveCleanupError('unconfirmed')
+                }
+                let attemptEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+                try {
+                    attemptEvidence = await stopRunner(
+                        pendingResume.machineId,
+                        `STATUS-ATTEMPT-${attemptId}`,
+                    )
+                } catch {
+                    throw new ArchiveCleanupError('unavailable')
+                }
+                const afterAttempt = this.sessionCache.getSession(sessionId)
+                if (!afterAttempt) {
+                    throw new ArchiveCleanupError('unconfirmed')
+                }
+                // Inactive start that became active mid-probe → live work.
+                // Active start may stay active until KillSession below.
+                if (liveBeforeStop.active !== true && afterAttempt.active === true) {
+                    throw new ArchiveCleanupError('working', undefined, 'turn')
+                }
+                const afterPending = afterAttempt.metadata?.codexResumePending
+                if (
+                    !afterPending
+                    || afterPending.machineId !== pendingResume.machineId
+                    || afterPending.attemptId !== attemptId
+                ) {
+                    throw new ArchiveCleanupError('unconfirmed')
+                }
+                if (attemptEvidence !== 'already_gone' && attemptEvidence !== 'stopped') {
+                    throw refuseUnconfirmedOrWorking(afterAttempt)
+                }
+            }
+        }
+        if (liveBeforeStop && liveBeforeStop.active !== true) {
+            const probeMeta = liveBeforeStop.metadata
+            // Pending attempt already verified above — do not probe the prior
+            // host's PID or fall through on a stale inactive binding.
+            if (!probeMeta?.codexResumePending?.machineId) {
+                const reportedMachineId = typeof probeMeta?.machineId === 'string' && probeMeta.machineId.length > 0
+                    ? probeMeta.machineId
+                    : undefined
+                const probeHostPid = typeof probeMeta?.hostPid === 'number' && probeMeta.hostPid > 0
+                    ? probeMeta.hostPid
+                    : undefined
+                const runnerOwned = probeMeta?.startedBy === 'runner'
+                    || probeMeta?.startedFromRunner === true
+
+                const assertInactiveBindingUnchanged = (
+                    expectedMachineId: string,
+                    expectedHostPid: number | undefined,
+                ) => {
+                    const afterProbe = this.sessionCache.getSession(sessionId)
+                    if (!afterProbe || afterProbe.active === true) {
+                        throw new ArchiveCleanupError('working', undefined, 'turn')
+                    }
+                    const afterMachineId = afterProbe.metadata?.codexResumePending?.machineId
+                        ?? afterProbe.metadata?.machineId
+                    if (afterMachineId !== expectedMachineId) {
+                        throw new ArchiveCleanupError('unconfirmed')
+                    }
+                    if (expectedHostPid !== undefined && afterProbe.metadata?.hostPid !== expectedHostPid) {
+                        throw new ArchiveCleanupError('unconfirmed')
+                    }
+                    return afterProbe
+                }
+
+                if (reportedMachineId && probeHostPid !== undefined) {
+                    // PID + reporting machine paired. Markerless probe (never tree-kill).
+                    // With a recorded hostPid, archive needs affirmative exit evidence
+                    // from that probe (#2740 Approach). A probe failure is not exit
+                    // proof — do not fall through to KillSession / hub-archive.
+                    // Runner-free quiet recovery remains only for the no-hostPid case
+                    // below (#1911).
+                    let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+                    try {
+                        probeStatus = await stopRunner(reportedMachineId, `PID-${probeHostPid}`)
+                    } catch {
+                        throw blocksHardArchive(liveBeforeStop)
+                            ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                            : new ArchiveCleanupError('unavailable')
+                    }
+                    assertInactiveBindingUnchanged(reportedMachineId, probeHostPid)
+                    if (probeStatus === 'already_gone' || probeStatus === 'stopped') {
+                        // Generation confirmed dead on the reporting machine.
+                    } else if (probeStatus === 'still_alive') {
+                        throw refuseUnconfirmedOrWorking(liveBeforeStop)
+                    } else if (runnerOwned) {
+                        let sessionEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+                        try {
+                            sessionEvidence = await stopRunner(
+                                reportedMachineId,
+                                `STATUS-${probeHostPid}:${sessionId}`,
+                            )
+                        } catch {
+                            throw blocksHardArchive(liveBeforeStop)
+                                ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                                : new ArchiveCleanupError('unavailable')
+                        }
+                        assertInactiveBindingUnchanged(reportedMachineId, probeHostPid)
+                        if (sessionEvidence !== 'already_gone' && sessionEvidence !== 'stopped') {
+                            throw refuseUnconfirmedOrWorking(liveBeforeStop)
+                        }
+                    } else {
+                        // Terminal / non-runnerOwned: markerless unknown is not
+                        // affirmative end evidence — refuse before KillSession.
+                        throw refuseUnconfirmedOrWorking(liveBeforeStop)
+                    }
+                } else if (blocksHardArchive(liveBeforeStop)) {
+                    throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                }
+                // No paired hostPid: KillSession / best-effort StopSession below
+                // (quiet terminal without hostPid may archive Runner-free — #1911).
+            }
+        }
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing
         // target does not prove the runner child is dead (stale registration,
         // mid-reconnect, id rotation on resume). Always fall through to the
@@ -4083,18 +4313,48 @@ export class SyncEngine {
         }
 
         const sessionMeta = this.sessionCache.getSession(sessionId)?.metadata
-        const machineId = sessionMeta?.codexResumePending?.machineId ?? sessionMeta?.machineId
+        const pendingAfterKill = sessionMeta?.codexResumePending
+        const machineId = pendingAfterKill?.machineId ?? sessionMeta?.machineId
         // Remember the drained generation so a concurrent prepare-stop can
         // still be honored after the CLI's cleanup disconnects the socket.
         if (machineId && typeof killPid === 'number' && killPid > 0
             && typeof killProcessStartMarker === 'string' && killProcessStartMarker.length > 0) {
             this.archiveDrainedGenerations.set(sessionId, { machineId, pid: killPid, processStartMarker: killProcessStartMarker })
         }
+        // Pending resume: only destroy after the same attempt still shows
+        // verified exit. A replacement launch gets a new attemptId (#2740).
+        if (pendingAfterKill?.attemptId && pendingAfterKill.machineId) {
+            let attemptEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+            try {
+                attemptEvidence = await stopRunner(
+                    pendingAfterKill.machineId,
+                    `STATUS-ATTEMPT-${pendingAfterKill.attemptId}`,
+                )
+            } catch {
+                throw new ArchiveCleanupError('unavailable')
+            }
+            const after = this.sessionCache.getSession(sessionId)
+            if (
+                !after
+                || after.active === true
+                || after.metadata?.codexResumePending?.attemptId !== pendingAfterKill.attemptId
+                || after.metadata?.codexResumePending?.machineId !== pendingAfterKill.machineId
+            ) {
+                throw new ArchiveCleanupError('unconfirmed')
+            }
+            if (attemptEvidence !== 'already_gone') {
+                throw refuseUnconfirmedOrWorking(after)
+            }
+        }
         const runnerSpawned = Boolean(sessionMeta?.codexResumePending) || sessionMeta?.startedBy === 'runner'
             || sessionMeta?.startedFromRunner === true
         if (machineId && runnerSpawned) {
             // Missing Runner acknowledgement leaves cleanup unconfirmed.
-            let status = await stopRunner(machineId, sessionId)
+            // Pending attempts already verified STATUS-ATTEMPT above — prefer
+            // attempt tombstone over bare sessionId when still reserved.
+            let status = pendingAfterKill?.attemptId
+                ? await stopRunner(machineId, `STATUS-ATTEMPT-${pendingAfterKill.attemptId}`)
+                : await stopRunner(machineId, sessionId)
             // KillSession acknowledges before cleanupAndExit finishes, and socket
             // loss is not exit proof. When the runner cannot find the HAPI id,
             // confirm the KillSession-reported OS pid + start marker.
@@ -5862,9 +6122,15 @@ export class SyncEngine {
                 }
             }
 
+            let resumeAttemptId: string | undefined
             if (flavor === 'codex' && resumeToken) {
                 this.sessionReadyIds.delete(access.sessionId)
-                this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
+                resumeAttemptId = randomUUID()
+                this.writeCodexResumePending(access.sessionId, namespace, {
+                    machineId: targetMachine.id,
+                    nativeSessionId: resumeToken,
+                    attemptId: resumeAttemptId,
+                })
             }
             const spawnResult = await this.rpcGateway.spawnSession(
                 targetMachine.id,
@@ -5882,7 +6148,11 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                undefined,
+                undefined,
+                undefined,
+                resumeAttemptId,
             )
 
             if (spawnResult.type !== 'success') {

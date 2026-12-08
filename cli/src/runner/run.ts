@@ -387,6 +387,23 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       bootId?: string;
       // Agent flavor, so a recovered process can skip OpenCode-only stop preparation.
       flavor?: string;
+      /** Hub Codex resume attempt id for this generation (#2740). */
+      resumeAttemptId?: string;
+    };
+    /** In-flight Codex resume attempts keyed by Hub-issued attemptId (#2740). */
+    const resumeAttempts = new Map<string, { sessionId: string; state: 'starting' | 'running'; pid?: number }>();
+    const beginResumeAttempt = (attemptId: string, sessionId: string) => {
+      resumeAttempts.set(attemptId, { sessionId, state: 'starting' });
+    };
+    const markResumeAttemptRunning = (attemptId: string, pid: number) => {
+      const current = resumeAttempts.get(attemptId);
+      if (!current) return;
+      resumeAttempts.set(attemptId, { ...current, state: 'running', pid });
+    };
+    const completeResumeAttempt = (attemptId: string | undefined) => {
+      if (!attemptId) return;
+      resumeAttempts.delete(attemptId);
+      rememberVerifiedExit(attemptId);
     };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
     const persistedResumeProcesses = (() => {
@@ -408,6 +425,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             processStartMarker: record.processStartMarker,
             bootId: normalizeBootId(record.bootId) ?? undefined,
             flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
+            resumeAttemptId: typeof record.resumeAttemptId === 'string' ? record.resumeAttemptId : undefined,
           }]];
         }));
       } catch (error) {
@@ -435,6 +453,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (!alive) {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
+          completeResumeAttempt(record.resumeAttemptId);
         }
       } else {
         // PID is live but generation probing failed: keep the durable record and
@@ -659,6 +678,19 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       const agent = options.agent ?? 'claude';
+      const resumeAttemptId = typeof options.resumeAttemptId === 'string' && options.resumeAttemptId.length > 0
+        ? options.resumeAttemptId
+        : undefined;
+      const attemptSessionId = options.existingSessionId ?? options.reservedSessionId ?? options.sessionId;
+      // Register before any await so archive STATUS-ATTEMPT cannot miss the
+      // window between Hub reservation and child tracking (#2740).
+      if (resumeAttemptId && attemptSessionId) {
+        beginResumeAttempt(resumeAttemptId, attemptSessionId);
+      }
+      const failBeforeChild = (result: Extract<SpawnSessionResult, { type: 'error' } | { type: 'requestToApproveDirectoryCreation' }>) => {
+        completeResumeAttempt(resumeAttemptId);
+        return result;
+      };
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
@@ -667,21 +699,21 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           type: 'error',
           details: { message: errorMessage }
         });
-        return {
+        return failBeforeChild({
           type: 'error',
           errorMessage,
           code: 'agent_unavailable',
           agent,
           childStarted: false,
-        };
+        });
       }
       if (options.validateDirectory && !(await options.validateDirectory(directory))) {
-        return {
+        return failBeforeChild({
           type: 'error',
           errorMessage: 'Directory is outside this machine\'s workspace roots',
           code: 'outside_workspace_roots',
           childStarted: false,
-        };
+        });
       }
       const yolo = options.yolo === true;
       const sessionType = options.sessionType ?? 'simple';
@@ -712,19 +744,19 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         });
         if (validation.type === 'requestApproval') {
           logger.debug(`[RUNNER RUN] Directory creation not approved for: ${directory}`);
-          return {
+          return failBeforeChild({
             type: 'requestToApproveDirectoryCreation',
             directory,
             childStarted: false,
-          };
+          });
         }
         if (validation.type === 'error') {
           logger.debug(`[RUNNER RUN] Workspace directory validation failed: ${validation.errorMessage}`);
-          return {
+          return failBeforeChild({
             type: 'error',
             errorMessage: validation.errorMessage,
             childStarted: false,
-          };
+          });
         }
         directoryCreated = validation.created;
         if (validation.created) {
@@ -738,11 +770,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           logger.debug(`[RUNNER RUN] Worktree base directory exists: ${directory}`);
         } catch (error) {
           logger.debug(`[RUNNER RUN] Worktree base directory missing: ${directory}`);
-          return {
+          return failBeforeChild({
             type: 'error',
             errorMessage: `Worktree sessions require an existing Git repository. Directory not found: ${directory}`,
             childStarted: false,
-          };
+          });
         }
       }
 
@@ -750,12 +782,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // symlink swap cannot escape the roots checked by the machine RPC layer.
       if (options.validateDirectory && !(await options.validateDirectory(directory))) {
         logger.debug(`[RUNNER RUN] Workspace directory escaped roots during validation: ${directory}`);
-        return {
+        return failBeforeChild({
           type: 'error',
           errorMessage: 'Directory is outside this machine\'s workspace roots',
           code: 'outside_workspace_roots',
           childStarted: false,
-        };
+        });
       }
 
       if (sessionType === 'worktree') {
@@ -779,11 +811,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           });
           if (!worktreeResult.ok) {
             logger.debug(`[RUNNER RUN] Worktree creation failed: ${worktreeResult.error}`);
-            return {
+            return failBeforeChild({
               type: 'error',
               errorMessage: worktreeResult.error,
               childStarted: false,
-            };
+            });
           }
           worktreeInfo = worktreeResult.info;
           spawnDirectory = worktreeInfo.worktreePath;
@@ -996,12 +1028,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           startedBy: 'runner',
           pid,
           requestedHappySessionId: options.existingSessionId ?? options.reservedSessionId ?? options.sessionId,
+          resumeAttemptId,
           childProcess: happyProcess,
           directoryCreated,
           message: directoryCreated ? `The path '${directory}' did not exist. We created a new folder and spawned a new session there.` : undefined
         };
 
         pidToTrackedSession.set(pid, trackedSession);
+        if (resumeAttemptId) {
+          markResumeAttemptRunning(resumeAttemptId, pid);
+        }
         if (trackedSession.requestedHappySessionId) {
           pidToRequestedSessionId.set(pid, trackedSession.requestedHappySessionId);
           const processStartMarker = getProcessStartMarker(pid);
@@ -1012,6 +1048,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               processStartMarker,
               bootId: getSystemBootId() ?? undefined,
               flavor: agent,
+              resumeAttemptId,
             });
             persistResumeProcesses();
           }
@@ -1119,6 +1156,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 if (trackedSession.requestedHappySessionId) {
                   rememberVerifiedExit(trackedSession.requestedHappySessionId);
                 }
+                completeResumeAttempt(trackedSession.resumeAttemptId ?? resumeAttemptId);
                 rememberVerifiedExit(`PID-${pid}`);
                 pidToRequestedSessionId.delete(pid);
                 pidToConfirmedSessionId.delete(pid);
@@ -1378,6 +1416,119 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
         return base;
       };
+
+      // Read-only Codex resume-attempt probe (#2740). Hub archive pairs this
+      // with codexResumePending.attemptId — never confuse an older inactive
+      // binding for the logical session id with this launch.
+      if (sessionId.startsWith('STATUS-ATTEMPT-')) {
+        const attemptId = sessionId.slice('STATUS-ATTEMPT-'.length);
+        if (!attemptId) return 'unknown';
+        const attempt = resumeAttempts.get(attemptId);
+        if (attempt) {
+          if (attempt.state === 'starting') return 'still_alive';
+          if (typeof attempt.pid === 'number' && attempt.pid > 0) {
+            if (isProcessAlive(attempt.pid)) return 'still_alive';
+            completeResumeAttempt(attemptId);
+            return 'already_gone';
+          }
+          return 'still_alive';
+        }
+        if (hasVerifiedExit(attemptId)) return 'already_gone';
+        return 'unknown';
+      }
+
+      // Read-only session/generation probe for hub archive guards.
+      // Wire format: STATUS-<wrapperPid>:<logicalSessionId> (pid scopes the
+      // inactive-binding claim; any active binding for the logical id on any
+      // wrapper wins). Old runners that do not recognize STATUS-* treat it as a
+      // missing session and return unknown without killing — fail-closed.
+      if (sessionId.startsWith('STATUS-')) {
+        const payload = sessionId.slice('STATUS-'.length);
+        const colon = payload.indexOf(':');
+        const probedPid = colon > 0 ? Number(payload.slice(0, colon)) : NaN;
+        const logicalId = colon > 0 ? payload.slice(colon + 1) : payload;
+        const hasProbedPid = Number.isInteger(probedPid) && probedPid > 0;
+        if (!logicalId || (colon > 0 && !hasProbedPid)) {
+          return 'unknown';
+        }
+        const liveForStatus = await readLiveRuntimesForStop();
+        if (liveForStatus === null) return 'still_alive';
+        // Scan every runtime: an active binding anywhere (cold-resume on a
+        // second wrapper) outranks a historical inactive binding / tombstone.
+        let sawActive = false;
+        let sawInactiveOnProbed = false;
+        for (const runtime of liveForStatus) {
+          const binding = runtime.sessions[logicalId];
+          if (!binding) continue;
+          if (binding.active) {
+            sawActive = true;
+            break;
+          }
+          if (!hasProbedPid || runtime.pid === probedPid) {
+            sawInactiveOnProbed = true;
+          }
+        }
+        if (sawActive) return 'still_alive';
+        // Starting / tracked children outrank an older inactive binding — the
+        // inactive claim must not authorize cleanup while a new launch is mid
+        // publish (#2740 Approach).
+        for (const [pid, session] of pidToTrackedSession.entries()) {
+          if (
+            session.happySessionId === logicalId
+            || session.requestedHappySessionId === logicalId
+            || Boolean(session.sharedSessions?.[logicalId])
+          ) {
+            if (isProcessAlive(pid)) return 'still_alive';
+          }
+        }
+        for (const [pid, record] of persistedResumeProcesses.entries()) {
+          if (
+            (record.confirmedSessionId === logicalId || record.requestedSessionId === logicalId)
+            && isProcessAlive(pid)
+          ) {
+            return 'still_alive';
+          }
+        }
+        for (const attempt of resumeAttempts.values()) {
+          if (attempt.sessionId === logicalId) return 'still_alive';
+        }
+        if (sawInactiveOnProbed) return 'stopped';
+        if (hasVerifiedExit(logicalId)) return 'already_gone';
+        return 'unknown';
+      }
+
+      // Destructive stop scoped to one Codex resume attempt (#2740). Resume /
+      // Reopen retry uses this after STATUS-ATTEMPT shows the attempt still
+      // alive; archive must not — it stays on the read-only STATUS-ATTEMPT path.
+      if (sessionId.startsWith('ATTEMPT-')) {
+        const attemptId = sessionId.slice('ATTEMPT-'.length);
+        if (!attemptId) return 'unknown';
+        const attempt = resumeAttempts.get(attemptId);
+        if (!attempt) {
+          return hasVerifiedExit(attemptId) ? 'already_gone' : 'unknown';
+        }
+        if (attempt.state === 'starting' || typeof attempt.pid !== 'number' || attempt.pid <= 0) {
+          // Registered before fork — no OS child to signal yet.
+          return 'still_alive';
+        }
+        const pid = attempt.pid;
+        const marker = persistedResumeProcesses.get(pid)?.processStartMarker
+          ?? getProcessStartMarker(pid)
+          ?? undefined;
+        if (!marker) {
+          // Markerless attempt stop stays fail-closed (PID reuse).
+          return 'unknown';
+        }
+        const status = await attemptStopSession(
+          `PID-${pid}`,
+          { processStartMarker: marker },
+          terminated,
+        );
+        if (status === 'stopped' || status === 'already_gone') {
+          completeResumeAttempt(attemptId);
+        }
+        return status;
+      }
 
       const { findRuntime } = await import('@/codex/shared/registry');
       const sharedRuntime = await findRuntime(sessionId);
@@ -1792,6 +1943,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
       const confirmedSessionId = session?.happySessionId ?? pidToConfirmedSessionId.get(pid);
       if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
+      completeResumeAttempt(
+        session?.resumeAttemptId ?? persistedResumeProcesses.get(pid)?.resumeAttemptId,
+      );
       rememberVerifiedExit(`PID-${pid}`);
       logger.debug(`[RUNNER RUN] Removing exited process PID ${pid} from tracking`);
       const existingSessionId = existingSessionIdByChildPid.get(pid);

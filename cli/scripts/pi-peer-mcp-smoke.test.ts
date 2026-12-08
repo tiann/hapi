@@ -109,7 +109,7 @@ runSmoke('Pi RPC + HAPI MCP opt-in smoke', () => {
 
         const server = await startHappyServer(sessionClient, {
             enableChangeTitle: false,
-            enabledTools: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enabledTools: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer'],
         });
         stopServer = server.stop;
 

@@ -11,12 +11,21 @@ import { usePlatform } from '@/hooks/usePlatform'
 import { useLongPress } from '@/hooks/useLongPress'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
 import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
+import { sessionBlocksHardArchive } from '@/lib/sessionHasLiveWork'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveIcon, CopyIcon, PlusIcon } from '@/components/icons'
 
-// Same liveness the hub archive route accepts.
+// Lifecycle liveness the hub archive route accepts. Dissolve-group uses this
+// for membership, then fail-closes before any archive when a member still has
+// hub-visible live work (#2020 — no partial dissolve / 409 mid-group). Project
+// Archive-all and row hover use `isQuietlyArchivable` to skip busy rows.
 export function isArchivable(session: SessionSummary): boolean {
     return session.active || isLiveLifecycleState(session.metadata?.lifecycleState)
+}
+
+/** Archive-all eligibility: live lifecycle and no hub-visible live work. */
+export function isQuietlyArchivable(session: SessionSummary): boolean {
+    return isArchivable(session) && !sessionBlocksHardArchive(session)
 }
 
 /**
@@ -42,7 +51,7 @@ export function ProjectGroupRow(props: {
     const queryClient = useQueryClient()
     const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
     const [confirmOpen, setConfirmOpen] = useState(false)
-    const liveSessions = props.sessions.filter(isArchivable)
+    const liveSessions = props.sessions.filter(isQuietlyArchivable)
 
     const closeMenu = () => setMenuPoint(null)
     const { menuRef, menuStyle } = useAnchoredMenu({

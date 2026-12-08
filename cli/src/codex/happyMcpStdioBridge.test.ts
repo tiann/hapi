@@ -5,7 +5,7 @@ type ToolHandler = (args: Record<string, unknown>) => Promise<unknown>
 const harness = vi.hoisted(() => ({
     tools: new Map<string, ToolHandler>(),
     configs: new Map<string, Record<string, unknown>>(),
-    callTool: vi.fn(async (_request: unknown) => ({
+    callTool: vi.fn(async (..._args: unknown[]) => ({
         content: [{ type: 'text', text: 'forwarded' }],
         isError: false
     }))
@@ -30,7 +30,10 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
     Client: class {
         async connect(): Promise<void> {}
 
-        async callTool(request: unknown): Promise<unknown> {
+        async callTool(request: unknown, resultSchema?: unknown, options?: unknown): Promise<unknown> {
+            if (arguments.length > 1) {
+                return harness.callTool(request, resultSchema, options)
+            }
             return harness.callTool(request)
         }
     }
@@ -142,11 +145,32 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         })
     })
 
+    it('forwards archive_peer with a timeout covering auth + hub cleanup', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'archive_peer'
+        ])
+
+        const handler = harness.tools.get('archive_peer')
+        await expect(handler?.({ sessionIdPrefix: '05d9f0f2' })).resolves.toEqual({
+            content: [{ type: 'text', text: 'forwarded' }],
+            isError: false
+        })
+        expect(harness.callTool).toHaveBeenCalledWith(
+            { name: 'archive_peer', arguments: { sessionIdPrefix: '05d9f0f2' } },
+            undefined,
+            { timeout: 130_000 }
+        )
+    })
+
     it('omits link_pr from standalone defaults (awareness opt-in)', async () => {
         await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
         // Defaults include peer + session_job tools from upstream; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
+            'archive_peer',
             'change_title',
             'display_image',
             'display_media',
@@ -272,7 +296,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 '--url',
                 'http://127.0.0.1:43006',
                 '--tools',
-                'change_title,list_peers,ping_peer,inspect_peer,spawn_peer'
+                'change_title,list_peers,ping_peer,inspect_peer,spawn_peer,archive_peer'
             ])
 
             expect([...harness.tools.keys()]).toEqual(['change_title'])
@@ -297,7 +321,8 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'ping_peer',
             'spawn_peer',
             'inspect_peer',
-            'list_peers'
+            'list_peers',
+            'archive_peer',
         ])
 
         harness.tools.clear()

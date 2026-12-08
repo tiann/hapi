@@ -268,7 +268,7 @@ describe('SessionList dissolve group', () => {
         )
     }
 
-    it('warns about what it interrupts, then archives the members before the leader', async () => {
+    it('warns about busy members and refuses dissolve without archiving anyone', async () => {
         const archived: string[] = []
         const sessions = groupSessions({ thinking: true })
         sessions[2] = {
@@ -286,6 +286,27 @@ describe('SessionList dissolve group', () => {
         const dialog = within(screen.getByRole('dialog'))
         expect(dialog.getByText(/Archive the 3 running sessions of the group led by "Release leader"\?/)).toBeInTheDocument()
         expect(dialog.getByText(/1 still working\./)).toBeInTheDocument()
+        expect(dialog.getByText(/1 in a worktree/)).toBeInTheDocument()
+
+        fireEvent.click(dialog.getByRole('button', { name: 'Archive' }))
+        await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        // Fail-closed: no member/leader archive starts while anyone is busy.
+        expect(archived).toEqual([])
+    })
+
+    it('archives quiet members before the leader when nobody is busy', async () => {
+        const archived: string[] = []
+        const sessions = groupSessions()
+        sessions[2] = {
+            ...sessions[2]!,
+            metadata: { ...sessions[2]!.metadata!, worktree: { basePath: '/work/other', branch: 'docs', name: 'docs' } },
+        }
+        renderWithApi(sessions, async (id) => { archived.push(id) })
+
+        // Dissolve lives on the leader context menu after the Dialog rename on main.
+        openDissolve()
+        const dialog = within(screen.getByRole('dialog'))
+        expect(dialog.getByText(/Archive the 3 running sessions of the group led by "Release leader"\?/)).toBeInTheDocument()
         expect(dialog.getByText(/1 in a worktree/)).toBeInTheDocument()
 
         fireEvent.click(dialog.getByRole('button', { name: 'Archive' }))
