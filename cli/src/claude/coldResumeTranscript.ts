@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { RawJSONLines } from './types'
@@ -157,19 +158,27 @@ export function buildClaudeTranscriptLinesFromHubMessages(
         }
 
         let data = { ...row.data }
+        const nativeSessionId = typeof data.sessionId === 'string' ? data.sessionId : null
+        // /clear rotates the native Claude session id. Skip foreign conversations
+        // and drop pending prompts that belonged to them so we do not stitch
+        // pre-clear context onto the requested resume id.
+        if (nativeSessionId && nativeSessionId !== opts.sessionId) {
+            pendingUsers.length = 0
+            continue
+        }
         if (typeof data.sessionId !== 'string') data.sessionId = opts.sessionId
         if (typeof data.cwd !== 'string') data.cwd = opts.cwd
         data = sanitizeStrippedImagePayloads(data)
 
         const parentUuid = typeof data.parentUuid === 'string' ? data.parentUuid : null
-        if (
-            parentUuid
-            && !knownUuids.has(parentUuid)
-            && (data.type === 'user' || data.type === 'assistant')
+        const isMainChainTurn =
+            (data.type === 'user' || data.type === 'assistant')
             && data.isSidechain !== true
-        ) {
+        const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
+
+        if (isMainChainTurn && parentUuid && !knownUuids.has(parentUuid)) {
+            // Local / first-turn remote: recover the missing user uuid from parentUuid.
             const pending = pendingUsers.shift()
-            const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
             lines.push(synthesizeUser({
                 uuid: parentUuid,
                 parentUuid: lastLeaf,
@@ -181,16 +190,35 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             }))
             knownUuids.add(parentUuid)
             lastLeaf = parentUuid
+        } else if (
+            data.type === 'assistant'
+            && data.isSidechain !== true
+            && pendingUsers.length > 0
+        ) {
+            // Later remote turns: converter parents assistants onto the previous
+            // assistant (parent already known), so dangling-parent recovery never
+            // fires. Bridge each pending hub prompt and reparent this assistant.
+            const pending = pendingUsers.shift()!
+            const userUuid = randomUUID()
+            lines.push(synthesizeUser({
+                uuid: userUuid,
+                parentUuid: lastLeaf,
+                text: pending.text,
+                sessionId: opts.sessionId,
+                cwd: opts.cwd,
+                createdAt: pending.createdAt,
+                timestampHint
+            }))
+            knownUuids.add(userUuid)
+            lastLeaf = userUuid
+            data.parentUuid = userUuid
         }
 
         lines.push(data as RawJSONLines)
         const uuid = leafUuid(data)
         if (uuid) {
             knownUuids.add(uuid)
-            if (
-                (data.type === 'user' || data.type === 'assistant')
-                && data.isSidechain !== true
-            ) {
+            if (isMainChainTurn) {
                 lastLeaf = uuid
             }
         }

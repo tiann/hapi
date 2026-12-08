@@ -311,6 +311,67 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         })
     })
 
+    it('bridges pending hub prompts onto later remote assistants whose parent is already known', () => {
+        const firstUser = '11111111-1111-1111-1111-111111111111'
+        const a1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        const a2 = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('first', 1), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: a1, parentUuid: firstUser, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'one' }] }
+                }, 2),
+                seq: 2
+            },
+            { ...hubUser('second', 3), seq: 3 },
+            {
+                ...hubRaw({
+                    // Remote converter parents the next assistant onto the previous assistant.
+                    type: 'assistant', uuid: a2, parentUuid: a1, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'two' }] }
+                }, 4),
+                seq: 4
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines).toHaveLength(4)
+        expect(lines[0]).toMatchObject({ type: 'user', uuid: firstUser, message: { content: 'first' } })
+        expect(lines[2]).toMatchObject({ type: 'user', message: { content: 'second' } })
+        const bridgedUser = lines[2] as { uuid: string }
+        expect(lines[3]).toMatchObject({ type: 'assistant', uuid: a2, parentUuid: bridgedUser.uuid })
+    })
+
+    it('skips foreign native session ids so /clear does not restore pre-clear context', () => {
+        const oldSession = 'old-session-id-0000-0000-000000000000'
+        const oldUser = '11111111-1111-1111-1111-111111111111'
+        const oldAsst = '22222222-2222-2222-2222-222222222222'
+        const newUser = '33333333-3333-3333-3333-333333333333'
+        const newAsst = '44444444-4444-4444-4444-444444444444'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('pre-clear secret', 1), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: oldAsst, parentUuid: oldUser, sessionId: oldSession,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'old' }] }
+                }, 2),
+                seq: 2
+            },
+            { ...hubUser('post-clear', 3), seq: 3 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: newAsst, parentUuid: newUser, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'new' }] }
+                }, 4),
+                seq: 4
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines.map((line) => ('uuid' in line ? line.uuid : null))).toEqual([newUser, newAsst])
+        expect(lines[0]).toMatchObject({ type: 'user', message: { content: 'post-clear' } })
+        expect(JSON.stringify(lines)).not.toContain('pre-clear secret')
+    })
+
     it('replaces stripped base64 image blocks with a textual placeholder', () => {
         const toolUser = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
         const lines = buildClaudeTranscriptLinesFromHubMessages([
