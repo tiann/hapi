@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ApiError } from '@/api/client'
+import { ApiError, ApiTimeoutError } from '@/api/client'
 import { formatReopenError } from './reopenError'
 
 describe('formatReopenError', () => {
@@ -49,5 +49,12 @@ describe('formatReopenError', () => {
     it('falls back to the raw message when JSON cannot be parsed', () => {
         const error = new Error('HTTP 500: not actually json {bad}')
         expect(formatReopenError(error)).toBe('HTTP 500: not actually json {bad}')
+    })
+
+    it('steps aside for a request the hub never answered, leaving the error to the page\'s own words', () => {
+        // Nothing of the hub's to read in either: a timeout carries the client's English sentence and
+        // fetch says "Failed to fetch". The caller is given nothing here and says it in the page's words.
+        expect(formatReopenError(new ApiTimeoutError('POST', 30_000))).toBeNull()
+        expect(formatReopenError(new TypeError('Failed to fetch'))).toBeNull()
     })
 })

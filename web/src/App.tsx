@@ -18,7 +18,7 @@ import { useSyncingState } from '@/hooks/useSyncingState'
 import { pushNotificationsDisabled, usePushNotifications } from '@/hooks/usePushNotifications'
 import { useViewportHeight } from '@/hooks/useViewportHeight'
 import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
-import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
+import { APP_SSE_STALE_ONLY_PREFIXES, appGapResyncQueue, getAppSseResyncRefreshes, type GapResyncTask } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
 import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
@@ -206,6 +206,14 @@ function AppInner() {
         reportConnect: reportSseConnect,
         reportDisconnect: reportSseDisconnect
     } = useReconnectingState()
+    // The open conversation's own stream. It can drop while the list's stays up — one connection cut
+    // and the other not — and the conversation then stands still.
+    const {
+        isReconnecting: sessionStreamDisconnected,
+        reason: sessionStreamDisconnectReason,
+        reportConnect: reportSessionStreamConnect,
+        reportDisconnect: reportSessionStreamDisconnect
+    } = useReconnectingState()
     const syncTokenRef = useRef(0)
     const isFirstConnectRef = useRef(true)
     const baseUrlRef = useRef(baseUrl)
@@ -292,13 +300,13 @@ function AppInner() {
         reportSseConnect()
 
         const isFirstConnect = isFirstConnectRef.current
-        const invalidationKeys = getAppSseResyncQueryKeys(info, isFirstConnect)
+        const refreshes = getAppSseResyncRefreshes(info, isFirstConnect, selectedSessionId)
 
         // The hub replayed every event missed during the gap, so the caches
         // are already consistent - the full refetch below would only re-download
         // what the replay just delivered. First connects and long gaps arrive
         // with resumed=false and take the resync path.
-        if (invalidationKeys.length === 0) {
+        if (refreshes.length === 0) {
             return
         }
 
@@ -314,14 +322,34 @@ function AppInner() {
         } else {
             startSync()
         }
-        const invalidations = [
-            ...invalidationKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
-            refreshAllAgyCatalogs(queryClient)
+        // A later connection (or another conversation opened) is not to have its resync wait behind this one's:
+        // what has not left by then is let go.
+        const isCancelled = () => syncTokenRef.current !== token
+        appGapResyncQueue.pruneCancelled()
+        // The message window is asked for with the rest, so that the places are filled by priority over the whole
+        // resync: asked for last, one at a time, it would wait behind a read of the second lot.
+        const tasks: GapResyncTask[] = [
+            {
+                key: selectedSessionId ? `messages:${selectedSessionId}` : undefined,
+                priority: 'high',
+                run: () => ((selectedSessionId && api) ? recoverWindowAfterGapResume(api, selectedSessionId) : Promise.resolve()),
+                isCancelled
+            },
+            ...refreshes.map((refresh) => ({
+                priority: refresh.priority,
+                // Asked for by a later handshake while this one is still out: the same read, not another.
+                key: `query:${JSON.stringify(refresh.queryKey)}`,
+                run: () => queryClient.invalidateQueries({ queryKey: refresh.queryKey }),
+                isCancelled
+            })),
+            { run: () => refreshAllAgyCatalogs(queryClient), isCancelled }
         ]
-        const refreshMessages = (selectedSessionId && api)
-            ? recoverWindowAfterGapResume(api, selectedSessionId)
-            : Promise.resolve()
-        Promise.all([...invalidations, refreshMessages])
+        const resyncs = [
+            ...appGapResyncQueue.enqueueBatch(tasks),
+            // Every other conversation's cached detail is only marked out of date; read when it is opened.
+            ...APP_SSE_STALE_ONLY_PREFIXES.map((queryKey) => queryClient.invalidateQueries({ queryKey, refetchType: 'none' }))
+        ]
+        Promise.all(resyncs)
             .catch((error) => {
                 console.error('Failed to invalidate queries on SSE connect:', error)
             })
@@ -358,7 +386,11 @@ function AppInner() {
         void syncTailMessages(api, event.sessionId)
     }, [api, selectedSessionId])
 
+    // The open conversation's own stream has a resync of its own: one that is not to be cancelled by a later
+    // handshake of the list's stream (the two land a millisecond apart), and that is over for a conversation left.
+    const sessionSyncTokenRef = useRef(0)
     const handleSessionSseConnect = useCallback((info: { resumed: boolean }) => {
+        reportSessionStreamConnect()
         if (!api || !selectedSessionId) {
             return
         }
@@ -371,13 +403,33 @@ function AppInner() {
         // from an authoritative latest page (applied by id, keeping loaded
         // history) so in-place row updates (merged tool-call ticks) the replay
         // cannot deliver are recovered too.
-        recoverWindowAfterGapResume(api, selectedSessionId).catch((error) => {
+        const token = ++sessionSyncTokenRef.current
+        const isCancelled = () => sessionSyncTokenRef.current !== token
+        appGapResyncQueue.pruneCancelled()
+        // Both streams ask for this on a gap: one slot serves the one open conversation, and each caller gets the same answer.
+        const recover = appGapResyncQueue.enqueue({
+            key: `messages:${selectedSessionId}`,
+            priority: 'high',
+            run: () => recoverWindowAfterGapResume(api, selectedSessionId),
+            isCancelled
+        }).catch((error) => {
             console.error('Failed to recover the message window after an SSE gap:', error)
         })
-        void reconcileQueuedStateAfterConnect(api, selectedSessionId).catch((error) => {
-            console.error('Failed to reconcile queued state after SSE connect:', error)
+        // Check queued-state once the message recovery finishes rather than holding a second slot waiting on it.
+        void recover.finally(() => {
+            if (isCancelled()) return
+            void appGapResyncQueue.enqueue({
+                run: () => reconcileQueuedStateAfterConnect(api, selectedSessionId),
+                isCancelled
+            }).catch((error) => {
+                console.error('Failed to reconcile queued state after SSE connect:', error)
+            })
         })
-    }, [api, selectedSessionId])
+    }, [api, selectedSessionId, reportSessionStreamConnect])
+
+    const handleSessionSseDisconnect = useCallback((reason: string) => {
+        reportSessionStreamDisconnect(reason)
+    }, [reportSessionStreamDisconnect])
 
     const translateIncomingToast = useCallback((title: string, body: string): { title: string; body: string } => {
         const normalizedTitle = title.trim()
@@ -464,15 +516,31 @@ function AppInner() {
         subscription: sessionEventSubscription ?? undefined,
         scope: 'full',
         onConnect: handleSessionSseConnect,
+        onDisconnect: handleSessionSseDisconnect,
         onEvent: handleSseEvent
     })
 
+    // A conversation left for good is not a conversation whose stream is down: the next one's stream is another's.
+    useEffect(() => {
+        reportSessionStreamConnect()
+    }, [sessionEventSubscription, reportSessionStreamConnect])
+
     const streamConnected = globalSubscriptionId !== null
-    const showReconnectingBanner = !streamConnected && !isSyncing && (Boolean(connectionError) || sseDisconnected || !isOnline)
-    const showAuthRefreshBanner = streamConnected && !isSyncing && isOnline && Boolean(connectionError)
-    // Transient states wait before showing; quick reconnects never flash.
-    const revealReconnecting = useDelayedFlag(showReconnectingBanner, CONNECTION_STATUS_DELAY_MS)
+    const sessionStreamDown = Boolean(sessionEventSubscription) && sessionStreamDisconnected
+    const showReconnectingBanner = !isSyncing && (
+        (!streamConnected && (Boolean(connectionError) || sseDisconnected || !isOnline))
+        || sessionStreamDown
+    )
+    const showAuthRefreshBanner = streamConnected && !showReconnectingBanner && !isSyncing && isOnline && Boolean(connectionError)
+    // The streams' own state has waited its two seconds after the drop (useReconnectingState): the banner
+    // is shown as it is. The other transient states wait before showing; quick reconnects never flash.
+    const revealReconnecting = showReconnectingBanner
     const revealAuthRefresh = useDelayedFlag(showAuthRefreshBanner, CONNECTION_STATUS_DELAY_MS)
+    // One banner owns `connectionBannerHeight` at a time: two instances sharing `setConnectionBannerHeight`
+    // would overwrite each other's height with 0 whenever one unmounted while the other stayed visible.
+    const activeConnectionBanner = revealReconnecting
+        ? 'reconnecting'
+        : (revealAuthRefresh && streamConnected ? 'auth-refresh' : null)
     const [connectionBannerHeight, setConnectionBannerHeight] = useState(0)
     const revealSyncing = useDelayedFlag(isSyncing, CONNECTION_STATUS_DELAY_MS)
 
@@ -589,15 +657,16 @@ function AppInner() {
             <VoiceProvider>
                 <SyncingBanner isSyncing={revealSyncing} />
                 <ReconnectingBanner
-                    isReconnecting={revealReconnecting && !streamConnected}
-                    reason={!isOnline ? authConnectionMessage({}, false) : connectionMessage ?? sseDisconnectReason}
+                    isReconnecting={activeConnectionBanner !== null}
+                    message={activeConnectionBanner === 'auth-refresh'
+                        ? 'Sign-in refresh failed. Chat updates may be delayed; retrying automatically.'
+                        : undefined}
+                    reason={activeConnectionBanner === 'auth-refresh'
+                        ? (connectionError?.diagnostic ?? (connectionError?.status ? `HTTP ${connectionError.status}` : null))
+                        : (!isOnline
+                            ? authConnectionMessage({}, false)
+                            : streamConnected ? sessionStreamDisconnectReason : connectionMessage ?? sseDisconnectReason)}
                     onHeightChange={setConnectionBannerHeight}
-                />
-                <ReconnectingBanner
-                    isReconnecting={revealAuthRefresh && streamConnected}
-                    message="Sign-in refresh failed. Chat updates may be delayed; retrying automatically."
-                    onHeightChange={setConnectionBannerHeight}
-                    reason={connectionError?.diagnostic ?? (connectionError?.status ? `HTTP ${connectionError.status}` : null)}
                 />
                 <VoiceErrorBanner />
                 <OfflineBanner
@@ -610,7 +679,7 @@ function AppInner() {
                 } as CSSProperties}>
                     <PwaUpdateBannerWithStatusOffset
                         isSyncing={revealSyncing}
-                        isReconnecting={revealReconnecting || revealAuthRefresh}
+                        isReconnecting={(revealReconnecting && (!streamConnected || sessionStreamDown)) || revealAuthRefresh}
                         inStatusStack={connectionBannerHeight > 0}
                     />
                     <RunnerVersionSkewBanner inStatusStack={connectionBannerHeight > 0} />

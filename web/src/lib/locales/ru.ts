@@ -447,6 +447,10 @@ export default {
   'dialog.delete.waitingForArchive': 'Ожидание завершения архивации…',
   'dialog.delete.waitingForArchiveDescription': 'Архивирование ещё продолжается. Дождитесь его завершения, затем подтвердите удаление.',
   'dialog.error.default': 'Операция не удалась. Попробуйте ещё раз.',
+  'request.noAnswer': 'Сервер не ответил за {seconds} с. Проверьте подключение и повторите попытку.',
+  'request.unreachable': 'Не удалось связаться с сервером. Проверьте подключение и повторите попытку.',
+  'session.configChange.unconfirmed': 'Изменение не подтверждено',
+  'tool.requestGone': 'Агент больше не ждёт этого ответа.',
 
   // Экспорт сессии
   'session.export.title': 'Экспорт диалога',
@@ -836,6 +840,7 @@ export default {
   'queuedMessages.editCurrentDraftKept': 'Отложенное сообщение отменено — текущий черновик и расписание сохранены.',
   'queuedMessages.steer': 'Доставить в текущий ход сейчас',
   'queuedMessages.steerFailed': 'Не удалось направить — сообщение остаётся в очереди',
+  'queuedMessages.cancelFailed': 'Не удалось отменить — сообщение на месте',
   'queuedMessages.steerRequesting': 'Запрос доставки…',
   'queuedMessages.deliveryPending': 'Ожидание подтверждения от агента',
   'queuedMessages.steerOutcomeUnknown': 'Исход доставки неизвестен — повторите или явно отмените',

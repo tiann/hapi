@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+    READ_STATE_TELL_INTERVAL_MS,
     configureSessionReadState, flushSessionReadState, followSessionTail, getSessionLastSeenAt,
     getSessionManualUnreadAt, getUnreadSessionCount, markAllSessionsSeen,
     markListedSessionSeen, markRenderedSessionSeen, markSessionSeen, markSessionUnread, observeSessionReadStates,
@@ -244,5 +245,71 @@ describe('durable session read state', () => {
         await vi.advanceTimersByTimeAsync(0)
         await flushSessionReadState()
         expect(sent.map(r => r.type === 'read' ? r.readRevision : null)).toEqual([5])
+    })
+
+    it('tells the hub what the page has read at most once every five seconds while output keeps coming, and tells the last of it', async () => {
+        const told: number[] = []
+        cleanup = configureSessionReadState('hub-a:alice', async (_id, request) => {
+            told.push(request.type === 'read' ? request.readRevision : 0)
+            return { readState: server(request.type === 'read' ? request.readRevision : 0, 1) }
+        })
+        observeSessionReadStates([{ id: 's', readState: server() }])
+
+        // Thirteen seconds of output, a row a second, each acknowledged by the page as it renders.
+        for (let second = 1; second <= 13; second++) {
+            await vi.advanceTimersByTimeAsync(1_000)
+            markSessionSeen('s', second)
+            // Read on this page at once, whatever has been told.
+            expect(getSessionLastSeenAt('s')).toBe(second)
+        }
+        // The first at once, then one every five seconds: three where it was one a second (fourteen).
+        expect(told).toEqual([1, 5, 10])
+
+        // The last of it is told once the interval is up.
+        await vi.advanceTimersByTimeAsync(READ_STATE_TELL_INTERVAL_MS)
+        expect(told).toEqual([1, 5, 10, 13])
+        expect(JSON.parse(localStorage.getItem('hapi.sessionReadState.v1:hub-a:alice')!).s.pending).toBeUndefined()
+    })
+
+    it('tells a manual choice at once, in between two reads', async () => {
+        const sent: SessionReadStateRequest[] = []
+        cleanup = configureSessionReadState('hub-a:alice', async (_id, request) => {
+            sent.push({ ...request })
+            return { readState: server(0, sent.length, request.type === 'unread') }
+        })
+        markSessionSeen('s', 3)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(sent.map(request => request.type)).toEqual(['read'])
+
+        await vi.advanceTimersByTimeAsync(1_000)
+        markSessionUnread('s')
+        expect(sent.map(request => request.type)).toEqual(['read', 'unread'])
+    })
+
+    it('tells what the page has read and not told yet when the page goes into the background or goes away', async () => {
+        const told: number[] = []
+        cleanup = configureSessionReadState('hub-a:alice', async (_id, request) => {
+            told.push(request.type === 'read' ? request.readRevision : 0)
+            return { readState: server(request.type === 'read' ? request.readRevision : 0, 1) }
+        })
+        markSessionSeen('s', 3)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(told).toEqual([3])
+
+        // A read inside the interval waits for it.
+        await vi.advanceTimersByTimeAsync(1_000)
+        markSessionSeen('s', 5)
+        expect(told).toEqual([3])
+
+        vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+        document.dispatchEvent(new Event('visibilitychange'))
+        expect(told).toEqual([3, 5])
+
+        vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+        await vi.advanceTimersByTimeAsync(1_000)
+        markSessionSeen('s', 7)
+        expect(told).toEqual([3, 5])
+        window.dispatchEvent(new Event('pagehide'))
+        expect(told).toEqual([3, 5, 7])
     })
 })

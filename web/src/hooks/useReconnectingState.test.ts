@@ -78,6 +78,84 @@ describe('useReconnectingState', () => {
         expect(result.current.reason).toBeNull()
     })
 
+    it('shows the banner two seconds after a drop, and not six', () => {
+        const { result } = renderHook(() => useReconnectingState())
+
+        act(() => result.current.reportDisconnect('transport-error'))
+        act(() => { vi.advanceTimersByTime(RECONNECTING_BANNER_DELAY_MS - 1) })
+        expect(result.current.isReconnecting).toBe(false)
+        act(() => { vi.advanceTimersByTime(1) })
+        expect(result.current.isReconnecting).toBe(true)
+        expect(RECONNECTING_BANNER_DELAY_MS).toBe(2_000)
+    })
+
+    it('does not count the time a page is hidden towards the banner, so a stream the hub ended meanwhile is not announced on waking', () => {
+        // A page hidden for ten seconds has its held stream ended by the hub: the drop is reported while
+        // the page is hidden, and the stream is back within moments of the page being visible.
+        const { result } = renderHook(() => useReconnectingState())
+        const setHidden = (hidden: boolean) => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+            document.dispatchEvent(new Event('visibilitychange'))
+        }
+        try {
+            setHidden(true)
+            act(() => result.current.reportDisconnect('transport-error'))
+            act(() => { vi.advanceTimersByTime(RECONNECTING_BANNER_DELAY_MS * 10) })
+            expect(result.current.isReconnecting).toBe(false)
+
+            // Visible: the stream is still down, and the wait starts now.
+            setHidden(false)
+            act(() => { vi.advanceTimersByTime(RECONNECTING_BANNER_DELAY_MS - 1) })
+            expect(result.current.isReconnecting).toBe(false)
+            act(() => { vi.advanceTimersByTime(1) })
+            expect(result.current.isReconnecting).toBe(true)
+            expect(result.current.reason).toBe('transport-error')
+        } finally {
+            setHidden(false)
+        }
+    })
+
+    it('does not show the banner on waking when the stream came back while the page was hidden', () => {
+        const { result } = renderHook(() => useReconnectingState())
+        const setHidden = (hidden: boolean) => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+            document.dispatchEvent(new Event('visibilitychange'))
+        }
+        try {
+            setHidden(true)
+            act(() => result.current.reportDisconnect('transport-error'))
+            act(() => result.current.reportConnect())
+            setHidden(false)
+            act(() => { vi.advanceTimersByTime(RECONNECTING_BANNER_DELAY_MS * 2) })
+            expect(result.current.isReconnecting).toBe(false)
+        } finally {
+            setHidden(false)
+        }
+    })
+
+    it('stops the wait of a drop while the page is hidden and starts it afresh once the page is visible', () => {
+        const { result } = renderHook(() => useReconnectingState())
+        const setHidden = (hidden: boolean) => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+            document.dispatchEvent(new Event('visibilitychange'))
+        }
+        try {
+            act(() => result.current.reportDisconnect('error'))
+            act(() => { vi.advanceTimersByTime(RECONNECTING_BANNER_DELAY_MS - 500) })
+            setHidden(true)
+            act(() => { vi.advanceTimersByTime(RECONNECTING_BANNER_DELAY_MS * 5) })
+            expect(result.current.isReconnecting).toBe(false)
+
+            setHidden(false)
+            act(() => { vi.advanceTimersByTime(RECONNECTING_BANNER_DELAY_MS - 1) })
+            expect(result.current.isReconnecting).toBe(false)
+            act(() => { vi.advanceTimersByTime(1) })
+            expect(result.current.isReconnecting).toBe(true)
+        } finally {
+            setHidden(false)
+        }
+    })
+
     it('drops a pending banner when the hook unmounts', () => {
         const { result, unmount } = renderHook(() => useReconnectingState())
 

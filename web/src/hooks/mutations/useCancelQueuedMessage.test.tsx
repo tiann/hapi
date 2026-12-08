@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import type { ApiClient } from '@/api/client'
+import { ApiClient, WRITE_REQUEST_TIMEOUT_MS, type ApiClient as ApiClientType } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { useCancelQueuedMessage } from './useCancelQueuedMessage'
 
@@ -60,7 +60,7 @@ describe('useCancelQueuedMessage', () => {
         const api = {
             cancelMessage: vi.fn().mockResolvedValue({ status: 'busy', localId: 'local-1' }),
             getQueuedState: vi.fn().mockResolvedValue({ invokedLocalMessages: [], queuedLocalIds: ['local-1'] }),
-        } as unknown as ApiClient
+        } as unknown as ApiClientType
         const snapshot = makeSnapshot()
 
         const { result } = renderHook(() => useCancelQueuedMessage(api), { wrapper: createWrapper() })
@@ -89,7 +89,7 @@ describe('useCancelQueuedMessage', () => {
                 queuedLocalIds: [],
                 indeterminateLocalIds: ['local-1'],
             }),
-        } as unknown as ApiClient
+        } as unknown as ApiClientType
         const snapshot = makeSnapshot({ deliveryState: 'indeterminate' })
 
         const { result } = renderHook(() => useCancelQueuedMessage(api), { wrapper: createWrapper() })
@@ -118,7 +118,7 @@ describe('useCancelQueuedMessage', () => {
                 invokedLocalMessages: [{ localId: 'local-1', invokedAt: 42 }],
                 queuedLocalIds: [],
             }),
-        } as unknown as ApiClient
+        } as unknown as ApiClientType
         const snapshot = makeSnapshot({ deliveryState: 'indeterminate' })
 
         const { result } = renderHook(() => useCancelQueuedMessage(api), { wrapper: createWrapper() })
@@ -164,7 +164,7 @@ describe('useCancelQueuedMessage', () => {
                 invokedLocalMessages: [],
                 queuedLocalIds: ['local-1'],
             }),
-        } as unknown as ApiClient
+        } as unknown as ApiClientType
         const snapshot = makeSnapshot({ deliveryState: 'indeterminate' })
 
         const { result } = renderHook(() => useCancelQueuedMessage(api), { wrapper: createWrapper() })
@@ -185,4 +185,45 @@ describe('useCancelQueuedMessage', () => {
         }))
         expect(storeMocks.markMessagesRequeued).toHaveBeenCalledWith('session-1', ['local-1'])
     })
+
+    it('puts the row back, thirty seconds in, when the hub never answers the cancel, and says it stopped waiting', async () => {
+        vi.useFakeTimers()
+        const originalFetch = globalThis.fetch
+        try {
+            const line = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+                init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+            }))
+            globalThis.fetch = line as unknown as typeof globalThis.fetch
+            // The client itself, not a stand-in: the wait for the answer is its own.
+            const api = new ApiClient('test-token')
+            const { result } = renderHook(() => useCancelQueuedMessage(api), { wrapper: createWrapper() })
+            const snapshot = makeSnapshot()
+            let outcome: { status: string; reason?: unknown } | undefined
+            let cancel!: Promise<void>
+            act(() => {
+                cancel = result.current.mutateAsync({ sessionId: 'session-1', messageId: 'server-message-id', localId: 'local-1', snapshot })
+                    .then(() => { outcome = { status: 'answered' } }, (reason: unknown) => { outcome = { status: 'rejected', reason } })
+            })
+            await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+            // The row is gone from the bar at once, before the hub has said anything.
+            expect(storeMocks.removeOptimisticMessage).toHaveBeenCalledWith('session-1', 'local-1')
+            expect(storeMocks.appendOptimisticMessage).not.toHaveBeenCalled()
+            expect(line.mock.calls[0]?.[0]).toBe('/api/sessions/session-1/messages/server-message-id')
+            expect(line.mock.calls[0]?.[1]).toMatchObject({ method: 'DELETE' })
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(WRITE_REQUEST_TIMEOUT_MS - 1) })
+            expect(outcome).toBeUndefined()
+            expect(storeMocks.appendOptimisticMessage).not.toHaveBeenCalled()
+
+            // A cancel held for longer than the wait (thirty-five seconds on the line) is given up at thirty.
+            await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+            await cancel
+            expect(outcome).toMatchObject({ status: 'rejected', reason: { name: 'ApiTimeoutError', timedOut: true, method: 'DELETE' } })
+            expect(storeMocks.appendOptimisticMessage).toHaveBeenCalledWith('session-1', snapshot)
+        } finally {
+            globalThis.fetch = originalFetch
+            vi.useRealTimers()
+        }
+    })
 })
+

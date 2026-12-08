@@ -100,10 +100,11 @@ These constants come from the web reference client (`web/src/hooks/useSSE.ts`) a
 | Staleness threshold | 90 s | No frames (of any kind) for 90 s ⇒ tear down and reconnect. |
 | Watchdog tick | 10 s | Staleness check interval; **skip checks while backgrounded**. |
 | Foreground-resume staleness check | 45 s | On app-foreground, if the last frame is older than 45 s, reconnect immediately (an OS suspend can kill the socket without any error ever surfacing; one missed heartbeat interval is already enough to distrust it). |
-| Connect timeout | 10 s | An attempt that has not reached OPEN in 10 s is likely hung on a dead pooled socket — abandon it and retry on a fresh connection. |
+| Connect timeout | 10 s | An attempt that has not reached OPEN in 10 s is likely hung on a dead pooled socket — abandon it and retry on a fresh connection. That next attempt is not put on the backoff ladder and comes no sooner than 2 s later. |
 | Backoff | 1 s base, ×2, cap 30 s | Delay for attempt *n* (n ≥ 1) = `min(cap, 1000 · 2^(n-1))`. **First retry is immediate** (jitter only). |
 | Jitter | +0–500 ms | Uniform, added to every delay. |
-| Slow ceiling | 300 s after 8 attempts | A hub that stays unreachable is usually down for hours; each retry through a relay costs a TLS handshake. |
+| Slow ceiling | 60 s after 8 attempts | A hub that stays unreachable is usually down for hours; each retry through a relay costs a TLS handshake. No single wait is longer than a minute, so a line that returns without the browser saying so is picked up within one. |
+| Network back | retry at once | A retry still waiting for its turn is made as soon as the browser reports `online`. |
 | Backgrounded | defer retries | Do not schedule retries while backgrounded; reconnect immediately on foreground. Reset the attempt counter to 0 on every successful open. |
 
 Any received frame — heartbeat included — counts as activity for the staleness clock. Do not rely on a platform SSE library's built-in auto-reconnect: it will not honor the backoff, the background deferral, or the connect timeout.

@@ -563,6 +563,10 @@ export default {
   'dialog.delete.waitingForArchive': 'Waiting for archive to finish…',
   'dialog.delete.waitingForArchiveDescription': 'Archiving is still in progress. Wait for it to finish, then confirm deletion.',
   'dialog.error.default': 'Operation failed. Please try again.',
+  'request.noAnswer': 'The server did not answer within {seconds} seconds. Check the connection and try again.',
+  'request.unreachable': 'Could not reach the server. Check the connection and try again.',
+  'session.configChange.unconfirmed': 'Change not confirmed',
+  'tool.requestGone': 'The agent is no longer waiting for this answer.',
 
   // Session export
   'session.export.title': 'Export conversation',
@@ -968,6 +972,7 @@ export default {
   'queuedMessages.editCurrentDraftKept': 'Queued message cancelled — current draft and schedule were kept.',
   'queuedMessages.steer': 'Deliver into the running turn now',
   'queuedMessages.steerFailed': 'Steer failed — message stays queued',
+  'queuedMessages.cancelFailed': 'Could not cancel — the message is still there',
   'queuedMessages.steerRequesting': 'Requesting delivery…',
   'queuedMessages.deliveryPending': 'Waiting for agent confirmation',
   'queuedMessages.steerOutcomeUnknown': 'Delivery outcome unknown — retry or cancel explicitly',

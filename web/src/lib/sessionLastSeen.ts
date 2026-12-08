@@ -73,17 +73,66 @@ function effective(entry?: Entry, incoming?: SessionReadState): SessionReadState
 }
 
 /** Scope includes the authenticated namespace; never re-use another hub's outbox. */
+/**
+ * How often at most what the page has read is told to the hub while more of it keeps arriving. A
+ * conversation following its output acknowledges every row as it renders — a request a second while
+ * an agent streams (13 s of output were 14 requests), on a line that has better uses for its
+ * uplink. The first is told at once and the rest once the interval is up, so 13 s of output are two
+ * or three; the last of it is told whatever else. What the page has read is so on this device at
+ * once either way — this is for the unread mark on its other devices.
+ */
+export const READ_STATE_TELL_INTERVAL_MS = 5_000
+let tellTimer: ReturnType<typeof setTimeout> | undefined
+let toldAt = Number.NEGATIVE_INFINITY
+
+/** Whether everything still waiting to be told is what the page has read (a manual unread choice is not held back). */
+function onlyReadsWaiting(key = scope): boolean {
+    return Object.values(readStore(key)).every(entry => entry.pending === undefined || entry.pending.request.type === 'read')
+}
+
+/** Tells what the page has read: at once when nothing was told in the last interval, and otherwise once it is up. */
+function tellReads(): void {
+    if (tellTimer !== undefined) return
+    const wait = READ_STATE_TELL_INTERVAL_MS - (Date.now() - toldAt)
+    if (wait <= 0) {
+        toldAt = Date.now()
+        void flushSessionReadState()
+        return
+    }
+    tellTimer = setTimeout(() => {
+        tellTimer = undefined
+        tellReads()
+    }, wait)
+}
+
+function cancelTell(): void {
+    if (tellTimer !== undefined) clearTimeout(tellTimer)
+    tellTimer = undefined
+}
+
 export function configureSessionReadState(key: string, send: Sender): () => void {
     scope = key
     sender = send
+    // Told from the start again: nothing of this page's reading has been told on this connection.
+    cancelTell()
+    toldAt = Number.NEGATIVE_INFINITY
     notify()
     void flushSessionReadState()
     const retryNow = () => { void flushSessionReadState() }
     window.addEventListener('online', retryNow)
     window.addEventListener('focus', retryNow)
+    // What the page has read and not told yet is told before nobody is left to tell it: going away, or
+    // into the background, where the browser may freeze the page before the interval is up.
+    const tellNow = () => { void flushSessionReadState() }
+    const tellWhenHidden = () => { if (document.hidden) tellNow() }
+    document.addEventListener('visibilitychange', tellWhenHidden)
+    window.addEventListener('pagehide', tellNow)
     return () => {
         window.removeEventListener('online', retryNow)
         window.removeEventListener('focus', retryNow)
+        document.removeEventListener('visibilitychange', tellWhenHidden)
+        window.removeEventListener('pagehide', tellNow)
+        cancelTell()
         if (sender === send) { sender = null; clearTimeout(retry) }
     }
 }
@@ -96,6 +145,8 @@ export async function flushSessionReadState(): Promise<void> {
     const key = scope
     const send = sender
     let failed = false
+    /** A read put back by the hub's answer to a manual choice: that one is settled at once, like the choice. */
+    let settleAtOnce = false
     try {
         for (const id of Object.keys(readStore(key))) {
             if (sender !== send || scope !== key) break
@@ -145,8 +196,10 @@ export async function flushSessionReadState(): Promise<void> {
                             if (failure.status === 409 && body.readState && !current.server.manualUnread
                                 && fallback && fallback.readRevision > current.server.readRevision) restore = fallback
                         } catch { /* a removed/replaced session has no read state */ }
-                        if (restore) current.pending = { id: randomId(), request: restore }
-                        else delete current.pending
+                        if (restore) {
+                            current.pending = { id: randomId(), request: restore }
+                            settleAtOnce = true
+                        } else delete current.pending
                         if (!save(store, key)) failed = true
                         if (scope === key) notify()
                     }
@@ -162,7 +215,12 @@ export async function flushSessionReadState(): Promise<void> {
         running = false
         clearTimeout(retry)
         if (Object.values(readStore()).some(entry => entry.pending)) {
-            retry = setTimeout(() => { void flushSessionReadState() }, failed ? 5_000 : 0)
+            if (!failed && !settleAtOnce && onlyReadsWaiting()) {
+                // What came in while this one was out is the page's reading, and it waits for its interval like any.
+                tellReads()
+            } else {
+                retry = setTimeout(() => { void flushSessionReadState() }, failed ? 5_000 : 0)
+            }
         }
     }
 }
@@ -197,7 +255,11 @@ function enqueue(sessionId: string, request: SessionReadStateRequest): void {
         ? entry.server.readRevision : undefined
     store[sessionId] = { ...entry, pending: { id: randomId(), request, manualReadFrom } }
     // Persistence failure must not claim a successful local read.
-    if (save(store)) { notify(); void flushSessionReadState() }
+    if (save(store)) {
+        notify()
+        if (request.type === 'read') tellReads()
+        else void flushSessionReadState()
+    }
 }
 
 /** A visible chat following its tail acknowledges output as it renders. Until
