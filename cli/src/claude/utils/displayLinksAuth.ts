@@ -5,6 +5,7 @@ import {
     mkdirSync,
     readFileSync,
     renameSync,
+    rmSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs'
@@ -28,23 +29,29 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  * Session-scoped secret for POST /display-links. Stored under happy home with
  * mode 0600 - never published in hub metadata or launch argv.
  *
- * `wx` / exclusive link makes this first-writer-wins so the listener's cached
- * token always matches disk; last-wins is unsafe because the source caches.
+ * Exclusive link makes this first-writer-wins so the listener's cached token
+ * always matches disk; last-wins is unsafe because the source caches.
  *
- * Publish writes the complete credential to a private temp, then `linkSync`
- * into the final path so readers never observe an empty or partial file.
- * Cross-device filesystems that reject hard links fall back to exclusive `wx`
- * of the complete buffer (same first-writer-wins; brief open→write window only
- * on that fallback).
+ * Happy path: write complete bytes to a private temp, then `linkSync` into the
+ * final path so readers never observe an empty or partial file (lock-free).
  *
- * Empty-file recovery: no current same-filesystem writer can produce an empty
- * credential — the final path appears only via link of a complete temp (or
- * exclusive wx of complete bytes). An existing empty file is therefore legacy
- * (older versions or a crashed direct-write). On `EEXIST` with an empty
- * re-read, recovery mints via temp + rename-over; concurrent recoverers can
- * still race, but the window is vanishingly rare and the worst case is a
- * cached-token 401 (already retried on the paint path).
+ * When hard links are unavailable (EXDEV/EPERM/ENOTSUP) or an empty legacy
+ * file needs recovery, a narrow `${path}.init` mkdir lock serializes the
+ * wx / rename-over path. That lock has no holder stamp and no stale reclaim
+ * hydra — waiters re-read the published token; a dead lock is force-removed
+ * once at the wait deadline.
+ *
+ * Empty-file recovery: no current same-filesystem (link) writer can produce
+ * an empty credential. An existing empty file is therefore legacy (older
+ * versions or a crashed direct-write). Recovery runs under the init lock.
  */
+
+const INIT_LOCK_WAIT_MS = 5_000
+
+function sleepMs(ms: number): void {
+    const buf = new Int32Array(new SharedArrayBuffer(4))
+    Atomics.wait(buf, 0, 0, ms)
+}
 
 function readPublishedDisplayLinksToken(path: string): string | null {
     if (!existsSync(path)) return null
@@ -52,17 +59,18 @@ function readPublishedDisplayLinksToken(path: string): string | null {
     return existing || null
 }
 
-/**
- * First-writer-wins publish: complete bytes in temp, then exclusive link (or
- * wx fallback). Returns whether this caller created the final path.
- */
-function tryPublishExclusiveDisplayLinksToken(path: string, token: string): 'created' | 'exists' {
-    const content = `${token}\n`
+function writeCompleteTemp(path: string, token: string): string {
     const tmp = join(
         dirname(path),
         `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
     )
-    writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 })
+    writeFileSync(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
+    return tmp
+}
+
+/** Lock-free first-writer-wins via hard link of a complete temp. */
+function tryPublishViaLink(path: string, token: string): 'created' | 'exists' | 'unsupported' {
+    const tmp = writeCompleteTemp(path, token)
     try {
         try {
             linkSync(tmp, path)
@@ -72,18 +80,8 @@ function tryPublishExclusiveDisplayLinksToken(path: string, token: string): 'cre
                 ? (error as NodeJS.ErrnoException).code
                 : undefined
             if (code === 'EEXIST') return 'exists'
-            // No hard links (EXDEV/EPERM/ENOTSUP) — exclusive create of complete bytes.
             if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOTSUP' || code === 'EINVAL') {
-                try {
-                    writeFileSync(path, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-                    return 'created'
-                } catch (wxError) {
-                    const wxCode = wxError && typeof wxError === 'object' && 'code' in wxError
-                        ? (wxError as NodeJS.ErrnoException).code
-                        : undefined
-                    if (wxCode === 'EEXIST') return 'exists'
-                    throw wxError
-                }
+                return 'unsupported'
             }
             throw error
         }
@@ -96,16 +94,9 @@ function tryPublishExclusiveDisplayLinksToken(path: string, token: string): 'cre
     }
 }
 
-/**
- * Legacy empty-file recovery only — see module comment. Mint privately, then
- * rename over the empty path so the final name never holds a partial write.
- */
+/** Legacy empty recovery under the init lock — temp + rename-over. */
 function replaceEmptyDisplayLinksTokenFile(path: string, token: string): string {
-    const tmp = join(
-        dirname(path),
-        `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
-    )
-    writeFileSync(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
+    const tmp = writeCompleteTemp(path, token)
     try {
         renameSync(tmp, path)
     } catch (error) {
@@ -119,18 +110,89 @@ function replaceEmptyDisplayLinksTokenFile(path: string, token: string): string 
     return token
 }
 
+/**
+ * Serialize wx fallback + empty recovery. Waiters adopt a published peer
+ * token; a crashed lock dir is force-removed once at the deadline.
+ */
+function mintUnderInitLock(path: string, token: string): string {
+    const lockDir = `${path}.init`
+    const deadline = Date.now() + INIT_LOCK_WAIT_MS
+    let forcedStale = false
+    while (true) {
+        try {
+            mkdirSync(lockDir)
+            try {
+                const underLock = readPublishedDisplayLinksToken(path)
+                if (underLock) return underLock
+                const linked = tryPublishViaLink(path, token)
+                if (linked === 'created') return token
+                if (linked === 'exists') {
+                    const peer = readPublishedDisplayLinksToken(path)
+                    if (peer) return peer
+                    return replaceEmptyDisplayLinksTokenFile(path, token)
+                }
+                // No hard links: exclusive wx of complete bytes while holding init.
+                try {
+                    writeFileSync(path, `${token}\n`, {
+                        encoding: 'utf8',
+                        mode: 0o600,
+                        flag: 'wx',
+                    })
+                    return token
+                } catch (wxError) {
+                    const wxCode = wxError && typeof wxError === 'object' && 'code' in wxError
+                        ? (wxError as NodeJS.ErrnoException).code
+                        : undefined
+                    if (wxCode !== 'EEXIST') throw wxError
+                    const peer = readPublishedDisplayLinksToken(path)
+                    if (peer) return peer
+                    return replaceEmptyDisplayLinksTokenFile(path, token)
+                }
+            } finally {
+                try {
+                    rmSync(lockDir, { recursive: true, force: true })
+                } catch {
+                    // Best-effort unlock.
+                }
+            }
+        } catch (error) {
+            const code = error && typeof error === 'object' && 'code' in error
+                ? (error as NodeJS.ErrnoException).code
+                : undefined
+            if (code !== 'EEXIST') throw error
+            const peer = readPublishedDisplayLinksToken(path)
+            if (peer) return peer
+            if (Date.now() >= deadline) {
+                if (!forcedStale) {
+                    forcedStale = true
+                    try {
+                        rmSync(lockDir, { recursive: true, force: true })
+                    } catch {
+                        // Retry mkdir below.
+                    }
+                    continue
+                }
+                throw new Error('timed out waiting for display-links credential init')
+            }
+            sleepMs(25)
+        }
+    }
+}
+
 export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapiHomeDir()): string {
     const path = displayLinksTokenPath(sessionId, homeDir)
     const existing = readPublishedDisplayLinksToken(path)
     if (existing) return existing
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     const token = randomBytes(32).toString('hex')
-    const outcome = tryPublishExclusiveDisplayLinksToken(path, token)
-    if (outcome === 'created') return token
-    const peer = readPublishedDisplayLinksToken(path)
-    if (peer) return peer
-    // Empty legacy survivor — see module comment on empty-file recovery.
-    return replaceEmptyDisplayLinksTokenFile(path, token)
+    const linked = tryPublishViaLink(path, token)
+    if (linked === 'created') return token
+    if (linked === 'exists') {
+        const peer = readPublishedDisplayLinksToken(path)
+        if (peer) return peer
+    }
+    // Empty legacy file, or hard links unavailable — serialize wx / rename-over.
+    return mintUnderInitLock(path, token)
 }
 
 export type DisplayLinksCredential =

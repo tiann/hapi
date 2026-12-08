@@ -20,6 +20,7 @@ import {
     mkdirSync,
     readFileSync,
     renameSync,
+    rmSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs'
@@ -65,52 +66,39 @@ function readPublishedDisplayLinksToken(tokenPath) {
     return existing || null
 }
 
-/**
- * Match CLI ensureDisplayLinksToken.
- *
- * Exclusive link / `wx` makes this first-writer-wins so the listener's cached
- * token always matches disk; last-wins is unsafe because the source caches.
- *
- * Publish writes complete bytes to a private temp, then linkSync into the
- * final path so readers never see an empty/partial file (wx fallback only
- * when hard links are unavailable). Empty files are legacy; on EEXIST with
- * empty re-read, mint via temp + rename-over.
- */
-function ensureDisplayLinksTokenFile(tokenPath) {
-    const existing = readPublishedDisplayLinksToken(tokenPath)
-    if (existing) return existing
-    mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
-    const token = randomBytes(32).toString('hex')
-    const content = `${token}\n`
+const INIT_LOCK_WAIT_MS = 5_000
+
+function sleepMs(ms) {
+    const buf = new Int32Array(new SharedArrayBuffer(4))
+    Atomics.wait(buf, 0, 0, ms)
+}
+
+function writeCompleteTemp(tokenPath, token) {
     const tmp = join(
         dirname(tokenPath),
         `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
     )
-    writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 })
-    let created = false
+    writeFileSync(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
+    return tmp
+}
+
+function tryPublishViaLink(tokenPath, token) {
+    const tmp = writeCompleteTemp(tokenPath, token)
     try {
         try {
             linkSync(tmp, tokenPath)
-            created = true
+            return 'created'
         } catch (error) {
-            if (error?.code === 'EEXIST') {
-                created = false
-            } else if (
+            if (error?.code === 'EEXIST') return 'exists'
+            if (
                 error?.code === 'EXDEV'
                 || error?.code === 'EPERM'
                 || error?.code === 'ENOTSUP'
                 || error?.code === 'EINVAL'
             ) {
-                try {
-                    writeFileSync(tokenPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-                    created = true
-                } catch (wxError) {
-                    if (wxError?.code !== 'EEXIST') throw wxError
-                    created = false
-                }
-            } else {
-                throw error
+                return 'unsupported'
             }
+            throw error
         }
     } finally {
         try {
@@ -119,25 +107,102 @@ function ensureDisplayLinksTokenFile(tokenPath) {
             // Best-effort temp cleanup.
         }
     }
-    if (created) return token
-    const peer = readPublishedDisplayLinksToken(tokenPath)
-    if (peer) return peer
-    const recoverTmp = join(
-        dirname(tokenPath),
-        `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
-    )
-    writeFileSync(recoverTmp, content, { encoding: 'utf8', mode: 0o600 })
+}
+
+function replaceEmptyTokenFile(tokenPath, token) {
+    const tmp = writeCompleteTemp(tokenPath, token)
     try {
-        renameSync(recoverTmp, tokenPath)
-    } catch (renameError) {
+        renameSync(tmp, tokenPath)
+    } catch (error) {
         try {
-            unlinkSync(recoverTmp)
+            unlinkSync(tmp)
         } catch {
             // Best-effort cleanup if rename failed.
         }
-        throw renameError
+        throw error
     }
     return token
+}
+
+/**
+ * Match CLI ensureDisplayLinksToken.
+ *
+ * Exclusive link makes this first-writer-wins so the listener's cached token
+ * always matches disk; last-wins is unsafe because the source caches.
+ * Happy path is lock-free temp+linkSync. wx / empty recovery serializes on
+ * `${path}.init` (no holder/reclaim hydra — waiters re-read; dead lock force-
+ * removed once at deadline).
+ */
+function mintUnderInitLock(tokenPath, token) {
+    const lockDir = `${tokenPath}.init`
+    const deadline = Date.now() + INIT_LOCK_WAIT_MS
+    let forcedStale = false
+    while (true) {
+        try {
+            mkdirSync(lockDir)
+            try {
+                const underLock = readPublishedDisplayLinksToken(tokenPath)
+                if (underLock) return underLock
+                const linked = tryPublishViaLink(tokenPath, token)
+                if (linked === 'created') return token
+                if (linked === 'exists') {
+                    const peer = readPublishedDisplayLinksToken(tokenPath)
+                    if (peer) return peer
+                    return replaceEmptyTokenFile(tokenPath, token)
+                }
+                try {
+                    writeFileSync(tokenPath, `${token}\n`, {
+                        encoding: 'utf8',
+                        mode: 0o600,
+                        flag: 'wx',
+                    })
+                    return token
+                } catch (wxError) {
+                    if (wxError?.code !== 'EEXIST') throw wxError
+                    const peer = readPublishedDisplayLinksToken(tokenPath)
+                    if (peer) return peer
+                    return replaceEmptyTokenFile(tokenPath, token)
+                }
+            } finally {
+                try {
+                    rmSync(lockDir, { recursive: true, force: true })
+                } catch {
+                    // Best-effort unlock.
+                }
+            }
+        } catch (error) {
+            if (error?.code !== 'EEXIST') throw error
+            const peer = readPublishedDisplayLinksToken(tokenPath)
+            if (peer) return peer
+            if (Date.now() >= deadline) {
+                if (!forcedStale) {
+                    forcedStale = true
+                    try {
+                        rmSync(lockDir, { recursive: true, force: true })
+                    } catch {
+                        // Retry mkdir below.
+                    }
+                    continue
+                }
+                throw new Error('timed out waiting for display-links credential init')
+            }
+            sleepMs(25)
+        }
+    }
+}
+
+function ensureDisplayLinksTokenFile(tokenPath) {
+    const existing = readPublishedDisplayLinksToken(tokenPath)
+    if (existing) return existing
+    mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
+    const token = randomBytes(32).toString('hex')
+    const linked = tryPublishViaLink(tokenPath, token)
+    if (linked === 'created') return token
+    if (linked === 'exists') {
+        const peer = readPublishedDisplayLinksToken(tokenPath)
+        if (peer) return peer
+    }
+    return mintUnderInitLock(tokenPath, token)
 }
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])

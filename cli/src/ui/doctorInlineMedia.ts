@@ -165,17 +165,25 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
     checks.push({
         ok: helperScriptExists,
-        label: 'Helper script (repo shell fallback)',
+        label: 'Helper script (repo image shell fallback)',
         detail: helperScriptDetail,
     })
 
     const sdkOk = mcpSdkResolvable()
     checks.push({
         ok: sdkOk,
-        label: '@modelcontextprotocol/sdk (repo shell fallback)',
+        label: '@modelcontextprotocol/sdk (repo image shell fallback)',
         detail: helperScriptPath === null
             ? 'not applicable (packaged install)'
             : (sdkOk ? 'resolvable from cli or repo root' : 'not found — optional outside source checkout'),
+    })
+
+    // Packaged installs ship `hapi display-links` (loopback POST); only the
+    // image helper script requires a source checkout.
+    checks.push({
+        ok: true,
+        label: 'display-links shell command',
+        detail: 'hapi display-links <href> [title]',
     })
 
     const envSessionId = process.env.HAPI_SESSION_ID
@@ -266,9 +274,11 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
 
     console.log(chalk.bold('\nAgent inline path'))
-    console.log(chalk.gray('  1. MCP tool display_image / display_video / display_media in the running session (ACP flavors via hapi bridge); display_links MCP is Cursor-only as hapi_<sessionId>_display_links; shell fallback is POST /display-links'))
+    console.log(chalk.gray('  1. MCP tool display_image / display_video / display_media in the running session (ACP flavors via hapi bridge); display_links MCP is Cursor-only as hapi_<sessionId>_display_links'))
+    console.log(chalk.gray('  2. display-links shell (all installs, loopback POST /display-links):'))
+    console.log(chalk.green('    hapi display-links <href> [title]'))
     if (shellFallbackScriptPath) {
-        console.log(chalk.gray('  2. Shell fallback (HAPI session id prefix, not cursorSessionId):'))
+        console.log(chalk.gray('  3. Image shell fallback (HAPI session id prefix, not cursorSessionId; source checkout):'))
         if (withBridge.length > 0) {
             console.log(chalk.green(`    ${formatInlineMediaCommand(shellFallbackScriptPath, withBridge[0].prefix)}`))
         } else if (envSessionId) {
@@ -277,7 +287,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
             console.log(chalk.gray(`    ${formatInlineMediaCommand(shellFallbackScriptPath, '<hapi-session-prefix>')}`))
         }
     } else {
-        console.log(chalk.gray('  2. Shell fallback unavailable (packaged install / no repo checkout) — use MCP tools only'))
+        console.log(chalk.gray('  3. Image shell fallback unavailable (packaged install / no repo checkout) — use MCP display_image / display_video / display_media'))
     }
 
     // Core health: hub auth + live bridge or session id. Repo shell helper is optional.

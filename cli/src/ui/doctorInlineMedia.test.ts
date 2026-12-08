@@ -133,30 +133,35 @@ describe('runDoctorInlineMedia output', () => {
         }
     })
 
-    it('reports the repo shell fallback as not applicable in a compiled install instead of a fabricated path', async () => {
+    it('reports the repo image shell fallback as not applicable in a compiled install instead of a fabricated path', async () => {
         isBunCompiledMock.mockReturnValue(true)
 
         const code = await runDoctorInlineMedia()
         const text = stripAnsi(output.join('\n'))
 
-        expect(text).toContain('Helper script (repo shell fallback): not applicable (packaged install — use the MCP tools)')
-        expect(text).toContain('@modelcontextprotocol/sdk (repo shell fallback): not applicable (packaged install)')
+        expect(text).toContain('Helper script (repo image shell fallback): not applicable (packaged install — use the MCP tools)')
+        expect(text).toContain('@modelcontextprotocol/sdk (repo image shell fallback): not applicable (packaged install)')
+        expect(text).toContain('display-links shell command: hapi display-links <href> [title]')
         // Nothing may present a derived (virtual filesystem) path as a usable location.
         expect(text).not.toContain('missing:')
         expect(text).not.toContain('~BUN')
         expect(text).not.toMatch(/[A-Za-z]:\\scripts/)
-        expect(text).toContain('2. Shell fallback unavailable (packaged install / no repo checkout) — use MCP tools only')
+        expect(text).toContain('2. display-links shell (all installs, loopback POST /display-links):')
+        expect(text).toContain('hapi display-links <href> [title]')
+        expect(text).toContain('3. Image shell fallback unavailable (packaged install / no repo checkout)')
         expect(code).toBe(0)
     })
 
-    it('still reports a missing helper script when a checkout exists but is incomplete', async () => {
+    it('still reports a missing image helper script when a checkout exists but is incomplete', async () => {
         const code = await runDoctorInlineMedia()
         const text = stripAnsi(output.join('\n'))
 
-        expect(text).toContain('Helper script (repo shell fallback): missing:')
+        expect(text).toContain('Helper script (repo image shell fallback): missing:')
         expect(text).toContain('(optional outside source checkout)')
-        expect(text).toContain('@modelcontextprotocol/sdk (repo shell fallback): not found — optional outside source checkout')
-        expect(text).toContain('2. Shell fallback unavailable (packaged install / no repo checkout) — use MCP tools only')
+        expect(text).toContain('@modelcontextprotocol/sdk (repo image shell fallback): not found — optional outside source checkout')
+        expect(text).toContain('display-links shell command: hapi display-links <href> [title]')
+        expect(text).toContain('2. display-links shell (all installs, loopback POST /display-links):')
+        expect(text).toContain('3. Image shell fallback unavailable (packaged install / no repo checkout)')
         expect(code).toBe(0)
     })
 })
