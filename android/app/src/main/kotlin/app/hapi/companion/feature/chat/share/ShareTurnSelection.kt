@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.chat.share
 
+import app.hapi.companion.feature.chat.formatDisplayLinksText
 import app.hapi.companion.feature.chat.stableId
 import app.hapi.protocol.chat.AgentTextBlock
 import app.hapi.protocol.chat.CliOutputBlock
@@ -7,7 +8,6 @@ import app.hapi.protocol.chat.CodexReview
 import app.hapi.protocol.chat.CodexReviewBlock
 import app.hapi.protocol.chat.DisplayLinksBlock
 import app.hapi.protocol.chat.GeneratedImageBlock
-import app.hapi.protocol.chat.NormalizedAgentContent
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.visibleBlockRole
@@ -100,7 +100,7 @@ object ShareTurnSelection {
 
         is AgentTextBlock -> textSegment("assistant", block.text.trim())
         is CodexReviewBlock -> textSegment("assistant", codexReviewText(block.review))
-        is DisplayLinksBlock -> textSegment("assistant", displayLinksText(block.urls))
+        is DisplayLinksBlock -> textSegment("assistant", formatDisplayLinksText(block.urls))
         is GeneratedImageBlock -> {
             val name = block.fileName.trim()
             if (name.isEmpty()) null
@@ -113,17 +113,6 @@ object ShareTurnSelection {
     private fun textSegment(role: String, text: String): ShareTurnSegment? =
         if (text.isEmpty()) null
         else ShareTurnSegment(role, ShareTurnSegmentKind.TEXT, text)
-
-    /** Link cards enter the card as title (when present) plus href. */
-    private fun displayLinksText(urls: List<NormalizedAgentContent.DisplayLinkItem>): String =
-        urls.mapNotNull { item ->
-            val href = item.href.trim()
-            if (href.isEmpty()) null
-            else {
-                val title = item.title?.trim()?.takeIf { it.isNotEmpty() }
-                if (title != null) "$title\n$href" else href
-            }
-        }.joinToString("\n\n")
 
     /** Review cards enter the card as their explanation plus findings. */
     private fun codexReviewText(review: CodexReview): String = buildString {

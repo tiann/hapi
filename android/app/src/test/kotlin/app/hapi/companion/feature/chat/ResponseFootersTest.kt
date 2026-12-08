@@ -6,6 +6,8 @@ import app.hapi.protocol.chat.AgentTextBlock
 import app.hapi.protocol.chat.CliOutputBlock
 import app.hapi.protocol.chat.CodexReview
 import app.hapi.protocol.chat.CodexReviewFinding
+import app.hapi.protocol.chat.DisplayLinksBlock
+import app.hapi.protocol.chat.NormalizedAgentContent
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
 import kotlinx.serialization.json.JsonElement
@@ -71,6 +73,28 @@ class ResponseFootersTest {
     @Test fun `tool-only responses have no copy text`() {
         val result = footers(user("u1"), previewToolCall("t1", "Bash"))
         assertNull(result.getValue("t1").copyText)
+    }
+
+    @Test fun `link-only responses keep copy and share text`() {
+        val links = DisplayLinksBlock(
+            id = "d1",
+            localId = null,
+            createdAt = 0,
+            invokedAt = null,
+            urls = listOf(
+                NormalizedAgentContent.DisplayLinkItem(
+                    href = "https://example.com/report",
+                    title = "Q3 report",
+                ),
+            ),
+            meta = null,
+        )
+        val result = footers(user("u1"), links)
+        assertEquals("Q3 report\nhttps://example.com/report", result.getValue("d1").copyText)
+        assertEquals(
+            "> hi\n\nQ3 report\nhttps://example.com/report",
+            turnShareText(listOf(user("u1"), links), "d1"),
+        )
     }
 
     @Test fun `details come from the first block with usage labels`() {

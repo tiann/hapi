@@ -1603,8 +1603,9 @@ describe('startHappyServer display_links', () => {
             arguments: await mcpAuthArgs({ urls: [{ href: 'https://example.com/x' }] })
         }) as ToolResult
 
+        // Required in the MCP schema — SDK rejects before the handler runs.
         expect(result.isError).toBe(true)
-        expect(result.content?.[0]?.text).toMatch(/requires sessionId/)
+        expect(result.content?.[0]?.text).toMatch(/Input validation|-32602|sessionId/i)
         expect(sendAgentMessage).not.toHaveBeenCalled()
     })
 
