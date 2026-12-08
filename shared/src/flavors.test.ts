@@ -3,7 +3,7 @@ import {
     Flavors,
     getFlavorForNativeIdField,
     getFlavorLabel,
-    getLegacyNativeIdFieldsInReadOrder,
+    getLegacyNativeIdFieldsInDisplayOrder,
     getNativeChatStore,
     getNativeIdDedupPolicy,
     getNativeIdentityBinding,
@@ -21,7 +21,7 @@ import {
     isKnownFlavor,
     isPermissionModeAllowedForFlavor,
     isSteeringSupportedForFlavor,
-    resolveNativeIdFromMetadata,
+    resolveNativeIdForDedup,
     isSteeringSupportedForSession,
     resolveHapiYoloPermissionMode,
     supportsEffort,
@@ -222,7 +222,7 @@ describe('isMachineScopedNativeId', () => {
     })
 })
 
-describe('resolveNativeIdFromMetadata', () => {
+describe('resolveNativeIdForDedup', () => {
     test('reads only the declared field of a known flavor', () => {
         const metadata = {
             flavor: 'codex',
@@ -230,50 +230,62 @@ describe('resolveNativeIdFromMetadata', () => {
             claudeSessionId: 'cl-1',
             agentSessionId: 'flattened'
         }
-        expect(resolveNativeIdFromMetadata(metadata)).toEqual({ field: 'codexSessionId', value: 'cx-1' })
+        expect(resolveNativeIdForDedup(metadata)).toEqual({ field: 'codexSessionId', value: 'cx-1' })
     })
 
     test('ignores a stale field of another flavor', () => {
         const metadata = { flavor: 'claude', claudeSessionId: 'cl-1', codexSessionId: 'cx-stale' }
-        expect(resolveNativeIdFromMetadata(metadata)).toEqual({ field: 'claudeSessionId', value: 'cl-1' })
-        expect(resolveNativeIdFromMetadata({ flavor: 'claude', codexSessionId: 'cx-stale' })).toBeNull()
+        expect(resolveNativeIdForDedup(metadata)).toEqual({ field: 'claudeSessionId', value: 'cl-1' })
+        expect(resolveNativeIdForDedup({ flavor: 'claude', codexSessionId: 'cx-stale' })).toBeNull()
     })
 
-    test('honors the acceptsField filter for a known flavor', () => {
-        const metadata = { flavor: 'kimi', kimiSessionId: 'k-1', agentSessionId: 'k-1' }
-        expect(resolveNativeIdFromMetadata(metadata, () => false)).toBeNull()
-        expect(resolveNativeIdFromMetadata(metadata, (field) => field === 'kimiSessionId'))
-            .toEqual({ field: 'kimiSessionId', value: 'k-1' })
+    test('a known flavor that is not merged by raw id resolves nothing', () => {
+        expect(resolveNativeIdForDedup({ flavor: 'kimi', kimiSessionId: 'k-1', agentSessionId: 'k-1' })).toBeNull()
+        expect(resolveNativeIdForDedup({ flavor: 'dsh', dshSessionId: 'd-1', agentSessionId: 'd-1' })).toBeNull()
     })
 
-    test('unknown, null and missing flavors read the legacy order', () => {
+    test('unknown, null and missing flavors read the hub legacy dedup order', () => {
         const metadata = {
             claudeSessionId: 'cl-legacy',
             codexSessionId: 'cx-legacy',
             cursorSessionId: 'cu-legacy'
         }
         for (const flavor of ['not-a-flavor', null, undefined]) {
-            expect(resolveNativeIdFromMetadata({ ...metadata, flavor }))
+            expect(resolveNativeIdForDedup({ ...metadata, flavor }))
                 .toEqual({ field: 'codexSessionId', value: 'cx-legacy' })
         }
-        expect(resolveNativeIdFromMetadata({ claudeSessionId: 'cl-legacy', cursorSessionId: 'cu-legacy' }))
+        expect(resolveNativeIdForDedup({ claudeSessionId: 'cl-legacy', cursorSessionId: 'cu-legacy' }))
             .toEqual({ field: 'claudeSessionId', value: 'cl-legacy' })
-        expect(resolveNativeIdFromMetadata({ cursorSessionId: 'cu-legacy', kimiSessionId: 'k-legacy' }))
+        expect(resolveNativeIdForDedup({ cursorSessionId: 'cu-legacy', kimiSessionId: 'k-legacy' }))
             .toEqual({ field: 'cursorSessionId', value: 'cu-legacy' })
     })
 
+    test('a legacy row resolves Cursor before a stale Antigravity id, and Pi before it', () => {
+        expect(resolveNativeIdForDedup({ cursorSessionId: 'cu-1', agySessionId: 'agy-stale' }))
+            .toEqual({ field: 'cursorSessionId', value: 'cu-1' })
+        expect(resolveNativeIdForDedup({ piSessionId: 'pi-1', agySessionId: 'agy-stale' }))
+            .toEqual({ field: 'piSessionId', value: 'pi-1' })
+        expect(resolveNativeIdForDedup({ piSessionId: 'pi-1' }))
+            .toEqual({ field: 'piSessionId', value: 'pi-1' })
+    })
+
+    test('a legacy row never resolves a Kimi or DSH id', () => {
+        expect(resolveNativeIdForDedup({ kimiSessionId: 'k-legacy' })).toBeNull()
+        expect(resolveNativeIdForDedup({ dshSessionId: 'd-legacy' })).toBeNull()
+    })
+
     test('a summary row with only agentSessionId resolves to the declared or first legacy field', () => {
-        expect(resolveNativeIdFromMetadata({ flavor: 'codex', agentSessionId: 'flat-1' }))
+        expect(resolveNativeIdForDedup({ flavor: 'codex', agentSessionId: 'flat-1' }))
             .toEqual({ field: 'codexSessionId', value: 'flat-1' })
-        expect(resolveNativeIdFromMetadata({ agentSessionId: 'flat-2' }))
+        expect(resolveNativeIdForDedup({ agentSessionId: 'flat-2' }))
             .toEqual({ field: 'codexSessionId', value: 'flat-2' })
     })
 
     test('ignores empty ids and missing metadata', () => {
-        expect(resolveNativeIdFromMetadata({ flavor: 'codex', codexSessionId: '', agentSessionId: '' })).toBeNull()
-        expect(resolveNativeIdFromMetadata({ flavor: 'codex', codexSessionId: '' })).toBeNull()
-        expect(resolveNativeIdFromMetadata(null)).toBeNull()
-        expect(resolveNativeIdFromMetadata(undefined)).toBeNull()
+        expect(resolveNativeIdForDedup({ flavor: 'codex', codexSessionId: '', agentSessionId: '' })).toBeNull()
+        expect(resolveNativeIdForDedup({ flavor: 'codex', codexSessionId: '' })).toBeNull()
+        expect(resolveNativeIdForDedup(null)).toBeNull()
+        expect(resolveNativeIdForDedup(undefined)).toBeNull()
     })
 })
 
@@ -314,8 +326,8 @@ describe('native id declaration table', () => {
         expect([...fields].sort()).toEqual(TABLE.map(([, field]) => field).sort())
     })
 
-    test('legacy rows read fields in a fixed order', () => {
-        expect(getLegacyNativeIdFieldsInReadOrder()).toEqual([
+    test('legacy rows display fields in a fixed order', () => {
+        expect(getLegacyNativeIdFieldsInDisplayOrder()).toEqual([
             'codexSessionId', 'claudeSessionId', 'geminiSessionId', 'opencodeSessionId', 'grokSessionId',
             'agySessionId', 'cursorSessionId', 'kimiSessionId', 'copilotSessionId', 'dshSessionId'
         ])

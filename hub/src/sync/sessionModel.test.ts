@@ -4872,6 +4872,44 @@ describe('session model', () => {
             expect([firstCopilot, secondCopilot].filter((row) => cache.getSession(row.id))).toHaveLength(1)
             store.close()
         })
+
+        it('dedups a row without a flavor by its Cursor id before a stale Antigravity id', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const agy = cache.getOrCreateSession(
+                'agy-inactive',
+                { path: '/tmp/project', host: 'localhost', machineId: 'm1', flavor: 'agy', agySessionId: 'agy-1' },
+                null,
+                'default'
+            )
+            const legacy = cache.getOrCreateSession(
+                'legacy-cursor',
+                { path: '/tmp/project', host: 'localhost', machineId: 'm1', cursorSessionId: 'cursor-1', agySessionId: 'agy-1' },
+                null,
+                'default'
+            )
+
+            await cache.deduplicateByAgentSessionId(legacy.id)
+
+            expect(cache.getSession(agy.id)).toBeDefined()
+            expect(cache.getSession(legacy.id)).toBeDefined()
+            store.close()
+        })
+
+        it('dedups rows without a flavor by a Pi id on the same machine', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const metadata = { path: '/tmp/project', host: 'localhost', machineId: 'm1', piSessionId: 'pi-1' }
+            const first = cache.getOrCreateSession('legacy-pi-first', metadata, null, 'default')
+            const second = cache.getOrCreateSession('legacy-pi-second', metadata, null, 'default')
+            const elsewhere = cache.getOrCreateSession('legacy-pi-elsewhere', { ...metadata, machineId: 'm2' }, null, 'default')
+
+            await cache.deduplicateByAgentSessionId(second.id)
+
+            expect([first, second].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+            expect(cache.getSession(elsewhere.id)).toBeDefined()
+            store.close()
+        })
     })
 
     describe('clearSessionArchiveMetadata', () => {

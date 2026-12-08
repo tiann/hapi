@@ -156,9 +156,8 @@ import {
     DEFAULT_PR_CHIP_DISPLAY,
     getPrimaryGithubPrRef,
     isMachineScopedNativeIdField,
-    isRawNativeIdDedupField,
     resolveGithubPrChipDisplay,
-    resolveNativeIdFromMetadata
+    resolveNativeIdForDedup
 } from '@hapi/protocol'
 import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/SessionPrChip'
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
@@ -434,7 +433,7 @@ export const GROUP_SESSION_PREVIEW_LIMIT = DEFAULT_SESSION_PREVIEW_LIMIT
 export function getSessionDedupKey(session: SessionSummary): string | null {
     // Collapse only ids the hub merges by raw native id. Rows of a flavor with
     // another dedup policy, or none, stay separate as they do in the hub.
-    const resolved = resolveNativeIdFromMetadata(session.metadata, isRawNativeIdDedupField)
+    const resolved = resolveNativeIdForDedup(session.metadata)
     if (!resolved) return null
     const agentId = resolved.value.trim()
     if (!agentId) return null

@@ -1,4 +1,4 @@
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isRawNativeIdDedupField, mergeClaudeSessionIdHistory, mergeReadState, resolveNativeIdFromMetadata, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, mergeClaudeSessionIdHistory, mergeReadState, resolveNativeIdForDedup, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
@@ -3055,7 +3055,7 @@ export class SessionCache {
                 machineId: identity.machineId
             }
         }
-        const resolved = resolveNativeIdFromMetadata(metadata, isRawNativeIdDedupField)
+        const resolved = resolveNativeIdForDedup(metadata)
         return resolved ? scoped(resolved.field, resolved.value) : null
     }
 

@@ -641,21 +641,29 @@ export function getNativeIdFields(): readonly NativeSessionIdField[] {
     return NATIVE_ID_FIELDS
 }
 
-// Legacy rows have no reliable flavor; their id is read in this fixed order.
-// This is a fallback order, not a property of any single flavor.
-// Pi is absent: legacy rows predate it, so a stale piSessionId must not give
-// a row without a known flavor a Pi identity.
-const LEGACY_NATIVE_ID_FIELDS_IN_READ_ORDER: readonly NativeSessionIdField[] = [
+// Rows without a known flavor have no declared field. A session summary shows
+// the first id it finds in this order. Pi is absent: legacy rows predate it.
+const LEGACY_NATIVE_ID_FIELDS_IN_DISPLAY_ORDER: readonly NativeSessionIdField[] = [
     'codexSessionId', 'claudeSessionId', 'geminiSessionId', 'opencodeSessionId',
     'grokSessionId', 'agySessionId', 'cursorSessionId', 'kimiSessionId',
     'copilotSessionId', 'dshSessionId'
 ]
 
-/** Fields that can hold a row's native id: its declared field, or the legacy fallback order. */
-function getNativeIdFieldsForFlavor(flavor: string | null | undefined): readonly NativeSessionIdField[] {
-    if (!isKnownFlavor(flavor)) return LEGACY_NATIVE_ID_FIELDS_IN_READ_ORDER
+// The hub deduplicates rows without a known flavor by the first id it finds
+// in this order. It differs from the display order: Cursor precedes
+// Antigravity, Pi is included, and Kimi and DSH ids are never merged by their
+// raw value.
+const LEGACY_NATIVE_ID_FIELDS_IN_DEDUP_ORDER: readonly NativeSessionIdField[] = [
+    'codexSessionId', 'claudeSessionId', 'geminiSessionId', 'opencodeSessionId',
+    'grokSessionId', 'cursorSessionId', 'piSessionId', 'agySessionId',
+    'copilotSessionId'
+]
+
+/** Fields that can hold a row's raw dedup id: its declared field, or the legacy dedup order. */
+function getNativeIdDedupFieldsForFlavor(flavor: string | null | undefined): readonly NativeSessionIdField[] {
+    if (!isKnownFlavor(flavor)) return LEGACY_NATIVE_ID_FIELDS_IN_DEDUP_ORDER
     const field = getNativeSessionIdField(flavor)
-    return field === null ? [] : [field]
+    return field !== null && getNativeIdDedupPolicy(flavor) === 'native-id' ? [field] : []
 }
 
 type NativeIdMetadata = Partial<Record<NativeSessionIdField, string>> & {
@@ -663,14 +671,12 @@ type NativeIdMetadata = Partial<Record<NativeSessionIdField, string>> & {
     agentSessionId?: string
 }
 
-/** Resolves the declared key holding a row's native id and its value. */
-export function resolveNativeIdFromMetadata(
-    metadata: NativeIdMetadata | null | undefined,
-    acceptsField?: (field: NativeSessionIdField) => boolean
+/** Resolves the key and value a row is deduplicated by when its id is merged by raw value. */
+export function resolveNativeIdForDedup(
+    metadata: NativeIdMetadata | null | undefined
 ): { field: NativeSessionIdField; value: string } | null {
     if (!metadata) return null
-    const fieldsForFlavor = getNativeIdFieldsForFlavor(metadata.flavor)
-    const fields = acceptsField ? fieldsForFlavor.filter(acceptsField) : fieldsForFlavor
+    const fields = getNativeIdDedupFieldsForFlavor(metadata.flavor)
     for (const field of fields) {
         const value = metadata[field]
         if (typeof value === 'string' && value.length > 0) return { field, value }
@@ -686,9 +692,9 @@ export function resolveNativeIdFromMetadata(
     return null
 }
 
-/** Legacy native id keys for rows whose flavor is missing or unknown. */
-export function getLegacyNativeIdFieldsInReadOrder(): readonly NativeSessionIdField[] {
-    return LEGACY_NATIVE_ID_FIELDS_IN_READ_ORDER
+/** Legacy native id keys a summary reads for rows whose flavor is missing or unknown. */
+export function getLegacyNativeIdFieldsInDisplayOrder(): readonly NativeSessionIdField[] {
+    return LEGACY_NATIVE_ID_FIELDS_IN_DISPLAY_ORDER
 }
 
 const FLAVOR_BY_NATIVE_ID_FIELD = new Map<NativeSessionIdField, AgentFlavor>(
