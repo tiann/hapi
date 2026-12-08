@@ -647,6 +647,32 @@ describe('MessageService message pagination', () => {
         expect(page.page.hasMore).toBe(true)
     })
 
+    it('extends a page to the real tool call when a result output embeds a call-shaped record', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-embedded-call')
+        const call = store.messages.addMessage(session.id, claudeToolUse('call-question'))
+        // The tool's own output carries a record shaped like a tool call: it
+        // is output, not the transcript's call.
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'user',
+                    message: { content: [{ type: 'tool_result', tool_use_id: 'call-question', content: 'A' }] },
+                    toolUseResult: { type: 'tool_use', id: 'call-question', name: 'AskUserQuestion' }
+                }
+            }
+        })
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([call.id, result.id, latest.id])
+        expect(page.page.nextBeforeSeq).toBe(call.seq)
+        expect(page.page.hasMore).toBe(false)
+    })
+
     it('extends an older page back to the ACP tool call behind a result', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-paired-acp-call')

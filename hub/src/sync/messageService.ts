@@ -9,6 +9,7 @@ import type { AttachmentMetadata, DecryptedMessage, Metadata, Session } from '@h
 import {
     isClaudeChatVisibleMessage,
     isRedundantGoalStatusEventContent,
+    isRoleWrappedRecord,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
 import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from '@hapi/protocol'
@@ -63,22 +64,37 @@ function comparePosition(a: MessagePosition, b: MessagePosition): number {
 const TOOL_CALL_ID_FIELDS = ['id', 'callId', 'toolCallId', 'toolUseId', 'tool_use_id'] as const
 const TOOL_RESULT_CALL_FIELDS = ['callId', 'tool_use_id', 'toolCallId'] as const
 
-function contentContainsToolCallId(value: unknown, targetId: string, depth = 0): boolean {
-    if (depth > 12) return false
-    if (Array.isArray(value)) {
-        return value.some((entry) => contentContainsToolCallId(entry, targetId, depth + 1))
+/**
+ * The blocks a stored row's own content carries, where a tool call and its
+ * result live: the Claude message content blocks (`data.message.content`)
+ * and the typed agent payload (`data.type` `tool-call` / `tool-call-result`).
+ *
+ * Only these are read. The rest of a row's content is output, and an output
+ * that embeds a record shaped like a tool call (`data.toolUseResult`) is
+ * what a tool returned, not a call the transcript made: counting it as the
+ * call hides the real one from the page extension.
+ */
+function toolLinkBlocks(content: unknown): unknown[] {
+    const payload = isRoleWrappedRecord(content) ? content.content : content
+    if (Array.isArray(payload)) return payload
+    if (!isObject(payload)) return []
+    if (payload.type === 'output') {
+        const data = isObject(payload.data) ? payload.data : null
+        const message = data && isObject(data.message) ? data.message : null
+        return message && Array.isArray(message.content) ? message.content : []
     }
-    if (!isObject(value)) return false
+    if (payload.type === AGENT_MESSAGE_PAYLOAD_TYPE) {
+        return isObject(payload.data) ? [payload.data] : []
+    }
+    return []
+}
 
-    if (value.type === 'tool-call' || value.type === 'tool_use') {
-        if (TOOL_CALL_ID_FIELDS.some((field) => value[field] === targetId)) return true
-    }
-    if (value.type === AGENT_MESSAGE_PAYLOAD_TYPE && isObject(value.data) && value.data.type === 'tool-call') {
-        const data = value.data
-        if (TOOL_CALL_ID_FIELDS.some((field) => data[field] === targetId)) return true
-    }
-
-    return Object.values(value).some((entry) => contentContainsToolCallId(entry, targetId, depth + 1))
+function contentContainsToolCallId(value: unknown, targetId: string): boolean {
+    return toolLinkBlocks(value).some((block) => {
+        if (!isObject(block)) return false
+        if (block.type !== 'tool-call' && block.type !== 'tool_use') return false
+        return TOOL_CALL_ID_FIELDS.some((field) => block[field] === targetId)
+    })
 }
 
 type ToolCallLinks = { calls: Set<string>; results: Set<string> }
@@ -87,28 +103,23 @@ type ToolCallLinks = { calls: Set<string>; results: Set<string> }
  *  `tool-call`) and the calls whose results it carries (Claude `tool_result`,
  *  ACP `tool-call-result`). A matched block is not searched further: tool
  *  input and output are arbitrary payloads. */
-function collectToolCallLinks(value: unknown, links: ToolCallLinks, depth = 0): void {
-    if (depth > 12) return
-    if (Array.isArray(value)) {
-        for (const entry of value) collectToolCallLinks(entry, links, depth + 1)
-        return
-    }
-    if (!isObject(value)) return
-    if (value.type === 'tool-call' || value.type === 'tool_use') {
-        for (const field of TOOL_CALL_ID_FIELDS) {
-            const id = value[field]
-            if (typeof id === 'string' && id.length > 0) links.calls.add(id)
+function collectToolCallLinks(value: unknown, links: ToolCallLinks): void {
+    for (const block of toolLinkBlocks(value)) {
+        if (!isObject(block)) continue
+        if (block.type === 'tool-call' || block.type === 'tool_use') {
+            for (const field of TOOL_CALL_ID_FIELDS) {
+                const id = block[field]
+                if (typeof id === 'string' && id.length > 0) links.calls.add(id)
+            }
+            continue
         }
-        return
-    }
-    if (value.type === 'tool-call-result' || value.type === 'tool_result') {
-        for (const field of TOOL_RESULT_CALL_FIELDS) {
-            const id = value[field]
-            if (typeof id === 'string' && id.length > 0) links.results.add(id)
+        if (block.type === 'tool-call-result' || block.type === 'tool_result') {
+            for (const field of TOOL_RESULT_CALL_FIELDS) {
+                const id = block[field]
+                if (typeof id === 'string' && id.length > 0) links.results.add(id)
+            }
         }
-        return
     }
-    for (const entry of Object.values(value)) collectToolCallLinks(entry, links, depth + 1)
 }
 
 function findMessageByToolCallTarget(
