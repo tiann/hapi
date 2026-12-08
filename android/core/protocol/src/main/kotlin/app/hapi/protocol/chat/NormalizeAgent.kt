@@ -43,6 +43,8 @@ internal fun isDisplayableHttpHref(href: String): Boolean {
     // Match shared: reject ASCII controls so tab-in-port hrefs never diverge
     // between WHATWG publish and java.net.URL open.
     if (trimmed.any { ch -> ch.code <= 0x1F || ch.code == 0x7F }) return false
+    // Raw `\` diverges web vs iOS navigation — reject (shared parity).
+    if (trimmed.contains('\\')) return false
     // Require a non-empty authority in the original href (`https://host/...`).
     // `https:///example.com` must not recover a host the way WHATWG does.
     if (!Regex("^https?://[^/\\s?#]+", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) return false

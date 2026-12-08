@@ -36,4 +36,9 @@ class DisplayLinksHrefTest {
     fun rejectsEmptyAuthorityExtraSlash() {
         assertFalse(isDisplayableHttpHref("https:///example.com/report"))
     }
+
+    @Test
+    fun rejectsRawBackslashInPath() {
+        assertFalse(isDisplayableHttpHref("https://example.com/reports\\q3.pdf"))
+    }
 }

@@ -75,6 +75,12 @@ describe('isDisplayableHttpHref', () => {
     it('rejects unpaired UTF-16 surrogates in hrefs', () => {
         expect(isDisplayableHttpHref('https://example.com/\uD800')).toBe(false)
     })
+
+    it('rejects raw backslashes that diverge web vs iOS navigation', () => {
+        expect(isDisplayableHttpHref('https://example.com/reports\\q3.pdf')).toBe(false)
+        // Explicitly encoded backslash is intentional and must still publish.
+        expect(isDisplayableHttpHref('https://example.com/reports%5Cq3.pdf')).toBe(true)
+    })
 })
 
 describe('parseDisplayLinksInput', () => {

@@ -62,11 +62,12 @@ export function displayLinkScheme(href: string): string | null {
     return value.slice(0, colonIndex).replace(/[\x00-\x1F\x7F\s]/g, '').toLowerCase()
 }
 
-/** True when `value` has no unpaired UTF-16 surrogates (iOS Foundation-safe). */
+/**
+ * True when `value` has no unpaired UTF-16 surrogates (iOS Foundation-safe).
+ * Manual scan only — do not call `String.prototype.isWellFormed` (TS2550 under
+ * hub ES2022 libs even behind a runtime feature check).
+ */
 export function isWellFormedDisplayText(value: string): boolean {
-    if (typeof value.isWellFormed === 'function') {
-        return value.isWellFormed()
-    }
     for (let i = 0; i < value.length; i++) {
         const code = value.charCodeAt(i)
         if (code >= 0xD800 && code <= 0xDBFF) {
@@ -88,6 +89,9 @@ export function isDisplayableHttpHref(href: string): boolean {
     // (so publish would succeed) while java.net.URL rejects them (Android drops
     // the card). Keep publication and client acceptance aligned.
     if (/[\x00-\x1F\x7F]/.test(trimmed)) return false
+    // Raw `\` is a path separator on web but percent-encoded on iOS — reject so
+    // both clients tap the same destination.
+    if (trimmed.includes('\\')) return false
     // Preserve exact href bytes — unpaired surrogates must not reach hub/iOS JSON.
     if (!isWellFormedDisplayText(trimmed)) return false
     // Require a non-empty authority in the *original* href (`https://host/...`).
