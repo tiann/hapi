@@ -71,11 +71,12 @@ export function parseCursorCommandArgs(commandArgs: string[]): ParsedCursorComma
                 throw new Error('Missing --model value')
             }
             options.model = model
-        } else if (arg === '--cursor-worktree') {
+        } else if (arg === '--cursor-worktree' || arg === '--worktree') {
+            // Cursor's own `--worktree` is the same request: passed through untouched it would leave no worktree record.
             const next = commandArgs[i + 1]
             if (next && !next.startsWith('-')) {
                 if (!isSafeCursorWorktreeName(next.trim())) {
-                    throw new Error('Invalid --cursor-worktree name: use letters, digits, ".", "_" and "-" (start with a letter or digit, no trailing ".", up to 100 characters)')
+                    throw new Error(`Invalid ${arg} name: use letters, digits, ".", "_" and "-" (start with a letter or digit, no trailing ".", up to 100 characters)`)
                 }
                 options.cursorWorktree = next
                 i += 1

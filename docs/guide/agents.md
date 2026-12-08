@@ -223,7 +223,7 @@ Cursor ACP questions accept the options offered by the agent. Skip leaves the qu
 - New Session **Worktree** for Cursor uses Cursor's `--worktree` (`~/.cursor/worktrees/<repo>/<name>`), not HAPI's sibling-directory worktree.
 - Exception: if the spawn `directory` is **already** a linked git worktree (HAPI feature worktree, `driver/`, etc.), the runner does **not** pass `--cursor-worktree` — nesting hangs ACP initialize ([#1085](https://github.com/tiann/hapi/issues/1085)). It creates a HAPI sibling worktree instead, the same as other agents. The runner does the same when `~/.cursor/worktrees` is outside its workspace roots, or when the worktree name is not a safe one (letters, digits, `.`, `_`, `-`). From a terminal, `--cursor-worktree` with such a name is rejected. Branching a conversation from a Cursor worktree session HAPI has no record of (started before branching existed) starts in the main checkout shown in the dialog.
 - Mid-session: send `/worktree`, `/apply-worktree`, `/delete-worktree`, or `/add-dir <path>` (isolated pass-through).
-- CLI: `hapi cursor --cursor-worktree feature-x --cursor-add-dir ../shared`
+- CLI: `hapi cursor --cursor-worktree feature-x --cursor-add-dir ../shared` (Cursor's own `--worktree` is treated as `--cursor-worktree`)
 - ACP ignores Cursor's plain-text `Using worktree: …` stdout banner so remote `sessionType: worktree` can initialize (fixed in [#1085](https://github.com/tiann/hapi/issues/1085)). Other non-JSON ACP stdout remains a fatal protocol error.
 
 ### Slash pass-through (remote)

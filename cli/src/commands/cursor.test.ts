@@ -42,6 +42,14 @@ describe('parseCursorCommandArgs', () => {
         expect(() => parseCursorCommandArgs(['--cursor-worktree', 'bad/name'])).toThrow('Invalid --cursor-worktree name')
     })
 
+    it("treats Cursor's native --worktree as --cursor-worktree", () => {
+        const named = parseCursorCommandArgs(['--worktree', 'feature-x'])
+        expect(named.cursorWorktree).toBe('feature-x')
+        expect(named.cursorArgs).toBeUndefined()
+        expect(parseCursorCommandArgs(['--worktree']).cursorWorktree).toMatch(/^hapi-[0-9a-f]{6}$/)
+        expect(() => parseCursorCommandArgs(['--worktree', 'bad/name'])).toThrow('Invalid --worktree name')
+    })
+
     it('names an unnamed --cursor-worktree so its path can be recorded', () => {
         expect(parseCursorCommandArgs(['--cursor-worktree', '--plan']).cursorWorktree).toMatch(/^hapi-[0-9a-f]{6}$/)
     })
