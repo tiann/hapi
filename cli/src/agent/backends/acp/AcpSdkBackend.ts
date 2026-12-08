@@ -484,13 +484,12 @@ export class AcpSdkBackend implements AgentBackend {
         this.transport.registerRequestHandler(method, handler);
     }
 
-    /** `whileDraining` sends at once instead of waiting for the answered prompt's late output to drain. */
-    async setMode(sessionId: string, modeId: string, options?: { whileDraining?: boolean }): Promise<void> {
+    async setMode(sessionId: string, modeId: string): Promise<void> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
 
-        if (!options?.whileDraining) await this.waitForResponseComplete();
+        await this.waitForResponseComplete();
 
         if (this.setModeSupported !== false) {
             try {
@@ -513,7 +512,7 @@ export class AcpSdkBackend implements AgentBackend {
             throw new Error('ACP agent does not support session/set_mode and no mode config option is available');
         }
 
-        await this.setConfigOption(sessionId, modeOption.id, modeId, options);
+        await this.setConfigOption(sessionId, modeOption.id, modeId);
     }
 
     async newSession(
@@ -716,14 +715,13 @@ export class AcpSdkBackend implements AgentBackend {
     async setConfigOption(
         sessionId: string,
         configId: string,
-        value: string,
-        options?: { whileDraining?: boolean }
+        value: string
     ): Promise<void> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
 
-        if (!options?.whileDraining) await this.waitForResponseComplete();
+        await this.waitForResponseComplete();
 
         const response = await this.transport.sendRequest('session/set_config_option', {
             sessionId,

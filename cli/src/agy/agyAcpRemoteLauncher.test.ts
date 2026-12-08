@@ -1139,20 +1139,6 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(backend.prompts).toHaveLength(0);
     });
 
-    it('leaves auto when agy answers, before late output drains', async () => {
-        const { session, queue } = makeSession();
-        const backend = new FakeAgyBackend();
-        backend.postResponseDrainMs = 400;
-        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
-        const { run } = launch(session, [backend]);
-
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
-        expect(backend.processingMessage).toBe(true);
-        queue.close();
-        await run;
-        expect(backend.setModeCalls).toEqual(['auto', 'default']);
-    });
-
     it('stops a stalled agy when it does not leave auto in time', async () => {
         const { session, queue, client } = makeSession();
         const first = new FakeAgyBackend();
@@ -1549,56 +1535,6 @@ describe('AgyAcpRemoteLauncher Stop', () => {
 
         expect(backend.prompts).toHaveLength(1);
         expect(backend.cancelCalls).toHaveLength(2);
-    });
-
-    it('does not enter auto for a prompt Stopped before its mode switch', async () => {
-        const { session, queue, client } = makeSession();
-        const backend = new FakeAgyBackend();
-        backend.preSendDelayMs = 150;
-        let release!: () => void;
-        backend.promptScripts.push(async () => {
-            await new Promise<void>((resolve) => { release = resolve; });
-        });
-        backend.onCancel = () => { if (backend.promptInFlight) release(); };
-        queue.push('long task', { permissionMode: 'always-proceed' }, 'a');
-        const { run } = launch(session, [backend]);
-        await vi.waitFor(() => expect(backend.waitingToSend).toBe(true));
-
-        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
-        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
-        queue.close();
-        await run;
-
-        expect(backend.setModeCalls).toEqual(['default']);
-        expect(backend.prompts).toHaveLength(1);
-        expect(backend.cancelCalls).toHaveLength(2);
-    });
-
-    it('does not send a prompt Stopped in auto while live wakeup settlement is pending', async () => {
-        const { session, queue, client } = makeSession();
-        const backend = new FakeAgyBackend();
-        let openSettle!: () => void;
-        const settleGate = new Promise<void>((resolve) => { openSettle = resolve; });
-        Object.assign(backend, {
-            getAgentVersion: () => '1.5.21',
-            hasMessageHandler: () => true,
-            flushPendingMessageBuffers: () => settleGate
-        });
-        queue.push('build it', { permissionMode: 'always-proceed' }, 'a');
-        const { run } = launch(session, [backend]);
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
-        await vi.waitFor(() => expect(client.rpcHandlerManager.handlers.has(RPC_METHODS.Abort)).toBe(true));
-
-        const aborted = client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
-        openSettle();
-        await aborted;
-        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
-        queue.close();
-        await run;
-
-        expect(backend.prompts).toHaveLength(0);
-        expect(sessionEvents(client)).toContainEqual({ type: 'abort-restore', text: 'build it' });
-        expect(backend.setModeCalls).toEqual(['auto', 'default']);
     });
 
     it('restarts agy when it ignores the cancel', async () => {
@@ -2339,88 +2275,6 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         backend.steerCompletions[0]!.resolve('end_turn');
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
         expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['late'], { steered: true });
-        queue.close();
-        await run;
-    });
-
-    it('leaves auto once the last steer is answered, while its output drains', async () => {
-        const backend = new FakeAgyBackend();
-        const { queue, client, run, release } = await heldTurn(backend, { permissionMode: 'always-proceed' });
-        queue.push('also lint', { permissionMode: 'always-proceed' }, 'steer-1');
-        expect(await steerRpc(client)({ localId: 'steer-1' })).toEqual({ steered: true });
-        release();
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        // The main prompt answered, but the steer's reply is still owed.
-        expect(backend.setModeCalls).toEqual(['auto']);
-
-        backend.steerCompletions[0]!.answer();
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
-        expect(backend.processingMessage).toBe(true);
-
-        backend.steerCompletions[0]!.resolve('end_turn');
-        queue.close();
-        await run;
-    });
-
-    it('runs a message that arrives after an auto turn left auto as the next turn', async () => {
-        const { session, queue, client } = makeSession();
-        const backend = new FakeAgyBackend();
-        backend.postResponseDrainMs = 300;
-        queue.push('first', { permissionMode: 'always-proceed' }, 'a');
-        const { run } = launch(session, [backend]);
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
-
-        queue.push('late', { permissionMode: 'always-proceed' }, 'late');
-        expect(await steerRpc(client)({ localId: 'late' }))
-            .toEqual({ steered: false, error: 'No active steerable turn' });
-        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
-        queue.close();
-        await run;
-        expect(backend.setModeCalls).toEqual(['auto', 'default', 'auto', 'default']);
-    });
-
-    it('keeps an answered steer when only the reset out of auto fails', async () => {
-        const backend = new FakeAgyBackend();
-        backend.setModeFailures = ['default'];
-        const { queue, client, run, release } = await heldTurn(backend, { permissionMode: 'always-proceed' });
-        queue.push('also lint', { permissionMode: 'always-proceed' }, 'steer-1');
-        expect(await steerRpc(client)({ localId: 'steer-1' })).toEqual({ steered: true });
-        release();
-        await new Promise((resolve) => setTimeout(resolve, 50));
-
-        // Both replies are in, and agy never echoed the steer: the reset fails while it drains.
-        backend.steerCompletions[0]!.answer();
-        await vi.waitFor(() => expect(backend.disconnected).toBe(true));
-        backend.steerCompletions[0]!.resolve('end_turn');
-
-        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
-        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true });
-        expect(client.emitSteerIndeterminate).not.toHaveBeenCalled();
-        queue.close();
-        await run;
-    });
-
-    it('holds an unechoed answered steer when the transport closes before a later steer replies', async () => {
-        const backend = new FakeAgyBackend();
-        backend.setModeFailures = ['default'];
-        const { queue, client, run, release } = await heldTurn(backend, { permissionMode: 'always-proceed' });
-        queue.push('one', { permissionMode: 'always-proceed' }, 'steer-1');
-        await steerRpc(client)({ localId: 'steer-1' });
-        queue.push('two', { permissionMode: 'always-proceed' }, 'steer-2');
-        await steerRpc(client)({ localId: 'steer-2' });
-        release();
-        // The first steer is answered without an echo.
-        backend.steerCompletions[0]!.resolve('end_turn');
-        await new Promise((resolve) => setTimeout(resolve, 50));
-
-        backend.alive = false;
-        backend.steerCompletions[1]!.answer();
-        await vi.waitFor(() => expect(backend.disconnected).toBe(true));
-        backend.steerCompletions[1]!.reject(indeterminate());
-
-        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
-        expect(client.emitMessagesConsumed).not.toHaveBeenCalledWith(['steer-1'], { steered: true });
-        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1']);
         queue.close();
         await run;
     });

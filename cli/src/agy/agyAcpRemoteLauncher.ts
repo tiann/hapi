@@ -321,10 +321,6 @@ type AgyTurn = {
     steers: Promise<void>[];
     // Steers agy may have taken; one put back in the queue no longer counts.
     steersTaken: number;
-    // ACP replies still owed: the main prompt and each accepted steer.
-    pendingReplies: number;
-    // An auto turn whose replies are all in has left auto: later messages run as the next turn.
-    repliesClosed: boolean;
     // agy's answers to the turn's requests, before HAPI drains late output.
     mainAnswered: Promise<void>;
     answerMain: () => void;
@@ -352,7 +348,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly killSettleMs: number;
     private readonly autoResetTimeoutMs: number;
     private cancelAutoReset: (() => void) | null = null;
-    private autoReset: Promise<void> | null = null;
     private readonly brainDir: string;
     private readonly reactivePollMs: number;
     private readonly reactiveTimings: AgyReactiveTimingConfig;
@@ -422,8 +417,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     // names the same task is dropped instead of becoming a second card. Bounded; identity only.
     private readonly settledFromTranscript: string[] = [];
     private backendLost = false;
-    // The only loss is a failed reset out of auto after every reply was in: the turn itself ended cleanly.
-    private autoResetLost = false;
     private readonly backendDisconnects = new WeakMap<AcpSdkBackend, Promise<void>>();
     private startBackendAbort: AbortController | null = null;
     private startBackendPromise: Promise<void> | null = null;
@@ -1109,7 +1102,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const backend = this.createBackend();
         this.backend = backend;
         this.backendLost = false;
-        this.autoResetLost = false;
         try {
             const titleSync = this.titleSync ?? createAcpSessionTitleSync(session.client);
             this.titleSync = titleSync;
@@ -1310,12 +1302,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * session's current mode. If agy cannot confirm it left `auto`, it is
      * stopped; the next message starts it again.
      */
-    private leaveAutoMode(): Promise<void> {
-        // One reset per turn: the early one (when agy answers) and the turn's end share it.
-        return this.autoReset ??= this.resetAutoMode().finally(() => { this.autoReset = null; });
-    }
-
-    private async resetAutoMode(): Promise<void> {
+    private async leaveAutoMode(): Promise<void> {
         const backend = this.autoBackend;
         this.autoBackend = null;
         const acpSessionId = this.acpSessionId;
@@ -1332,8 +1319,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.cancelAutoReset = () => reject(stopped);
                 timer = setTimeout(() => reject(new Error('no answer')), this.autoResetTimeoutMs);
             });
-            // Not held back by the answered turn's late-output drain: it must leave `auto` before it.
-            const reset = backend.setMode(acpSessionId, 'default', { whileDraining: true });
+            const reset = backend.setMode(acpSessionId, 'default');
             void reset.catch(() => {});
             try {
                 await Promise.race([reset, interrupted]);
@@ -1346,8 +1332,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (!this.backendLost && error !== stopped) {
                 this.reportTurnError(`Failed to take Antigravity out of auto mode; stopping it: ${errorMessage(error)}`);
             }
-            // A dead transport is not a reset-only failure: replies still settling may be lost with it.
-            if (!this.backendLost && error !== stopped && backend.isTransportAlive()) this.autoResetLost = true;
             this.backendLost = true;
             this.reactiveWakeupAbort?.abort();
             await this.retireBackend(backend);
@@ -1363,12 +1347,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * before the prompt is sent, after the pre-prompt drain: an earlier
      * wakeup may still be running until then and must not inherit `auto`.
      */
-    private async applyTurnMode(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode, allowAuto: boolean): Promise<boolean> {
+    private async applyTurnMode(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
         const hasAutoMode = backend.getConfigOptionByCategory(acpSessionId, 'mode')
             ?.options.some((option) => option.value === 'auto') ?? false;
-        const acpMode = agyAcpModeForPermission(mode.permissionMode, allowAuto && hasAutoMode);
+        const acpMode = agyAcpModeForPermission(mode.permissionMode, hasAutoMode);
         // Set before the request: a failed switch may still have reached agy.
         if (acpMode === 'auto') this.autoBackend = backend;
         try {
@@ -1460,8 +1444,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             },
             steers: [],
             steersTaken: 0,
-            pendingReplies: 1,
-            repliesClosed: false,
             mainAnswered,
             answerMain,
             steerAnswers: [],
@@ -1533,8 +1515,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // landed earlier (while the prompt waited to send) is still sent and cancelled.
             const switchMode = async (): Promise<void> => {
                 const stoppedBefore = turn.aborted;
-                // A turn already stopped is still sent, to be cancelled, but never in `auto`.
-                modeReady = await this.applyTurnMode(backend, acpSessionId, mode, !stoppedBefore) && (stoppedBefore || !turn.aborted);
+                modeReady = await this.applyTurnMode(backend, acpSessionId, mode) && (stoppedBefore || !turn.aborted);
             };
             const beginWindow = async (): Promise<void> => {
                 // After the pre-prompt drain: an earlier wakeup may still be running until then.
@@ -1595,8 +1576,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     // After the pre-prompt drain: an earlier wakeup may still be running until then.
                     beforeHandlerSwap: live ? beginWindow : switchMode,
-                    // A stopped turn that entered `auto` is never sent, wherever the Stop landed since the switch.
-                    shouldSend: () => modeReady && !(turn.aborted && this.autoBackend === backend),
+                    shouldSend: () => modeReady,
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
@@ -1609,7 +1589,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         onAnswered: () => {
                             turn.answeredAt = Date.now();
                             turn.answerMain();
-                            this.noteReplyAnswered(turn);
                         }
                     }
                 });
@@ -1637,7 +1616,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // during this wait extend it.
             await this.waitForSteers(turn);
             this.flushDeferredLiveCommandCalls(turn);
-            if (!turn.aborted && (!this.backendLost || this.autoResetLost)) {
+            if (!turn.aborted && !this.backendLost) {
                 this.syncTurnTranscriptCursor(turn, turnStartStepIndex, internalWakeup ? commandWindowAfterStepIndex : undefined);
             }
             this.closeBackgroundCommands(turn, commandWindowAfterStepIndex, false, internalWakeup);
@@ -1650,7 +1629,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.questionLabels.clear();
             // After a Stop or a lost agy process, agy may have dropped a steer
             // it had not echoed yet.
-            const endedCleanly = !turn.aborted && (!this.backendLost || this.autoResetLost);
+            const endedCleanly = !turn.aborted && !this.backendLost;
             for (const steer of turn.answeredSteers) {
                 if (endedCleanly) steer.accept();
                 else steer.hold();
@@ -1804,21 +1783,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return !!backend && supportsAgyLiveIdleWakeups(backend.getAgentVersion()) && backend.hasMessageHandler();
     }
 
-    /**
-     * Once the main prompt and every accepted steer have been answered, an
-     * auto turn leaves auto while late output drains and takes no more steers.
-     * Deferred so a failed prompt marks the backend lost first: no reset on a dead agy.
-     */
-    private noteReplyAnswered(turn: AgyTurn): void {
-        turn.pendingReplies -= 1;
-        setTimeout(() => {
-            if (this.turn !== turn || turn.aborted || turn.pendingReplies > 0) return;
-            if (!this.autoBackend || this.autoBackend !== this.backend) return;
-            turn.repliesClosed = true;
-            void this.leaveAutoMode().catch(() => {});
-        }, 0);
-    }
-
     private async waitForSteers(turn: AgyTurn): Promise<void> {
         while (turn.steers.length > 0) {
             const pending = [...turn.steers];
@@ -1844,7 +1808,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
         const turn = this.turn;
-        if (!turn || turn.aborted || turn.repliesClosed || !backend || !acpSessionId || this.shouldExit) {
+        if (!turn || turn.aborted || !backend || !acpSessionId || this.shouldExit) {
             return { steered: false, error: 'No active steerable turn' };
         }
         // agy rejects a prompt while an approval or a question is open.
@@ -1925,7 +1889,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
             }
         );
-        if (this.turn !== turn || this.backend !== backend || turn.aborted || turn.repliesClosed) {
+        if (this.turn !== turn || this.backend !== backend || turn.aborted) {
             await restoreQueued();
             return { steered: false, error: 'Active turn changed' };
         }
@@ -1962,8 +1926,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const settled = Promise.all([steer.dispatched, steer.completed]).then(() => {}, () => {});
         turn.steers.push(settled);
         turn.steersTaken += 1;
-        turn.pendingReplies += 1;
-        void steer.answered.then(() => this.noteReplyAnswered(turn));
         steerCounted = true;
         turn.steerAnswers.push(steer.answered.then(() => {
             if (this.turn === turn) {
