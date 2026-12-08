@@ -234,6 +234,22 @@ describe('sessionSearchMatch', () => {
         expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('Shipping'))).toBe(400)
     })
 
+    it('does not treat a control-only query as matching every title', () => {
+        const session = createSession({
+            metadata: {
+                name: 'Any titled peer',
+                path: '/tmp/quiet',
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: 'cx-control'
+            }
+        })
+        // Bell survives trim/lowercase but display-normalize empties it.
+        const q = normalizeSessionSearchQuery('\u0007')
+        expect(q).toBe('\u0007')
+        expect(scoreSessionSearchMatch(session, q)).toBe(0)
+    })
+
     it('exposes search fields from summary metadata', () => {
         const fields = sessionSearchFields(createSession({
             metadata: {

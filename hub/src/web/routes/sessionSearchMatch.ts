@@ -42,7 +42,9 @@ export function sessionSearchFields(session: Session): SessionSearchFields {
 }
 
 function fieldContains(haystack: string, needle: string): boolean {
-    return haystack.length > 0 && haystack.toLowerCase().includes(needle)
+    // Empty needle matches every string via includes('') — reject after title
+    // normalize strips a control-only query to ''.
+    return needle.length > 0 && haystack.length > 0 && haystack.toLowerCase().includes(needle)
 }
 
 /**
