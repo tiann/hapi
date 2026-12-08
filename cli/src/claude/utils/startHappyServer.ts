@@ -3,6 +3,7 @@
  * Provides HAPI CLI specific tools including chat session title management
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createServer, type IncomingMessage } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -201,27 +202,27 @@ export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
 type LinkPrMode = boolean | 'dynamic'
 
 function linkAbortSignals(
-    primary?: AbortSignal,
-    secondary?: AbortSignal
+    ...signals: Array<AbortSignal | undefined>
 ): { signal: AbortSignal; cleanup: () => void } {
     const controller = new AbortController();
-    if (primary?.aborted) {
-        controller.abort(primary.reason);
-        return { signal: controller.signal, cleanup: () => {} };
+    const active = signals.filter((signal): signal is AbortSignal => signal !== undefined);
+    for (const signal of active) {
+        if (signal.aborted) {
+            controller.abort(signal.reason);
+            return { signal: controller.signal, cleanup: () => {} };
+        }
     }
-    if (secondary?.aborted) {
-        controller.abort(secondary.reason);
-        return { signal: controller.signal, cleanup: () => {} };
-    }
-    const onPrimaryAbort = () => controller.abort(primary?.reason);
-    const onSecondaryAbort = () => controller.abort(secondary?.reason);
-    primary?.addEventListener('abort', onPrimaryAbort, { once: true });
-    secondary?.addEventListener('abort', onSecondaryAbort, { once: true });
+    const listeners = active.map((signal) => {
+        const onAbort = () => controller.abort(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+        return () => signal.removeEventListener('abort', onAbort);
+    });
     return {
         signal: controller.signal,
         cleanup: () => {
-            primary?.removeEventListener('abort', onPrimaryAbort);
-            secondary?.removeEventListener('abort', onSecondaryAbort);
+            for (const remove of listeners) {
+                remove();
+            }
         }
     };
 }
@@ -241,7 +242,8 @@ function createHapiMcpServer(
     enabledTools: ReadonlySet<HapiMcpToolName>,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle'],
     authorizeToolCall?: HapiMcpToolAuthorizer,
-    serverAbortSignal?: AbortSignal
+    serverAbortSignal?: AbortSignal,
+    requestAbortStorage?: AsyncLocalStorage<AbortSignal>
 ): {
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
@@ -251,9 +253,37 @@ function createHapiMcpServer(
             return toolHandler;
         }
         return async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
-            const linked = linkAbortSignals(serverAbortSignal, extra?.signal);
+            const linked = linkAbortSignals(
+                serverAbortSignal,
+                extra?.signal,
+                requestAbortStorage?.getStore()
+            );
             try {
+                if (linked.signal.aborted) {
+                    return {
+                        content: [
+                            {
+                                type: 'text' as const,
+                                text: `Request cancelled before executing ${name}`,
+                            },
+                        ],
+                        isError: true,
+                    };
+                }
                 const decision = await authorizeToolCall(name, args ?? {}, { signal: linked.signal });
+                if (linked.signal.aborted) {
+                    return {
+                        content: [
+                            {
+                                type: 'text' as const,
+                                text: decision.approved
+                                    ? `Request cancelled before executing ${name}`
+                                    : (decision.reason?.trim() || `Request cancelled before executing ${name}`),
+                            },
+                        ],
+                        isError: true,
+                    };
+                }
                 if (!decision.approved) {
                     return {
                         content: [
@@ -1030,6 +1060,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
     const serverAbortController = new AbortController();
+    const requestAbortStorage = new AsyncLocalStorage<AbortSignal>();
 
     const syncLinkPrVisibility = async (): Promise<void> => {
         if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
@@ -1050,7 +1081,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enabledTools,
             options.onChangeTitle,
             options.authorizeToolCall,
-            serverAbortController.signal
+            serverAbortController.signal,
+            requestAbortStorage
         );
         if (setLinkPrVisible) {
             linkPrVisibilitySyncers.add(setLinkPrVisible);
@@ -1075,6 +1107,13 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     };
 
     const server = createServer(async (req, res) => {
+        const httpAbortController = new AbortController();
+        const onResponseClose = () => {
+            if (!res.writableEnded) {
+                httpAbortController.abort(new Error('HTTP client disconnected'));
+            }
+        };
+        res.once('close', onResponseClose);
         try {
             const sessionId = readMcpSessionId(req);
             const isNewSession = !sessionId;
@@ -1094,7 +1133,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
                 return;
             }
 
-            await transport.handleRequest(req, res);
+            await requestAbortStorage.run(httpAbortController.signal, async () => {
+                await transport.handleRequest(req, res);
+            });
         } catch (error) {
             logger.debug("Error handling request:", error);
             if (!res.headersSent) {

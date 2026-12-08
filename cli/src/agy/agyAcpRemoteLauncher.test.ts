@@ -3391,6 +3391,30 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await expect(bridgeOpts.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-2' }, {})).resolves.toEqual({ approved: true });
         expect(latestPendingBridgeIds()).toHaveLength(0);
 
+        // Significant whitespace on media paths (display_*) must NOT be trimmed when matching ACP grants.
+        backend.permissionHandler!({
+            id: 'acp-display-1',
+            sessionId: 'agy-conv-new',
+            toolCallId: 'call_acp_display_1',
+            title: 'MCP hapi:display_image',
+            kind: 'other',
+            rawInput: { ServerName: 'hapi', ToolName: 'display_image', Arguments: { path: '/tmp/shot.png' } },
+            options: [
+                { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+            ]
+        });
+        await permissionRpc()({ id: 'acp-display-1', approved: true, decision: 'approved' });
+        // A path differing only by trailing whitespace must NOT consume the grant for '/tmp/shot.png'.
+        const trailingSpaceDisplay = bridgeOpts.authorizeToolCall('display_image', { path: '/tmp/shot.png ' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [displayReqId] = latestPendingBridgeIds()[0]!;
+        await permissionRpc()({ id: displayReqId, approved: false, decision: 'denied' });
+        await expect(trailingSpaceDisplay).resolves.toEqual({ approved: false, reason: 'User denied display_image' });
+        // The exact approved path still consumes its one-time grant.
+        await expect(bridgeOpts.authorizeToolCall('display_image', { path: '/tmp/shot.png' }, {})).resolves.toEqual({ approved: true });
+        expect(latestPendingBridgeIds()).toHaveLength(0);
+
         // User clicking approved_for_session remembers the tool for request-review, but NOT when mode switches to plan.
         const linkPending = bridgeOpts.authorizeToolCall('link_pr', { url: 'https://github.com/tiann/hapi/pull/2562' }, {});
         await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));

@@ -236,11 +236,25 @@ function extractVerifiedAgyHapiMcpCall(
     return null;
 }
 
-function hashHapiMcpArgs(args: Record<string, unknown>): string {
+// Only trim keys that startHappyServer's Zod schemas / handlers also trim;
+// preserve significant whitespace verbatim on media paths (`display_*`) and
+// message bodies (`ping_peer`, `spawn_peer`).
+const TRIMMED_HAPI_MCP_ARG_KEYS: Partial<Record<string, ReadonlySet<string>>> = {
+    inspect_peer: new Set(['sessionIdPrefix']),
+    ping_peer: new Set(['sessionIdPrefix']),
+    spawn_peer: new Set(['directory', 'name', 'machine', 'model', 'effort']),
+    display_media: new Set(['title']),
+    link_pr: new Set(['url'])
+};
+
+function hashHapiMcpArgs(toolName: string, args: Record<string, unknown>): string {
+    const trimmedKeys = TRIMMED_HAPI_MCP_ARG_KEYS[toolName];
     const normalized: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(args)) {
         if (value === undefined) continue;
-        normalized[key] = typeof value === 'string' ? value.trim() : value;
+        normalized[key] = typeof value === 'string' && trimmedKeys?.has(key)
+            ? value.trim()
+            : value;
     }
     return hashObject(normalized);
 }
@@ -845,7 +859,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (!verified || isSafeAgyHapiMcpTool(verified.toolName)) return;
         this.acpApprovedMcpGrants.push({
             toolName: verified.toolName,
-            argsHash: hashHapiMcpArgs(verified.args)
+            argsHash: hashHapiMcpArgs(verified.toolName, verified.args)
         });
         if (decision === 'approved_for_session') {
             const mode = this.effectivePermissionMode();
@@ -854,7 +868,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private consumeAcpApprovedMcpGrant(toolName: string, args: Record<string, unknown>): boolean {
-        const argsHash = hashHapiMcpArgs(args);
+        const argsHash = hashHapiMcpArgs(toolName, args);
         const index = this.acpApprovedMcpGrants.findIndex(
             (entry) => entry.toolName === toolName && entry.argsHash === argsHash
         );

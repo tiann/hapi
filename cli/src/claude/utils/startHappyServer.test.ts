@@ -1440,4 +1440,96 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         client = null
         await pendingCall
     })
+
+    it('aborts pending approval and skips tool execution when the HTTP caller disconnects mid-approval', async () => {
+        const inspectSpy = vi.spyOn(peerMessages, 'inspectPeer').mockResolvedValue({
+            session: {
+                id: 'peer-disconnect',
+                active: true,
+                updatedAt: 1000,
+                metadata: { name: 'Peer', flavor: 'codex', path: '/repo', host: 'host-a' }
+            },
+            messages: []
+        } as unknown as Awaited<ReturnType<typeof peerMessages.inspectPeer>>)
+
+        let observedSignal: AbortSignal | undefined
+        let enteredAuth!: () => void
+        let resolveAuth!: (value: { approved: true }) => void
+        const authEntered = new Promise<void>((resolve) => { enteredAuth = resolve })
+        const authDeferred = new Promise<{ approved: true }>((resolve) => { resolveAuth = resolve })
+
+        const sessionClient = {
+            sessionId: 'agy-session-disconnect',
+            getMetadata: () => ({}),
+            updateMetadata: vi.fn(),
+            sendAgentMessage: vi.fn(),
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+
+        const server = await startHappyServer(sessionClient, {
+            enableLinkPr: false,
+            authorizeToolCall: (_toolName, _args, { signal }) => {
+                observedSignal = signal
+                enteredAuth()
+                return authDeferred
+            }
+        })
+        stopServer = server.stop
+
+        // Initialize an MCP HTTP session first so we can issue a raw POST tool call and abort its socket.
+        const initRes = await fetch(server.url, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                accept: 'application/json, text/event-stream'
+            },
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'initialize',
+                params: {
+                    protocolVersion: '2025-03-26',
+                    capabilities: {},
+                    clientInfo: { name: 'disconnect-test', version: '1.0.0' }
+                }
+            })
+        })
+        expect(initRes.status).toBe(200)
+        const mcpSessionId = initRes.headers.get('mcp-session-id')
+        expect(mcpSessionId).toBeTruthy()
+        await initRes.text()
+
+        const fetchAbort = new AbortController()
+        const callPromise = fetch(server.url, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                accept: 'application/json, text/event-stream',
+                'mcp-session-id': mcpSessionId!
+            },
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 2,
+                method: 'tools/call',
+                params: {
+                    name: 'inspect_peer',
+                    arguments: { sessionIdPrefix: 'peer-disconnect' }
+                }
+            }),
+            signal: fetchAbort.signal
+        }).catch(() => undefined)
+
+        await authEntered
+        expect(observedSignal?.aborted).toBe(false)
+
+        // Drop the HTTP connection while approval is still pending (no MCP notifications/cancelled).
+        fetchAbort.abort()
+        await callPromise
+        await vi.waitFor(() => expect(observedSignal?.aborted).toBe(true))
+
+        // Even if a stale approval resolves after disconnect, the tool handler must never run.
+        resolveAuth({ approved: true })
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        expect(inspectSpy).not.toHaveBeenCalled()
+    })
 })
