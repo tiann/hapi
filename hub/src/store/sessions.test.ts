@@ -372,6 +372,8 @@ describe('getOrCreateSession: requested identity', () => {
                 machineId: 'm1',
                 startedBy: 'runner',
                 startedFromRunner: true,
+                lifecycleState: 'running',
+                lifecycleStateSince: 1_700_000_000_000,
             },
             null,
             'default',
@@ -400,9 +402,14 @@ describe('getOrCreateSession: requested identity', () => {
             null,
             'default',
         )
-        expect((adopted.metadata as { lifecycleState?: string } | null)?.lifecycleState)
-            .not.toBe('archived')
-        expect((adopted.metadata as { hostPid?: number } | null)?.hostPid).toBe(4242)
+        const meta = adopted.metadata as {
+            lifecycleState?: string
+            lifecycleStateSince?: number
+            hostPid?: number
+        } | null
+        expect(meta?.lifecycleState).toBe('running')
+        expect(meta?.lifecycleStateSince).toBe(1_700_000_000_000)
+        expect(meta?.hostPid).toBe(4242)
         store.close()
     })
 

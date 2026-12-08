@@ -162,12 +162,17 @@ export function createCliRoutes(
             )
             // The hub alone decides group membership (machine spawn). Dropping
             // the key lets the store carry the stub's own value forward.
-            // #2839: CLI cannot introduce lifecycleState=archived on create/adopt
-            // — drop here; store adopt also stripIncoming against the stub row.
+            // #2839: strip forged archived on *create* only when the incoming
+            // state is archived. Ordinary `running` (+ since) must pass through
+            // so idle transitions still work. Adopt keeps lifecycle metadata
+            // intact for the store's transactional stripIncoming against the stub.
             if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
                 const record = { ...(metadata as Record<string, unknown>) }
                 delete record.groupLeaderId
-                metadata = withoutArchivedLifecycleFields(record)
+                const isAdopt = parsed.data.adopt === true && Boolean(parsed.data.id)
+                metadata = !isAdopt && record.lifecycleState === 'archived'
+                    ? withoutArchivedLifecycleFields(record)
+                    : record
             }
             if (!externalRefsInMetadataValid(metadata)) {
                 return c.json({ error: 'Invalid metadata.externalRefs' }, 400)
