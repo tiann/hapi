@@ -319,7 +319,8 @@ export const MetadataSchema = z.object({
     lifecycleStateSince: z.number().optional(),
     // Opt out of keepalive-idle reconciliation for sessions that are meant to
     // sit quiet indefinitely (operator holding pens, sessions owning work the
-    // hub cannot see). Never reconciled to 'idle' while true.
+    // hub cannot see). Never reconciled to 'idle' while true. Also blocks
+    // hard Archive before Kill (#2020 / #2658).
     idleReconcileExempt: z.boolean().optional(),
     // Externally blocked work distinct from turn-scoped `thinking` (#2020):
     // waiting on CI, a vendor, or a peer reply. Hub-visible so keepalive-idle
@@ -330,6 +331,60 @@ export const MetadataSchema = z.object({
         since: z.number(),
         reason: z.string().optional(),
     }).nullable().optional(),
+    // Generation-keyed durable live work (#2658). Key =
+    // machineId:hostPid:hostStartMarker (or reserved unknown). Any entry with
+    // work blocks destroy-state callers; an owner clears only on an
+    // authoritative exit event (see liveWorkGenerationExits, #2697).
+    // Hub-owned. Writers bind to the reporting worker, not the current row.
+    liveWorkByGeneration: z.record(z.string(), z.object({
+        machineId: z.string(),
+        hostPid: z.number().int().positive().optional(),
+        hostStartMarker: z.string().optional(),
+        since: z.number(),
+        unresolvedTurn: z.boolean().optional(),
+        // Open tool call seen in the transcript for this owner — independent of
+        // thinking heartbeats (idle must not clear it) (#2658).
+        transcriptOpenWork: z.boolean().optional(),
+        // Outstanding ACP/Claude call ids that keep transcriptOpenWork true.
+        // Retire each on its matching result / terminal / confirmed cancel (#2673).
+        openToolCallIds: z.array(z.string()).optional(),
+        backgroundTasks: z.array(z.object({
+            id: z.string(),
+            type: z.string(),
+            description: z.string(),
+        })).optional(),
+        // Sticky: owned-runtime / tool-child work was registered. Wrapper
+        // child-exit alone must not clear while set (#2697).
+        descendantsRegistered: z.boolean().optional(),
+    })).optional(),
+    // Authoritative generation exits (#2697), same key space as
+    // liveWorkByGeneration. Written from stamped session-end, or child-exit
+    // only when no descendants were registered — never from a probe. Hub-owned.
+    liveWorkGenerationExits: z.record(z.string(), z.object({
+        at: z.number(),
+        source: z.enum(['child-exit', 'session-end']),
+    })).optional(),
+    // Persisted transcript cutoff for the current row generation so a hub
+    // restart cannot re-attribute a prior owner's open tool call (#2658).
+    transcriptGenerationBoundary: z.object({
+        ownerKey: z.string(),
+        afterSeq: z.number(),
+    }).nullish(),
+    // Deprecated single-slot latches — read-path projects into
+    // liveWorkByGeneration when the keyed map is absent (#2658 migration).
+    // Writers should not create these going forward.
+    backgroundWork: z.object({
+        tasks: z.array(z.object({
+            id: z.string(),
+            type: z.string(),
+            description: z.string(),
+        })).default([]),
+        hostStartMarker: z.string().optional(),
+    }).optional(),
+    unresolvedTurn: z.object({
+        hostStartMarker: z.string().optional(),
+        since: z.number().optional(),
+    }).optional(),
     archivedBy: z.string().optional(),
     archiveReason: z.string().optional(),
     // Set only after a completed fresh-session clear. The source row remains
@@ -476,7 +531,14 @@ export const AgentStateRequestSchema = z.object({
     // Correlation only; replies use the request map key, never this tool id.
     toolCallId: z.string().optional(),
     arguments: z.unknown(),
-    createdAt: z.number().nullish()
+    createdAt: z.number().nullish(),
+    // Full reporting owner (#2658). Marker alone is second-precision on Unix
+    // and can collide across PIDs — Archive clears only when all three match.
+    // runnerOwned distinguishes terminal asks (transient) from runner probe path.
+    machineId: z.string().optional(),
+    hostPid: z.number().int().positive().optional(),
+    hostStartMarker: z.string().optional(),
+    runnerOwned: z.boolean().optional(),
 })
 
 export type AgentStateRequest = z.infer<typeof AgentStateRequestSchema>

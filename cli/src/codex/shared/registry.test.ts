@@ -3,13 +3,15 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const state = vi.hoisted(() => ({ home: '', auth: 'token', processes: new Map<number, string | undefined>() }));
+const state = vi.hoisted(() => ({ home: '', auth: 'token', processes: new Map<number, string | undefined>(),
+    execution: new Map<number, 'executing' | 'zombie' | 'unreadable'>() }));
 vi.mock('@/configuration', () => ({ configuration: { get happyHomeDir() { return state.home; }, apiUrl: 'hub', get cliApiToken() { return state.auth; } } }));
-vi.mock('@/utils/process', () => ({ isProcessAlive: (pid: number) => state.processes.has(pid), getProcessStartMarker: (pid: number) => state.processes.get(pid) }));
+vi.mock('@/utils/process', () => ({ isProcessAlive: (pid: number) => state.processes.has(pid), getProcessStartMarker: (pid: number) => state.processes.get(pid),
+    readLinuxProcessExecutionState: (pid: number) => state.execution.get(pid) ?? 'executing' }));
 import { findAttachedBinding, findColdBinding, findRuntime, readRuntimes, runtimeAlive, runtimeAuthHash, runtimeMayBeAlive, saveRuntime, withThreadOwnership, type CodexRuntimeRecord } from './registry';
 
 const directories: string[] = [];
-afterEach(async () => { state.processes.clear(); state.auth = 'token'; await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+afterEach(async () => { state.processes.clear(); state.execution.clear(); state.auth = 'token'; await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 async function fixture(): Promise<CodexRuntimeRecord> {
     const home = await mkdtemp(join(tmpdir(), 'hapi-owner-')); directories.push(home); state.home = join(home, 'hapi');
     return { id: 'owner', pid: 1111, marker: 'worker-start', serverPid: 2222, serverMarker: 'server-start', command: 'codex', args: [],
@@ -59,6 +61,21 @@ describe('shared runtime ownership', () => {
         state.processes.delete(1111); state.processes.set(2222, 'server-start'); expect(runtimeMayBeAlive(owner)).toBe(true);
         await saveRuntime(owner);
         await expect(withThreadOwnership(owner.codexHome, 'thread', 'new', async () => {})).rejects.toThrow('orphaned');
+    });
+    it('treats an unreaped Linux zombie wrapper as exited but keeps unreadable state fail-closed', async () => {
+        const owner = { ...(await fixture()), serverPid: undefined, serverMarker: undefined };
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+        try {
+            state.processes.set(1111, owner.marker);
+            state.execution.set(1111, 'zombie'); expect(runtimeMayBeAlive(owner)).toBe(false);
+            state.execution.set(1111, 'unreadable'); expect(runtimeMayBeAlive(owner)).toBe(true);
+            state.execution.set(1111, 'executing'); expect(runtimeMayBeAlive(owner)).toBe(true);
+            state.execution.set(1111, 'zombie'); state.processes.set(2222, 'server-start'); state.execution.set(2222, 'zombie');
+            expect(runtimeMayBeAlive({ ...owner, serverPid: 2222, serverMarker: 'server-start' })).toBe(false);
+            Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+            expect(runtimeMayBeAlive(owner)).toBe(true);
+        } finally { Object.defineProperty(process, 'platform', platform); }
     });
     it('protects one native store even across HAPI homes and scopes attach by authentication', async () => {
         const owner = await fixture(); state.processes.set(1111, owner.marker); await saveRuntime(owner);

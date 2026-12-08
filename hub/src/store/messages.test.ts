@@ -840,7 +840,11 @@ type ToolCallFields = {
     progress?: unknown
 }
 
-function toolCallContent(callId: string, fields: ToolCallFields = {}): unknown {
+function toolCallContent(
+    callId: string,
+    fields: ToolCallFields = {},
+    reportingOwner?: { machineId: string; hostPid: number; processStartMarker: string },
+): unknown {
     return {
         role: 'agent',
         content: {
@@ -857,7 +861,8 @@ function toolCallContent(callId: string, fields: ToolCallFields = {}): unknown {
                 ...(fields.nativeArgs !== undefined ? { nativeArgs: fields.nativeArgs } : {}),
                 ...(fields.progress !== undefined ? { progress: fields.progress } : {})
             }
-        }
+        },
+        ...(reportingOwner ? { meta: { sentFrom: 'cli', reportingOwner } } : {}),
     }
 }
 
@@ -926,6 +931,45 @@ describe('tool-call upsert', () => {
         expect(data.nativeKind).toBe('read')
         expect(data.status).toBe('completed')
         expect(data.callId).toBe('call-1')
+        store.close()
+    })
+
+    it('does not merge a restored ACP call into a prior worker stamp (#2658)', () => {
+        // Replacement restores the same callId; upsert must create a new row
+        // with the replacement stamp so owner-scoped Archive scans see it.
+        const store = makeStore()
+        const session = makeSession(store, 'acp-upsert-owner-scope')
+        const ownerA = { machineId: 'm1', hostPid: 100, processStartMarker: 'worker-A' }
+        const ownerB = { machineId: 'm1', hostPid: 200, processStartMarker: 'worker-B' }
+
+        const prior = store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-restored', { status: 'in_progress', input: { path: '/a' } }, ownerA),
+            'call-restored',
+        )
+        expect(prior.updated).toBe(false)
+
+        const replacement = store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-restored', { status: 'in_progress', input: { path: '/b' } }, ownerB),
+            'call-restored',
+        )
+        expect(replacement.updated).toBe(false)
+        expect(replacement.message.id).not.toBe(prior.message.id)
+        expect(replacement.message.seq).toBeGreaterThan(prior.message.seq)
+
+        const keyA = `${ownerA.machineId}:${ownerA.hostPid}:${ownerA.processStartMarker}`
+        const keyB = `${ownerB.machineId}:${ownerB.hostPid}:${ownerB.processStartMarker}`
+        expect(store.messages.getLiveToolWork(session.id, undefined, keyA)).toBe(true)
+        expect(store.messages.getLiveToolWork(session.id, undefined, keyB)).toBe(true)
+
+        const sameOwnerTick = store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-restored', { status: 'in_progress' }, ownerB),
+            'call-restored',
+        )
+        expect(sameOwnerTick.updated).toBe(true)
+        expect(sameOwnerTick.message.id).toBe(replacement.message.id)
         store.close()
     })
 

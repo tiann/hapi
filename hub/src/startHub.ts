@@ -204,7 +204,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onSessionEnd: (payload) => syncEngine?.handleSessionEnd(payload),
         onMachineAlive: (payload) => syncEngine?.handleMachineAlive(payload),
         onSessionChildExited: (payload) => syncEngine?.handleSessionChildExited(payload),
-        onBackgroundTasks: (sessionId, tasks) => syncEngine?.handleBackgroundTasks(sessionId, tasks),
+        onBackgroundTasks: (sessionId, tasks, reported) => syncEngine?.handleBackgroundTasks(sessionId, tasks, reported),
+        onReportedTranscriptToolWork: (sessionId, open, reported, callIds) =>
+            syncEngine?.handleReportedTranscriptToolWork(sessionId, open, reported, callIds),
         onSessionActivity: (sessionId, updatedAt) => syncEngine?.recordSessionActivity(sessionId, updatedAt),
         onAgentProgress: (sessionId, at) => syncEngine?.recordAgentProgress(sessionId, at),
         onSweepImmediateQueued: (sessionId, now) => syncEngine?.sweepImmediateQueuedOnSessionEnd(sessionId, now),

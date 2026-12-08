@@ -8,6 +8,19 @@ import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
+import {
+    childExitMayClearGeneration,
+    entryRegistersDescendants,
+    generationEntryHasWork,
+    isRunnerOwnedSession,
+    liveWorkOwnerKey,
+    MAX_LIVE_WORK_GENERATION_EXITS,
+    projectLegacyLiveWork,
+    resolveLiveWorkGenerationExits,
+    type LiveWorkByGeneration,
+    type LiveWorkGenerationEntry,
+    type LiveWorkGenerationExitRecord,
+} from './liveWorkByGeneration'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 
 export { InvalidExternalRefsError } from './externalRefErrors'
@@ -181,7 +194,142 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
+    // Live-work stays out of early / history-only metadata merges. A deleting
+    // merge transfers fresh snapshots immediately before source deletion
+    // (transferSourceLiveWorkOntoDest) so idle reports during I/O cannot
+    // leave a stale first-merge copy blocking Archive (#2658).
+
     return changed ? merged : newMetadata
+}
+
+/** Union two generation maps by owner; work bits OR across both sides. */
+export function unionLiveWorkByGeneration(
+    left: LiveWorkByGeneration,
+    right: LiveWorkByGeneration,
+): LiveWorkByGeneration {
+    const out: LiveWorkByGeneration = { ...left }
+    for (const [key, rightEntry] of Object.entries(right)) {
+        const leftEntry = out[key]
+        if (!leftEntry) {
+            out[key] = rightEntry
+            continue
+        }
+        out[key] = unionLiveWorkEntries(leftEntry, rightEntry)
+    }
+    return out
+}
+
+/**
+ * Final pre-delete live-work transfer (#2658): destination-only owners stay;
+ * overlapping owners union fresh source with destination; source-cleared keys
+ * drop only when the destination entry still matches the initial source copy.
+ */
+export function transferSourceLiveWorkOntoDest(
+    destMap: LiveWorkByGeneration,
+    sourceMap: LiveWorkByGeneration,
+    sourceOwnerKeys: ReadonlySet<string>,
+    initialSourceMap: LiveWorkByGeneration = {},
+): LiveWorkByGeneration {
+    const out: LiveWorkByGeneration = { ...destMap }
+    const mergeOwner = (
+        source: LiveWorkGenerationEntry,
+        dest: LiveWorkGenerationEntry | undefined,
+    ): LiveWorkGenerationEntry => {
+        // Source is authoritative for unresolvedTurn (settlement during I/O).
+        // Background tasks union so destination-only work survives.
+        const tasksById = new Map<string, NonNullable<LiveWorkGenerationEntry['backgroundTasks']>[number]>()
+        for (const task of dest?.backgroundTasks ?? []) tasksById.set(task.id, task)
+        for (const task of source.backgroundTasks ?? []) tasksById.set(task.id, task)
+        const tasks = [...tasksById.values()]
+        return {
+            machineId: source.machineId || dest?.machineId || '',
+            ...(typeof (source.hostPid ?? dest?.hostPid) === 'number'
+                ? { hostPid: (source.hostPid ?? dest?.hostPid) as number }
+                : {}),
+            ...(source.hostStartMarker || dest?.hostStartMarker
+                ? { hostStartMarker: source.hostStartMarker ?? dest?.hostStartMarker }
+                : {}),
+            since: Math.min(source.since, dest?.since ?? source.since),
+            // Union turns — source settlement must not erase a dest-reported turn.
+            ...(source.unresolvedTurn || dest?.unresolvedTurn
+                ? { unresolvedTurn: true as const }
+                : {}),
+            ...(source.transcriptOpenWork || dest?.transcriptOpenWork
+                || (source.openToolCallIds?.length ?? 0) > 0
+                || (dest?.openToolCallIds?.length ?? 0) > 0
+                ? { transcriptOpenWork: true as const }
+                : {}),
+            ...(() => {
+                const ids = new Set<string>([
+                    ...(source.openToolCallIds ?? []),
+                    ...(dest?.openToolCallIds ?? []),
+                ])
+                return ids.size > 0 ? { openToolCallIds: [...ids] } : {}
+            })(),
+            ...(tasks.length > 0 ? { backgroundTasks: tasks } : {}),
+            ...(source.descendantsRegistered || dest?.descendantsRegistered
+                || entryRegistersDescendants(source)
+                || (dest ? entryRegistersDescendants(dest) : false)
+                ? { descendantsRegistered: true as const }
+                : {}),
+        }
+    }
+    for (const key of sourceOwnerKeys) {
+        if (sourceMap[key]) {
+            const merged = mergeOwner(sourceMap[key], out[key])
+            if (generationEntryHasWork(merged)) out[key] = merged
+            else delete out[key]
+        }
+        // Source key gone: keep dest. Early merge no longer copies live-work, so
+        // "equals initial" is not proof of a stale source residue (#2658).
+    }
+    for (const [key, entry] of Object.entries(sourceMap)) {
+        if (!sourceOwnerKeys.has(key)) {
+            const merged = mergeOwner(entry, out[key])
+            if (generationEntryHasWork(merged)) out[key] = merged
+            else delete out[key]
+        }
+    }
+    return out
+}
+
+function unionLiveWorkEntries(
+    a: LiveWorkGenerationEntry,
+    b: LiveWorkGenerationEntry,
+): LiveWorkGenerationEntry {
+    const tasksById = new Map<string, NonNullable<LiveWorkGenerationEntry['backgroundTasks']>[number]>()
+    for (const task of a.backgroundTasks ?? []) tasksById.set(task.id, task)
+    for (const task of b.backgroundTasks ?? []) tasksById.set(task.id, task)
+    const tasks = [...tasksById.values()]
+    return {
+        machineId: a.machineId || b.machineId,
+        ...(typeof (a.hostPid ?? b.hostPid) === 'number'
+            ? { hostPid: (a.hostPid ?? b.hostPid) as number }
+            : {}),
+        ...(a.hostStartMarker || b.hostStartMarker
+            ? { hostStartMarker: a.hostStartMarker ?? b.hostStartMarker }
+            : {}),
+        since: Math.min(a.since, b.since),
+        ...(a.unresolvedTurn || b.unresolvedTurn ? { unresolvedTurn: true as const } : {}),
+        ...(a.transcriptOpenWork || b.transcriptOpenWork
+            || (a.openToolCallIds?.length ?? 0) > 0
+            || (b.openToolCallIds?.length ?? 0) > 0
+            ? { transcriptOpenWork: true as const }
+            : {}),
+        ...(() => {
+            const ids = new Set<string>([
+                ...(a.openToolCallIds ?? []),
+                ...(b.openToolCallIds ?? []),
+            ])
+            return ids.size > 0 ? { openToolCallIds: [...ids] } : {}
+        })(),
+        ...(tasks.length > 0 ? { backgroundTasks: tasks } : {}),
+        ...(a.descendantsRegistered || b.descendantsRegistered
+            || entryRegistersDescendants(a)
+            || entryRegistersDescendants(b)
+            ? { descendantsRegistered: true as const }
+            : {}),
+    }
 }
 
 /**
@@ -215,6 +363,37 @@ export class SessionCache {
     private readonly deduplicateInProgress: Set<string> = new Set()
     private readonly deduplicatePending: Map<string, Set<string>> = new Map()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
+    /** Owner key that last set `session.thinking` via an attributed keepalive. */
+    private readonly thinkingOwnerBySessionId: Map<string, string> = new Map()
+    /** Owner key that last set row-wide backgroundTasks via an attributed snapshot. */
+    private readonly backgroundOwnerBySessionId: Map<string, string> = new Map()
+    /** Per-owner transient background snapshots (row-wide is derived from these). */
+    private readonly backgroundTasksByOwnerBySessionId: Map<string, Map<string, BackgroundTask[]>> = new Map()
+    /** Markerless (terminal / legacy) snapshot; merged with byOwner, never erased by it. */
+    private readonly unattributedBackgroundTasksBySessionId: Map<string, BackgroundTask[]> = new Map()
+    /** Hub time of the last nonempty unattributed background snapshot (BACKGROUND_STALE_MS). */
+    private readonly unattributedBackgroundReportedAtBySessionId: Map<string, number> = new Map()
+    /** Current-generation owner credited for transcript-derived tool work. */
+    private readonly derivedWorkOwnerBySessionId: Map<string, string> = new Map()
+    /** Last attributed row generation (machine:pid:marker) for transcript bounds. */
+    private readonly rowGenerationOwnerBySessionId: Map<string, string> = new Map()
+    /** Runner provenance for each noted row generation (latch uses prior, not current). */
+    private readonly rowGenerationRunnerOwnedByOwnerKey: Map<string, boolean> = new Map()
+    /**
+     * Max message seq observed when the row's *current* generation changed.
+     * Transcript tool-work at or below this seq belongs to a prior owner (#2658).
+     */
+    private readonly transcriptGenerationBoundarySeqBySessionId: Map<string, number> = new Map()
+    /** Per-owner transient thinking bits (row-wide thinking is derived). */
+    private readonly thinkingByOwnerBySessionId: Map<string, boolean> = new Map()
+    /** Thinking reported without a full owner identity (markerless terminal). */
+    private readonly unattributedThinkingBySessionId: Set<string> = new Set()
+    /** Hub time of the last unattributed thinking=true (THINKING_STALE_MS expiry). */
+    private readonly unattributedThinkingAtBySessionId: Map<string, number> = new Map()
+    /** Last time each owner reported thinking=true (stale terminal retirement). */
+    private readonly thinkingReportedAtByOwner: Map<string, number> = new Map()
+    /** Last time each owner reported a nonempty background snapshot. */
+    private readonly backgroundReportedAtByOwner: Map<string, number> = new Map()
     private readonly runtimeConfigUpdatedAtBySessionId: Map<string, Partial<Record<RuntimeConfigKey, number>>> = new Map()
     /**
      * Last time the hub saw real agent progress per session (tiann/hapi#1820).
@@ -504,6 +683,13 @@ export class SessionCache {
         }
 
         this.sessions.set(sessionId, session)
+        // Restore persisted cutoff before noting the current owner so a hub
+        // restart cannot re-attribute a prior owner's open tool call (#2658).
+        this.restoreTranscriptGenerationBoundary(sessionId)
+        // Advance transcript boundary when metadata identity changes (resume
+        // registration) before the replacement publishes tool calls (#2658).
+        const rowOwner = this.currentRowOwnerKey(session)
+        if (rowOwner) this.noteRowGenerationOwner(sessionId, rowOwner)
         this.publisher.emit({ type: existing ? 'session-updated' : 'session-added', sessionId, data: session })
         return session
     }
@@ -640,6 +826,11 @@ export class SessionCache {
         if (patch.metadata !== undefined) {
             session.metadata = patch.metadata.value
             session.metadataVersion = patch.metadata.version
+            // Metadata identity can flip on resume before the first keepalive —
+            // bound transcript work now so a later heartbeat cutoff cannot
+            // swallow tool calls that already landed (#2658).
+            const rowOwner = this.currentRowOwnerKey(session)
+            if (rowOwner) this.noteRowGenerationOwner(sessionId, rowOwner)
         }
         if (patch.agentState !== undefined) {
             session.agentState = patch.agentState.value
@@ -663,6 +854,10 @@ export class SessionCache {
         serviceTier?: string | null
         collaborationMode?: CodexCollaborationMode
         copilotAgentMode?: CopilotAgentMode
+        machineId?: string
+        hostPid?: number
+        processStartMarker?: string
+        runnerOwned?: boolean
     }): void {
         const t = clampAliveTime(payload.time)
         if (!t) return
@@ -689,15 +884,136 @@ export class SessionCache {
 
         session.active = true
         session.activeAt = Math.max(session.activeAt, hubNow)
-        session.thinking = requestedThinking || preserveQueuedThinking
+        // Track which owner last set thinking so a verified prior-gen exit can
+        // clear a stale latch without wiping B (#2658).
+        const reportedOwnerKey = (
+            typeof payload.machineId === 'string' && payload.machineId.length > 0
+            && typeof payload.hostPid === 'number' && payload.hostPid > 0
+            && typeof payload.processStartMarker === 'string' && payload.processStartMarker.length > 0
+        )
+            ? liveWorkOwnerKey({
+                machineId: payload.machineId,
+                hostPid: payload.hostPid,
+                hostStartMarker: payload.processStartMarker,
+            })
+            : undefined
+        const currentKey = this.currentRowOwnerKey(session)
+        const ownerMapKey = (owner: string) => session.id + '\0' + owner
+        // Retire owner thinking bits that have not been refreshed (crashed
+        // terminal A while B keeps the row online — including when bootstrap
+        // omits hostStartMarker so currentKey is unset) (#2658).
+        const THINKING_STALE_MS = 300_000
+        for (const [key, at] of [...this.thinkingReportedAtByOwner.entries()]) {
+            if (!key.startsWith(session.id + '\0')) continue
+            if (hubNow - at <= THINKING_STALE_MS) continue
+            this.thinkingReportedAtByOwner.delete(key)
+            this.thinkingByOwnerBySessionId.delete(key)
+            const owner = key.slice((session.id + '\0').length)
+            if (this.thinkingOwnerBySessionId.get(session.id) === owner) {
+                this.thinkingOwnerBySessionId.delete(session.id)
+            }
+        }
+        // Markerless / unattributed thinking uses the same stale clock so a
+        // replacement that keeps the row active cannot retain it forever (#2658).
+        const unattrAt = this.unattributedThinkingAtBySessionId.get(session.id)
+        if (unattrAt !== undefined && hubNow - unattrAt > THINKING_STALE_MS) {
+            this.unattributedThinkingBySessionId.delete(session.id)
+            this.unattributedThinkingAtBySessionId.delete(session.id)
+        }
+        // Same clock for departed terminal background snapshots — heartbeat
+        // path, not only when another reporter emits a bg snapshot (#2658).
+        const BACKGROUND_STALE_MS = 300_000
+        const byOwnerBg = this.backgroundTasksByOwnerBySessionId.get(session.id)
+        if (reportedOwnerKey && byOwnerBg?.get(reportedOwnerKey)?.length) {
+            // Every attributed heartbeat refreshes liveness for this reporter's
+            // tasks — membership need not change (AGY) (#2658).
+            this.backgroundReportedAtByOwner.set(ownerMapKey(reportedOwnerKey), hubNow)
+        }
+        let bgChanged = false
+        if (byOwnerBg) {
+            for (const [owner, tasks] of [...byOwnerBg.entries()]) {
+                if (tasks.length === 0) continue
+                if (reportedOwnerKey && owner === reportedOwnerKey) continue
+                const at = this.backgroundReportedAtByOwner.get(session.id + '\0' + owner)
+                if (at !== undefined && hubNow - at <= BACKGROUND_STALE_MS) continue
+                byOwnerBg.delete(owner)
+                this.backgroundReportedAtByOwner.delete(session.id + '\0' + owner)
+                bgChanged = true
+            }
+            if (byOwnerBg.size === 0) this.backgroundTasksByOwnerBySessionId.delete(session.id)
+        }
+        // Markerless terminal bg must expire while a replacement keeps the row
+        // active — same clock as attributed owners (#2659 / main parity).
+        const unattrBgAt = this.unattributedBackgroundReportedAtBySessionId.get(session.id)
+        if (unattrBgAt !== undefined && hubNow - unattrBgAt > BACKGROUND_STALE_MS) {
+            if (this.unattributedBackgroundTasksBySessionId.delete(session.id)) bgChanged = true
+            this.unattributedBackgroundReportedAtBySessionId.delete(session.id)
+        }
+        if (bgChanged) this.recomputeRowWideBackgroundTasks(session.id)
+        if (reportedOwnerKey) {
+            this.noteRowGenerationOwner(
+                session.id,
+                reportedOwnerKey,
+                payload.runnerOwned === true
+                    || (payload.runnerOwned !== false && isRunnerOwnedSession(session)),
+            )
+            this.thinkingByOwnerBySessionId.set(ownerMapKey(reportedOwnerKey), requestedThinking)
+            if (requestedThinking) {
+                this.thinkingOwnerBySessionId.set(session.id, reportedOwnerKey)
+                this.thinkingReportedAtByOwner.set(ownerMapKey(reportedOwnerKey), hubNow)
+                // Do not clear markerless thinking — a late attributed report
+                // must not erase an unattributed replacement's bit (#2658).
+            } else if (this.thinkingOwnerBySessionId.get(session.id) === reportedOwnerKey) {
+                this.thinkingOwnerBySessionId.delete(session.id)
+                this.thinkingReportedAtByOwner.delete(ownerMapKey(reportedOwnerKey))
+            }
+            // Idle updates only this reporter's bit. Other owners (including a
+            // prior terminal with no durable latch) keep theirs until their own
+            // idle, stale expiry, or verified exit (#2658).
+        } else if (requestedThinking) {
+            this.thinkingOwnerBySessionId.delete(session.id)
+            this.unattributedThinkingBySessionId.add(session.id)
+            this.unattributedThinkingAtBySessionId.set(session.id, hubNow)
+        } else {
+            this.unattributedThinkingBySessionId.delete(session.id)
+            this.unattributedThinkingAtBySessionId.delete(session.id)
+        }
+        // Row-wide thinking: any owner still thinking, unattributed, or hub grace.
+        // A prior owner's idle must not clear a replacement's thinking bit.
+        const anyOwnerThinking = [...this.thinkingByOwnerBySessionId.entries()]
+            .some(([key, thinking]) => key.startsWith(session.id + '\0') && thinking)
+        session.thinking = requestedThinking
+            || anyOwnerThinking
+            || this.unattributedThinkingBySessionId.has(session.id)
+            || preserveQueuedThinking
         session.thinkingAt = t
         if (!requestedThinking && preserveQueuedThinking && hasUnconsumedPrompt) {
             session.activeTurnStartedAt = hubNow
         } else if (wasThinking && !session.thinking) {
             session.activeTurnStartedAt = null
         }
-        if (requestedThinking || pendingThinkingUntil <= hubNow) {
+        // Never let a prior-generation thinking heartbeat cancel hub grace.
+        // Grace clears on consumption (clearQueuedThinkingGrace), expiry, or
+        // when the *current* row owner reports thinking (delivery started).
+        if (pendingThinkingUntil <= hubNow) {
             this.pendingThinkingUntilBySessionId.delete(session.id)
+        } else if (requestedThinking && reportedOwnerKey && currentKey && reportedOwnerKey === currentKey) {
+            this.pendingThinkingUntilBySessionId.delete(session.id)
+        }
+        // Durable owner latch survives heartbeat expiry (#2658). Bound to the
+        // reporting worker — never the current row's marker/machine alone.
+        const reported = {
+            machineId: payload.machineId,
+            hostPid: payload.hostPid,
+            processStartMarker: payload.processStartMarker,
+            runnerOwned: payload.runnerOwned,
+        }
+        // Only worker-reported thinking owns a turn latch. Queued-prompt grace
+        // must not attribute unresolvedTurn to an idle heartbeat's owner.
+        if (requestedThinking) {
+            this.setUnresolvedTurn(session.id, true, reported)
+        } else if (!preserveQueuedThinking) {
+            this.setUnresolvedTurn(session.id, false, reported)
         }
         // The agent says it's idle: whatever it does next is a new turn.
         if (!requestedThinking) this.forgetInterruptedTurn(session.id)
@@ -816,6 +1132,8 @@ export class SessionCache {
         session.thinking = true
         session.thinkingAt = nextTime
         if (!wasThinking) session.activeTurnStartedAt = activeTurnStartedAt
+        // Hub owns the queue guard — a verified worker exit must not clear it.
+        this.thinkingOwnerBySessionId.delete(session.id)
         this.recordTurn(session, wasThinking, session.activeTurnStartedAt ?? nextTime, 'hub_prompt', 'idle')
         session.updatedAt = Math.max(session.updatedAt, nextTime)
         this.pendingThinkingUntilBySessionId.set(session.id, nextTime + QUEUED_MESSAGE_THINKING_GRACE_MS)
@@ -877,22 +1195,684 @@ export class SessionCache {
         }
     }
 
-    setBackgroundTasks(sessionId: string, tasks: BackgroundTask[]): void {
+    setBackgroundTasks(
+        sessionId: string,
+        tasks: BackgroundTask[],
+        reported?: {
+            machineId?: string
+            hostPid?: number
+            processStartMarker?: string
+            runnerOwned?: boolean
+        },
+    ): void {
         const session = this.sessions.get(sessionId)
         if (!session) return
-        const current = session.backgroundTasks ?? []
-        if (tasks.length === current.length && tasks.every((task, index) =>
-            task.id === current[index]?.id && task.description === current[index]?.description
-        )) return
+        const bgOwnerKey = (
+            typeof reported?.machineId === 'string' && reported.machineId.length > 0
+            && typeof reported?.hostPid === 'number' && reported.hostPid > 0
+            && typeof reported?.processStartMarker === 'string' && reported.processStartMarker.length > 0
+        )
+            ? liveWorkOwnerKey({
+                machineId: reported.machineId,
+                hostPid: reported.hostPid,
+                hostStartMarker: reported.processStartMarker,
+            })
+            : undefined
+        if (bgOwnerKey) {
+            this.noteRowGenerationOwner(sessionId, bgOwnerKey)
+        }
 
-        session.backgroundTasks = tasks
-        session.backgroundTaskCount = tasks.length
+        // Durable latch is always owner-scoped (#2658).
+        if (reported) {
+            this.upsertReportedGenerationLiveWork(sessionId, { backgroundTasks: tasks }, reported)
+        }
+
+        // Transient snapshots stay per-owner so a late nonempty report from A
+        // cannot wipe B's still-running tasks (#2658).
+        if (bgOwnerKey) {
+            const ownerMapKey = sessionId + '\0' + bgOwnerKey
+            const hubNow = Date.now()
+            const BACKGROUND_STALE_MS = 300_000
+            // Retire departed terminal reporters whose nonempty snapshot was
+            // never cleared — a replacement keeping the row active must not
+            // strand Archive on a dead owner's tasks (#2658).
+            let byOwner = this.backgroundTasksByOwnerBySessionId.get(sessionId)
+            if (byOwner) {
+                for (const [owner, ownerTasks] of [...byOwner.entries()]) {
+                    if (owner === bgOwnerKey) continue
+                    if (ownerTasks.length === 0) continue
+                    const at = this.backgroundReportedAtByOwner.get(sessionId + '\0' + owner)
+                    if (at !== undefined && hubNow - at <= BACKGROUND_STALE_MS) continue
+                    byOwner.delete(owner)
+                    this.backgroundReportedAtByOwner.delete(sessionId + '\0' + owner)
+                }
+                if (byOwner.size === 0) {
+                    this.backgroundTasksByOwnerBySessionId.delete(sessionId)
+                    byOwner = undefined
+                }
+            }
+            if (!byOwner) {
+                byOwner = new Map()
+                this.backgroundTasksByOwnerBySessionId.set(sessionId, byOwner)
+            }
+            if (tasks.length > 0) {
+                byOwner.set(bgOwnerKey, tasks)
+                this.backgroundReportedAtByOwner.set(ownerMapKey, hubNow)
+            } else {
+                byOwner.delete(bgOwnerKey)
+                this.backgroundReportedAtByOwner.delete(ownerMapKey)
+                if (byOwner.size === 0) this.backgroundTasksByOwnerBySessionId.delete(sessionId)
+            }
+            this.backgroundOwnerBySessionId.set(sessionId, bgOwnerKey)
+            this.recomputeRowWideBackgroundTasks(sessionId)
+            return
+        }
+
+        // Unattributed snapshot: its own slot, so a later attributed snapshot
+        // from another reporter cannot erase it (and vice versa) (#2659).
+        this.backgroundOwnerBySessionId.delete(sessionId)
+        if (tasks.length > 0) {
+            this.unattributedBackgroundTasksBySessionId.set(sessionId, tasks)
+            this.unattributedBackgroundReportedAtBySessionId.set(sessionId, Date.now())
+        } else {
+            this.unattributedBackgroundTasksBySessionId.delete(sessionId)
+            this.unattributedBackgroundReportedAtBySessionId.delete(sessionId)
+        }
+        this.recomputeRowWideBackgroundTasks(sessionId)
+    }
+
+    private recomputeRowWideBackgroundTasks(sessionId: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        const byOwner = this.backgroundTasksByOwnerBySessionId.get(sessionId)
+        const merged: BackgroundTask[] = []
+        if (byOwner) {
+            for (const tasks of byOwner.values()) {
+                merged.push(...tasks)
+            }
+        }
+        merged.push(...(this.unattributedBackgroundTasksBySessionId.get(sessionId) ?? []))
+        const current = session.backgroundTasks ?? []
+        if (merged.length === current.length && merged.every((task, index) =>
+            task.id === current[index]?.id && task.description === current[index]?.description
+        )) {
+            return
+        }
+        session.backgroundTasks = merged
+        session.backgroundTaskCount = merged.length
         this.recordAgentProgress(sessionId)
         this.publisher.emit({
             type: 'session-updated',
             sessionId,
-            data: { backgroundTaskCount: tasks.length, backgroundTasks: tasks } satisfies SessionPatch
+            data: { backgroundTaskCount: merged.length, backgroundTasks: merged } satisfies SessionPatch
         })
+    }
+
+    /**
+     * Persist / clear the reporting worker's unresolved-turn bit in
+     * `liveWorkByGeneration` (#2658). Only mutates that owner — never the
+     * current row's marker alone. No-op for terminal / missing identity.
+     */
+    setUnresolvedTurn(
+        sessionId: string,
+        unresolved: boolean,
+        reported?: {
+            machineId?: string
+            hostPid?: number
+            processStartMarker?: string
+            runnerOwned?: boolean
+        },
+    ): void {
+        this.upsertReportedGenerationLiveWork(sessionId, { unresolvedTurn: unresolved }, reported)
+    }
+
+    /**
+     * Drop pending permission/input requests owned by a verified-exited worker
+     * (#2658). Requires full owner identity (machineId+hostPid+marker) — marker
+     * alone can collide across PIDs on Unix. Partial/legacy stamps are preserved
+     * (fail closed — never wipe an unverified owner).
+     */
+    clearPendingAgentRequestsForOwner(
+        sessionId: string,
+        verified: { machineId: string; hostPid: number; hostStartMarker: string },
+    ): void {
+        const session = this.sessions.get(sessionId)
+        if (!session?.agentState) return
+        if (
+            typeof verified.machineId !== 'string' || verified.machineId.length === 0
+            || typeof verified.hostPid !== 'number' || verified.hostPid <= 0
+            || typeof verified.hostStartMarker !== 'string' || verified.hostStartMarker.length === 0
+        ) {
+            return
+        }
+        const requests = session.agentState.requests
+        if (!requests || Object.keys(requests).length === 0) return
+        const nextRequests: NonNullable<typeof requests> = {}
+        let removed = false
+        for (const [id, request] of Object.entries(requests)) {
+            const matches = request.machineId === verified.machineId
+                && request.hostPid === verified.hostPid
+                && request.hostStartMarker === verified.hostStartMarker
+            if (matches) {
+                removed = true
+                continue
+            }
+            nextRequests[id] = request
+        }
+        if (!removed) return
+        this.writeAgentStateRequests(sessionId, nextRequests)
+    }
+
+    /**
+     * Drop permission/input asks that lack a full owner stamp after confirmed
+     * Windows Runner Stop/Kill (merge-base parity — main has no stamps) (#2659).
+     */
+    clearUnstampedPendingAgentRequests(sessionId: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session?.agentState?.requests) return
+        const nextRequests: NonNullable<NonNullable<Session['agentState']>['requests']> = {}
+        let removed = false
+        for (const [id, request] of Object.entries(session.agentState.requests)) {
+            const stamped = typeof request.machineId === 'string' && request.machineId.length > 0
+                && typeof request.hostPid === 'number' && request.hostPid > 0
+                && typeof request.hostStartMarker === 'string' && request.hostStartMarker.length > 0
+            if (!stamped) {
+                removed = true
+                continue
+            }
+            nextRequests[id] = request
+        }
+        if (!removed) return
+        this.writeAgentStateRequests(sessionId, nextRequests)
+    }
+
+    private writeAgentStateRequests(
+        sessionId: string,
+        nextRequests: NonNullable<NonNullable<Session['agentState']>['requests']>,
+    ): void {
+        const session = this.sessions.get(sessionId)
+        if (!session?.agentState) return
+        const next = { ...session.agentState, requests: nextRequests }
+        const result = this.store.sessions.updateSessionAgentState(
+            sessionId,
+            next,
+            session.agentStateVersion,
+            session.namespace,
+        )
+        if (result.result === 'success') {
+            session.agentState = result.value as typeof session.agentState
+            session.agentStateVersion = result.version
+            this.publisher.emit({
+                type: 'session-updated',
+                sessionId,
+                data: {
+                    agentState: { version: result.version, value: session.agentState },
+                },
+            })
+        }
+    }
+
+    /**
+     * After a verified owner exit, drop row-wide thinking only when that owner
+     * was the last attributed reporter (#2658). Preserves B's thinking.
+     */
+    clearTransientThinkingForOwner(sessionId: string, ownerKey: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        this.thinkingByOwnerBySessionId.delete(sessionId + '\0' + ownerKey)
+        if (this.thinkingOwnerBySessionId.get(sessionId) === ownerKey) {
+            this.thinkingOwnerBySessionId.delete(sessionId)
+        }
+        // Queued-prompt grace / unattributed thinking / other owners survive.
+        if (this.hasQueuedPromptWork(sessionId)) {
+            session.thinking = true
+            return
+        }
+        if (this.unattributedThinkingBySessionId.has(sessionId)) {
+            session.thinking = true
+            return
+        }
+        const anyOwnerThinking = [...this.thinkingByOwnerBySessionId.entries()]
+            .some(([key, thinking]) => key.startsWith(sessionId + '\0') && thinking)
+        if (anyOwnerThinking) {
+            session.thinking = true
+            return
+        }
+        if (!session.thinking) return
+        session.thinking = false
+        session.thinkingAt = Date.now()
+        session.activeTurnStartedAt = null
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: { thinking: false, thinkingAt: session.thinkingAt, activeTurnStartedAt: null },
+        })
+    }
+
+    /**
+     * Hub-side queued-prompt grace that must block Archive independently of
+     * worker thinking ownership (#2658). Intentional: only the grace window,
+     * not every uninvoked localId (those are delivery state, not live work).
+     */
+    hasQueuedPromptWork(sessionId: string): boolean {
+        return (this.pendingThinkingUntilBySessionId.get(sessionId) ?? 0) > Date.now()
+    }
+
+    clearTransientBackgroundForOwner(sessionId: string, ownerKey: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        this.backgroundReportedAtByOwner.delete(sessionId + '\0' + ownerKey)
+        const byOwner = this.backgroundTasksByOwnerBySessionId.get(sessionId)
+        if (byOwner) {
+            byOwner.delete(ownerKey)
+            if (byOwner.size === 0) this.backgroundTasksByOwnerBySessionId.delete(sessionId)
+            if (this.backgroundOwnerBySessionId.get(sessionId) === ownerKey) {
+                const remaining = byOwner.size > 0 ? [...byOwner.keys()].at(-1) : undefined
+                if (remaining) this.backgroundOwnerBySessionId.set(sessionId, remaining)
+                else this.backgroundOwnerBySessionId.delete(sessionId)
+            }
+            // Recompute even when the remaining set is empty — otherwise a
+            // sole reporter's verified exit leaves a stale row-wide count
+            // that still blocks Archive (#2658).
+            this.recomputeRowWideBackgroundTasks(sessionId)
+            return
+        }
+        if (this.backgroundOwnerBySessionId.get(sessionId) !== ownerKey) {
+            // Other owners may still hold the last-reporter slot after A's
+            // empty snapshot; only clear row-wide when this owner was the
+            // sole unattributed holder.
+            if (this.backgroundTasksByOwnerBySessionId.get(sessionId)?.size) {
+                this.recomputeRowWideBackgroundTasks(sessionId)
+            }
+            return
+        }
+        this.backgroundOwnerBySessionId.delete(sessionId)
+        // Keep the unattributed slot — it does not belong to this owner.
+        if (this.unattributedBackgroundTasksBySessionId.has(sessionId)) {
+            this.recomputeRowWideBackgroundTasks(sessionId)
+            return
+        }
+        if ((session.backgroundTaskCount ?? 0) === 0 && !(session.backgroundTasks?.length)) return
+        session.backgroundTasks = []
+        session.backgroundTaskCount = 0
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: { backgroundTaskCount: 0, backgroundTasks: [] },
+        })
+    }
+
+    /**
+     * Sole clear path for a generation's live work (#2697): a stamped
+     * session-end for exactly this owner, or a wrapper child-exit only when
+     * no descendants were registered for that generation. Persists the exit
+     * record first so a hub restart or a late in-flight report cannot
+     * resurrect the latch, then drops that owner's durable entry, pending
+     * requests and transient thinking / background / derived bits. Never
+     * touches another owner. No-op without full identity.
+     */
+    recordAuthoritativeGenerationExit(
+        sessionId: string,
+        owner: { machineId: string; hostPid: number; hostStartMarker: string },
+        source: LiveWorkGenerationExitRecord['source'],
+    ): void {
+        if (
+            typeof owner.machineId !== 'string' || owner.machineId.length === 0
+            || typeof owner.hostPid !== 'number' || owner.hostPid <= 0
+            || typeof owner.hostStartMarker !== 'string' || owner.hostStartMarker.length === 0
+        ) {
+            return
+        }
+        const session = this.sessions.get(sessionId)
+        if (!session?.metadata) return
+        const ownerKey = liveWorkOwnerKey(owner)
+        // Wrapper exit ≠ generation-bound completion when descendants exist.
+        if (source === 'child-exit' && !childExitMayClearGeneration(session, ownerKey)) return
+        const exits = resolveLiveWorkGenerationExits(session)
+        if (!exits[ownerKey]) {
+            exits[ownerKey] = { at: Date.now(), source }
+            const keys = Object.keys(exits)
+            if (keys.length > MAX_LIVE_WORK_GENERATION_EXITS) {
+                keys.sort((a, b) => exits[a]!.at - exits[b]!.at)
+                for (const key of keys.slice(0, keys.length - MAX_LIVE_WORK_GENERATION_EXITS)) {
+                    delete exits[key]
+                }
+            }
+            const metaResult = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                { ...session.metadata, liveWorkGenerationExits: exits },
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false },
+            )
+            if (metaResult.result === 'success') {
+                session.metadata = metaResult.value as typeof session.metadata
+                session.metadataVersion = metaResult.version
+            }
+        }
+        this.clearGenerationLiveWork(sessionId, ownerKey)
+        this.clearPendingAgentRequestsForOwner(sessionId, owner)
+        this.clearTransientThinkingForOwner(sessionId, ownerKey)
+        this.clearTransientBackgroundForOwner(sessionId, ownerKey)
+        this.clearDerivedWorkForOwner(sessionId, ownerKey)
+    }
+
+    /** True once an authoritative exit was recorded for this owner (#2697). */
+    hasAuthoritativeGenerationExit(sessionId: string, ownerKey: string): boolean {
+        const session = this.sessions.get(sessionId)
+        return ownerKey in resolveLiveWorkGenerationExits(session)
+    }
+
+    /**
+     * Drop one owner's durable live-work entry. Callers: the authoritative
+     * exit path above, and Archive's Windows platform-scope fall-through.
+     */
+    clearGenerationLiveWork(sessionId: string, ownerKey: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session?.metadata || ownerKey.length === 0) return
+        const map = {
+            ...projectLegacyLiveWork(session.metadata),
+        }
+        if (!(ownerKey in map)) return
+        delete map[ownerKey]
+        // Hub-owned fields: `undefined` carries prior forward; `null` clears.
+        const metadata = {
+            ...session.metadata,
+            liveWorkByGeneration: Object.keys(map).length > 0 ? map : null,
+            // Stop projecting stale single-slot leftovers after keyed clear.
+            unresolvedTurn: null,
+            backgroundWork: null,
+        }
+        const metaResult = this.store.sessions.updateSessionMetadata(
+            sessionId,
+            metadata,
+            session.metadataVersion,
+            session.namespace,
+            { touchUpdatedAt: false },
+        )
+        if (metaResult.result === 'success') {
+            session.metadata = metaResult.value as typeof session.metadata
+            session.metadataVersion = metaResult.version
+        }
+    }
+
+    /**
+     * Upsert durable live-work for the reporting worker only (#2658).
+     * Runner provenance comes from the report (frozen CLI construct) — not the
+     * current row's startedBy after a terminal resume. Full owner identity
+     * required; otherwise leave transient thinking/backgroundTasks alone.
+     */
+    private upsertReportedGenerationLiveWork(
+        sessionId: string,
+        patch: {
+            unresolvedTurn?: boolean
+            transcriptOpenWork?: boolean
+            /** Call ids to add to the outstanding set (#2673). */
+            addToolCallIds?: string[]
+            /** Call ids to retire from the outstanding set (#2673). */
+            retireToolCallIds?: string[]
+            backgroundTasks?: BackgroundTask[]
+        },
+        reported?: {
+            machineId?: string
+            hostPid?: number
+            processStartMarker?: string
+            runnerOwned?: boolean
+        },
+    ): void {
+        const session = this.sessions.get(sessionId)
+        if (!session?.metadata) return
+
+        // Owner identity comes only from the report — never from the current
+        // row (replacement can change machineId / hostPid / marker).
+        const machineId = typeof reported?.machineId === 'string' && reported.machineId.length > 0
+            ? reported.machineId
+            : ''
+        const hostPid = typeof reported?.hostPid === 'number' && reported.hostPid > 0
+            ? reported.hostPid
+            : undefined
+        const marker = typeof reported?.processStartMarker === 'string'
+            && reported.processStartMarker.length > 0
+            ? reported.processStartMarker
+            : undefined
+        // Without a full owner identity, refuse durable write/clear so a late
+        // unmarked heartbeat cannot steal or erase another generation.
+        if (machineId.length === 0 || typeof hostPid !== 'number' || !marker) return
+
+        const ownerKey = liveWorkOwnerKey({ machineId, hostPid, hostStartMarker: marker })
+        // An exited generation cannot start new work; its in-flight reports may
+        // still land after the exit event on another socket (#2697).
+        if (ownerKey in resolveLiveWorkGenerationExits(session)) return
+        const map = projectLegacyLiveWork(session.metadata)
+        const existing = map[ownerKey]
+        // Reporter provenance from the process, not the current row's startedBy.
+        // Explicit terminal reporters never write durable; runner reporters and
+        // legacy CLIs on a still-runner row (or updating an existing entry) may.
+        if (reported?.runnerOwned === false) return
+        const reporterIsRunner = reported?.runnerOwned === true
+            || isRunnerOwnedSession(session)
+            || existing !== undefined
+        if (!reporterIsRunner) return
+        const nextTasks = patch.backgroundTasks !== undefined
+            ? patch.backgroundTasks
+            : existing?.backgroundTasks
+        const nextUnresolved = patch.unresolvedTurn !== undefined
+            ? patch.unresolvedTurn
+            : existing?.unresolvedTurn === true
+        const callIds = new Set<string>(existing?.openToolCallIds ?? [])
+        for (const id of patch.addToolCallIds ?? []) {
+            if (id.length > 0) callIds.add(id)
+        }
+        for (const id of patch.retireToolCallIds ?? []) {
+            callIds.delete(id)
+        }
+        // Idle thinking must not clear transcript-open work (#2658). Call-id
+        // tracking is authoritative when present (#2673).
+        const hasCallIds = callIds.size > 0
+        const nextTranscriptOpen = hasCallIds
+            ? true
+            : patch.transcriptOpenWork !== undefined
+                ? patch.transcriptOpenWork
+                : (patch.addToolCallIds !== undefined || patch.retireToolCallIds !== undefined)
+                    ? false
+                    : existing?.transcriptOpenWork === true
+        const stickyDescendants = existing?.descendantsRegistered === true
+            || entryRegistersDescendants({
+                transcriptOpenWork: nextTranscriptOpen,
+                openToolCallIds: hasCallIds ? [...callIds] : undefined,
+                backgroundTasks: nextTasks && nextTasks.length > 0 ? nextTasks : undefined,
+            })
+        const entry = {
+            machineId,
+            hostPid,
+            hostStartMarker: marker,
+            since: existing?.since ?? Date.now(),
+            ...(nextUnresolved ? { unresolvedTurn: true as const } : {}),
+            ...(nextTranscriptOpen ? { transcriptOpenWork: true as const } : {}),
+            ...(hasCallIds ? { openToolCallIds: [...callIds] } : {}),
+            ...(nextTasks && nextTasks.length > 0 ? { backgroundTasks: nextTasks } : {}),
+            ...(stickyDescendants ? { descendantsRegistered: true as const } : {}),
+        }
+        const nextHasWork = generationEntryHasWork(entry)
+        const existingHasWork = generationEntryHasWork(existing)
+        // Skip metadata write when the owner latch is unchanged (heartbeat churn).
+        if (nextHasWork && existingHasWork
+            && existing?.unresolvedTurn === entry.unresolvedTurn
+            && existing?.transcriptOpenWork === entry.transcriptOpenWork
+            && existing?.descendantsRegistered === entry.descendantsRegistered
+            && JSON.stringify(existing?.openToolCallIds ?? []) === JSON.stringify(entry.openToolCallIds ?? [])
+            && JSON.stringify(existing?.backgroundTasks ?? []) === JSON.stringify(entry.backgroundTasks ?? [])) {
+            return
+        }
+        if (!nextHasWork && !existingHasWork && !(ownerKey in map)) return
+        if (!nextHasWork) {
+            delete map[ownerKey]
+        } else {
+            map[ownerKey] = entry
+        }
+        // Hub-owned fields: `undefined` carries prior forward; `null` clears.
+        const metadata = {
+            ...session.metadata,
+            liveWorkByGeneration: Object.keys(map).length > 0 ? map : null,
+            unresolvedTurn: null,
+            backgroundWork: null,
+        }
+        const metaResult = this.store.sessions.updateSessionMetadata(
+            sessionId,
+            metadata,
+            session.metadataVersion,
+            session.namespace,
+            { touchUpdatedAt: false },
+        )
+        if (metaResult.result === 'success') {
+            session.metadata = metaResult.value as typeof session.metadata
+            session.metadataVersion = metaResult.version
+        }
+    }
+
+    /**
+     * When the *current row* worker generation changes, bound later transcript
+     * scans by message seq so prior-owner tool calls cannot credit the
+     * replacement. Late reports from a prior owner must not move the cutoff (#2658).
+     */
+    noteRowGenerationOwner(
+        sessionId: string,
+        ownerKey: string,
+        runnerOwned?: boolean,
+    ): void {
+        if (ownerKey.length === 0) return
+        const session = this.sessions.get(sessionId)
+        const currentKey = this.currentRowOwnerKey(session)
+        const previous = this.rowGenerationOwnerBySessionId.get(sessionId)
+        // Only the row's current identity may advance the boundary / become
+        // the tracked generation. Prior-owner heartbeats are ignored here.
+        if (currentKey && ownerKey !== currentKey) return
+        // Terminal bootstrap may omit hostStartMarker — without a registered
+        // currentKey, a late prior-worker report must not advance the cutoff
+        // past the terminal's open tool call (#2658).
+        if (!currentKey) {
+            const metaMachine = typeof session?.metadata?.machineId === 'string'
+                ? session.metadata.machineId
+                : undefined
+            const metaPid = typeof session?.metadata?.hostPid === 'number'
+                ? session.metadata.hostPid
+                : undefined
+            const parts = ownerKey.split(':')
+            const reportMachine = parts[0]
+            const reportPid = Number(parts[1])
+            if (!metaMachine || !metaPid
+                || reportMachine !== metaMachine
+                || !Number.isFinite(reportPid)
+                || reportPid !== metaPid) {
+                return
+            }
+            // Same machine+pid but no registered marker on the row: track the
+            // reporter for bookkeeping only — never move the transcript cutoff.
+            this.rowGenerationOwnerBySessionId.set(sessionId, ownerKey)
+            if (runnerOwned !== undefined) {
+                this.rowGenerationRunnerOwnedByOwnerKey.set(ownerKey, runnerOwned)
+            } else if (!this.rowGenerationRunnerOwnedByOwnerKey.has(ownerKey)) {
+                this.rowGenerationRunnerOwnedByOwnerKey.set(ownerKey, isRunnerOwnedSession(session))
+            }
+            return
+        }
+        if (previous && previous !== ownerKey) {
+            // Cutoff would hide prior-gen tool calls from derivedToolWork.
+            // Latch them onto the previous owner with THAT owner's provenance
+            // — not the replacement row's runner/terminal status (#2658).
+            // Respect the departing generation's existing boundary so an older
+            // unsettled call is not re-latched onto the middle owner (#2658).
+            const priorBoundary = this.transcriptGenerationBoundarySeqBySessionId.get(sessionId)
+            // Scope to the departing owner so a late third-party stamped call
+            // is not latched onto the middle generation (#2658).
+            if (this.store.messages.getLiveToolWork(sessionId, priorBoundary, previous)) {
+                const parts = previous.split(':')
+                if (parts.length >= 3) {
+                    const hostPid = Number(parts[1])
+                    const hostStartMarker = parts.slice(2).join(':')
+                    if (parts[0] && Number.isFinite(hostPid) && hostPid > 0 && hostStartMarker) {
+                        const priorRunnerOwned = this.rowGenerationRunnerOwnedByOwnerKey.get(previous)
+                        this.upsertReportedGenerationLiveWork(
+                            sessionId,
+                            { transcriptOpenWork: true },
+                            {
+                                machineId: parts[0],
+                                hostPid,
+                                processStartMarker: hostStartMarker,
+                                runnerOwned: priorRunnerOwned === true,
+                            },
+                        )
+                    }
+                }
+            }
+            const afterSeq = this.store.messages.getMaxSeq(sessionId)
+            this.transcriptGenerationBoundarySeqBySessionId.set(sessionId, afterSeq)
+            this.persistTranscriptGenerationBoundary(sessionId, ownerKey, afterSeq)
+        }
+        this.rowGenerationOwnerBySessionId.set(sessionId, ownerKey)
+        if (runnerOwned !== undefined) {
+            this.rowGenerationRunnerOwnedByOwnerKey.set(ownerKey, runnerOwned)
+        } else if (!this.rowGenerationRunnerOwnedByOwnerKey.has(ownerKey)) {
+            this.rowGenerationRunnerOwnedByOwnerKey.set(ownerKey, isRunnerOwnedSession(session))
+        }
+    }
+
+    private persistTranscriptGenerationBoundary(
+        sessionId: string,
+        ownerKey: string,
+        afterSeq: number,
+    ): void {
+        const session = this.sessions.get(sessionId)
+        if (!session?.metadata) return
+        const metadata = {
+            ...session.metadata,
+            transcriptGenerationBoundary: { ownerKey, afterSeq },
+        }
+        const metaResult = this.store.sessions.updateSessionMetadata(
+            sessionId,
+            metadata,
+            session.metadataVersion,
+            session.namespace,
+            { touchUpdatedAt: false },
+        )
+        if (metaResult.result === 'success') {
+            session.metadata = metaResult.value as typeof session.metadata
+            session.metadataVersion = metaResult.version
+        }
+    }
+
+    /** Restore in-memory transcript cutoff after hub restart / cache load. */
+    private restoreTranscriptGenerationBoundary(sessionId: string): void {
+        const session = this.sessions.get(sessionId)
+        const boundary = session?.metadata?.transcriptGenerationBoundary as
+            | { ownerKey?: string; afterSeq?: number }
+            | null
+            | undefined
+        if (!boundary || typeof boundary.ownerKey !== 'string' || boundary.ownerKey.length === 0) return
+        if (typeof boundary.afterSeq !== 'number' || !Number.isFinite(boundary.afterSeq)) return
+        this.transcriptGenerationBoundarySeqBySessionId.set(sessionId, boundary.afterSeq)
+        this.rowGenerationOwnerBySessionId.set(sessionId, boundary.ownerKey)
+    }
+
+    private currentRowOwnerKey(session: Session | undefined): string | undefined {
+        if (!session?.metadata) return undefined
+        const machineId = typeof session.metadata.machineId === 'string' && session.metadata.machineId.length > 0
+            ? session.metadata.machineId
+            : undefined
+        const hostPid = typeof session.metadata.hostPid === 'number' && session.metadata.hostPid > 0
+            ? session.metadata.hostPid
+            : undefined
+        const marker = typeof session.metadata.hostStartMarker === 'string'
+            && session.metadata.hostStartMarker.length > 0
+            ? session.metadata.hostStartMarker
+            : undefined
+        if (!machineId || !hostPid || !marker) return undefined
+        return liveWorkOwnerKey({ machineId, hostPid, hostStartMarker: marker })
+    }
+
+    /** Messages strictly after this seq may credit the current generation. */
+    getTranscriptGenerationBoundarySeq(sessionId: string): number | undefined {
+        return this.transcriptGenerationBoundarySeqBySessionId.get(sessionId)
     }
 
     /**
@@ -905,11 +1885,49 @@ export class SessionCache {
      * whose `thinking` is false and no background task is declared, yet
      * whose tail holds a tool call that never settled — the autonomous
      * round case. Cleared on session end / expiry alongside the other
-     * transient work state.
+     * transient work state. Attribution follows the current row generation;
+     * the sweep must pass a generation boundary so prior-owner calls do not
+     * credit a replacement (#2658).
      */
     noteDerivedWork(sessionId: string, open: boolean): void {
         const session = this.sessions.get(sessionId)
         if (!session) return
+        const machineId = typeof session.metadata?.machineId === 'string'
+            && session.metadata.machineId.length > 0
+            ? session.metadata.machineId
+            : undefined
+        const hostPid = typeof session.metadata?.hostPid === 'number' && session.metadata.hostPid > 0
+            ? session.metadata.hostPid
+            : undefined
+        const marker = typeof session.metadata?.hostStartMarker === 'string'
+            && session.metadata.hostStartMarker.length > 0
+            ? session.metadata.hostStartMarker
+            : undefined
+        if (open) {
+            if (machineId && hostPid && marker) {
+                const ownerKey = liveWorkOwnerKey({ machineId, hostPid, hostStartMarker: marker })
+                this.noteRowGenerationOwner(sessionId, ownerKey)
+                this.derivedWorkOwnerBySessionId.set(sessionId, ownerKey)
+                // Durable before heartbeat expiry can wipe the transient flag (#2658).
+                this.upsertReportedGenerationLiveWork(
+                    sessionId,
+                    { transcriptOpenWork: true },
+                    {
+                        machineId,
+                        hostPid,
+                        processStartMarker: marker,
+                        runnerOwned: isRunnerOwnedSession(session),
+                    },
+                )
+            } else {
+                this.derivedWorkOwnerBySessionId.delete(sessionId)
+            }
+        } else {
+            this.derivedWorkOwnerBySessionId.delete(sessionId)
+            // Transient display flag only. Durable transcriptOpenWork clears on
+            // verified owner exit or an owner-scoped settlement scan — not when
+            // thinking/background flips the sweep off mid-call (#2658).
+        }
         if ((session.derivedToolWork ?? false) === open) return
         session.derivedToolWork = open
         this.publisher.emit({
@@ -917,6 +1935,183 @@ export class SessionCache {
             sessionId,
             data: { derivedToolWork: open } satisfies SessionPatch
         })
+    }
+
+    /**
+     * Latch or clear transcriptOpenWork for the worker that reported the tool
+     * traffic — not the current row identity (#2658 / #2673).
+     *
+     * Prefer call-id sets: add open ids, retire settled/cancelled ids. A bare
+     * `open=false` clears the whole latch (legacy / turn-settled).
+     */
+    noteReportedTranscriptToolWork(
+        sessionId: string,
+        open: boolean,
+        reported: {
+            machineId?: string
+            hostPid?: number
+            processStartMarker?: string
+            runnerOwned?: boolean
+        },
+        callIds?: { add?: string[]; retire?: string[] },
+    ): void {
+        const machineId = typeof reported.machineId === 'string' && reported.machineId.length > 0
+            ? reported.machineId
+            : undefined
+        const hostPid = typeof reported.hostPid === 'number' && reported.hostPid > 0
+            ? reported.hostPid
+            : undefined
+        const marker = typeof reported.processStartMarker === 'string'
+            && reported.processStartMarker.length > 0
+            ? reported.processStartMarker
+            : undefined
+        if (!machineId || !hostPid || !marker) return
+        const ownerKey = liveWorkOwnerKey({ machineId, hostPid, hostStartMarker: marker })
+        const hasIdPatch = (callIds?.add?.length ?? 0) > 0 || (callIds?.retire?.length ?? 0) > 0
+        if (hasIdPatch) {
+            this.upsertReportedGenerationLiveWork(
+                sessionId,
+                {
+                    addToolCallIds: callIds?.add,
+                    retireToolCallIds: callIds?.retire,
+                    // Only force-clear the boolean when retiring and nothing
+                    // remains; upsert derives transcriptOpenWork from ids.
+                    ...(open ? {} : { transcriptOpenWork: false }),
+                },
+                {
+                    machineId,
+                    hostPid,
+                    processStartMarker: marker,
+                    runnerOwned: reported.runnerOwned === true,
+                },
+            )
+            return
+        }
+        if (open) {
+            this.upsertReportedGenerationLiveWork(
+                sessionId,
+                { transcriptOpenWork: true },
+                {
+                    machineId,
+                    hostPid,
+                    processStartMarker: marker,
+                    runnerOwned: reported.runnerOwned === true,
+                },
+            )
+            return
+        }
+        this.clearTranscriptOpenWorkForOwner(sessionId, ownerKey)
+    }
+
+    /**
+     * Drop one owner's transcriptOpenWork once an owner-scoped scan confirms
+     * settlement. Idle thinking must not call this (#2658). Never clears a
+     * different owner's latched bit.
+     */
+    clearTranscriptOpenWorkForOwner(sessionId: string, ownerKey: string): void {
+        if (ownerKey.length === 0) return
+        const session = this.sessions.get(sessionId)
+        if (!session?.metadata) return
+        const map = { ...projectLegacyLiveWork(session.metadata) }
+        const entry = map[ownerKey]
+        if (!entry?.transcriptOpenWork && !(entry?.openToolCallIds?.length)) return
+        const rest: LiveWorkGenerationEntry = { ...entry }
+        delete rest.transcriptOpenWork
+        delete rest.openToolCallIds
+        if (generationEntryHasWork(rest)) map[ownerKey] = rest
+        else delete map[ownerKey]
+        const metadata = {
+            ...session.metadata,
+            liveWorkByGeneration: Object.keys(map).length > 0 ? map : null,
+            unresolvedTurn: null,
+            backgroundWork: null,
+        }
+        const metaResult = this.store.sessions.updateSessionMetadata(
+            sessionId,
+            metadata,
+            session.metadataVersion,
+            session.namespace,
+            { touchUpdatedAt: false },
+        )
+        if (metaResult.result === 'success') {
+            session.metadata = metaResult.value as typeof session.metadata
+            session.metadataVersion = metaResult.version
+        }
+    }
+
+    clearDerivedWorkForOwner(sessionId: string, ownerKey: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        if (this.derivedWorkOwnerBySessionId.get(sessionId) !== ownerKey) return
+        this.derivedWorkOwnerBySessionId.delete(sessionId)
+        if (session.derivedToolWork !== true) return
+        session.derivedToolWork = false
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: { derivedToolWork: false } satisfies SessionPatch
+        })
+    }
+
+    /**
+     * Drop the transient derivedToolWork bit only when its recorded owner is
+     * in `verifiedOwners`. Unattributed / other-owner bits stay — a live
+     * terminal's open call must not be cleared because a prior runner exited.
+     */
+    clearDerivedWorkForVerifiedOwners(sessionId: string, verifiedOwners: ReadonlySet<string>): void {
+        if (verifiedOwners.size === 0) return
+        const session = this.sessions.get(sessionId)
+        if (!session || session.derivedToolWork !== true) return
+        const owner = this.derivedWorkOwnerBySessionId.get(sessionId)
+        if (owner === undefined || !verifiedOwners.has(owner)) return
+        this.derivedWorkOwnerBySessionId.delete(sessionId)
+        session.derivedToolWork = false
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: { derivedToolWork: false } satisfies SessionPatch
+        })
+    }
+
+    /**
+     * Terminal sessions: retire pending asks after the CLI socket is gone so
+     * they cannot permanently 409 Archive. Runner-owned asks stay on the
+     * probe path (#2658).
+     */
+    clearTerminalPendingRequests(sessionId: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session?.agentState) return
+        if (isRunnerOwnedSession(session)) return
+        const requests = session.agentState.requests
+        if (!requests || Object.keys(requests).length === 0) return
+        const nextRequests: NonNullable<typeof requests> = {}
+        let removed = false
+        for (const [id, request] of Object.entries(requests)) {
+            if (request.runnerOwned === true) {
+                nextRequests[id] = request
+                continue
+            }
+            removed = true
+        }
+        if (!removed) return
+        const next = { ...session.agentState, requests: nextRequests }
+        const result = this.store.sessions.updateSessionAgentState(
+            sessionId,
+            next,
+            session.agentStateVersion,
+            session.namespace,
+        )
+        if (result.result === 'success') {
+            session.agentState = result.value as typeof session.agentState
+            session.agentStateVersion = result.version
+            this.publisher.emit({
+                type: 'session-updated',
+                sessionId,
+                data: {
+                    agentState: { version: result.version, value: session.agentState },
+                },
+            })
+        }
     }
 
     refreshLastUserMessageAt(sessionId: string): void {
@@ -1178,6 +2373,23 @@ export class SessionCache {
         session.backgroundTaskCount = 0
         session.backgroundTasks = []
         session.derivedToolWork = false
+        this.backgroundTasksByOwnerBySessionId.delete(session.id)
+        this.unattributedBackgroundTasksBySessionId.delete(session.id)
+        this.unattributedBackgroundReportedAtBySessionId.delete(session.id)
+        this.backgroundOwnerBySessionId.delete(session.id)
+        this.thinkingOwnerBySessionId.delete(session.id)
+        this.unattributedThinkingBySessionId.delete(session.id)
+        this.unattributedThinkingAtBySessionId.delete(session.id)
+        for (const key of [...this.thinkingByOwnerBySessionId.keys()]) {
+            if (key.startsWith(session.id + '\0')) this.thinkingByOwnerBySessionId.delete(key)
+        }
+        for (const key of [...this.thinkingReportedAtByOwner.keys()]) {
+            if (key.startsWith(session.id + '\0')) this.thinkingReportedAtByOwner.delete(key)
+        }
+        for (const key of [...this.backgroundReportedAtByOwner.keys()]) {
+            if (key.startsWith(session.id + '\0')) this.backgroundReportedAtByOwner.delete(key)
+        }
+        this.derivedWorkOwnerBySessionId.delete(session.id)
         this.pendingThinkingUntilBySessionId.delete(session.id)
 
         this.publisher.emit({
@@ -1225,6 +2437,24 @@ export class SessionCache {
             session.backgroundTaskCount = 0
             session.backgroundTasks = []
             session.derivedToolWork = false
+            // Drop transient per-owner maps; durable evidence stays in metadata.
+            this.backgroundTasksByOwnerBySessionId.delete(session.id)
+            this.unattributedBackgroundTasksBySessionId.delete(session.id)
+            this.unattributedBackgroundReportedAtBySessionId.delete(session.id)
+            this.backgroundOwnerBySessionId.delete(session.id)
+            this.thinkingOwnerBySessionId.delete(session.id)
+            this.unattributedThinkingBySessionId.delete(session.id)
+            this.unattributedThinkingAtBySessionId.delete(session.id)
+            for (const key of [...this.thinkingByOwnerBySessionId.keys()]) {
+                if (key.startsWith(session.id + '\0')) this.thinkingByOwnerBySessionId.delete(key)
+            }
+            for (const key of [...this.thinkingReportedAtByOwner.keys()]) {
+                if (key.startsWith(session.id + '\0')) this.thinkingReportedAtByOwner.delete(key)
+            }
+            for (const key of [...this.backgroundReportedAtByOwner.keys()]) {
+                if (key.startsWith(session.id + '\0')) this.backgroundReportedAtByOwner.delete(key)
+            }
+            this.derivedWorkOwnerBySessionId.delete(session.id)
             // The last keepalive is the last time the agent was known to be working.
             this.recordTurn(session, wasThinking, session.activeAt, 'agent', 'expired')
             this.pendingThinkingUntilBySessionId.delete(session.id)
@@ -2315,8 +3545,14 @@ export class SessionCache {
         // initial read and this write (version-mismatch retry).
         for (let attempt = 0; attempt < 2; attempt += 1) {
             const latest = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
+            // Re-read the source each attempt so work reported during async
+            // scratchlist I/O is not dropped when we later delete the row.
+            const latestOld = this.store.sessions.getSessionByNamespace(oldSessionId, namespace)
             if (!latest) break
-            const mergedMetadata = this.mergeSessionMetadata(oldStored.metadata, latest.metadata)
+            const mergedMetadata = this.mergeSessionMetadata(
+                latestOld?.metadata ?? oldStored.metadata,
+                latest.metadata,
+            )
             if (mergedMetadata === null || mergedMetadata === latest.metadata) break
             const result = this.store.sessions.updateSessionMetadata(
                 newSessionId,
@@ -2443,6 +3679,51 @@ export class SessionCache {
         }
 
         if (options.deleteOldSession) {
+            // Final live-work transfer from fresh snapshots immediately before
+            // delete. Source owners are replaced by the fresh source map so an
+            // idle report during scratchlist I/O cannot leave a stale first-merge
+            // copy blocking Archive; destination-only owners are preserved (#2658).
+            const freshOld = this.store.sessions.getSessionByNamespace(oldSessionId, namespace)
+            const freshNew = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
+            if (freshOld && freshNew) {
+                const initialSourceMap = projectLegacyLiveWork(oldStored.metadata as Session['metadata'])
+                const sourceMap = projectLegacyLiveWork(freshOld.metadata as Session['metadata'])
+                const destMap = projectLegacyLiveWork(freshNew.metadata as Session['metadata'])
+                const sourceKeys = new Set([
+                    ...Object.keys(initialSourceMap),
+                    ...Object.keys(sourceMap),
+                ])
+                const transferred = transferSourceLiveWorkOntoDest(
+                    destMap,
+                    sourceMap,
+                    sourceKeys,
+                    initialSourceMap,
+                )
+                const prevJson = JSON.stringify(
+                    (freshNew.metadata as { liveWorkByGeneration?: unknown } | null)?.liveWorkByGeneration ?? null,
+                )
+                const nextValue = Object.keys(transferred).length > 0 ? transferred : null
+                const nextJson = JSON.stringify(nextValue)
+                if (prevJson !== nextJson) {
+                    const transferMeta = {
+                        ...(freshNew.metadata && typeof freshNew.metadata === 'object'
+                            ? freshNew.metadata as Record<string, unknown>
+                            : {}),
+                        liveWorkByGeneration: nextValue,
+                    }
+                    const transfer = this.store.sessions.updateSessionMetadata(
+                        newSessionId,
+                        transferMeta,
+                        freshNew.metadataVersion,
+                        namespace,
+                        { touchUpdatedAt: false },
+                    )
+                    if (transfer.result !== 'success') {
+                        throw new Error('Failed to transfer live-work during merge')
+                    }
+                }
+            }
+
             // Deleting the row cascades to its turns; they're the new row's history now.
             this.store.turns.transferSession(oldSessionId, newSessionId)
             // Write the redirect before the row disappears so a concurrent

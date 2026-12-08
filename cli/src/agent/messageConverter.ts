@@ -26,10 +26,10 @@ export type CodexMessage =
     }
     | {
         type: 'tool-call';
-        name: string;
+        name?: string;
         callId: string;
-        input: unknown;
-        status?: 'pending' | 'in_progress' | 'completed' | 'failed';
+        input?: unknown;
+        status?: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
         nativeTitle?: string;
         nativeKind?: string;
         progress?: unknown;
@@ -113,10 +113,12 @@ export function convertAgentMessage(message: AgentMessage, model?: string | null
         case 'tool_call':
             return {
                 type: 'tool-call',
-                name: message.name,
                 callId: message.id,
-                input: message.input,
                 status: message.status,
+                // Status-only settlement (cancel) omits name/input so the hub
+                // merge keeps the stored presentation (#2673).
+                ...(message.name !== undefined ? { name: message.name } : {}),
+                ...(message.input !== undefined ? { input: message.input } : {}),
                 ...(message.title ? { nativeTitle: message.title } : {}),
                 ...(message.kind ? { nativeKind: message.kind } : {}),
                 ...(message.progress !== undefined ? { progress: message.progress } : {})

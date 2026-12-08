@@ -2083,6 +2083,96 @@ describe('explicit title action metadata refresh', () => {
     })
 })
 
+describe('ApiSessionClient session-end ownership (#2658)', () => {
+    it('omits processStartMarker on end when registration has no hostStartMarker', () => {
+        // Terminal bootstrap skips the marker probe; end must match that
+        // identity or the hub gate rejects the current worker.
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                startedBy: 'terminal',
+                // no hostStartMarker
+            } as Session['metadata'],
+            metadataVersion: 1,
+        }))
+        const socket = socketHarness.sockets.at(-1)!
+        socket.connected = true
+        socket.emitted.length = 0
+        client.sendSessionDeath('terminated')
+        const end = socket.emitted.find((entry) => entry.event === 'session-end')
+        expect(end?.args[0]).toEqual({
+            sid: client.sessionId,
+            time: expect.any(Number),
+            reason: 'terminated',
+            machineId: 'parity-machine',
+            hostPid: process.pid,
+        })
+        expect(end?.args[0]).not.toHaveProperty('processStartMarker')
+        client.close()
+    })
+
+    it('stamps processStartMarker on end when registration carries hostStartMarker', () => {
+        const marker = getProcessStartMarker(process.pid) ?? 'test-marker'
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                hostStartMarker: marker,
+                startedBy: 'runner',
+            } as Session['metadata'],
+            metadataVersion: 1,
+        }))
+        const socket = socketHarness.sockets.at(-1)!
+        socket.connected = true
+        socket.emitted.length = 0
+        client.sendSessionDeath('terminated')
+        const end = socket.emitted.find((entry) => entry.event === 'session-end')
+        expect(end?.args[0]).toMatchObject({
+            reason: 'terminated',
+            machineId: 'parity-machine',
+            hostPid: process.pid,
+            processStartMarker: marker,
+        })
+        client.close()
+    })
+
+    it('keeps owner stamps and sets omitGenerationExit when completion is unconfirmed (#2697)', () => {
+        const marker = getProcessStartMarker(process.pid) ?? 'test-marker'
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                hostStartMarker: marker,
+                startedBy: 'runner',
+                flavor: 'codex',
+            } as Session['metadata'],
+            metadataVersion: 1,
+        }))
+        const socket = socketHarness.sockets.at(-1)!
+        socket.connected = true
+        socket.emitted.length = 0
+        client.sendSessionDeath('terminated', { omitGenerationExit: true })
+        const end = socket.emitted.find((entry) => entry.event === 'session-end')
+        expect(end?.args[0]).toMatchObject({
+            sid: client.sessionId,
+            time: expect.any(Number),
+            reason: 'terminated',
+            machineId: 'parity-machine',
+            hostPid: process.pid,
+            processStartMarker: marker,
+            omitGenerationExit: true,
+        })
+        client.close()
+    })
+})
+
 describe('ApiSessionClient runtime heartbeat', () => {
     it('replays the latest runtime when the socket connects (#2053)', () => {
         const client = new ApiSessionClient('token', createSession())
@@ -2095,9 +2185,72 @@ describe('ApiSessionClient runtime heartbeat', () => {
 
         socket.triggerConnect()
         expect(socket.emitted.filter((entry) => entry.event === 'session-alive').map((entry) => entry.args[0])).toEqual([
-            { sid: client.sessionId, time: expect.any(Number), thinking: true, mode: 'remote', permissionMode: 'bypassPermissions' }
+            {
+                sid: client.sessionId,
+                time: expect.any(Number),
+                thinking: true,
+                mode: 'remote',
+                permissionMode: 'bypassPermissions',
+                // Markerless bootstrap (null metadata): no constructor probe (#2658).
+                hostPid: expect.any(Number),
+                runnerOwned: false,
+            }
         ])
         client.close()
+    })
+
+    it('does not re-probe when bootstrap passes processStartMarker (#2658)', async () => {
+        const processMod = await import('../utils/process')
+        const probe = vi.spyOn(processMod, 'getProcessStartMarker')
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                startedBy: 'runner',
+                startedFromRunner: true,
+            } as Session['metadata'],
+        }), { processStartMarker: 'bootstrap-marker' })
+        try {
+            expect(probe).not.toHaveBeenCalled()
+            const socket = socketHarness.sockets.at(-1)!
+            socket.connected = true
+            socket.emitted.length = 0
+            client.keepAlive(false, 'remote')
+            expect(socket.emitted[0]?.args[0]).toMatchObject({
+                processStartMarker: 'bootstrap-marker',
+                runnerOwned: true,
+            })
+        } finally {
+            probe.mockRestore()
+            client.close()
+        }
+    })
+
+    it('skips constructor probe when bootstrap passes null marker (#2658)', async () => {
+        const processMod = await import('../utils/process')
+        const probe = vi.spyOn(processMod, 'getProcessStartMarker')
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                startedBy: 'terminal',
+            } as Session['metadata'],
+        }), { processStartMarker: null })
+        try {
+            expect(probe).not.toHaveBeenCalled()
+            const socket = socketHarness.sockets.at(-1)!
+            socket.connected = true
+            socket.emitted.length = 0
+            client.keepAlive(false, 'remote')
+            expect(socket.emitted[0]?.args[0]).not.toHaveProperty('processStartMarker')
+        } finally {
+            probe.mockRestore()
+            client.close()
+        }
     })
 
     it('releases queued messages, latestKeepAlive, and terminal replay buffer on close()', () => {

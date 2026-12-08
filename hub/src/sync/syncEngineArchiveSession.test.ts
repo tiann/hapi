@@ -26,7 +26,12 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         tag: string,
         machineId?: string,
         hostPid?: number,
-        opts?: { startedBy?: 'runner' | 'terminal'; startedFromRunner?: boolean; flavor?: 'claude' | 'opencode' }
+        opts?: {
+            startedBy?: 'runner' | 'terminal'
+            startedFromRunner?: boolean
+            flavor?: 'claude' | 'opencode' | 'codex'
+            hostStartMarker?: string
+        },
     ): string {
         const startedBy = opts?.startedBy ?? 'runner'
         const created = cache().getOrCreateSession(
@@ -41,6 +46,9 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
                     : startedBy === 'runner' ? { startedFromRunner: true } : {}),
                 ...(machineId ? { machineId } : {}),
                 ...(typeof hostPid === 'number' ? { hostPid } : {}),
+                ...(typeof opts?.hostStartMarker === 'string' && opts.hostStartMarker.length > 0
+                    ? { hostStartMarker: opts.hostStartMarker }
+                    : {}),
             },
             null,
             NAMESPACE
@@ -627,5 +635,1076 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
 
         await expect(engine.archiveSession(sessionId)).rejects.toThrow()
         expect(cache().getSession(sessionId)?.active).toBe(true)
+    })
+
+    function gateway(): Record<string, unknown> {
+        return (engine as unknown as { rpcGateway: Record<string, unknown> }).rpcGateway
+    }
+
+    function seedGenerationLatches(
+        sessionId: string,
+        metadataPatch: Record<string, unknown>,
+        owners: Array<{ hostPid: number; hostStartMarker: string }>,
+    ): string[] {
+        const before = cache().getSession(sessionId)!
+        const map: Record<string, unknown> = {}
+        const keys: string[] = []
+        for (const owner of owners) {
+            const key = `machine-x:${owner.hostPid}:${owner.hostStartMarker}`
+            keys.push(key)
+            map[key] = {
+                machineId: 'machine-x',
+                hostPid: owner.hostPid,
+                hostStartMarker: owner.hostStartMarker,
+                since: Date.now() - 1000,
+                unresolvedTurn: true,
+            }
+        }
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            { ...before.metadata!, ...metadataPatch, liveWorkByGeneration: map },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        return keys
+    }
+
+    function seedRunnerRequests(sessionId: string, requests: Record<string, { hostPid: number; hostStartMarker: string }>): void {
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: Object.fromEntries(Object.entries(requests).map(([id, owner]) => [id, {
+                    tool: 'Bash',
+                    arguments: {},
+                    machineId: 'machine-x',
+                    hostPid: owner.hostPid,
+                    hostStartMarker: owner.hostStartMarker,
+                    runnerOwned: true,
+                }])),
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+    }
+
+    function exitsOf(sessionId: string): Record<string, { at: number; source: string }> | undefined {
+        return cache().getSession(sessionId)?.metadata?.liveWorkGenerationExits
+    }
+
+    it('refuses Archive on a prior generation latch without an exit record — no probe consulted (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-live', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        setKillSessionMissingTarget()
+        let stopCalled = false
+        let probes = 0
+        gateway().stopRunnerSession = async () => {
+            stopCalled = true
+            return 'already_gone'
+        }
+        gateway().probeRunnerSessionExit = async () => {
+            probes++
+            return 'still_alive'
+        }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(stopCalled).toBe(false)
+        expect(probes).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]?.unresolvedTurn).toBe(true)
+    })
+
+    it('strands a prior latch whose runner died without an exit event even if a probe says already_gone (#2697)', async () => {
+        // Documented strand: no exit record → archive-session-working. The
+        // route out is #2660 / operator recovery, never a probe.
+        const sessionId = insertActiveSession('sess-gen-strand', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        gateway().probeRunnerSessionExit = async () => 'already_gone'
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]?.unresolvedTurn).toBe(true)
+        expect(exitsOf(sessionId)?.[priorKey!]).toBeUndefined()
+    })
+
+
+    it('strands on wrapper child-exit when the generation registered descendants (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-child-exit-descendants', 'machine-x', 7001, { flavor: 'codex' })
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002, flavor: 'codex' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]?.unresolvedTurn).toBe(true)
+        expect(exitsOf(sessionId)?.[priorKey!]).toBeUndefined()
+    })
+
+    it('strands on wrapper child-exit when open tool descendants were latched (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-child-exit-tools', 'machine-x', 7001)
+        const priorKey = 'machine-x:7001:worker-A'
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-B',
+                hostPid: 7002,
+                liveWorkByGeneration: {
+                    [priorKey]: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                        openToolCallIds: ['call-1'],
+                        transcriptOpenWork: true,
+                        descendantsRegistered: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey]?.openToolCallIds).toEqual(['call-1'])
+        expect(exitsOf(sessionId)?.[priorKey]).toBeUndefined()
+    })
+
+    it('clears a prior generation on its child-exit even when the replacement keeps the row, then archives (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-child-exit', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+
+        // Replacement B owns the row: deactivate is rejected, the latch is not.
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(false)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]).toBeUndefined()
+        expect(exitsOf(sessionId)?.[priorKey!]).toMatchObject({ source: 'child-exit' })
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('clears a prior generation on its stamped session-end without deactivating the replacement (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-session-end', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: true })
+
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.hostStartMarker).toBe('worker-B')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]).toBeUndefined()
+        expect(exitsOf(sessionId)?.[priorKey!]).toMatchObject({ source: 'session-end' })
+    })
+
+    it('still refuses prior runner work after a terminal resume on the same row (#2658 / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-term-resume', 'machine-x', 7001, { startedBy: 'terminal' })
+        seedGenerationLatches(sessionId, { startedBy: 'terminal', hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        setKillSessionMissingTarget()
+        let probes = 0
+        gateway().stopRunnerSession = async () => 'already_gone'
+        gateway().probeRunnerSessionExit = async () => {
+            probes++
+            return 'already_gone'
+        }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(probes).toBe(0)
+    })
+
+    it('clears only requests owned by the exited worker (#2658 / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-req-owner', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        seedRunnerRequests(sessionId, {
+            'from-A': { hostPid: 7001, hostStartMarker: 'worker-A' },
+            'from-B': { hostPid: 7002, hostStartMarker: 'worker-B' },
+        })
+
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        gateway().probeRunnerSessionExit = async () => 'already_gone'
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        const requests = cache().getSession(sessionId)?.agentState?.requests
+        expect(requests?.['from-A']).toBeUndefined()
+        expect(requests?.['from-B']).toMatchObject({ hostStartMarker: 'worker-B', hostPid: 7002 })
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]).toBeUndefined()
+    })
+
+    it('keeps the exit record across a blocked Archive and ignores a late re-latch from the exited owner (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-retain-exit', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        seedRunnerRequests(sessionId, { 'from-B': { hostPid: 7002, hostStartMarker: 'worker-B' } })
+        engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })
+        // In-flight report from A lands after its exit on another socket.
+        cache().setUnresolvedTurn(sessionId, true, {
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+            runnerOwned: true,
+        })
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]).toBeUndefined()
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        const blocked = await engine.archiveSession(sessionId).catch(error => error)
+        expect(blocked).toBeInstanceOf(ArchiveCleanupError)
+        expect((blocked as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(exitsOf(sessionId)?.[priorKey!]).toMatchObject({ source: 'child-exit' })
+
+        // B's ask resolves — retry archives.
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            { requests: {} },
+            cache().getSession(sessionId)!.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('clears a runner-owned request without a latch only on its owner exit, not a probe (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-req-only', 'machine-x', 7001)
+        seedRunnerRequests(sessionId, { lonely: { hostPid: 7001, hostStartMarker: 'worker-A' } })
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        gateway().probeRunnerSessionExit = async () => 'already_gone'
+
+        const blocked = await engine.archiveSession(sessionId).catch(error => error)
+        expect(blocked).toBeInstanceOf(ArchiveCleanupError)
+        expect((blocked as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(cache().getSession(sessionId)?.agentState?.requests?.lonely).toBeDefined()
+
+        engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.agentState?.requests?.lonely).toBeUndefined()
+    })
+
+    it('does not re-latch transcript work for an exited owner (#2658 / #2697)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        const sessionId = insertActiveSession('sess-exited-open-call', 'machine-x', 7001)
+        const [ownerKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        // Open call remains in the transcript after the worker exits.
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-orphan',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+                meta: {
+                    sentFrom: 'cli',
+                    reportingOwner: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        processStartMarker: 'worker-A',
+                    },
+                },
+            },
+            'call-orphan',
+        )
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(true)
+        // A late heartbeat + derived sweep must not resurrect the dead generation.
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: false })
+        cache().noteDerivedWork(sessionId, true)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[ownerKey!]).toBeUndefined()
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[ownerKey!]).toBeUndefined()
+    })
+
+    it('blocks Archive on a terminal tool call before the derived sweep runs (#2658)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        const sessionId = insertActiveSession('sess-term-open-call', 'machine-x', 8001, {
+            startedBy: 'terminal',
+        })
+        // thinking=false, no derivedToolWork latch yet — the 5s sweep has not run.
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: false })
+        expect(cache().getSession(sessionId)?.derivedToolWork ?? false).toBe(false)
+
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-live',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            },
+            'call-live',
+        )
+
+        setKillSessionMissingTarget()
+        let killOrStop = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                killSession: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            killOrStop++
+            return 'already_gone'
+        }
+        // killSession already set missing; count any stopRunnerSession only.
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(killOrStop).toBe(0)
+        // Still no durable runner probe path for terminal — stop RPCs must not run.
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('archives an offline terminal with an unfinished transcript call (#2658)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        const sessionId = insertActiveSession('sess-term-offline-orphan', 'machine-x', 8002, {
+            startedBy: 'terminal',
+        })
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-orphan-term',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            },
+            'call-orphan-term',
+        )
+        // Heartbeat expiry: terminal gone, no process observer left.
+        cache().handleSessionEnd({ sid: sessionId, time: Date.now() })
+        expect(cache().getSession(sessionId)?.active).toBe(false)
+
+        setKillSessionMissingTarget()
+        const gateway = engine as unknown as {
+            rpcGateway: { stopRunnerSession: unknown }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('archives a Windows session with durable work after unplanned exit (#2660 scope)', async () => {
+        // Platform scope: durable Archive refuse requires generation-bound exit
+        // evidence. Windows lacks that without launch-time containment (#2660),
+        // so outstanding durable work must not permanently 409 — fall through
+        // to merge-base StopSession cleanup (exactly as good as today).
+        engine.getOrCreateMachine(
+            'machine-win',
+            { host: 'win-host', platform: 'win32', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession('sess-win-unplanned-exit', 'machine-win', 9001)
+        const before = cache().getSession(sessionId)!
+        const keyA = 'machine-win:9001:worker-A'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-A',
+                liveWorkByGeneration: {
+                    [keyA]: {
+                        machineId: 'machine-win',
+                        hostPid: 9001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                        transcriptOpenWork: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        setKillSessionMissingTarget()
+        let probes = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+            }
+        }
+        // Probe would return unknown (no generation tombstone after unplanned
+        // exit) — under the Windows scope we must not even require it.
+        gateway.rpcGateway.probeRunnerSessionExit = async () => {
+            probes++
+            return 'unknown'
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+        // Durable Windows owners are skipped for ProbeSessionExit refuse.
+        expect(probes).toBe(0)
+    })
+
+    function seedPendingPermission(tag: string, machineId: string, platform: string, hostPid: number): string {
+        engine.getOrCreateMachine(
+            machineId,
+            { host: `${platform}-host`, platform, happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession(tag, machineId, hostPid)
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: {
+                    'perm': {
+                        tool: 'Bash',
+                        arguments: {},
+                        machineId,
+                        hostPid,
+                        hostStartMarker: 'worker-A',
+                        runnerOwned: true,
+                    },
+                },
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        setKillSessionMissingTarget()
+        return sessionId
+    }
+
+
+    it('does not erase another machine\'s Windows pending ask after Stop on this machine (#2659)', async () => {
+        engine.getOrCreateMachine(
+            'machine-win-a',
+            { host: 'win-a', platform: 'win32', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        engine.getOrCreateMachine(
+            'machine-win-b',
+            { host: 'win-b', platform: 'win32', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession('sess-win-cross-machine', 'machine-win-b', 9100)
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: {
+                    'prior-a': {
+                        tool: 'Bash',
+                        arguments: {},
+                        machineId: 'machine-win-a',
+                        hostPid: 9001,
+                        hostStartMarker: 'worker-A',
+                        runnerOwned: true,
+                    },
+                    'current-b': {
+                        tool: 'Bash',
+                        arguments: {},
+                        machineId: 'machine-win-b',
+                        hostPid: 9100,
+                        hostStartMarker: 'worker-B',
+                        runnerOwned: true,
+                    },
+                },
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.agentState?.requests?.['prior-a']).toBeDefined()
+        expect(cache().getSession(sessionId)?.agentState?.requests?.['current-b']).toBeUndefined()
+    })
+
+    it('archives a Windows Runner with an unstamped pending ask after StopSession (merge-base parity)', async () => {
+        engine.getOrCreateMachine(
+            'machine-win-unstamped',
+            { host: 'win-u', platform: 'win32', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession('sess-win-unstamped', 'machine-win-unstamped', 9200)
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: {
+                    'unstamped': {
+                        tool: 'Bash',
+                        arguments: {},
+                        runnerOwned: true,
+                    },
+                },
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        setKillSessionMissingTarget()
+        let requestAtStop: unknown
+        gateway().stopRunnerSession = async () => {
+            requestAtStop = cache().getSession(sessionId)?.agentState?.requests?.unstamped
+            return 'already_gone'
+        }
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(requestAtStop).toBeDefined()
+        expect(cache().getSession(sessionId)?.agentState?.requests?.unstamped).toBeUndefined()
+    })
+
+    it('archives a Windows session with a stamped pending permission via StopSession (merge-base parity)', async () => {
+        const sessionId = seedPendingPermission('sess-win-pending-perm', 'machine-win-req', 'win32', 9003)
+        let probes = 0
+        let requestAtStop: unknown
+        const gateway = engine as unknown as {
+            rpcGateway: { stopRunnerSession: unknown; probeRunnerSessionExit: unknown }
+        }
+        gateway.rpcGateway.probeRunnerSessionExit = async () => {
+            probes++
+            return 'unknown'
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            requestAtStop = cache().getSession(sessionId)?.agentState?.requests?.perm
+            return 'already_gone'
+        }
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(probes).toBe(0)
+        // Not abandoned before StopSession confirmed exit.
+        expect(requestAtStop).toBeDefined()
+        expect(cache().getSession(sessionId)?.agentState?.requests?.perm).toBeUndefined()
+    })
+
+    it('keeps a Windows pending permission when StopSession cannot confirm exit', async () => {
+        const sessionId = seedPendingPermission('sess-win-perm-unconfirmed', 'machine-win-req2', 'win32', 9004)
+        const gateway = engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }
+        gateway.rpcGateway.stopRunnerSession = async () => 'still_alive'
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(cache().getSession(sessionId)?.agentState?.requests?.perm).toBeDefined()
+    })
+
+    it('still refuses POSIX Archive while a live worker has a pending permission', async () => {
+        const sessionId = seedPendingPermission('sess-linux-pending-perm', 'machine-linux-req', 'linux', 9005)
+        let stopCalls = 0
+        const gateway = engine as unknown as {
+            rpcGateway: { stopRunnerSession: unknown; probeRunnerSessionExit: unknown }
+        }
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'still_alive'
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            stopCalls++
+            return 'already_gone'
+        }
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(stopCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.agentState?.requests?.perm).toBeDefined()
+    })
+
+    it('still refuses POSIX Archive when durable work has no verified exit', async () => {
+        // Swing: Linux keeps the durable guard — unknown probe must 409.
+        engine.getOrCreateMachine(
+            'machine-linux',
+            { host: 'linux-host', platform: 'linux', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession('sess-posix-durable-unknown', 'machine-linux', 9002)
+        const before = cache().getSession(sessionId)!
+        const keyA = 'machine-linux:9002:worker-A'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-A',
+                liveWorkByGeneration: {
+                    [keyA]: {
+                        machineId: 'machine-linux',
+                        hostPid: 9002,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        setKillSessionMissingTarget()
+        let stopCalls = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+            }
+        }
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'unknown'
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            stopCalls++
+            return 'already_gone'
+        }
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(stopCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]?.unresolvedTurn)
+            .toBe(true)
+    })
+
+    it('preserves live terminal active after a stamped prior-worker session-end (#2658)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        // Late end from worker A must not clear terminal B before Archive's
+        // transcript guard runs (shared endEventMatchesCurrentOwner).
+        const sessionId = insertActiveSession('sess-prior-end-live-term', 'machine-x', 8001, {
+            startedBy: 'terminal',
+            hostStartMarker: 'terminal-B',
+        })
+        expect(cache().getSession(sessionId)?.metadata?.hostStartMarker).toBe('terminal-B')
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-term-after-end',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            },
+            'call-term-after-end',
+        )
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: true })
+        cache().noteDerivedWork(sessionId, true)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+
+        // Prior PID mismatch — gate must reject (would clear active without it).
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+
+        // Same PID, wrong marker — exercises the marker branch of the shared gate.
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 8001,
+            processStartMarker: 'worker-A',
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.hostStartMarker).toBe('terminal-B')
+
+        setKillSessionMissingTarget()
+        let killOrStop = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+                killSession: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            killOrStop++
+            return 'already_gone'
+        }
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(killOrStop).toBe(0)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+    })
+
+    it('preserves live terminal derivedToolWork when a prior runner exit verifies (#2658)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        // Terminal replacement on a different PID; start marker omitted so
+        // noteDerivedWork leaves the flag unattributed — the fail-open case.
+        const sessionId = insertActiveSession('sess-prior-exit-live-term', 'machine-x', 8001, {
+            startedBy: 'terminal',
+        })
+        const before = cache().getSession(sessionId)!
+        const keyA = 'machine-x:7001:worker-A'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                liveWorkByGeneration: {
+                    [keyA]: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                        transcriptOpenWork: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-term-live',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            },
+            'call-term-live',
+        )
+        // Unattributed derived latch (terminal omitted hostStartMarker).
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: false })
+        cache().noteDerivedWork(sessionId, true)
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+
+        setKillSessionMissingTarget()
+        let killOrStop = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+                killSession: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            killOrStop++
+            return 'already_gone'
+        }
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        // Prior exit must not wipe the terminal's unattributed derived flag.
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+        expect(killOrStop).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('clears a dead current owner latch on child-exit when no descendants were registered, then archives (#2658 / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-exit-clears-plain', 'machine-x', 7001)
+        const [keyA] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(true)
+        expect(cache().getSession(sessionId)?.active).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]).toBeUndefined()
+        expect(exitsOf(sessionId)?.[keyA!]).toMatchObject({ source: 'child-exit' })
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('deactivates current-owner child-exit with descendants without session-end bypass; stamped end then archives (#2658 / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-exit-clears-derived', 'machine-x', 7001)
+        const [keyA] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        // noteDerivedWork stamps transcriptOpenWork → descendantsRegistered.
+        // Wrapper exit must not clear via stamped handleSessionEnd (#2697 remasure).
+        cache().noteDerivedWork(sessionId, true)
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(true)
+        expect(cache().getSession(sessionId)?.active).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]?.unresolvedTurn)
+            .toBe(true)
+        expect(exitsOf(sessionId)?.[keyA!]).toBeUndefined()
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        const refused = await engine.archiveSession(sessionId).catch(error => error)
+        expect(refused).toBeInstanceOf(ArchiveCleanupError)
+        expect((refused as ArchiveCleanupError).code).toBe('archive-session-working')
+
+        // Authoritative session-end (not the child-exit bypass) clears the latch.
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]).toBeUndefined()
+        expect(exitsOf(sessionId)?.[keyA!]).toMatchObject({ source: 'session-end' })
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('stamped omitGenerationExit deactivates without clearing durable latch (#2697 Codex unconfirmed shutdown)', async () => {
+        // CLI keeps stamps + omitGenerationExit when app-server kill fails;
+        // hub deactivates the matching owner but preserves the latch.
+        const sessionId = insertActiveSession('sess-omit-gen-exit-latch', 'machine-x', 7001, {
+            flavor: 'codex',
+            hostStartMarker: 'worker-A',
+        })
+        const [keyA] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        cache().noteDerivedWork(sessionId, true)
+
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+            omitGenerationExit: true,
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]?.unresolvedTurn)
+            .toBe(true)
+        expect(exitsOf(sessionId)?.[keyA!]).toBeUndefined()
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        const refused = await engine.archiveSession(sessionId).catch(error => error)
+        expect(refused).toBeInstanceOf(ArchiveCleanupError)
+        expect((refused as ArchiveCleanupError).code).toBe('archive-session-working')
+    })
+
+    it('stamped omitGenerationExit from a prior worker does not deactivate the replacement (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-omit-gen-exit-prior', 'machine-x', 7001, {
+            hostStartMarker: 'worker-A',
+        })
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: true })
+
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+            omitGenerationExit: true,
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.thinking).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]?.unresolvedTurn)
+            .toBe(true)
+        expect(exitsOf(sessionId)?.[priorKey!]).toBeUndefined()
+    })
+
+    it('does not let a post-exit derived sweep re-block exited generations (#2672 / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-post-exit-sweep', 'machine-x', 7001)
+        const [keyA, keyB] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+            { hostPid: 7002, hostStartMarker: 'worker-B' },
+        ])
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
+        engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7002,
+            processStartMarker: 'worker-B',
+            time: Date.now(),
+        })
+        // Sweep restores the transient flag from leftover transcript.
+        cache().noteDerivedWork(sessionId, true)
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]).toBeUndefined()
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyB!]).toBeUndefined()
+        expect(Object.keys(exitsOf(sessionId) ?? {}).sort()).toEqual([keyA!, keyB!].sort())
+    })
+
+    it('does not block explicit Archive on idleReconcileExempt alone', async () => {
+        const sessionId = insertActiveSession('sess-exempt-archive', undefined, undefined, {
+            startedBy: 'terminal',
+        })
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            { ...before.metadata!, idleReconcileExempt: true },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 })

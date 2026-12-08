@@ -67,9 +67,11 @@ export type AgentMessage =
     | {
         type: 'tool_call';
         id: string;
-        name: string;
-        input: unknown;
-        status: 'pending' | 'in_progress' | 'completed' | 'failed';
+        /** Omitted on status-only settlement (e.g. cancel) so hub merge keeps the stored name. */
+        name?: string;
+        /** Omitted on status-only settlement so hub merge keeps stored arguments. */
+        input?: unknown;
+        status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
         title?: string;
         kind?: string;
         progress?: unknown;
