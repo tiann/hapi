@@ -1,6 +1,7 @@
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
+import { safeParseDisplayLinksInput } from './displayLinks'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from './modes'
 import { isObject } from './utils'
 
@@ -756,7 +757,8 @@ export function hasUnreadMessageContent(value: unknown): boolean {
             return typeof id === 'string' && id.trim().length > 0
         }
         if (data.type === 'display-links') {
-            return Array.isArray(data.urls) && data.urls.length > 0
+            // Match web normalizer: only count cards that still render a URL.
+            return safeParseDisplayLinksInput(data.urls).length > 0
         }
     }
     return false
@@ -804,8 +806,9 @@ export function hasConversationMessageContent(value: unknown): boolean {
     if (data.type === 'generated-image') return hasConversationBlock(data.imageId ?? data.image_id)
     if (data.type === 'display-links') {
         // Same predicate as hasUnreadMessageContent — a shell-published card alone
-        // is real conversation (composer @ + sidebar visibility).
-        return Array.isArray(data.urls) && data.urls.length > 0
+        // is real conversation (composer @ + sidebar visibility). Count only URLs
+        // that survive shared validation so invalid-only lists do not mark unread.
+        return safeParseDisplayLinksInput(data.urls).length > 0
     }
     if (data.type === 'plan' || data.type === 'plan_update') {
         const entries = data.entries ?? data.plan ?? data.update ?? data.items ?? data.steps

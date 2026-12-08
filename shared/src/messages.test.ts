@@ -1074,6 +1074,8 @@ describe('hasConversationMessageContent', () => {
         { role: 'agent', content: { type: 'codex', data: { type: 'message', message: '  ' } } },
         { role: 'agent', content: { type: 'codex', data: { type: 'error', message: 'Launch failed' } } },
         { role: 'agent', content: { type: 'codex', data: { type: 'display-links', urls: [] } } },
+        { role: 'agent', content: { type: 'codex', data: { type: 'display-links', urls: [{ href: 'javascript:alert(1)' }] } } },
+        { role: 'agent', content: { type: 'codex', data: { type: 'display-links', urls: [{ href: 'https://example.com/path\u0085' }] } } },
     ])('rejects bookkeeping and empty content: %j', (content) => {
         expect(hasConversationMessageContent(content)).toBe(false)
     })

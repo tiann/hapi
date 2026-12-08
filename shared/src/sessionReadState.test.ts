@@ -19,6 +19,8 @@ describe('read activity contract', () => {
             { type: 'token_count' },
             { type: 'message', message: ' ' },
             { type: 'display-links', urls: [] },
+            { type: 'display-links', urls: [{ href: 'javascript:alert(1)' }] },
+            { type: 'display-links', urls: [{ href: 'https://example.com/path\u0085' }] },
         ]) {
             expect(hasUnreadMessageContent(agent(data))).toBe(false)
         }
