@@ -835,6 +835,76 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(stopCalls).toBe(0)
     })
 
+    it('confirmUnverified archives a pending still-alive attempt without Kill/Stop (#2740 dual-exit)', async () => {
+        const sessionId = insertActiveSession('sess-pending-confirm-unverified', 'machine-old', 4242)
+        const attemptId = '55555555-5555-4555-8555-555555555555'
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId,
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'still_alive'
+            }
+
+        await engine.archiveSession(sessionId, { confirmUnverified: true })
+        expect(stopIds).toEqual([`STATUS-ATTEMPT-${attemptId}`])
+        expect(killCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeUndefined()
+    })
+
+    it('confirmUnverified never bypasses live-work refusal (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-confirm-working', 'machine-old', 4242)
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            expiredWhileWorking: true,
+            codexResumePending: {
+                machineId: 'machine-pending',
+                nativeSessionId: 'native-1',
+                attemptId: '66666666-6666-4666-8666-666666666666',
+            },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let stopCalls = 0
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { stopCalls++; return 'still_alive' }
+
+        const error = await engine.archiveSession(sessionId, { confirmUnverified: true }).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(stopCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.codexResumePending).toBeDefined()
+    })
+
     it('refuses archived shared roots when hostPid probe is unknown (#2020)', async () => {
         const sessionId = insertActiveSession('sess-archived-shared-unknown-pid', 'machine-x', 9090)
         const current = cache().getSession(sessionId)!

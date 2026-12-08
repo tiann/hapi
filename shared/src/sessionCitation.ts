@@ -46,7 +46,8 @@ export const ARCHIVE_PEER_TOOL_DESCRIPTION =
     'When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session "…" (/sessions/<id>) for context, or a bare /sessions/<id>, ' +
     'extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. ' +
     'Hub refuses while live work is visible (thinking, open tools, background tasks, pending requests, metadata.waiting, or idleReconcileExempt) — stop the turn first. ' +
-    'Verified Runner cleanup still applies after that; unconfirmed stop returns 409.'
+    'Verified Runner cleanup still applies after that; unconfirmed stop returns 409. ' +
+    'Pass confirmUnverified=true only when the operator accepts hub archive without Runner exit proof (process may remain) — never to bypass live-work refusal.'
 
 /** MCP `spawn_peer` tool description. Remit is required; empty shell is failure. */
 export const SPAWN_PEER_TOOL_DESCRIPTION =

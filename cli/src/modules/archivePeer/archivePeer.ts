@@ -42,6 +42,8 @@ export class ArchivePeerError extends Error {
 
 export type ArchivePeerOptions = {
     sessionIdPrefix: string
+    /** Hub archive without Runner exit proof — never bypasses live-work refusal. */
+    confirmUnverified?: boolean
     apiUrl?: string
     accessToken?: string
     http?: AxiosInstance
@@ -189,10 +191,12 @@ async function postArchive(
     apiUrl: string,
     jwt: string,
     sessionId: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    confirmUnverified?: boolean
 ): Promise<{ alreadyArchived: boolean }> {
+    const query = confirmUnverified ? '?confirmUnverified=true' : ''
     const response = await http.post(
-        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/archive`,
+        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/archive${query}`,
         {},
         {
             headers: authHeaders(jwt),
@@ -242,7 +246,16 @@ export async function archivePeer(options: ArchivePeerOptions): Promise<ArchiveP
     onProgress?.(`resolved ${matched.id}  active=${matched.active}  name="${name}"`)
     onProgress?.('requesting archive...')
 
-    const { alreadyArchived } = await postArchive(apiUrl, jwt, matched.id, http)
+    if (options.confirmUnverified) {
+        onProgress?.('confirmUnverified=true (hub archive without Runner exit proof)')
+    }
+    const { alreadyArchived } = await postArchive(
+        apiUrl,
+        jwt,
+        matched.id,
+        http,
+        options.confirmUnverified === true,
+    )
     onProgress?.(alreadyArchived ? 'already archived' : 'archived')
 
     return {

@@ -94,6 +94,48 @@ describe('archivePeer', () => {
         expect(archiveTimeout).toBeGreaterThanOrEqual(90_000)
     })
 
+    it('passes confirmUnverified to the archive query string (#2740 dual-exit)', async () => {
+        const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
+        const posts: string[] = []
+        const http = createHttpMock({
+            post: (url) => {
+                posts.push(url)
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (url.includes(`/api/sessions/${sessionId}/archive`)) {
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: {
+                            sessions: [{
+                                id: sessionId,
+                                active: false,
+                                thinking: false,
+                                metadata: { name: 'Stuck Peer', flavor: 'codex' }
+                            }]
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        await archivePeer({
+            sessionIdPrefix: '05d9f0f2',
+            confirmUnverified: true,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+        expect(posts.some((url) => url.includes(`confirmUnverified=true`))).toBe(true)
+    })
+
     it('treats alreadyArchived as success (idempotent)', async () => {
         const sessionId = 'aaaaaaaa-1111-1111-1111-111111111111'
         const http = createHttpMock({

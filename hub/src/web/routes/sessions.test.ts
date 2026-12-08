@@ -64,7 +64,7 @@ function createApp(session: Session, opts?: {
     listSlashCommands?: SyncEngine['listSlashCommands']
     getSessionExport?: (sessionId: string, session: Session, options?: { force?: boolean }) => unknown
     sessionExists?: boolean
-    archiveSession?: (sessionId: string) => Promise<void>
+    archiveSession?: (sessionId: string, opts?: { confirmUnverified?: boolean }) => Promise<void>
     acknowledgeModelError?: (sessionId: string, eventId: string) => Promise<void>
     getCursorChatStoreStatus?: SyncEngine['getCursorChatStoreStatus']
     setSessionExternalRefs?: SyncEngine['setSessionExternalRefs']
@@ -2101,6 +2101,22 @@ describe('sessions routes', () => {
             expect(response.status).toBe(200)
             expect(await response.json()).toEqual({ ok: true })
             expect(calls).toEqual(['session-1'])
+        })
+
+        it('passes confirmUnverified through to archiveSession (#2740 dual-exit)', async () => {
+            const optsSeen: Array<{ confirmUnverified?: boolean } | undefined> = []
+            const session = createSession({ active: true })
+            const { app } = createApp(session, {
+                archiveSession: async (_sessionId, opts) => { optsSeen.push(opts) }
+            })
+
+            const response = await app.request(
+                '/api/sessions/session-1/archive?confirmUnverified=true',
+                { method: 'POST' },
+            )
+
+            expect(response.status).toBe(200)
+            expect(optsSeen).toEqual([{ confirmUnverified: true }])
         })
 
         it('archives an active session with stale archived lifecycle metadata', async () => {

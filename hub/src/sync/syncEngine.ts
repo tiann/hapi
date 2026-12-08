@@ -3943,11 +3943,11 @@ export class SyncEngine {
         return 'ready'
     }
 
-    async archiveSession(sessionId: string): Promise<void> {
+    async archiveSession(sessionId: string, opts?: { confirmUnverified?: boolean }): Promise<void> {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         const existing = this.archiveRequests.get(sessionId)
         if (existing) return existing
-        const operation = this.archiveSessionOnce(sessionId)
+        const operation = this.archiveSessionOnce(sessionId, opts)
         this.archiveRequests.set(sessionId, operation)
         try { await operation } finally {
             if (this.archiveRequests.get(sessionId) === operation) this.archiveRequests.delete(sessionId)
@@ -3955,17 +3955,40 @@ export class SyncEngine {
         }
     }
 
-    private async archiveSessionOnce(sessionId: string): Promise<void> {
+    private async archiveSessionOnce(sessionId: string, opts?: { confirmUnverified?: boolean }): Promise<void> {
         if (this.historyActionsInFlight.has(sessionId) || this.archivedForkPending(sessionId)) {
             throw new Error('Archived fork is in progress; retry the fork to reconcile it before archiving')
         }
         this.historyActionsInFlight.add(sessionId)
         try {
-            await this.archiveSessionUnlocked(sessionId)
+            await this.archiveSessionUnlocked(sessionId, opts)
         } finally { this.historyActionsInFlight.delete(sessionId) }
     }
 
-    private async archiveSessionUnlocked(sessionId: string): Promise<void> {
+    /**
+     * Operator-accepted hub archive without Runner exit proof (#2740 dual-exit).
+     * Never bypasses live-work refusal. Skips KillSession/StopSession so a
+     * starting resume attempt cannot be destroyed from an unverified path.
+     */
+    private finalizeUnverifiedArchive(sessionId: string): void {
+        const lifecycleState = this.sessionCache.getSession(sessionId)?.metadata?.lifecycleState
+        if (lifecycleState !== 'archived') {
+            this.sessionCache.markSessionArchivedFromHub(
+                sessionId,
+                'Archived from hub (confirmUnverified; Runner exit not proven)',
+            )
+            this.emitCliSessionMetadataUpdate(sessionId)
+        }
+        this.releaseSessionEnumerations(sessionId)
+        this.handleSessionEnd({ sid: sessionId, time: Date.now() })
+        const archivedSession = this.sessionCache.getSession(sessionId)
+        if (archivedSession?.metadata?.codexResumePending) {
+            this.writeCodexResumePending(sessionId, archivedSession.namespace, undefined)
+        }
+    }
+
+    private async archiveSessionUnlocked(sessionId: string, opts?: { confirmUnverified?: boolean }): Promise<void> {
+        const confirmUnverified = opts?.confirmUnverified === true
         // Windows may need longer than the ordinary 30s RPC timeout to prove a
         // complete tree exited. All PID fallbacks share this bounded operation
         // budget; an acknowledgement timeout must never become archive success.
@@ -4051,16 +4074,20 @@ export class SyncEngine {
             }
 
             if (pendingResume?.machineId) {
-                // Unconfirmed Codex resume: require attempt-scoped read-only
-                // exit evidence on the pending Runner. Never probe the prior
-                // host's PID here, and never send bare sessionId StopSession
-                // before the safety decision (#2740 Approach).
+                // Dual-exit (#2740): (A) STATUS-ATTEMPT already_gone → verified
+                // cleanup below; (B) confirmUnverified → hub-only archive with
+                // no Kill/Stop (never destroy a starting child from inference).
+                // Never probe the prior host's PID; never bare sessionId stop
+                // before the safety decision.
                 if (blocksHardArchive(liveBeforeStop)) {
                     throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
                 }
                 const attemptId = pendingResume.attemptId
                 if (!attemptId) {
-                    // Legacy reservation without attempt identity — fail closed.
+                    if (confirmUnverified) {
+                        this.finalizeUnverifiedArchive(sessionId)
+                        return
+                    }
                     throw new ArchiveCleanupError('unconfirmed')
                 }
                 let attemptEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
@@ -4070,6 +4097,10 @@ export class SyncEngine {
                         `STATUS-ATTEMPT-${attemptId}`,
                     )
                 } catch {
+                    if (confirmUnverified) {
+                        this.finalizeUnverifiedArchive(sessionId)
+                        return
+                    }
                     throw new ArchiveCleanupError('unavailable')
                 }
                 const afterAttempt = this.sessionCache.getSession(sessionId)
@@ -4084,10 +4115,11 @@ export class SyncEngine {
                 ) {
                     throw new ArchiveCleanupError('unconfirmed')
                 }
-                // Only verified exit of THIS attempt authorizes cleanup.
-                // still_alive / unknown / stopped (inactive binding) refuse —
-                // archive recovery after a failed spawn waits for already_gone.
                 if (attemptEvidence !== 'already_gone') {
+                    if (confirmUnverified) {
+                        this.finalizeUnverifiedArchive(sessionId)
+                        return
+                    }
                     throw refuseUnconfirmedOrWorking(afterAttempt)
                 }
             } else if (reportedMachineId && probeHostPid !== undefined) {
@@ -4113,6 +4145,10 @@ export class SyncEngine {
                     if (probeStatus === 'already_gone' || probeStatus === 'stopped') {
                         // Generation confirmed dead on the reporting machine.
                     } else if (probeStatus === 'still_alive') {
+                        if (confirmUnverified && !blocksHardArchive(liveBeforeStop)) {
+                            this.finalizeUnverifiedArchive(sessionId)
+                            return
+                        }
                         throw refuseUnconfirmedOrWorking(liveBeforeStop)
                     } else if (runnerOwned) {
                         let sessionEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
@@ -4122,6 +4158,10 @@ export class SyncEngine {
                                 `STATUS-${probeHostPid}:${sessionId}`,
                             )
                         } catch {
+                            if (confirmUnverified && !blocksHardArchive(liveBeforeStop)) {
+                                this.finalizeUnverifiedArchive(sessionId)
+                                return
+                            }
                             throw blocksHardArchive(liveBeforeStop)
                                 ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
                                 : new ArchiveCleanupError('unavailable')
@@ -4129,9 +4169,15 @@ export class SyncEngine {
                         assertInactiveBindingUnchanged(reportedMachineId, probeHostPid)
                         if (sessionEvidence === 'already_gone' || sessionEvidence === 'stopped') {
                             // Inactive Codex binding / verified root exit.
+                        } else if (confirmUnverified && !blocksHardArchive(liveBeforeStop)) {
+                            this.finalizeUnverifiedArchive(sessionId)
+                            return
                         } else {
                             throw refuseUnconfirmedOrWorking(liveBeforeStop)
                         }
+                    } else if (confirmUnverified && !blocksHardArchive(liveBeforeStop)) {
+                        this.finalizeUnverifiedArchive(sessionId)
+                        return
                     } else {
                         // Terminal / non-runnerOwned: markerless unknown is not
                         // affirmative end evidence — refuse before KillSession.
@@ -4249,6 +4295,10 @@ export class SyncEngine {
                 }
             }
             if (status === 'still_alive' || status === 'unknown') {
+                if (confirmUnverified) {
+                    this.finalizeUnverifiedArchive(sessionId)
+                    return
+                }
                 throw new ArchiveCleanupError('unconfirmed')
             }
         } else if (machineId && !runnerSpawned) {
