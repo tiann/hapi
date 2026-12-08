@@ -500,9 +500,14 @@ export function adoptPreallocatedSession(
 
         const now = Date.now()
         // #2839: adopt must not let CLI introduce archived over a live stub.
-        const adoptIncoming = isPlainObject(metadata) ? { ...metadata } : {}
-        const adoptCurrent = isPlainObject(existing.metadata) ? existing.metadata : {}
-        const adoptSanitized = stripIncomingArchivedLifecycle(adoptIncoming, adoptCurrent)
+        // Only object metadata is sanitised — null/undefined pass through so
+        // mergeSessionMetadata keeps returning null (no {} carry-forward).
+        const adoptSanitized = isPlainObject(metadata)
+            ? stripIncomingArchivedLifecycle(
+                { ...metadata },
+                isPlainObject(existing.metadata) ? existing.metadata : {},
+            )
+            : metadata
         const metadataJson = JSON.stringify(preserveSessionTitle(
             existing.metadata,
             mergeSessionMetadata(existing.metadata, adoptSanitized),

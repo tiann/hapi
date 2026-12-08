@@ -360,6 +360,38 @@ describe('getOrCreateSession: requested identity', () => {
         store.close()
     })
 
+    it('preserves explicit null metadata on adopt (#2839)', () => {
+        const store = makeStore()
+        const allocatedId = randomUUID()
+        store.sessions.getOrCreateSession(
+            `machine-spawn:${allocatedId}`,
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'claude',
+                machineId: 'm1',
+                startedBy: 'runner',
+                startedFromRunner: true,
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            allocatedId,
+        )
+
+        const adopted = store.sessions.adoptPreallocatedSession(
+            allocatedId,
+            randomUUID(),
+            null,
+            null,
+            'default',
+        )
+        expect(adopted.metadata).toBeNull()
+        store.close()
+    })
+
     it('strips forged lifecycleState=archived on adopt of a live stub (#2839)', () => {
         const store = makeStore()
         const allocatedId = randomUUID()
