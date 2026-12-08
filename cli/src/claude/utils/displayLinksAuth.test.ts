@@ -150,9 +150,8 @@ describe('display-links credential home', () => {
         const path = join(root, 'sessions', sessionId, 'display-links.token')
         mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
         writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
-        const lockDir = `${path}.init`
-        mkdirSync(lockDir)
-        writeFileSync(join(lockDir, '.holder'), `${process.pid}\nlive-holder\n`, {
+        const lockPath = `${path}.init`
+        writeFileSync(lockPath, `${process.pid}\nlive-holder\n`, {
             encoding: 'utf8',
             mode: 0o600,
             flag: 'wx',
@@ -165,10 +164,10 @@ describe('display-links credential home', () => {
         if (!credential.ok) {
             expect(credential.error).toMatch(/timed out|credential unavailable/i)
         }
-        expect(existsSync(lockDir)).toBe(true)
-        expect(readFileSync(join(lockDir, '.holder'), 'utf8')).toContain('live-holder')
+        expect(existsSync(lockPath)).toBe(true)
+        expect(readFileSync(lockPath, 'utf8')).toContain('live-holder')
         // Cleanup for afterEach.
-        rmSync(lockDir, { recursive: true, force: true })
+        rmSync(lockPath, { force: true })
     }, 15_000)
 
     it('two processes recovering the same empty file converge on one live credential', () => {

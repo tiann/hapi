@@ -5,7 +5,6 @@ import {
     mkdirSync,
     readFileSync,
     renameSync,
-    rmSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs'
@@ -36,10 +35,10 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  * final path so readers never observe an empty or partial file (lock-free).
  *
  * When hard links are unavailable (EXDEV/EPERM/ENOTSUP) or an empty legacy
- * file needs recovery, a narrow `${path}.init` mkdir lock serializes the
- * wx / rename-over path. The lock carries a pid+token holder: only the owner
- * releases it, and waiters reclaim only when that pid is dead (never on a
- * short deadline while the owner is still mid-rename).
+ * file needs recovery, a narrow `${path}.init` exclusive *file* lock
+ * serializes temp+rename publish. The lock bytes are complete `pid\\ntoken\\n`
+ * (link of a private temp, or wx of the full buffer): only the owner releases
+ * it, and waiters reclaim only when that pid is dead.
  *
  * Empty-file recovery: no current same-filesystem (link) writer can produce
  * an empty credential. An existing empty file is therefore legacy (older
@@ -47,7 +46,6 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  */
 
 const INIT_LOCK_WAIT_MS = 5_000
-const INIT_LOCK_HOLDER = '.holder'
 
 function sleepMs(ms: number): void {
     const buf = new Int32Array(new SharedArrayBuffer(4))
@@ -64,41 +62,68 @@ function processAlive(pid: number): boolean {
     }
 }
 
-function writeInitLockHolder(lockDir: string, holderToken: string): void {
-    writeFileSync(join(lockDir, INIT_LOCK_HOLDER), `${process.pid}\n${holderToken}`, {
-        encoding: 'utf8',
-        mode: 0o600,
-        flag: 'wx',
-    })
+/**
+ * Exclusive file lock carrying complete `pid\\ntoken\\n` bytes. Prefer link of a
+ * private temp so the lock path never appears empty; fall back to wx of the
+ * complete buffer when hard links are unavailable.
+ */
+function tryAcquireInitLockFile(lockPath: string, holderToken: string): boolean {
+    const body = `${process.pid}\n${holderToken}\n`
+    const tmp = `${lockPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600 })
+    try {
+        try {
+            linkSync(tmp, lockPath)
+            return true
+        } catch (error) {
+            const code = error && typeof error === 'object' && 'code' in error
+                ? (error as NodeJS.ErrnoException).code
+                : undefined
+            if (code === 'EEXIST') return false
+            if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOTSUP' || code === 'EINVAL') {
+                try {
+                    writeFileSync(lockPath, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+                    return true
+                } catch (wxError) {
+                    const wxCode = wxError && typeof wxError === 'object' && 'code' in wxError
+                        ? (wxError as NodeJS.ErrnoException).code
+                        : undefined
+                    if (wxCode === 'EEXIST') return false
+                    throw wxError
+                }
+            }
+            throw error
+        }
+    } finally {
+        try {
+            unlinkSync(tmp)
+        } catch {
+            // Best-effort.
+        }
+    }
 }
 
-function releaseInitLockDir(lockDir: string, holderToken: string): void {
+function releaseInitLockFile(lockPath: string, holderToken: string): void {
     try {
-        const raw = readFileSync(join(lockDir, INIT_LOCK_HOLDER), 'utf8')
+        const raw = readFileSync(lockPath, 'utf8')
         const lines = raw.split('\n')
         if (lines[1] !== holderToken) return
-        rmSync(lockDir, { recursive: true, force: true })
+        unlinkSync(lockPath)
     } catch {
         // Missing or foreign — leave it.
     }
 }
 
 /** Reclaim only when the recorded holder pid is dead. */
-function reclaimDeadInitLockDir(lockDir: string): boolean {
+function reclaimDeadInitLockFile(lockPath: string): boolean {
     try {
-        const raw = readFileSync(join(lockDir, INIT_LOCK_HOLDER), 'utf8')
+        const raw = readFileSync(lockPath, 'utf8')
         const pid = Number.parseInt(raw.split('\n')[0] ?? '', 10)
         if (processAlive(pid)) return false
-        rmSync(lockDir, { recursive: true, force: true })
+        unlinkSync(lockPath)
         return true
     } catch {
-        // Unreadable / already gone.
-        try {
-            rmSync(lockDir, { recursive: true, force: true })
-            return true
-        } catch {
-            return false
-        }
+        return false
     }
 }
 
@@ -165,59 +190,35 @@ function replaceEmptyDisplayLinksTokenFile(path: string, token: string): string 
  * reclaimed.
  */
 function mintUnderInitLock(path: string, token: string): string {
-    const lockDir = `${path}.init`
+    const lockPath = `${path}.init`
     const deadline = Date.now() + INIT_LOCK_WAIT_MS
     while (true) {
-        try {
-            mkdirSync(lockDir)
-            const holderToken = randomBytes(16).toString('hex')
-            writeInitLockHolder(lockDir, holderToken)
+        const holderToken = randomBytes(16).toString('hex')
+        if (tryAcquireInitLockFile(lockPath, holderToken)) {
             try {
                 const underLock = readPublishedDisplayLinksToken(path)
                 if (underLock) return underLock
                 const linked = tryPublishViaLink(path, token)
                 if (linked === 'created') return token
-                if (linked === 'exists') {
-                    const peer = readPublishedDisplayLinksToken(path)
-                    if (peer) return peer
-                    return replaceEmptyDisplayLinksTokenFile(path, token)
-                }
-                // No hard links: exclusive wx of complete bytes while holding init.
-                try {
-                    writeFileSync(path, `${token}\n`, {
-                        encoding: 'utf8',
-                        mode: 0o600,
-                        flag: 'wx',
-                    })
-                    return token
-                } catch (wxError) {
-                    const wxCode = wxError && typeof wxError === 'object' && 'code' in wxError
-                        ? (wxError as NodeJS.ErrnoException).code
-                        : undefined
-                    if (wxCode !== 'EEXIST') throw wxError
-                    const peer = readPublishedDisplayLinksToken(path)
-                    if (peer) return peer
-                    return replaceEmptyDisplayLinksTokenFile(path, token)
-                }
+                // Exists (possibly empty) or no hard links: sole publisher under
+                // init — temp + rename so readers never see a partial final file.
+                const peer = readPublishedDisplayLinksToken(path)
+                if (peer) return peer
+                return replaceEmptyDisplayLinksTokenFile(path, token)
             } finally {
-                releaseInitLockDir(lockDir, holderToken)
+                releaseInitLockFile(lockPath, holderToken)
             }
-        } catch (error) {
-            const code = error && typeof error === 'object' && 'code' in error
-                ? (error as NodeJS.ErrnoException).code
-                : undefined
-            if (code !== 'EEXIST') throw error
-            const peer = readPublishedDisplayLinksToken(path)
-            if (peer) return peer
-            // Never yank a live owner's lock (empty-recovery rename race).
-            reclaimDeadInitLockDir(lockDir)
-            if (Date.now() >= deadline) {
-                const stillPeer = readPublishedDisplayLinksToken(path)
-                if (stillPeer) return stillPeer
-                throw new Error('timed out waiting for display-links credential init')
-            }
-            sleepMs(25)
         }
+        const peer = readPublishedDisplayLinksToken(path)
+        if (peer) return peer
+        // Never yank a live owner's lock (empty-recovery rename race).
+        reclaimDeadInitLockFile(lockPath)
+        if (Date.now() >= deadline) {
+            const stillPeer = readPublishedDisplayLinksToken(path)
+            if (stillPeer) return stillPeer
+            throw new Error('timed out waiting for display-links credential init')
+        }
+        sleepMs(25)
     }
 }
 
