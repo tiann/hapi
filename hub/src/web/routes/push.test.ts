@@ -194,4 +194,43 @@ describe('push routes with Access identity binding', () => {
         expect(store.push.getPushSubscriptionsByNamespace('work')).toHaveLength(1)
         store.close()
     })
+
+    test('an endpoint URL alone cannot retire another namespace Access enrollment', async () => {
+        const store = new Store(':memory:')
+        const app = createApp(store, { cloudflareAccessVerifier: await localVerifier() })
+        const endpoint = 'https://push.example/endpoint-victim'
+        const bobAssertion = await signAccessAssertion({ sub: 'subject-2', email: 'bob@example.com' })
+        const bobToken = await signHapiToken({ uid: 1, ns: 'work', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-2', cfAccessEmail: 'bob@example.com' })
+        const aliceAssertion = await signAccessAssertion()
+        const aliceToken = await signHapiToken({ uid: 1, ns: 'default', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-1', cfAccessEmail: 'alice@example.com' })
+
+        // The victim enrolls the browser subscription in the work namespace.
+        expect((await app.request('/api/push/subscribe', {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${bobToken}`,
+                'Cf-Access-Jwt-Assertion': bobAssertion,
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ endpoint, keys: { p256dh: 'victim-p256dh', auth: 'victim-auth' } })
+        })).status).toBe(200)
+
+        // Another allowlisted account that only knows the endpoint URL
+        // enrolls it with its own subscription keys; the victim's row stays.
+        expect((await app.request('/api/push/subscribe', {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${aliceToken}`,
+                'Cf-Access-Jwt-Assertion': aliceAssertion,
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ endpoint, keys: { p256dh: 'attacker-p256dh', auth: 'attacker-auth' } })
+        })).status).toBe(200)
+
+        const victimRows = store.push.getPushSubscriptionsByNamespace('work')
+        expect(victimRows).toHaveLength(1)
+        expect(victimRows[0]).toMatchObject({ endpoint, cfAccessEmail: 'bob@example.com', p256dh: 'victim-p256dh', auth: 'victim-auth' })
+        expect(store.push.getPushSubscriptionsByNamespace('default')).toHaveLength(1)
+        store.close()
+    })
 })

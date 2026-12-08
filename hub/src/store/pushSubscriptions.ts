@@ -41,17 +41,27 @@ export function addPushSubscription(
     db.transaction(() => {
         if (subscription.cfAccessEmail) {
             // A browser holds one Access identity at a time and its push
-            // endpoint follows it: enrolling the endpoint under a new
-            // namespace retires the prior Access-bound enrollment so the
-            // browser stops receiving the previous account's notifications.
-            // Rows without an Access identity (token/passkey/Telegram) carry
-            // independent authorization and are never touched here.
+            // subscription follows it: re-enrolling the same browser
+            // subscription (same endpoint and keys) under a new namespace
+            // retires the prior Access-bound enrollment so the browser stops
+            // receiving the previous account's notifications. Matching the
+            // delivery keys keeps an endpoint URL alone from retiring another
+            // namespace's enrollment, and rows without an Access identity
+            // (token/passkey/Telegram) carry independent authorization and
+            // are never touched here.
             db.prepare(`
                 DELETE FROM push_subscriptions
                 WHERE endpoint = @endpoint
                   AND namespace != @namespace
                   AND cf_access_email IS NOT NULL
-            `).run({ endpoint: subscription.endpoint, namespace })
+                  AND p256dh = @p256dh
+                  AND auth = @auth
+            `).run({
+                endpoint: subscription.endpoint,
+                namespace,
+                p256dh: subscription.p256dh,
+                auth: subscription.auth
+            })
         }
         // The same endpoint and keys already have independent authorization.
         db.prepare(`

@@ -111,4 +111,35 @@ describe('pushSubscriptions upsert', () => {
         expect(rows[0]).toMatchObject({ cfAccessEmail: 'carol@example.com', cfAccessSub: 'subject-3' })
         store.close()
     })
+
+    it('does not retire another namespace enrollment when the enrollment keys differ', () => {
+        const store = new Store(':memory:')
+        store.push.addPushSubscription('default', {
+            endpoint: ENDPOINT,
+            p256dh: 'victim-p256dh',
+            auth: 'victim-auth',
+            cfAccessEmail: 'alice@example.com',
+            cfAccessSub: 'subject-1'
+        })
+
+        // A different Access identity reusing only the endpoint URL (its own
+        // subscription keys) must not remove the other namespace's row.
+        store.push.addPushSubscription('work', {
+            endpoint: ENDPOINT,
+            p256dh: 'attacker-p256dh',
+            auth: 'attacker-auth',
+            cfAccessEmail: 'bob@example.com',
+            cfAccessSub: 'subject-2'
+        })
+
+        const victimRows = store.push.getPushSubscriptionsByNamespace('default')
+        expect(victimRows).toHaveLength(1)
+        expect(victimRows[0]).toMatchObject({
+            cfAccessEmail: 'alice@example.com',
+            p256dh: 'victim-p256dh',
+            auth: 'victim-auth'
+        })
+        expect(store.push.getPushSubscriptionsByNamespace('work')).toHaveLength(1)
+        store.close()
+    })
 })
