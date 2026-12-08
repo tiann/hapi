@@ -1,4 +1,5 @@
 import { isObject, type AgentStateRequest } from '@hapi/protocol'
+import { stripFunctionsPrefix } from '../utils/toolName'
 import type { Session } from '../sync/syncEngine'
 import { getAgentName, getSessionName } from './sessionInfo'
 
@@ -23,9 +24,7 @@ export function getFirstPendingRequest(session: Session): PendingNotificationReq
 }
 
 export function isInputRequestTool(tool: string): boolean {
-    // Only the known functions wrapper is stripped, never arbitrary MCP prefixes/suffixes.
-    const name = tool.startsWith('functions.') ? tool.slice('functions.'.length) : tool
-    return INPUT_REQUEST_TOOLS.has(name)
+    return INPUT_REQUEST_TOOLS.has(stripFunctionsPrefix(tool))
 }
 
 function oneLine(value: unknown): string {

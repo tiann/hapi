@@ -265,6 +265,17 @@ session.agentState = {
 
 `agentState` updates arrive as a versioned SSE patch — apply it under the version gate described in [sse.md](./sse.md#versioned-patch-algorithm). Render pending `requests` as approval cards interleaved with the chat (the web reducer keys them to the matching `tool_use` when one exists); on resolution the entry moves to `completedRequests`, whose `status`/`answers` back-fill the tool card's permission state. Decide via `POST /api/sessions/:id/permissions/:requestId/approve` (`{mode?, allowTools?, decision?, answers?}`) or `…/deny` (`{decision?}`) — see [rest.md](./rest.md). Session-list badges come precomputed on `SessionSummary.pendingRequestsCount` / `pendingRequests` (≤ 5 entries).
 
+The hub compacts answered entries on write: an entry's copied `arguments`
+become `null` unless the tool is `request_user_input`. Codex async questions
+can stay open across turns, so their call message can sit beyond every page
+and lookback; the state copy is then the only place their questions live, and
+those entries keep their `arguments`. Synchronous tools — permission prompts
+and the blocking questions and plans (`AskUserQuestion`, `ask_user_question`,
+`CursorAskQuestion`, `cursor_ask_question`, `ExitPlanMode`, `exit_plan_mode`)
+— have their call beside the result, which the hub's page extension pairs, so
+their copied inputs are cleared. Pending `requests` always keep their
+`arguments`.
+
 `resolved` means native completion is known, but the winning answer/decision
 is not. Render it neutrally; never infer approval or fill answers from an
 unconfirmed local draft.

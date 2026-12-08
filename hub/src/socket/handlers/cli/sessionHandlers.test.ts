@@ -489,7 +489,7 @@ describe('cli session handlers', () => {
         expect(data?.updatedAt).toBeGreaterThanOrEqual(session.updatedAt)
     })
 
-    it('stores, acknowledges and broadcasts answered requests without their tool input', () => {
+    it('stores, acknowledges and broadcasts answered requests with only async-question inputs kept', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('compact-completed', { path: '/tmp', host: 'h' }, null, 'default')
         const socket = new FakeSocket()
@@ -513,7 +513,9 @@ describe('cli session handlers', () => {
             agentState: {
                 requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, createdAt: 2 } },
                 completedRequests: {
-                    'call-answered': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } }
+                    'call-async': { tool: 'request_user_input', arguments: { ...question, isBlocking: false }, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                    'call-answered': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                    'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
                 }
             }
         }, (response) => acks.push(response))
@@ -521,7 +523,9 @@ describe('cli session handlers', () => {
         const expected = {
             requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, createdAt: 2 } },
             completedRequests: {
-                'call-answered': { tool: 'AskUserQuestion', arguments: null, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } }
+                'call-async': { tool: 'request_user_input', arguments: { ...question, isBlocking: false }, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                'call-answered': { tool: 'AskUserQuestion', arguments: null, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
             }
         }
         expect(store.sessions.getSession(session.id)?.agentState).toEqual(expected)

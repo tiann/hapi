@@ -1724,6 +1724,70 @@ describe('replaceSessionTodos: watermark ratchet (PR #897 rewind race)', () => {
     })
 })
 
+describe('updateSessionAgentState: keeps only async question inputs', () => {
+    const asyncQuestion = {
+        questions: [{ id: 'q1', question: 'Which database?', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }],
+        isBlocking: false
+    }
+
+    const expectCompaction = (clearedTool: string, clearedArguments: unknown): void => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(`kept-input-${clearedTool}`, { path: '/tmp/p', host: 'h' }, null, 'default')
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                // An async question stays open across turns, so its call message
+                // can sit beyond every page and lookback; this copy is then the
+                // only input the clients get.
+                'call-async': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-other': { tool: clearedTool, arguments: clearedArguments, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }, session.agentStateVersion, 'default')
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-async': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-other': { tool: clearedTool, arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        store.close()
+    }
+
+    it('keeps a Codex async request_user_input entry the page cannot reach and clears Bash', () => {
+        expectCompaction('Bash', { command: 'npm test' })
+    })
+
+    it('clears a synchronous AskUserQuestion entry', () => {
+        expectCompaction('AskUserQuestion', {
+            questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }, { label: 'B' }] }]
+        })
+    })
+
+    it('clears a synchronous ExitPlanMode entry', () => {
+        expectCompaction('ExitPlanMode', { plan: '## Steps\n1. Ship it' })
+    })
+
+    it('keeps an async question whose name arrives under the functions. wrapper', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('kept-input-wrapped', { path: '/tmp/p', host: 'h' }, null, 'default')
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-async': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }, session.agentStateVersion, 'default')
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-async': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        store.close()
+    })
+})
+
 describe('updateSessionAgentState: updated_at (#1855)', () => {
     it('only advances updated_at when a new permission request arrives', () => {
         const store = makeStore()

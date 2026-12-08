@@ -4,6 +4,7 @@ import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
 import { preserveSessionTitle } from './sessionTitleLock'
 
+import { stripFunctionsPrefix } from '../utils/toolName'
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
@@ -659,7 +660,7 @@ export function updateSessionAgentState(
     namespace: string
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
-    const normalized = dropAnsweredRequestInputs(agentState ?? null)
+    const normalized = compactAnsweredRequestInputs(agentState ?? null)
     const prior = prepareCached(db, 'SELECT agent_state FROM sessions WHERE id = ? AND namespace = ?')
         .get(id, namespace) as { agent_state: string | null } | undefined
 
@@ -686,23 +687,42 @@ export function updateSessionAgentState(
 }
 
 /**
- * Clear the tool input copied into each answered request.
+ * Whether an answered request's copied input must survive compaction.
+ *
+ * An async question stays open while the agent keeps working, across turns,
+ * so its call message can sit beyond every page and lookback the clients
+ * reach; the state copy is then the only place its questions live. The
+ * synchronous tools (questions, plans, permission prompts) have their call
+ * beside the result, which the hub's page extension pairs, so their copied
+ * input is redundant with the transcript and can be cleared.
+ */
+function inputSurvivesCompaction(tool: string): boolean {
+    return stripFunctionsPrefix(tool) === 'request_user_input'
+}
+
+/**
+ * Compact the tool inputs copied into answered requests.
  *
  * Every answered permission or question stays in `completedRequests` for the
  * life of the session, and the agent state is stored, acknowledged and
- * broadcast whole on every change. The copied input is most of each entry and
- * duplicates the tool call message, which is where clients render it from, so
- * a long session would otherwise resend the same inputs on every update. The
- * key stays (as `null`) because the shared schema requires it. Pending
- * requests keep their input: clients build the answer form from it.
+ * broadcast whole on every change. Most copied inputs duplicate the tool call
+ * message, which is where clients render them from, so a long session would
+ * otherwise resend the same inputs on every update; they are cleared (the key
+ * stays, as `null`, because the shared schema requires it). An async
+ * question's copied input survives: see `inputSurvivesCompaction`. Pending
+ * requests always keep their input: clients build the answer form from it.
  */
-export function dropAnsweredRequestInputs(agentState: unknown): unknown {
+export function compactAnsweredRequestInputs(agentState: unknown): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
     const completed = agentState.completedRequests
     if (!Object.values(completed).some((entry) => isPlainObject(entry) && entry.arguments != null)) return agentState
+    const keepsInput = (entry: unknown): boolean =>
+        isPlainObject(entry) && entry.arguments != null
+        && typeof entry.tool === 'string' && inputSurvivesCompaction(entry.tool)
     const compacted = Object.fromEntries(Object.entries(completed).map(([id, entry]) => [
         id,
-        isPlainObject(entry) && entry.arguments != null ? { ...entry, arguments: null } : entry
+        keepsInput(entry) ? entry
+            : isPlainObject(entry) && entry.arguments != null ? { ...entry, arguments: null } : entry
     ]))
     return { ...agentState, completedRequests: compacted }
 }
