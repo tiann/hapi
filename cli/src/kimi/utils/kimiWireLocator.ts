@@ -85,10 +85,11 @@ export function getKimiStatePath(sessionDir: string): string {
 /**
  * Polls the kimi-code session storage for the session the locally spawned
  * `kimi` process just created in this working directory, and resolves with
- * its wire transcript and state paths. A fresh journal is bound only when
+ * its wire transcript and state paths. A journal is bound only when
  * kimi-code's session lock for it names a process inside the launched
- * child's subtree and was stamped after hapi's launch; a resume targets its
- * session id directly and confirms the journal changed after the launch.
+ * child's subtree and was stamped after hapi's launch — for fresh sessions
+ * and explicit resumes alike; a resume additionally confirms the journal
+ * changed after the launch.
  */
 export function createKimiWireLocator(options: KimiWireLocatorOptions): KimiWireLocator {
     const locator = new KimiWireLocatorImpl(options);
@@ -270,27 +271,20 @@ class KimiWireLocatorImpl {
             return;
         }
 
-        if (this.resumeSessionId) {
-            // An explicit resume filters the candidates down to the selected
-            // session; the scan publishes it once its journal changed.
-            const [located] = candidates;
-            logger.debug(`[kimi-wire-locator] Located ${located.sessionId} at ${located.wirePath}`);
-            this.settle();
-            this.onLocated(located);
-            return;
-        }
-
         if (this.childPid === null) {
             // Without the launched child's pid this launch cannot prove which
-            // fresh journal is its own; discovery stays unset for the launch.
+            // journal is its own; discovery stays unset for the launch, for
+            // fresh sessions and explicit resumes alike.
             return;
         }
 
-        // A fresh journal belongs to this launch only when kimi-code's session
-        // lock for it names a process inside the launched child's subtree and
-        // was stamped after hapi's launch. Journals without such a lock belong
-        // to another Kimi process, or to a kimi-code too old to publish locks,
-        // and stay unbound.
+        // A journal belongs to this launch only when kimi-code's session lock
+        // for it names a process inside the launched child's subtree and was
+        // stamped after hapi's launch. Without a lock naming this launch
+        // (another holder, no lock on an older or lock-disabled kimi-code, or
+        // the lock not yet re-claimed after the session went idle) there is no
+        // proof the records are ours, so the journal stays unbound (fail
+        // closed).
         const subtree = createChildSubtreeMatcher(this.childPid);
         const owned: LocatedKimiWire[] = [];
         for (const candidate of candidates) {

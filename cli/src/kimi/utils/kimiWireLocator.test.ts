@@ -116,9 +116,14 @@ describe('kimiWireLocator', () => {
         await seedSession('session_old-resume');
 
         const located: LocatedKimiWire[] = [];
+        // The launch timestamp sits in the future to make the session dir
+        // count as created before this launch; the lock stamp follows the
+        // same simulated clock, as it would when our child opens the session.
+        const startupTimestampMs = Date.now() + 60_000;
+        await seedLock('session_old-resume', process.pid, startupTimestampMs);
         const locator = createKimiWireLocator({
             cwd: workDir,
-            startupTimestampMs: Date.now() + 60_000, // dir is "older" than launch
+            startupTimestampMs,
             resumeSessionId: 'session_old-resume',
             intervalMs: 50,
             onLocated: (result) => located.push(result)
@@ -126,7 +131,7 @@ describe('kimiWireLocator', () => {
 
         try {
             await locator.prepare();
-            locator.activate();
+            locator.activate(process.pid);
             await wait(300);
             expect(located).toHaveLength(0);
 
@@ -209,6 +214,7 @@ describe('kimiWireLocator', () => {
 
     it('keeps polling through an identical replacement and publishes on an append', async () => {
         const sessionDir = await seedSession('session_replaced-resume');
+        await seedLock('session_replaced-resume', process.pid);
         const wirePath = getKimiWirePath(sessionDir);
         // A whole-second mtime round-trips exactly through utimes on every filesystem.
         const fixedTime = Math.floor(Date.now() / 1000);
@@ -226,7 +232,7 @@ describe('kimiWireLocator', () => {
 
         try {
             await locator.prepare();
-            locator.activate();
+            locator.activate(process.pid);
             await wait(120);
             expect(located).toHaveLength(0);
 
@@ -301,6 +307,7 @@ describe('kimiWireLocator', () => {
 
     it('keeps polling through truncation and publishes when a new complete record is appended', async () => {
         const sessionDir = await seedSession('session_truncated-resume');
+        await seedLock('session_truncated-resume', process.pid);
         const wirePath = getKimiWirePath(sessionDir);
 
         const located: LocatedKimiWire[] = [];
@@ -314,7 +321,7 @@ describe('kimiWireLocator', () => {
 
         try {
             await locator.prepare();
-            locator.activate();
+            locator.activate(process.pid);
             await wait(120);
             expect(located).toHaveLength(0);
 
@@ -509,6 +516,36 @@ describe('kimiWireLocator', () => {
             await seedLock('session_foreign-host', process.pid, Date.now(), 'another-machine');
             locator.activate(process.pid);
             await wait(400);
+            expect(located).toHaveLength(0);
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    it('does not publish a resumed journal held by another process', async () => {
+        const sessionDir = await seedSession('session_other-holder');
+        await seedLock('session_other-holder', FOREIGN_PID);
+        const wirePath = getKimiWirePath(sessionDir);
+
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            resumeSessionId: 'session_other-holder',
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            locator.activate(process.pid);
+            await wait(120);
+            expect(located).toHaveLength(0);
+
+            // Another process holds this session and appends to the journal
+            // while our launch is polling; our child never opened it.
+            await writeFile(wirePath, JSON.stringify({ type: 'turn.prompt', time: Date.now() }) + '\n', { flag: 'a' });
+            await wait(300);
             expect(located).toHaveLength(0);
         } finally {
             await locator.cleanup();
