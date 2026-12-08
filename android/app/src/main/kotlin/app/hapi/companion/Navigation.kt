@@ -39,7 +39,11 @@ import app.hapi.companion.di.viewModelFactory
 import app.hapi.companion.feature.chat.ChatMedia
 import app.hapi.companion.feature.chat.ChatHost
 import app.hapi.companion.feature.chat.ChatViewModel
+import app.hapi.companion.feature.agentterminal.AgentTerminalViewModel
+import app.hapi.companion.feature.agentterminal.SocketIoAgentTerminalGateway
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
+import app.hapi.companion.feature.chat.attachments.PrepareResult
+import app.hapi.companion.feature.chat.attachments.ScratchlistPromoter
 import app.hapi.companion.feature.chat.blocks.fetchGeneratedMediaFile
 import app.hapi.companion.feature.chat.composer.DictationController
 import app.hapi.companion.feature.chat.composer.HapiDictationApi
@@ -99,6 +103,12 @@ import app.hapi.companion.feature.settings.StorageScreen
 import app.hapi.companion.feature.settings.StorageViewModel
 import app.hapi.companion.feature.settings.UsageScreen
 import app.hapi.companion.feature.settings.UsageViewModel
+import app.hapi.companion.feature.terminal.SharedPrefsTerminalFontPrefs
+import app.hapi.companion.feature.terminal.SocketIoTerminalGateway
+import app.hapi.companion.feature.terminal.TerminalEventListener
+import app.hapi.companion.feature.terminal.TerminalScreen
+import app.hapi.companion.feature.terminal.TerminalViewModel
+import app.hapi.data.HubSession
 import app.hapi.data.auth.AuthTerminalReason
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.protocol.wire.PasskeySummary
@@ -107,10 +117,13 @@ import kotlinx.serialization.json.JsonObject
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -214,6 +227,11 @@ object Routes {
     const val SCRATCHLIST = "chat/{sessionId}/scratchlist"
 
     fun scratchlist(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/scratchlist"
+
+    /** Interactive remote terminal, pushed above its chat. */
+    const val TERMINAL = "chat/{sessionId}/terminal"
+
+    fun terminal(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/terminal"
 
     /** New-session form (B-M3d); optional machine preselect. */
     const val NEW_SESSION = "newSession?machineId={machineId}"
@@ -626,6 +644,8 @@ fun HapiNavigation() {
                 },
                 onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
+                onOpenTerminal = { navController.navigate(Routes.terminal(sessionId)) },
+                agentTerminal = holder.agentTerminal,
                 sessionExport = remember(hubGraph, graph) {
                     SessionExportSupport(
                         fetcher = ApiSessionExportFetcher(hubGraph.session.api),
@@ -786,10 +806,54 @@ fun HapiNavigation() {
                 onBack = { navController.popBackStack() },
                 onSendToComposer = chatHolder?.let { chat ->
                     { scratchEntry ->
-                        chat.viewModel.insertComposerText(scratchEntry.text)
+                        chat.viewModel.promoteScratchlistEntryToComposer(scratchEntry)
                         navController.popBackStack()
                     }
                 },
+                // "Send to queue" stays on this screen (busy state machine +
+                // entry delete live in the scratchlist ViewModel); true =
+                // hub accepted.
+                onSendToQueue = chatHolder?.let { chat -> chat.viewModel::sendScratchlistEntryToQueue },
+            )
+            // Session supersession from the scratchlist route: a queue
+            // promote on an inactive session can resume into a different
+            // session id. ChatHost's event collector is out of composition
+            // while this destination covers it (no-replay SharedFlow), so
+            // the chat ViewModel retains the id as consumable state and it
+            // is handled here — after the promote settles (staging, send
+            // and the accepted entry delete all live under the busy flag),
+            // replace the chat stack with the superseding session so Back
+            // never returns to the obsolete id. The claim is a
+            // compare-and-set: if Back cancels this wait, ChatHost consumes
+            // the retained id on return instead (never both).
+            val supersededChat = chatHolder?.viewModel
+            val supersededBy = supersededChat?.supersededBySessionId?.collectAsState()?.value
+            LaunchedEffect(supersededBy, supersededChat, holder) {
+                if (supersededBy != null) {
+                    holder.viewModel.busyPromoteEntryId.first { it == null }
+                    if (supersededChat.consumeSupersededBySessionId(supersededBy)) {
+                        navController.navigate(Routes.chat(supersededBy)) {
+                            popUpTo(Routes.CHAT) { inclusive = true }
+                        }
+                    }
+                }
+            }
+        }
+
+        composable(
+            route = Routes.TERMINAL,
+            arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
+        ) { entry ->
+            val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
+            val hubGraph = activeHubGraph ?: return@composable
+            val appContext = LocalContext.current.applicationContext
+            val holder = viewModel<TerminalViewModelHolder>(
+                key = "terminal:${hubGraph.hubUrl}:$sessionId",
+                factory = viewModelFactory { TerminalViewModelHolder(hubGraph, sessionId, appContext) },
+            )
+            TerminalScreen(
+                viewModel = holder.viewModel,
+                onBack = { navController.popBackStack() },
             )
         }
 
@@ -1035,6 +1099,7 @@ private class ChatViewModelHolder(
     dictationLanguage: StateFlow<String?> = MutableStateFlow(null),
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val attachmentPreparer = AttachmentPreparer(appContext)
 
     val viewModel = ChatViewModel(
         sessionId = sessionId,
@@ -1049,6 +1114,26 @@ private class ChatViewModelHolder(
         drafts = hubGraph.chatDrafts,
         scratchlist = hubGraph.scratchlistStore,
         recentSkills = hubGraph.recentSkills(sessionId),
+        lifecycleForeground = hubGraph.lifecycleForeground,
+        globalConnectionNotice = hubGraph.connectionChrome.notice,
+        // Scratchlist promote seams (web `scratchlistAttachmentFlow.ts`):
+        // hub blob fetch + the Android pick pipeline for rehydration.
+        scratchlistBlobFetcher = ScratchlistPromoter.AttachmentFetcher { id, attachmentId ->
+            try {
+                hubGraph.session.api.getScratchlistAttachment(id, attachmentId)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                null
+            }
+        },
+        scratchlistPickPreparer = ScratchlistPromoter.PickPreparer { attachment, bytes, mimeType ->
+            val resolved = mimeType.takeIf { it.isNotBlank() } ?: attachment.mimeType
+            when (val prepared = attachmentPreparer.prepareFetched(attachment.filename, resolved, bytes)) {
+                is PrepareResult.Ready -> prepared.attachment
+                else -> null
+            }
+        },
     )
 
     /**
@@ -1065,13 +1150,46 @@ private class ChatViewModelHolder(
         languageCode = { dictationLanguage.value },
     )
 
+    /**
+     * Agent PTY panel, chat-embedded. Lives with the chat VM so the
+     * socket (and its unsubscribe-on-destroy) follows the chat screen's
+     * lifetime, not the panel's show/hide toggles. Lazy: it only connects
+     * once the panel is first opened (web connects at hidden mount).
+     */
+    val agentTerminal = AgentTerminalViewModel(
+        sessionId = sessionId,
+        sessionStore = hubGraph.sessionStore,
+        gatewayFactory = { listener: app.hapi.companion.feature.agentterminal.AgentTerminalEventListener ->
+            SocketIoAgentTerminalGateway(
+                baseUrl = hubGraph.hubUrl,
+                sessionId = sessionId,
+                tokenProvider = { hubGraph.session.freshTerminalToken() },
+                listener = listener,
+                scope = scope,
+                httpClient = hubGraph.terminalHttpClient,
+            )
+        },
+        scope = scope,
+    )
+
+    // Tear down the agent PTY immediately if the active hub switches or signs
+    // out before navigation pops this chat entry; disposed in onCleared() so
+    // HubGraph.scope never retains a closed holder.
+    private val hubCloseHandle = hubGraph.scope.coroutineContext[Job]?.invokeOnCompletion {
+        agentTerminal.close()
+    }
+
     override fun onCleared() {
+        hubCloseHandle?.dispose()
         dictation.cancel()
         // Leaving the chat for good (not rotation): un-sent uploaded
         // attachments are discarded after a best-effort hub delete (B-M3f;
         // attachments are not part of drafts v1).
         viewModel.discardAttachments()
         viewModel.stop()
+        // Best-effort unsubscribe + socket stop before the scope dies (the
+        // hub also idles the stream on socket-level disconnect).
+        agentTerminal.close()
         scope.cancel()
     }
 }
@@ -1177,6 +1295,9 @@ private class SettingsViewModelHolder(
         updateFollowUpDefault = { hubGraph.session.api.setFollowUpDefault(it).followUpDefault },
         fetchSessionSummaries = { hubGraph.session.api.getHubSettings() },
         setSummaryContract = { hubGraph.session.api.setSessionSummaryContract(it) },
+        fallbackUrlsFlow = graph.hubRegistry.state.map { it.fallbackUrlsFor(hubGraph.hubUrl) }.distinctUntilChanged(),
+        activeBaseUrlFlow = hubGraph.endpointRouter.activeBaseUrl,
+        saveFallbackUrls = { urls -> graph.hubRegistry.setFallbackUrls(hubGraph.hubUrl, urls) },
     )
 
     /** Dictation provider/language rows: app-wide prefs + this hub's providers. */
@@ -1277,6 +1398,61 @@ private class ScratchlistViewModelHolder(
     }
 }
 
+/**
+ * Token for the `/terminal` socket.io namespaces (user terminal and agent
+ * PTY), re-fetched on EVERY connection attempt. The namespace handshake is the
+ * only auth check there is — no 401 re-auth path — so an expired cached JWT
+ * would be re-submitted until the retry budget is gone; ensureFreshToken()
+ * returns the cached JWT only while it is provably fresh and re-exchanges an
+ * expired one. Store reads may block and the exchange is network I/O (same
+ * pattern as the settings holder).
+ */
+private suspend fun HubSession.freshTerminalToken(): String? =
+    withContext(Dispatchers.IO) { ensureFreshToken() }
+
+/** Shell for the interactive remote terminal. */
+private class TerminalViewModelHolder(
+    hubGraph: HubGraph,
+    sessionId: String,
+    appContext: Context,
+) : ViewModel() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val viewModel = TerminalViewModel(
+        sessionId = sessionId,
+        sessionStore = hubGraph.sessionStore,
+        // Factory-injection solves VM↔gateway ordering: the gateway gets the
+        // event listener the VM constructs it with.
+        gatewayFactory = { listener: TerminalEventListener ->
+            SocketIoTerminalGateway(
+                baseUrl = hubGraph.hubUrl,
+                sessionId = sessionId,
+                tokenProvider = { hubGraph.session.freshTerminalToken() },
+                listener = listener,
+                scope = scope,
+                httpClient = hubGraph.terminalHttpClient,
+            )
+        },
+        fontPrefs = SharedPrefsTerminalFontPrefs(appContext),
+        terminalIds = hubGraph.terminalIds,
+        scope = scope,
+    )
+
+    // Tear down immediately if the active hub switches or signs out before
+    // navigation pops this back-stack entry; disposed in onCleared() so
+    // HubGraph.scope never retains a closed holder.
+    private val hubCloseHandle = hubGraph.scope.coroutineContext[Job]?.invokeOnCompletion {
+        viewModel.close()
+        scope.cancel()
+    }
+
+    override fun onCleared() {
+        hubCloseHandle?.dispose()
+        viewModel.close()
+        scope.cancel()
+    }
+}
+
 /** Shell for the create form (B-M3d); draft persistence survives via prefs. */
 private class NewSessionViewModelHolder(
     hubGraph: HubGraph,
@@ -1336,7 +1512,8 @@ private fun NavigateHomeOnSuccess(navController: NavHostController, state: Pairi
     }
 }
 
-private val hubScopedSessionRoutes = setOf(Routes.CHAT, Routes.FILES, Routes.FILE_VIEWER, Routes.SCRATCHLIST)
+private val hubScopedSessionRoutes =
+    setOf(Routes.CHAT, Routes.FILES, Routes.FILE_VIEWER, Routes.SCRATCHLIST, Routes.TERMINAL)
 
 @Composable
 internal fun HandleActiveHubNavigation(navController: NavHostController, activeHubUrl: String?) {

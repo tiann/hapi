@@ -103,10 +103,10 @@ object HrefPolicy {
     /**
      * JS `decodeURIComponent` equivalent: strict `%HH` decoding (no `+` -> space),
      * null on malformed escapes so the caller keeps the previous value, mirroring
-     * the web's try/catch-break loop. Internal: [SessionPathLinks] reuses this
-     * strict port for session-id decoding.
+     * the web's try/catch-break loop. Shared by [SessionPathLinks] and the app's
+     * markdown image routing so the decoding stays in one place.
      */
-    internal fun percentDecodeOrNull(value: String): String? {
+    fun percentDecodeOrNull(value: String): String? {
         if ('%' !in value) return value
         val bytes = ByteArrayOutputStream(value.length)
         var i = 0
@@ -119,6 +119,8 @@ object HrefPolicy {
                 bytes.write((hi shl 4) or lo)
                 i += 3
             } else {
+                // Encode contiguous non-'%' runs together so UTF-16 surrogate pairs
+                // (non-BMP characters like emoji) are not split into U+FFFD bytes.
                 val start = i
                 while (i < value.length && value[i] != '%') {
                     i += 1

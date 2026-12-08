@@ -959,6 +959,16 @@ if (isReconnect) {
                     timeout: 15_000
                 }
             )
+            // Keep process-wide hub prefs in sync with live GET fields (same as ApiClient.getSession).
+            const policy = response.data?.agentTitlePolicy
+            if (policy === 'name_once' || policy === 'allow_rename') {
+                const { applyHubAgentTitlePolicy } = await import('@/modules/common/agentTitlePolicy')
+                applyHubAgentTitlePolicy(policy)
+            }
+            if (typeof response.data?.sessionSummaryContract === 'boolean') {
+                const { applyHubSessionSummaryContract } = await import('@/modules/common/sessionSummaryInstruction')
+                applyHubSessionSummaryContract(response.data.sessionSummaryContract)
+            }
             const session = response.data?.session
             if (!session || typeof session.metadataVersion !== 'number') return false
             if (session.metadata !== null && !MetadataSchema.safeParse(session.metadata).success) return false

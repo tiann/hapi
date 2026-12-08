@@ -53,21 +53,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.hapi.companion.R
+import app.hapi.companion.feature.agentterminal.AgentTerminalPanel
+import app.hapi.companion.feature.agentterminal.AgentTerminalViewModel
 import app.hapi.companion.feature.chat.composer.DictationErrorKind
 import app.hapi.companion.feature.chat.attachments.AttachmentPickerSheet
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
 import app.hapi.companion.feature.chat.attachments.CameraCapture
+import app.hapi.companion.feature.chat.attachments.ClipboardAttachments
+import app.hapi.companion.feature.chat.attachments.ClipboardClipItem
 import app.hapi.companion.feature.chat.attachments.PrepareResult
 import app.hapi.companion.feature.chat.composer.ChatComposer
 import app.hapi.companion.feature.chat.composer.DictationController
@@ -76,6 +84,10 @@ import app.hapi.companion.feature.chat.composer.DictationState
 import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
 import app.hapi.companion.feature.chat.share.ShareTurnDialog
 import app.hapi.companion.feature.files.FolderGlyph
+import app.hapi.companion.feature.home.GlobalConnectionNotice
+import app.hapi.companion.feature.home.OfflineBanner
+import app.hapi.companion.feature.home.ReconnectingBanner
+import app.hapi.companion.feature.home.connectionFailureReasonText
 import app.hapi.companion.feature.sessions.DeleteSessionDialog
 import app.hapi.companion.feature.sessions.CursorReopenGateReason
 import app.hapi.companion.feature.sessions.RenameSessionDialog
@@ -84,11 +96,13 @@ import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.data.sse.ConnectionFailure
 import app.hapi.protocol.chat.ConversationOutlineItem
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.buildMessageMetadataLabels
 import app.hapi.protocol.chat.messageMetadataForBlock
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 /** Pending camera capture across rotation/process death: uri + scratch path. */
@@ -120,6 +134,14 @@ internal fun ChatScreen(
     onOpenSession: (String) -> Unit = {},
     /** null ⇒ no scratchlist top-bar entry (tests / previews). */
     onOpenScratchlist: (() -> Unit)? = null,
+    /** null ⇒ no terminal overflow entry (tests / previews). */
+    onOpenTerminal: (() -> Unit)? = null,
+    /**
+     * Agent PTY panel: null ⇒ no entry and no panel (tests /
+     * previews). Entry additionally needs header.active + header.agentPty
+     * (web `canViewAgentTerminal`); the panel re-checks and shows reasons.
+     */
+    agentTerminal: AgentTerminalViewModel? = null,
     /** null ⇒ no export entry in the overflow menu (tests / previews). */
     sessionExport: SessionExportSupport? = null,
     transcriptList: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
@@ -129,12 +151,16 @@ internal fun ChatScreen(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val reconnecting by viewModel.reconnecting.collectAsState()
+    val sessionOutage by viewModel.sessionOutageNotice.collectAsState()
+    val globalConnectionNotice by viewModel.globalConnectionNotice.collectAsState()
+    val isOffline = globalConnectionNotice is GlobalConnectionNotice.Offline
     val historyPaging by viewModel.historyPaging.collectAsState()
     val jumpToken by viewModel.jumpToken.collectAsState()
     val jumpingLatest by viewModel.jumpingLatest.collectAsState()
     val composerState by viewModel.composer.collectAsState()
     val followUpDefaultAdvertised by viewModel.followUpDefaultAdvertised.collectAsState()
     val pendingSchedule by viewModel.pendingSchedule.collectAsState()
+    val scratchlistCount by viewModel.scratchlistCount.collectAsState()
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val queuedRows by viewModel.queuedRows.collectAsState()
     val configState by viewModel.config.collectAsState()
@@ -155,19 +181,27 @@ internal fun ChatScreen(
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
     var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    // Web terminalVisible (SessionChat state): survives rotation, resets on a
+    // fresh app entry like the web's per-mount useState.
+    var agentTerminalVisible by rememberSaveable { mutableStateOf(false) }
     // Saveable: a SAF export picker open on top may rotate/kill this activity,
     // and the dialog must come back to re-register for its picker result.
     var exportDialogOpen by rememberSaveable { mutableStateOf(false) }
     var shareTurnBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
     var outlineSheetOpen by remember { mutableStateOf(false) }
 
+    val showAgentTerminal = agentTerminalVisible &&
+        agentTerminal != null &&
+        !state.isInitialLoading &&
+        !state.loadFailed
+
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
         onDispose { viewModel.setTranscriptVisible(false) }
     }
 
-    LaunchedEffect(foreground, state.readThroughRevision, state.isSyncingTail, state.warning) {
-        if (foreground && state.blocks.isEmpty() && !state.hasMore) {
+    LaunchedEffect(foreground, showAgentTerminal, state.readThroughRevision, state.isSyncingTail, state.warning) {
+        if (foreground && !showAgentTerminal && state.blocks.isEmpty() && !state.hasMore) {
             viewModel.markDisplayed(state.readThroughRevision, state.renderedReadState)
         }
     }
@@ -250,6 +284,47 @@ internal fun ChatScreen(
         scope.launch { uris.forEach { ingestUri(it) } }
     }
 
+    // Paste-to-attach: the framework clipboard service, because another
+    // app's content-URI grants travel via ClipData and Compose's
+    // ClipboardManager is text-only.
+    val clipboardManager = remember { context.getSystemService(ClipboardManager::class.java) }
+
+    /** Attachable content URIs on [clip] (empty ⇒ fall through to text paste). */
+    fun clipboardAttachableUris(clip: ClipData?): List<Uri> {
+        if (clip == null) return emptyList()
+        val items = (0 until clip.itemCount).map { ClipboardClipItem(clip.getItemAt(it).uri?.toString()) }
+        return ClipboardAttachments.attachableUris(items).map(Uri::parse)
+    }
+
+    /** Snapshot the clipboard's attachable URIs and optional detail label. */
+    fun readClipboardPick(): Pair<String?, List<Uri>>? {
+        val clip = clipboardManager?.primaryClip ?: return null
+        val uris = clipboardAttachableUris(clip)
+        if (uris.isEmpty()) return null
+        val firstMime = if (clip.description.mimeTypeCount > 0) clip.description.getMimeType(0) else null
+        return ClipboardAttachments.detailLabel(clip.description.label, firstMime) to uris
+    }
+
+    // Ctrl/Cmd+V in the composer: attach clipboard files when present, else
+    // report false so the default text paste runs (web handlePaste semantics).
+    val pasteFromClipboard: () -> Boolean = {
+        val uris = clipboardAttachableUris(clipboardManager?.primaryClip)
+        if (uris.isEmpty()) {
+            false
+        } else {
+            // Web `handlePaste`: attachments and scheduledAt are mutually
+            // exclusive on the wire — consume the file paste without attaching
+            // while a schedule is armed (text-only paste still falls through).
+            if (pendingSchedule == null) ingestUris(uris)
+            true
+        }
+    }
+
+    // Clipboard row state for the "+" sheet — read on user tap (satisfying the
+    // Android 10+ focused-app clipboard rule) and cleared on dismiss so
+    // reopening after copying plain text never flashes a stale clip.
+    var clipboardPick by remember { mutableStateOf<Pair<String?, List<Uri>>?>(null) }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris -> ingestUris(uris) }
@@ -328,6 +403,10 @@ internal fun ChatScreen(
      */
     val onOutlineSelect: (ConversationOutlineItem) -> Unit = { item ->
         outlineSheetOpen = false
+        // Jumping to a message from the outline returns to the transcript so
+        // the scrolled target is actually visible instead of hidden behind the
+        // agent PTY panel.
+        agentTerminalVisible = false
         viewModel.dismissOutlinePaging()
         readingState.followsTail = false
         val rowIndex = state.blocks.indexOfFirst { it.stableId == item.targetBlockId }
@@ -346,7 +425,15 @@ internal fun ChatScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.chat_back))
                     }
                 },
-                title = { ChatTitle(state.header, reconnecting, viewModel::retry) },
+                title = {
+                    ChatTitle(
+                        header = state.header,
+                        reconnecting = reconnecting && !isOffline,
+                        isOffline = isOffline,
+                        disconnectFailure = sessionOutage?.failure,
+                        retry = viewModel::retry,
+                    )
+                },
                 actions = {
                     // Two icons max (device feedback: four icons squeezed the
                     // title out) — gear for the frequent config switches,
@@ -354,13 +441,24 @@ internal fun ChatScreen(
                     IconButton(onClick = { configSheetOpen = true }) {
                         Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.chat_open_settings))
                     }
-                    val scratchlistCount by viewModel.scratchlistCount.collectAsState()
                     val inputTranslationAvailable by viewModel.inputTranslationAvailable.collectAsState()
                     SessionOverflowMenu(
                         active = state.header.active,
                         onOpenFiles = onOpenFiles,
                         scratchlistCount = scratchlistCount,
                         onOpenScratchlist = if (viewModel.scratchlistEnabled) onOpenScratchlist else null,
+                        // Web terminalSupport gating: entry needs an active
+                        // session AND a host that reports the capability.
+                        onOpenTerminal = if (state.header.active && state.header.terminalSupported) onOpenTerminal else null,
+                        // Web canViewAgentTerminal gating for the header toggle
+                        // (the PTY panel's own entry point).
+                        onToggleAgentTerminal = if (
+                            agentTerminal != null && state.header.active && state.header.agentPty
+                        ) {
+                            { agentTerminalVisible = !agentTerminalVisible }
+                        } else {
+                            null
+                        },
                         onOpenOutline = { outlineSheetOpen = true },
                         onRename = { renameDialogOpen = true },
                         translateInputEnabled = state.header.translateInput,
@@ -422,9 +520,14 @@ internal fun ChatScreen(
                         },
                         onAbort = viewModel::abortSession,
                         attachments = attachmentItems,
-                        onAddAttachment = { attachmentSheetOpen = true },
+                        onAddAttachment = {
+                            clipboardPick = readClipboardPick()
+                            attachmentSheetOpen = true
+                        },
                         onAttachmentRetry = viewModel.attachments::retry,
                         onAttachmentRemove = viewModel.attachments::remove,
+                        onAttachmentMove = viewModel.attachments::move,
+                        onPasteFromClipboard = pasteFromClipboard,
                         slashSuggestions = slashSuggestions,
                         onSlashCommandSelected = viewModel::selectSlashCommand,
                         skillSuggestions = skillSuggestions,
@@ -437,6 +540,12 @@ internal fun ChatScreen(
                         dictation = if (dictationAvailable) dictationState else null,
                         onDictationToggle = onDictationToggle,
                         onDictationCancel = { dictation?.cancel() },
+                        scratchlistCount = scratchlistCount,
+                        onToggleScratchlist = if (viewModel.scratchlistEnabled) {
+                            viewModel::toggleScratchlistMode
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -461,6 +570,11 @@ internal fun ChatScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
+                when (val notice = globalConnectionNotice) {
+                    GlobalConnectionNotice.Offline -> OfflineBanner()
+                    is GlobalConnectionNotice.Reconnecting -> if (!reconnecting) ReconnectingBanner(notice)
+                    else -> Unit
+                }
                 val modelError by viewModel.modelError.collectAsState()
                 modelError?.let { ModelErrorBanner(it, viewModel::resolveModelError) }
                 // Web mounts the banner between header and thread
@@ -469,11 +583,24 @@ internal fun ChatScreen(
                 cursorMigrationBanner?.let { CursorMigrationBanner(state = it) }
                 // Collapsed-by-default panels, each mounted only while the
                 // session has something to show in it, sharing one height budget.
-                ChatPanels(status = state.sessionStatus, roster = state.teamRoster)
+                // Yield vertical space while the agent PTY panel replaces the
+                // transcript so expanded panels cannot crush the terminal grid
+                // and its quick-key controls on compact phone screens.
+                if (!showAgentTerminal) {
+                    ChatPanels(status = state.sessionStatus, roster = state.teamRoster)
+                }
                 Box(modifier = Modifier.weight(1f)) {
                     when {
                         state.isInitialLoading -> InitialLoading()
                         state.loadFailed -> LoadFailed(onRetry = viewModel::retry)
+                        // Web parity: the visible agent terminal REPLACES the
+                        // transcript (web hides the thread with display:none);
+                        // the composer below stays for chat.
+                        showAgentTerminal -> AgentTerminalPanel(
+                            viewModel = agentTerminal!!,
+                            onHide = { agentTerminalVisible = false },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                         state.blocks.isEmpty() && !state.hasMore -> EmptyChat()
                         else -> ChatTranscript(
                             state = state, paging = historyPaging, jumpToken = jumpToken,
@@ -494,6 +621,17 @@ internal fun ChatScreen(
                             DegradedBanner(warning, viewModel::retry)
                         }
                     }
+                    if (
+                        !state.isInitialLoading &&
+                        !state.loadFailed &&
+                        state.isSyncingTail &&
+                        state.blocks.isNotEmpty() &&
+                        state.warning == null
+                    ) {
+                        Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) {
+                            SyncingTailPill()
+                        }
+                    }
                 }
             }
         }
@@ -501,7 +639,10 @@ internal fun ChatScreen(
 
     if (attachmentSheetOpen) {
         AttachmentPickerSheet(
-            onDismiss = { attachmentSheetOpen = false },
+            onDismiss = {
+                attachmentSheetOpen = false
+                clipboardPick = null
+            },
             onPickPhotos = {
                 photoPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
@@ -509,6 +650,8 @@ internal fun ChatScreen(
             },
             onTakePhoto = onTakePhoto,
             onPickFiles = { documentPickerLauncher.launch(arrayOf("*/*")) },
+            clipboardLabel = clipboardPick?.first,
+            onPasteFromClipboard = clipboardPick?.let { (_, uris) -> { ingestUris(uris) } },
         )
     }
     if (configSheetOpen) {
@@ -628,6 +771,10 @@ private fun SessionOverflowMenu(
     scratchlistCount: Int = 0,
     /** null ⇒ scratchlist row hidden (feature off / tests). */
     onOpenScratchlist: (() -> Unit)? = null,
+    /** null ⇒ terminal row hidden (inactive/unsupported session / tests). */
+    onOpenTerminal: (() -> Unit)? = null,
+    /** null ⇒ agent-terminal toggle row hidden (non-PTY/inactive session / tests). */
+    onToggleAgentTerminal: (() -> Unit)? = null,
     /** null ⇒ outline row hidden (tests / previews). */
     onOpenOutline: (() -> Unit)? = null,
     /** null ⇒ hidden (no export support / tests). */
@@ -655,6 +802,25 @@ private fun SessionOverflowMenu(
                 onOpenFiles()
             },
         )
+        if (onOpenTerminal != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_open_terminal)) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_sym_terminal), contentDescription = null) },
+                onClick = {
+                    open = false
+                    onOpenTerminal()
+                },
+            )
+        }
+        if (onToggleAgentTerminal != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.agent_terminal_menu)) },
+                onClick = {
+                    open = false
+                    onToggleAgentTerminal()
+                },
+            )
+        }
         if (onOpenScratchlist != null) {
             DropdownMenuItem(
                 text = {
@@ -759,17 +925,81 @@ private fun SessionOverflowMenu(
 
 
 @Composable
-private fun ChatTitle(header: ChatHeaderUi, reconnecting: Boolean, retry: () -> Unit) {
+private fun ChatTitle(
+    header: ChatHeaderUi,
+    reconnecting: Boolean,
+    isOffline: Boolean = false,
+    disconnectFailure: ConnectionFailure? = null,
+    retry: () -> Unit,
+) {
     Column(Modifier.heightIn(min = 48.dp).then(if (reconnecting) Modifier.clickable(onClick = retry) else Modifier),
         verticalArrangement = Arrangement.Center) {
         Text(header.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val subtitle = when {
+            isOffline -> stringResource(R.string.chat_header_offline)
+            reconnecting && disconnectFailure != null ->
+                stringResource(R.string.chat_reconnecting_with_reason, connectionFailureReasonText(disconnectFailure))
+            reconnecting -> stringResource(R.string.chat_reconnecting_retry)
+            else -> header.subtitle.orEmpty()
+        }
         // Always reserve the subtitle slot; reconnect phases never resize the transcript.
         Text(
-            if (reconnecting) stringResource(R.string.chat_reconnecting_retry) else header.subtitle.orEmpty(),
+            subtitle,
             style = app.hapi.companion.ui.theme.HapiTypography.caption,
-            color = if (reconnecting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (isOffline || reconnecting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun SyncingTailPill() {
+    Surface(
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 2.dp,
+        shadowElevation = 2.dp,
+        modifier = Modifier.testTag("chat-syncing-tail-pill"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            CircularProgressIndicator(
+                strokeWidth = 1.5.dp,
+                modifier = Modifier.size(12.dp),
+            )
+            Text(
+                text = stringResource(R.string.chat_syncing_latest_messages),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+    }
+}
+
+/**
+ * Maps raw English exception messages from `MessageWindowStore` into localized
+ * string resource ids so `DegradedBanner` never leaks raw socket exceptions.
+ */
+internal fun localizedWindowWarningRes(rawWarning: String): Int {
+    val lower = rawWarning.lowercase(Locale.ROOT)
+    return when {
+        "merged tool call" in lower -> R.string.chat_warning_refresh_tool_failed
+        "older messages" in lower || "history cursor" in lower -> R.string.chat_warning_older_load_failed
+        "timed out" in lower || "timeout" in lower -> R.string.chat_warning_sync_timeout
+        "unable to resolve" in lower ||
+            "connection abort" in lower ||
+            "connection reset" in lower ||
+            "failed to connect" in lower ||
+            "network is unreachable" in lower ||
+            "unexpected end of stream" in lower ||
+            "broken pipe" in lower ||
+            "offline" in lower ||
+            "econn" in lower ||
+            "socket" in lower -> R.string.chat_warning_network_error
+        else -> R.string.chat_warning_sync_failed
     }
 }
 
@@ -782,7 +1012,7 @@ private fun DegradedBanner(warning: String, onRetry: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = warning,
+                text = stringResource(localizedWindowWarningRes(warning)),
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -861,7 +1091,13 @@ internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when
     ChatNotice.DraftParked -> context.getString(R.string.chat_notice_draft_parked)
     ChatNotice.ScratchlistFull -> context.getString(R.string.chat_notice_scratchlist_full)
     ChatNotice.ScratchlistParkFailed -> context.getString(R.string.chat_notice_park_failed)
+    ChatNotice.ScratchlistPromoteStagingFailed ->
+        context.getString(R.string.chat_notice_scratchlist_stage_failed)
+    ChatNotice.ScratchlistRehydratePartial ->
+        context.getString(R.string.chat_notice_scratchlist_rehydrate_failed)
     ChatNotice.AttachmentsUploading -> context.getString(R.string.chat_notice_attachments_uploading)
+    ChatNotice.PromotedAttachmentsLoading ->
+        context.getString(R.string.chat_notice_promoted_attachments_loading)
     ChatNotice.ResumeFailed -> context.getString(R.string.chat_notice_resume_failed)
     ChatNotice.QueuedEditKeptDraft -> context.getString(R.string.chat_notice_edit_kept_draft)
     ChatNotice.QueuedEditScheduleDropped -> context.getString(R.string.chat_notice_edit_schedule_dropped)

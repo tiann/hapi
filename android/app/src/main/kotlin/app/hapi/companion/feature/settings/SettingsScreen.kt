@@ -14,15 +14,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +68,8 @@ fun SettingsGeneralScreen(
     val cursorRetry by viewModel.cursorRetry.collectAsState()
     val followUpDefault by viewModel.followUpDefault.collectAsState()
     val sessionSummaries by viewModel.sessionSummaries.collectAsState()
+    val fallbackUrls by viewModel.fallbackUrls.collectAsState()
+    val activeBaseUrl by viewModel.activeBaseUrl.collectAsState()
     val dictationState by dictation.state.collectAsState()
 
     LaunchedEffect(dictation) { dictation.start() }
@@ -73,6 +78,10 @@ fun SettingsGeneralScreen(
         theme = theme,
         language = language,
         hubUrl = viewModel.hubUrl,
+        activeBaseUrl = activeBaseUrl,
+        fallbackUrls = fallbackUrls,
+        canEditFallbackUrls = viewModel.canEditFallbackUrls,
+        onSaveFallbackUrls = viewModel::updateFallbackUrlsInput,
         hubInfo = hubInfo,
         onSetThemeMode = viewModel::setThemeMode,
         onSetDynamicColor = viewModel::setDynamicColor,
@@ -101,6 +110,10 @@ internal fun SettingsGeneralContent(
     theme: ThemeSettings,
     language: AppLanguage,
     hubUrl: String,
+    activeBaseUrl: String = hubUrl,
+    fallbackUrls: List<String> = emptyList(),
+    canEditFallbackUrls: Boolean = false,
+    onSaveFallbackUrls: (String) -> Unit = {},
     hubInfo: HubInfoState,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
@@ -128,6 +141,7 @@ internal fun SettingsGeneralContent(
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showColorThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+    var showFallbackUrlsDialog by rememberSaveable { mutableStateOf(false) }
     var showDictationProviderDialog by rememberSaveable { mutableStateOf(false) }
     var showDictationLanguageDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -299,10 +313,39 @@ internal fun SettingsGeneralContent(
                     },
                     onClick = if (hubInfo is HubInfoState.Failed) onRetryHubInfo else null,
                 )
+                if (canEditFallbackUrls) {
+                    SettingsDivider()
+                    val activeNote = if (activeBaseUrl != hubUrl) {
+                        stringResource(R.string.settings_hub_fallback_active_note, activeBaseUrl)
+                    } else {
+                        stringResource(R.string.settings_hub_fallback_urls_description)
+                    }
+                    SettingsRow(
+                        label = stringResource(R.string.settings_hub_fallback_urls),
+                        value = if (fallbackUrls.isEmpty()) {
+                            stringResource(R.string.settings_hub_fallback_urls_none)
+                        } else {
+                            fallbackUrls.joinToString(", ")
+                        },
+                        description = activeNote,
+                        onClick = { showFallbackUrlsDialog = true },
+                    )
+                }
                 SettingsDivider()
                 app.hapi.companion.ui.components.PrivacyPolicyLink()
             }
         }
+    }
+
+    if (showFallbackUrlsDialog) {
+        FallbackUrlsDialog(
+            initialValue = fallbackUrls.joinToString(", "),
+            onSave = { input ->
+                showFallbackUrlsDialog = false
+                onSaveFallbackUrls(input)
+            },
+            onDismiss = { showFallbackUrlsDialog = false },
+        )
     }
 
     if (showThemeDialog) {
@@ -479,6 +522,48 @@ private fun SwitchRow(
 }
 
 // ---------------------------------------------------------------- dialogs --
+
+/** Dialog to configure comma-separated fallback origins for multi-URL failover. */
+@Composable
+private fun FallbackUrlsDialog(
+    initialValue: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by rememberSaveable(initialValue) { mutableStateOf(initialValue) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_hub_fallback_urls)) },
+        text = {
+            Column {
+                Text(
+                    text = stringResource(R.string.settings_hub_fallback_urls_dialog_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text(stringResource(R.string.settings_hub_fallback_urls_placeholder)) },
+                    singleLine = false,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(draft) }) {
+                Text(stringResource(R.string.settings_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.settings_cancel))
+            }
+        },
+    )
+}
 
 /** Expressive theme picker: choice cards with fixed light/dark preview swatches. */
 @Composable

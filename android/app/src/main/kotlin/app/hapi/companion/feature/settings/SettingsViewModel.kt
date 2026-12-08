@@ -1,16 +1,19 @@
 package app.hapi.companion.feature.settings
 
 import app.hapi.data.api.ApiError
+import app.hapi.data.auth.HubRegistry
 import app.hapi.data.auth.JwtPeek
 import app.hapi.protocol.wire.HubHealthResponse
 import app.hapi.protocol.wire.HubSettingsResponse
 import app.hapi.companion.ui.theme.ColorThemePreset
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -96,7 +99,21 @@ class SettingsViewModel(
     private val fetchSessionSummaries: (suspend () -> HubSettingsResponse?)? = null,
     /** `PUT /api/hub-settings {sessionSummaryContract}` — one field per request (hub contract). */
     private val setSummaryContract: (suspend (Boolean) -> HubSettingsResponse?)? = null,
+    /** Ordered fallback origins configured for this hub. */
+    fallbackUrlsFlow: Flow<List<String>> = flowOf(emptyList()),
+    /** Currently active transport origin reported by `HubEndpointRouter`. */
+    activeBaseUrlFlow: Flow<String> = flowOf(hubUrl),
+    /** Persists updated fallback URLs for this hub; null hides the edit row. */
+    private val saveFallbackUrls: (suspend (List<String>) -> Unit)? = null,
 ) {
+
+    val fallbackUrls: StateFlow<List<String>> = fallbackUrlsFlow
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    val activeBaseUrl: StateFlow<String> = activeBaseUrlFlow
+        .stateIn(scope, SharingStarted.Eagerly, hubUrl)
+
+    val canEditFallbackUrls: Boolean = saveFallbackUrls != null
 
     val themeSettings: StateFlow<ThemeSettings> = themePrefs.settings
         .stateIn(scope, SharingStarted.Eagerly, ThemeSettings())
@@ -220,6 +237,13 @@ class SettingsViewModel(
     fun retryHubInfo() {
         mutableHubInfo.value = HubInfoState.Loading
         scope.launch { loadHubInfo() }
+    }
+
+    /** Parses comma-separated fallback URLs and persists them for this hub. */
+    fun updateFallbackUrlsInput(rawInput: String) {
+        val saver = saveFallbackUrls ?: return
+        val parsed = HubRegistry.parseFallbackUrlsInput(rawInput)
+        scope.launch { saver(parsed) }
     }
 
     /** Owner-gated `GET /api/hub-settings`; one request in flight at a time. */

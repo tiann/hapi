@@ -552,10 +552,12 @@ html:has(.chat-scroll-y) #root {
     overflow: visible;
 }
 
-/* Scale content area to use available space on wide screens */
+/* Scale content area to use available space on wide screens. Keep this a
+ * plain length: a percentage resolves against each max-w-content element's own
+ * container (the chat pane, the sidebar), so it would inset every one of them. */
 @media (min-width: 1280px) {
     :root {
-        --content-max-w: min(90%, 1200px);
+        --content-max-w: 1200px;
     }
 }
 

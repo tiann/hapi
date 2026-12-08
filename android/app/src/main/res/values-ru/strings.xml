@@ -400,7 +400,10 @@
     <string name="chat_notice_draft_parked">Черновик отложен в заметки</string>
     <string name="chat_notice_scratchlist_full">Заметки заполнены (200 записей)</string>
     <string name="chat_notice_park_failed">Не удалось отложить черновик — проверьте подключение к хабу</string>
+    <string name="chat_notice_scratchlist_stage_failed">Не удалось подготовить вложения заметки — проверьте подключение к хабу</string>
+    <string name="chat_notice_scratchlist_rehydrate_failed">Не удалось вернуть часть вложений в поле ввода</string>
     <string name="chat_notice_attachments_uploading">Вложения ещё загружаются — подождите либо повторите или удалите неудачные</string>
+    <string name="chat_notice_promoted_attachments_loading">Вложения заметки ещё загружаются — отправка подождёт их</string>
     <string name="chat_notice_resume_failed">Сессия неактивна, и её не удалось возобновить</string>
     <string name="chat_notice_abort_failed">Не удалось прервать</string>
     <string name="chat_notice_rename_failed">Не удалось переименовать сессию</string>
@@ -444,6 +447,10 @@
     <string name="chat_composer_mic">Начать диктовку</string>
     <string name="chat_composer_stop_recording">Остановить запись</string>
     <string name="chat_composer_send">Отправить</string>
+    <string name="chat_composer_send_to_scratchlist">Отправить в заметки</string>
+    <string name="chat_composer_scratchlist_toggle">Заметки — откладывать записи и черновики</string>
+    <string name="chat_scratchlist_held_label">отложено — не отправлено</string>
+    <string name="chat_scratchlist_mode_hint">Отправка добавит текст в заметки, а не в чат. Нажмите значок заметки ещё раз, чтобы выйти.</string>
     <string name="chat_composer_abort">Остановить текущий ход</string>
     <string name="chat_mention_suggestions">Предложения упоминаний</string>
     <string name="chat_skill_suggestions">Подсказки навыков</string>
@@ -469,6 +476,7 @@
     <string name="chat_picker_photos">Галерея</string>
     <string name="chat_picker_camera">Камера</string>
     <string name="chat_picker_files">Файлы</string>
+    <string name="chat_picker_clipboard">Вставить из буфера обмена</string>
 
     <!-- Dictation errors (B-M3ce) -->
     <string name="chat_dictation_start_failed">Не удалось начать запись</string>
@@ -727,6 +735,16 @@
     <string name="files_menu_copy_absolute_path">Копировать абсолютный путь</string>
     <string name="files_menu_add_to_composer">Добавить в редактор</string>
 
+    <!-- Shared zoomable image viewer (web ImagePreview) -->
+    <string name="files_image_zoom_hint">Коснитесь, чтобы масштабировать</string>
+    <string name="files_image_viewer_previous">Предыдущее изображение</string>
+    <string name="files_image_viewer_next">Следующее изображение</string>
+    <string name="files_image_viewer_counter">%1$d / %2$d</string>
+    <string name="files_image_viewer_zoom_out">Уменьшить</string>
+    <string name="files_image_viewer_reset">Сбросить масштаб</string>
+    <string name="files_image_viewer_zoom_in">Увеличить</string>
+    <string name="files_image_viewer_close">Закрыть</string>
+
     <!-- Scratchlist workbench (B-M4d) -->
     <string name="scratchlist_back">Назад</string>
     <string name="scratchlist_title">Заметки</string>
@@ -736,6 +754,7 @@
     <string name="scratchlist_new_note">Новая заметка</string>
     <string name="scratchlist_edit_note">Редактировать заметку</string>
     <string name="scratchlist_to_composer">В поле ввода</string>
+    <string name="scratchlist_action_promote_to_queue">Отправить в очередь</string>
     <string name="scratchlist_attachment_only">Только вложение</string>
     <string name="scratchlist_placeholder">Заметка, черновик, идея на потом…</string>
     <string name="scratchlist_add_photo">Добавить фото</string>
@@ -757,6 +776,7 @@
     <string name="scratchlist_notice_needs_content">У заметки должен быть текст или вложение — используйте «Удалить», чтобы убрать её</string>
     <string name="scratchlist_notice_save_failed">Не удалось сохранить заметку — проверьте подключение к хабу</string>
     <string name="scratchlist_notice_delete_failed">Не удалось удалить заметку — проверьте подключение к хабу</string>
+    <string name="scratchlist_notice_promote_failed">Не удалось отправить заметку в очередь — проверьте подключение к хабу</string>
     <string name="scratchlist_notice_attach_failed">Не удалось прикрепить файл — проверьте подключение к хабу</string>
     <string name="scratchlist_notice_remove_attachment_failed">Не удалось убрать вложение — проверьте подключение к хабу</string>
     <string name="scratchlist_notice_too_large">Этот файл превышает лимит размера файла на хабе</string>
@@ -1029,4 +1049,64 @@
     <string name="chat_cursor_migration_body">Переключение этого устаревшего чата на более безопасный протокол ACP. Для сессий с длинной историей это занимает 15–20 секунд; ваш диалог возобновится автоматически, а любой черновой текст сохранится.</string>
     <string name="chat_cursor_migration_ambiguous_title">Обновление сессии Cursor требует проверки вручную</string>
     <string name="chat_cursor_migration_ambiguous_body">Этот чат существует на диске в нескольких папках рабочего пространства, либо размер на диске не совпадает с синхронизированной историей, поэтому HAPI отказался переносить его автоматически. Проверьте логи хаба на предмет списка кандидатов (поиск по «[migrator] ambiguous legacy store» или «[migrator] size sanity check refused»), удалите устаревшие папки в ~/.cursor/chats/ и откройте сессию заново.</string>
+
+    <!-- Interactive remote terminal (#2187) -->
+    <string name="chat_open_terminal">Терминал</string>
+    <string name="terminal_title">Терминал</string>
+    <string name="terminal_status_connected">Подключено</string>
+    <string name="terminal_status_connecting">Подключение…</string>
+    <string name="terminal_status_offline">Не в сети</string>
+    <string name="terminal_font_decrease">A−</string>
+    <string name="terminal_font_increase">A+</string>
+    <string name="terminal_inactive">Сессия неактивна. Терминал недоступен.</string>
+    <string name="terminal_unsupported">Удалённый терминал недоступен на этом хосте.</string>
+    <string name="terminal_retry">Повторить</string>
+    <string name="terminal_exited">Терминал завершился.</string>
+    <string name="terminal_exited_with_code">Терминал завершился с кодом %1$d.</string>
+    <string name="terminal_exited_with_code_and_signal">Терминал завершился с кодом %1$d (%2$s).</string>
+    <string name="terminal_input_mode">Режим ввода терминала</string>
+    <string name="terminal_input_mode_command">Команда</string>
+    <string name="terminal_input_mode_direct">Прямой</string>
+    <string name="terminal_command_placeholder">Введите команду…</string>
+    <string name="terminal_command_input_label">Быстрые клавиши командной строки</string>
+    <string name="terminal_command_run">Выполнить команду</string>
+    <string name="terminal_command_shortcuts">Основные команды</string>
+    <string name="terminal_direct_pages">Страницы прямых клавиш</string>
+    <string name="terminal_direct_page_control">Управление</string>
+    <string name="terminal_direct_page_navigation">Навигация</string>
+    <string name="terminal_direct_page_shell">Оболочка</string>
+    <string name="terminal_direct_page_symbols">Символы</string>
+    <string name="terminal_paste">Вставить</string>
+    <string name="terminal_direct_type_input">Ввод с клавиатуры терминала</string>
+    <string name="terminal_direct_type_placeholder">Введите здесь — клавиши идут прямо в терминал</string>
+    <string name="agent_terminal_menu">Терминал агента</string>
+    <string name="agent_terminal_hide">Скрыть</string>
+    <string name="agent_terminal_status_connected">Терминал агента подключён</string>
+    <string name="agent_terminal_status_connecting">Подключение…</string>
+    <string name="agent_terminal_status_idle">Терминал агента в простое</string>
+    <string name="agent_terminal_status_error">Ошибка: %1$s</string>
+    <string name="agent_terminal_gate_loading">Загрузка сессии…</string>
+    <string name="agent_terminal_gate_not_pty">У этой сессии нет терминала агента: он доступен только для сессий PTY.</string>
+    <string name="agent_terminal_gate_inactive">Сессия завершена, поэтому терминал агента больше не активен.</string>
+    <string name="agent_terminal_quick_keys">Быстрые клавиши терминала агента</string>
+    <string name="agent_terminal_long_press_format">%1$s (долгое нажатие: %2$s)</string>
+
+    <!-- Multi-URL failover & weak-network UX. -->
+    <string name="settings_save">Сохранить</string>
+    <string name="settings_hub_fallback_urls">Резервные URL</string>
+    <string name="settings_hub_fallback_urls_none">Не заданы</string>
+    <string name="settings_hub_fallback_urls_description">Резервные HTTPS-адреса через запятую для автоматического переключения</string>
+    <string name="settings_hub_fallback_urls_dialog_hint">Введите резервные адреса Hub через запятую. При сбое основного адреса приложение переключится автоматически.</string>
+    <string name="settings_hub_fallback_urls_placeholder">backup1.example.com:8443, https://backup2.example.com</string>
+    <string name="settings_hub_fallback_active_note">Активный резерв: %1$s</string>
+    <string name="connection_offline">Нет сети — ожидание подключения</string>
+    <string name="chat_header_offline">Офлайн</string>
+    <string name="chat_reconnecting_with_reason">Переподключение (%1$s)… Нажмите для повтора</string>
+    <string name="chat_syncing_latest_messages">Синхронизация последних сообщений…</string>
+    <string name="chat_warning_sync_timeout">Превышено время синхронизации сообщений. Проверьте сеть и повторите.</string>
+    <string name="chat_warning_network_error">Ошибка сети при синхронизации сообщений. Нажмите для повтора.</string>
+    <string name="chat_warning_refresh_tool_failed">Не удалось обновить часть статусов инструментов. Нажмите для повтора.</string>
+    <string name="chat_warning_older_load_failed">Не удалось загрузить старые сообщения. Нажмите для повтора.</string>
+    <string name="chat_warning_sync_failed">Не удалось синхронизировать сообщения. Нажмите для повтора.</string>
+    <string name="chat_attachment_uploading_percent">Загрузка %1$d%%</string>
 </resources>
