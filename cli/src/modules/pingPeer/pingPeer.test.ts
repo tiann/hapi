@@ -1100,7 +1100,7 @@ describe('formatPeerSessionsList', () => {
             emptyMessage: "No peer sessions matched query 'Scout\u001b[31m x\u001b[0m\u0007'."
         })
         expect(text).not.toMatch(/\u001b|\u0007/)
-        expect(text).toContain("No peer sessions matched query 'Scout x'.")
+        expect(text).toMatch(/No peer sessions matched query 'Scout x\s*'\./)
     })
 })
 

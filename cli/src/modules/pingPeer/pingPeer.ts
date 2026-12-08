@@ -760,7 +760,9 @@ export function formatSearchPeersEmptyMessage(query: string): string {
 function sanitizePeerDiscoveryOutput(text: string): string {
     return text
         .split('\n')
-        .map((line) => stripTerminalControls(line))
+        // trimEnd: C0 scrub turns leftover BEL into trailing spaces (Node stripVT
+        // variance vs Bun); do not collapse interior spaces in paths/titles.
+        .map((line) => stripTerminalControls(line).trimEnd())
         .join('\n')
 }
 
