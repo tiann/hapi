@@ -32,7 +32,12 @@ import {
   SESSION_ID_PREFIX_PARAM_DESCRIPTION,
   SPAWN_PEER_TOOL_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation';
-import { SESSION_NAME_MAX_LENGTH, isDisplayLinksToolName } from '@hapi/protocol';
+import {
+  SESSION_NAME_MAX_LENGTH,
+  assertBoundDisplayLinksSession,
+  buildDisplayLinksToolName,
+  isDisplayLinksToolName,
+} from '@hapi/protocol';
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
@@ -332,42 +337,64 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       sessionId: z.string().min(1).optional().describe('This chat\'s HAPI session id (required at runtime). Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
     });
 
+    // Cursor keeps every session's hapi-* overlay enabled in one user MCP
+    // config. Only advertise THIS bridge's bound session tool name, and refuse
+    // calls whose sessionId does not match — a sibling overlay's tool must not
+    // publish through this process's credential/URL.
     if (toolNames.has('display_links') || [...toolNames].some((name) => isDisplayLinksToolName(name))) {
-      const displayLinksToolName = [...toolNames].find((name) => isDisplayLinksToolName(name)) ?? 'display_links';
-      server.registerTool<any, any>(
-        displayLinksToolName,
-        {
-          description: DISPLAY_LINKS_TOOL_DESCRIPTION,
-          title: 'Display Links',
-          inputSchema: displayLinksInputSchema,
-        },
-        async (args: Record<string, unknown>) => {
-          try {
-            if (!displayLinksAuthToken) {
-              return {
-                content: [{
-                  type: 'text' as const,
-                  text: 'Failed to display links: missing local display-links token (restart session CLI)',
-                }],
-                isError: true,
-              };
-            }
-            const client = await ensureHttpClient();
-            return await client.callTool({
-              name: displayLinksToolName,
-              arguments: {
-                ...args,
-                [DISPLAY_LINKS_MCP_AUTH_ARG]: displayLinksAuthToken,
-              },
-            }) as any;
-          } catch (error) {
-            return {
-              content: [{ type: 'text' as const, text: `Failed to display links: ${error instanceof Error ? error.message : String(error)}` }],
-              isError: true,
-            };
-          }
+      if (!bridgeSessionId) {
+        process.stderr.write(
+          '[hapi-mcp] display_links requires --hapi-session-id (or HAPI_SESSION_ID) so the tool binds to one session\n'
+        );
+      } else {
+        let displayLinksToolName: string;
+        try {
+          displayLinksToolName = buildDisplayLinksToolName(bridgeSessionId);
+        } catch (error) {
+          process.stderr.write(
+            `[hapi-mcp] display_links tool name: ${error instanceof Error ? error.message : String(error)}\n`
+          );
+          displayLinksToolName = '';
         }
-      );
+        if (displayLinksToolName) {
+          server.registerTool<any, any>(
+            displayLinksToolName,
+            {
+              description: DISPLAY_LINKS_TOOL_DESCRIPTION,
+              title: 'Display Links',
+              inputSchema: displayLinksInputSchema,
+            },
+            async (args: Record<string, unknown>) => {
+              try {
+                assertBoundDisplayLinksSession(bridgeSessionId, args.sessionId);
+                if (!displayLinksAuthToken) {
+                  return {
+                    content: [{
+                      type: 'text' as const,
+                      text: 'Failed to display links: missing local display-links token (restart session CLI)',
+                    }],
+                    isError: true,
+                  };
+                }
+                const client = await ensureHttpClient();
+                return await client.callTool({
+                  name: displayLinksToolName,
+                  arguments: {
+                    ...args,
+                    sessionId: bridgeSessionId,
+                    [DISPLAY_LINKS_MCP_AUTH_ARG]: displayLinksAuthToken,
+                  },
+                }) as any;
+              } catch (error) {
+                return {
+                  content: [{ type: 'text' as const, text: `Failed to display links: ${error instanceof Error ? error.message : String(error)}` }],
+                  isError: true,
+                };
+              }
+            }
+          );
+        }
+      }
     }
 
     if (toolNames.has(SESSION_JOB_TOOL_NAME)) {

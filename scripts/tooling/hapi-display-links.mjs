@@ -18,6 +18,25 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 const HAPI_HOST = process.env.HAPI_HOST ?? process.env.HAPI_API_URL ?? 'http://localhost:3006'
+
+/** Match cli/src/utils/proxyEnv.ts — hub may use HTTP_PROXY; loopback paint must not. */
+function ensureLoopbackProxyBypass(env = process.env) {
+    const existing = env.NO_PROXY ?? env.no_proxy ?? ''
+    const entries = existing
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0)
+    const present = new Set(entries.map((entry) => entry.toLowerCase()))
+    if (present.has('*')) return
+    for (const host of ['localhost', '127.0.0.1', '::1']) {
+        if (!present.has(host)) entries.push(host)
+    }
+    const merged = entries.join(',')
+    env.NO_PROXY = merged
+    env.no_proxy = merged
+}
+ensureLoopbackProxyBypass()
+
 function resolveHapiHome() {
     const override = process.env.HAPI_HOME?.trim()
     if (override) return override.replace(/^~/, homedir())
@@ -264,9 +283,12 @@ if (!localToken) {
 const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintOrigin).toString()
 console.error(`hapi-display-links: session=${session.id} local=${localUrl}`)
 
+// proxy: false — Bun otherwise honors HTTP_PROXY for loopback and can leak the
+// session display-links token to the proxy (CLI gets the same via runCli NO_PROXY).
 const res = await fetch(localUrl, {
     method: 'POST',
     redirect: 'error',
+    proxy: false,
     headers: {
         'Content-Type': 'application/json',
         [DISPLAY_LINKS_TOKEN_HEADER]: localToken,

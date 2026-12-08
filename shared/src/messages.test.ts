@@ -1056,6 +1056,7 @@ describe('hasConversationMessageContent', () => {
         ['agent reasoning', { role: 'agent', content: { type: 'codex', data: { type: 'reasoning', message: 'Thinking' } } }],
         ['agent tool', { role: 'agent', content: { type: 'codex', data: { type: 'tool-call', callId: 'call' } } }],
         ['compact summary', { role: 'agent', content: { type: 'event', data: { type: 'compact-summary', summary: 'Previous work' } } }],
+        ['display-links card', { role: 'agent', content: { type: 'codex', data: { type: 'display-links', urls: [{ href: 'https://example.com' }] } } }],
     ])('accepts %s', (_label, content) => {
         expect(hasConversationMessageContent(content)).toBe(true)
         expect(hasConversationMessageContent({ data: { message: content } })).toBe(true)
@@ -1072,6 +1073,7 @@ describe('hasConversationMessageContent', () => {
         { role: 'agent', content: { type: 'codex', data: { type: 'token_count', total: 100 } } },
         { role: 'agent', content: { type: 'codex', data: { type: 'message', message: '  ' } } },
         { role: 'agent', content: { type: 'codex', data: { type: 'error', message: 'Launch failed' } } },
+        { role: 'agent', content: { type: 'codex', data: { type: 'display-links', urls: [] } } },
     ])('rejects bookkeeping and empty content: %j', (content) => {
         expect(hasConversationMessageContent(content)).toBe(false)
     })

@@ -137,6 +137,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
     })
 
     it('forwards per-session display_links and injects the local auth token', async () => {
+        const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
         await runHappyMcpStdioBridge([
             '--url',
@@ -144,12 +145,15 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             '--tools',
             toolName,
             '--hapi-session-id',
-            '2acd2599-525c-4774-825f-09ce7802549d',
+            sessionId,
         ])
 
         const handler = harness.tools.get(toolName)
         const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
-        await expect(handler?.({ urls: [{ href, title: 'Issue 1516' }] })).resolves.toEqual({
+        await expect(handler?.({
+            urls: [{ href, title: 'Issue 1516' }],
+            sessionId,
+        })).resolves.toEqual({
             content: [{ type: 'text', text: 'forwarded' }],
             isError: false
         })
@@ -157,9 +161,54 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             name: toolName,
             arguments: {
                 urls: [{ href, title: 'Issue 1516' }],
+                sessionId,
                 [DISPLAY_LINKS_MCP_AUTH_ARG]: 'test-display-links-token',
             }
         })
+    })
+
+    it('registers only the bound session display_links name, not a sibling overlay name', async () => {
+        const bound = '2acd2599-525c-4774-825f-09ce7802549d'
+        const boundTool = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        const siblingTool = 'hapi_aaaaaaaa_bbbb_cccc_dddd_eeeeeeeeeeee_display_links'
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            siblingTool,
+            '--hapi-session-id',
+            bound,
+        ])
+
+        expect(harness.tools.has(siblingTool)).toBe(false)
+        expect(harness.tools.has(boundTool)).toBe(true)
+        expect(harness.tools.has('display_links')).toBe(false)
+
+        const handler = harness.tools.get(boundTool)
+        const href = 'https://example.com/sibling'
+        await expect(handler?.({
+            urls: [{ href }],
+            sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        })).resolves.toMatchObject({ isError: true })
+        expect(harness.callTool).not.toHaveBeenCalled()
+    })
+
+    it('refuses display_links without a bound session id', async () => {
+        const previous = process.env.HAPI_SESSION_ID
+        delete process.env.HAPI_SESSION_ID
+        try {
+            await runHappyMcpStdioBridge([
+                '--url',
+                'http://127.0.0.1:43006',
+                '--tools',
+                'display_links',
+            ])
+            expect(harness.tools.has('display_links')).toBe(false)
+            expect([...harness.tools.keys()].some((name) => name.endsWith('_display_links'))).toBe(false)
+        } finally {
+            if (previous === undefined) delete process.env.HAPI_SESSION_ID
+            else process.env.HAPI_SESSION_ID = previous
+        }
     })
 
     it('forwards display_media arguments unchanged', async () => {
