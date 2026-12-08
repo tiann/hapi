@@ -512,11 +512,12 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
-    it('refuses terminal inactive rows when hostPid is set and Runner probe throws (#2020)', async () => {
-        // Heartbeat expiry clears turn flags; hostPid still claims a child.
-        // Without Runner confirmation, KillSession must not authorize archive.
+    it('archives quiet terminal rows with hostPid when no Runner (#2020 / #2740)', async () => {
+        // Terminal bootstrap always sets hostPid. A quiet crash must still
+        // reach the Runner-independent KillSession path — preflight must not
+        // 503 just because a Runner is missing (#2740 Approach).
         const sessionId = insertActiveSession(
-            'sess-inactive-terminal-hostpid-throw',
+            'sess-inactive-terminal-hostpid-quiet',
             'machine-x',
             8080,
             { startedBy: 'terminal' },
@@ -525,15 +526,20 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         cache().getSession(sessionId)!.thinking = false
         cache().getSession(sessionId)!.backgroundTaskCount = 0
         let killCalls = 0
+        const stopIds: string[] = []
         ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
             async () => { killCalls++; return {} }
         ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async () => { throw new RunnerStopRpcError(false, new Error('no runner')) }
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                throw new RunnerStopRpcError(false, new Error('no runner'))
+            }
 
-        const error = await engine.archiveSession(sessionId).catch(error => error)
-        expect(error).toBeInstanceOf(ArchiveCleanupError)
-        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unavailable')
-        expect(killCalls).toBe(0)
+        await engine.archiveSession(sessionId)
+
+        expect(stopIds[0]).toBe('PID-8080')
+        expect(killCalls).toBe(1)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
     it('lets quiet inactive terminal rows archive without hostPid when no Runner (#2020 / #1911)', async () => {
@@ -651,7 +657,10 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         }
     })
 
-    it('probes the pending resume Runner machine before refusing (#2020)', async () => {
+    it('uses session-scoped evidence on the pending resume Runner, not the prior host PID (#2020 / #2740)', async () => {
+        // Resume records pending.machineId before spawn and leaves the previous
+        // hostPid in place. Probing PID-<old> on the pending host is not exit
+        // evidence — use session-scoped StopSession instead (#2740 Approach).
         const sessionId = insertActiveSession('sess-pending-resume-machine', 'machine-old', 4242)
         const current = cache().getSession(sessionId)!
         const metadata = {
@@ -667,22 +676,57 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         cache().refreshSession(sessionId)
         cache().getSession(sessionId)!.active = false
         cache().getSession(sessionId)!.thinking = false
-        const stopMachines: string[] = []
+        const stopCalls: Array<{ machineId: string; sid: string }> = []
         let killCalls = 0
         ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
             async () => { killCalls++; return {} }
         ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
             async (machineId: string, sid: string) => {
-                stopMachines.push(machineId)
+                stopCalls.push({ machineId, sid })
                 if (sid.startsWith('PID-')) return 'already_gone'
                 return 'already_gone'
             }
 
         await engine.archiveSession(sessionId)
 
-        expect(stopMachines[0]).toBe('machine-pending')
+        expect(stopCalls[0]).toEqual({ machineId: 'machine-pending', sid: sessionId })
+        expect(stopCalls.some((call) => call.sid === 'PID-4242')).toBe(false)
         expect(killCalls).toBe(1)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('refuses pending resume when session-scoped pending Runner evidence is unknown (#2740)', async () => {
+        const sessionId = insertActiveSession('sess-pending-resume-unknown', 'machine-old', 4242)
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            machineId: 'machine-old',
+            hostPid: 4242,
+            codexResumePending: { machineId: 'machine-pending', nativeSessionId: 'native-1' },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        const stopCalls: string[] = []
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopCalls.push(sid)
+                return 'unknown'
+            }
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(stopCalls[0]).toBe(sessionId)
+        expect(stopCalls).not.toContain('PID-4242')
+        expect(killCalls).toBe(0)
     })
 
     it('refuses archived shared roots when hostPid probe is unknown (#2020)', async () => {
