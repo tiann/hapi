@@ -39,6 +39,12 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
  * Concurrent renames on that rare path are last-wins; same-FS uses link
  * first-writer-wins above. No init lock — Meta hard-stop.
  *
+ * Not `COPYFILE_EXCL`: it is first-writer-wins but creates the destination
+ * before copying bytes, so readers can observe a partial credential. Rename's
+ * atomic directory-entry swap cannot, and last-wins here is bounded to a
+ * no-hard-link FS with concurrent first-publish — a 401 with an existing
+ * retry path.
+ *
  * Empty credentials: no current writer can produce one (publish is
  * link-of-complete-temp or rename of a complete temp). An existing empty file
  * is therefore a legacy artifact. `purgeEmptyDisplayLinksToken` removes it
@@ -120,6 +126,10 @@ function tryPublishViaLink(path: string, token: string): 'created' | 'exists' | 
  * Atomic directory-entry publish of a complete temp. Used for no-hard-link
  * mint and vestigial empty recovery. Never leaves an empty/partial file.
  * Concurrent renames are last-wins (no lock — see file header).
+ *
+ * Not `COPYFILE_EXCL`: first-writer-wins, but the destination exists while
+ * bytes are still being copied — readers can observe a partial credential.
+ * Rename swaps a complete inode in one directory-entry update instead.
  */
 function publishViaAtomicRename(path: string, token: string): string {
     const tmp = writeCompleteTemp(path, token)

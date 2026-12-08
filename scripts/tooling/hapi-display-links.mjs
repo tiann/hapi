@@ -104,6 +104,8 @@ function tryPublishViaLink(tokenPath, token) {
 /**
  * Atomic directory-entry publish of a complete temp (no-link mint + vestigial
  * empty). Never leaves empty/partial; concurrent renames are last-wins.
+ * Not COPYFILE_EXCL: first-writer-wins but creates the destination before
+ * copying bytes, so readers can observe a partial credential.
  */
 function publishViaAtomicRename(tokenPath, token) {
     const tmp = writeCompleteTemp(tokenPath, token)
