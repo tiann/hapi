@@ -52,6 +52,11 @@ type ToastEvent = Extract<SyncEvent, { type: 'toast' }>
 const REQUIRE_SERVER_URL = requireHubUrlForLogin()
 /** Matches the native apps: transient connection states show after 2s. */
 const CONNECTION_STATUS_DELAY_MS = 2_000
+// A failed push enrollment retries with growing delays, then gives up until
+// the next identity change restarts the cycle.
+const PUSH_ENROLL_MAX_ATTEMPTS = 5
+const PUSH_ENROLL_RETRY_BASE_MS = 2_000
+const PUSH_ENROLL_RETRY_MAX_MS = 30_000
 
 function withPwaBanner(content: ReactNode) {
     return (
@@ -79,8 +84,23 @@ function AppInner() {
     const syncTokenRef = useRef(0)
     const isFirstConnectRef = useRef(true)
     const pushPromptedRef = useRef(false)
+    // The enrollment budget belongs to the identity, not to one effect run: a
+    // same-identity token refresh re-runs the effect, and the resumed cycle
+    // keeps the attempts and the delay it has left instead of starting over.
+    const pushEnrollAttemptsRef = useRef(0)
+    const pushEnrollDelayRef = useRef(PUSH_ENROLL_RETRY_BASE_MS)
+    const pushEnrollGenerationRef = useRef(0)
     const hadTokenRef = useRef(false)
     const [identityEpoch, setIdentityEpoch] = useState(0)
+    const resetPushEnrollment = useCallback(() => {
+        pushPromptedRef.current = false
+        pushEnrollAttemptsRef.current = 0
+        pushEnrollDelayRef.current = PUSH_ENROLL_RETRY_BASE_MS
+        // Retire any cycle still in flight so it cannot spend the new
+        // identity's budget or overwrite its backoff delay before the effect
+        // cleanup runs.
+        pushEnrollGenerationRef.current += 1
+    }, [])
     const clearUserCaches = useCallback((preserveIdentity?: string | null) => {
         isFirstConnectRef.current = true
         syncTokenRef.current = 0
@@ -89,10 +109,12 @@ function AppInner() {
         void clearAuthenticatedApiCaches(preserveIdentity)
     }, [queryClient])
     const handleIdentityChange = useCallback((nextIdentity?: string | null) => {
-        pushPromptedRef.current = false
+        resetPushEnrollment()
+        // The identity being left keeps no message-window state: failed or
+        // pending sends there are dropped, and the user resends after returning.
         clearUserCaches(nextIdentity)
         setIdentityEpoch((epoch) => epoch + 1)
-    }, [clearUserCaches])
+    }, [clearUserCaches, resetPushEnrollment])
     const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
@@ -302,7 +324,7 @@ function AppInner() {
 
     useEffect(() => {
         if (!api || !token) {
-            pushPromptedRef.current = false
+            resetPushEnrollment()
             return
         }
         if (isTelegramApp() || !isPushSupported) {
@@ -313,14 +335,58 @@ function AppInner() {
         }
         pushPromptedRef.current = true
 
+        const generation = pushEnrollGenerationRef.current + 1
+        pushEnrollGenerationRef.current = generation
+        let finished = false
+        let retryTimer: ReturnType<typeof setTimeout> | null = null
         const run = async () => {
-            if (pushPermission === 'granted' && !pushNotificationsDisabled()) {
-                await subscribe()
+            while (pushEnrollAttemptsRef.current < PUSH_ENROLL_MAX_ATTEMPTS) {
+                if (generation !== pushEnrollGenerationRef.current) return
+                // Stop when the browser no longer grants notification
+                // permission or the user disabled push: retrying would only
+                // fail again.
+                if (Notification.permission !== 'granted' || pushNotificationsDisabled()) {
+                    finished = true
+                    return
+                }
+                pushEnrollAttemptsRef.current += 1
+                const subscribed = await subscribe()
+                // An interrupted cycle's in-flight subscribe can resolve after
+                // the next cycle starts; only the current generation may spend
+                // the resumed budget or retire the cycle.
+                if (generation !== pushEnrollGenerationRef.current) return
+                if (subscribed) {
+                    finished = true
+                    return
+                }
+                if (pushEnrollAttemptsRef.current >= PUSH_ENROLL_MAX_ATTEMPTS) {
+                    finished = true
+                    return
+                }
+                const delay = pushEnrollDelayRef.current
+                await new Promise<void>((resolve) => {
+                    retryTimer = setTimeout(() => { retryTimer = null; resolve() }, delay)
+                })
+                pushEnrollDelayRef.current = Math.min(PUSH_ENROLL_RETRY_MAX_MS, delay * 2)
             }
         }
 
         void run()
-    }, [api, isPushSupported, pushPermission, subscribe, token])
+        return () => {
+            // Invalidate this cycle before the next effect run resumes it.
+            pushEnrollGenerationRef.current += 1
+            if (retryTimer !== null) {
+                clearTimeout(retryTimer)
+                retryTimer = null
+            }
+            // Deps such as the token also change on same-identity refreshes;
+            // an interrupted cycle resumes on the next run of this effect with
+            // the attempts it has left, so only a success, the attempt cap, or
+            // a revoked/denied permission retires the once-per-identity gate
+            // here.
+            if (!finished) pushPromptedRef.current = false
+        }
+    }, [api, isPushSupported, pushPermission, subscribe, token, resetPushEnrollment])
 
     const handleSseConnect = useCallback((info: { resumed: boolean }) => {
         // Clear disconnected state on successful connection
