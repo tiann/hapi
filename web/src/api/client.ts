@@ -1764,9 +1764,14 @@ export class ApiClient {
         )
     }
 
-    async fetchScratchlistAttachmentBlob(sessionId: string, attachmentId: string): Promise<Blob> {
+    async fetchScratchlistAttachmentBlob(
+        sessionId: string,
+        attachmentId: string,
+        attempt: number = 0,
+        overrideToken?: string | null
+    ): Promise<Blob> {
         const headers = new Headers()
-        const authToken = this.requestToken()
+        const authToken = this.requestToken(overrideToken)
         if (authToken) {
             headers.set('authorization', `Bearer ${authToken}`)
         }
@@ -1775,10 +1780,25 @@ export class ApiClient {
                 `/api/sessions/${encodeURIComponent(sessionId)}/scratchlist/attachments/${encodeURIComponent(attachmentId)}`
             ),
             { headers },
-            authToken
+            authToken,
+            attempt === 0
         )
         if (!response.ok) {
-            throw new ApiError(`Failed to fetch scratchlist attachment (${response.status})`, response.status)
+            const body = await response.text().catch(() => '')
+            const code = parseErrorCode(body)
+            // An Access account switch in another tab can reject the read with
+            // a 401 (stale assertion) or the Access 403 (unlisted account).
+            // Run the same single reauthentication replay as JSON requests,
+            // and only when the refreshed identity matches the one sent.
+            if (attempt === 0 && this.onUnauthorized
+                && (response.status === 401 || (response.status === 403 && code === 'Access denied'))) {
+                const refreshed = await this.onUnauthorized()
+                if (refreshed && !crossesTokenIdentity(authToken, refreshed)) {
+                    this.token = refreshed
+                    return await this.fetchScratchlistAttachmentBlob(sessionId, attachmentId, attempt + 1, refreshed)
+                }
+            }
+            throw new ApiError(`Failed to fetch scratchlist attachment (${response.status})`, response.status, code, body || undefined)
         }
         return await response.blob()
     }

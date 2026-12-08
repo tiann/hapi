@@ -195,6 +195,84 @@ describe('ApiClient — Cloudflare Access auth', () => {
     })
 })
 
+describe('ApiClient — scratchlist attachment reauthentication', () => {
+    function attachmentResponse(): Response {
+        return new Response('attachment-bytes', {
+            status: 200,
+            headers: { 'content-type': 'application/octet-stream' }
+        })
+    }
+
+    it.each([
+        { label: '401', status: 401, body: { error: 'Invalid token' } },
+        { label: '403 Access denied', status: 403, body: { error: 'Access denied' } }
+    ])('fetchScratchlistAttachmentBlob refreshes on $label and replays once with the refreshed token', async ({ status, body }) => {
+        let calls = 0
+        mockFetch(async (_url, init) => {
+            calls += 1
+            const auth = new Headers(init?.headers).get('authorization')
+            if (calls === 1) {
+                expect(auth).toBe('Bearer stale-jwt')
+                return jsonResponse(body, status)
+            }
+            expect(auth).toBe('Bearer fresh-jwt')
+            return attachmentResponse()
+        })
+
+        const onUnauthorized = vi.fn(async () => 'fresh-jwt')
+        const client = new ApiClient('stale-jwt', {
+            baseUrl: 'http://hub.test',
+            onUnauthorized
+        })
+
+        const blob = await client.fetchScratchlistAttachmentBlob('session-1', 'attachment-1')
+        expect(await blob.text()).toBe('attachment-bytes')
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(calls).toBe(2)
+    })
+
+    it('fetchScratchlistAttachmentBlob does not replay when the refresh switches to a different identity', async () => {
+        const aliceJwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'cloudflareAccess', cfAccessEmail: 'alice@example.com' })
+        const bobJwt = fakeJwt({ uid: 2, ns: 'work', authMethod: 'cloudflareAccess', cfAccessEmail: 'bob@example.com' })
+        let calls = 0
+        mockFetch(async (_url, init) => {
+            calls += 1
+            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${aliceJwt}`)
+            return jsonResponse({ error: 'Invalid token' }, 401)
+        })
+
+        const onUnauthorized = vi.fn(async () => bobJwt)
+        const client = new ApiClient(aliceJwt, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.fetchScratchlistAttachmentBlob('session-1', 'attachment-1'))
+            .rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(calls).toBe(1)
+    })
+
+    it('fetchScratchlistAttachmentBlob keeps the attachment error when the refresh does not produce a token', async () => {
+        mockFetch(async () => jsonResponse({ error: 'Invalid token' }, 401))
+
+        const onUnauthorized = vi.fn(async () => null)
+        const client = new ApiClient('stale-jwt', { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.fetchScratchlistAttachmentBlob('session-1', 'attachment-1'))
+            .rejects.toMatchObject({ status: 401, message: 'Failed to fetch scratchlist attachment (401)' })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+    })
+
+    it('fetchScratchlistAttachmentBlob keeps non-auth errors as attachment errors', async () => {
+        mockFetch(async () => jsonResponse({ error: 'Not Found' }, 404))
+
+        const onUnauthorized = vi.fn(async () => 'fresh-jwt')
+        const client = new ApiClient('stale-jwt', { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.fetchScratchlistAttachmentBlob('session-1', 'attachment-1'))
+            .rejects.toMatchObject({ status: 404 })
+        expect(onUnauthorized).not.toHaveBeenCalled()
+    })
+})
+
 describe('ApiClient — custom retry paths keep the original identity', () => {
     const ownerAJwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'accessToken' })
     const ownerBJwt = fakeJwt({ uid: 2, ns: 'default', authMethod: 'accessToken' })
