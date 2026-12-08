@@ -4002,16 +4002,25 @@ export class SyncEngine {
             }
 
             if (pendingResume?.machineId) {
-                // Unconfirmed resume: session-scoped evidence from the pending
-                // Runner only. Do not query the previous host's PID on this
-                // machine — absence there is not exit evidence.
+                // Unconfirmed resume: read-only session status on the pending
+                // Runner only. Never send bare sessionId StopSession here —
+                // that archives/closes a live Codex root before the safety
+                // decision (#2740 Approach). Do not query the previous host's
+                // PID on this machine either — absence there is not exit
+                // evidence. Refuse protected work before any RPC.
+                if (blocksHardArchive(liveBeforeStop)) {
+                    throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                }
                 let sessionEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
                 try {
-                    sessionEvidence = await stopRunner(pendingResume.machineId, sessionId)
+                    // STATUS-<logicalId> (no wrapper pid): scan every runtime
+                    // for an active binding; never kills (#2740).
+                    sessionEvidence = await stopRunner(
+                        pendingResume.machineId,
+                        `STATUS-${sessionId}`,
+                    )
                 } catch {
-                    throw blocksHardArchive(liveBeforeStop)
-                        ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
-                        : new ArchiveCleanupError('unavailable')
+                    throw new ArchiveCleanupError('unavailable')
                 }
                 assertInactiveBindingUnchanged(pendingResume.machineId, probeHostPid)
                 if (sessionEvidence === 'already_gone' || sessionEvidence === 'stopped') {
