@@ -259,6 +259,21 @@ describe('serializeSessionMarkdown', () => {
         expect(link?.url).toBe(href)
     })
 
+    it('folds multiline titles so exported Markdown stays one link', () => {
+        const href = 'https://example.com/release'
+        const markdown = formatDisplayLinkMarkdown({
+            href,
+            title: 'Release notes\n\nQ3',
+        })
+        expect(markdown).toBe('[Release notes Q3](<https://example.com/release>)')
+        expect(markdown).not.toMatch(/\n\n/)
+        const tree = unified().use(remarkParse).parse(markdown) as {
+            children: Array<{ children?: Array<{ type: string; url?: string }> }>
+        }
+        const link = tree.children[0]?.children?.find((node) => node.type === 'link')
+        expect(link?.url).toBe(href)
+    })
+
     it('whitelists HAPI per-session display_links tool-call input in export markdown', () => {
         const junk = 'SENTINEL_TOOLCALL_VK' + 'K'
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'

@@ -26,7 +26,9 @@ private fun getSessionTitle(export: SessionExport): String {
 
 /** Port of web `formatDisplayLinkMarkdown` — explicit link + angle-bracket dest. */
 internal fun formatDisplayLinkMarkdown(href: String, title: String?): String {
-    val labelRaw = title?.takeIf { it.isNotBlank() } ?: href
+    // Fold title newlines to spaces so a blank line cannot split the MD link.
+    val foldedTitle = title?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }
+    val labelRaw = foldedTitle ?: href
     val label = labelRaw
         .replace("\\", "\\\\")
         .replace("[", "\\[")

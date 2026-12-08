@@ -569,6 +569,36 @@ class SessionExportMarkdownTest {
         assertFalse("[Entity](<$entity>)" in markdown)
     }
 
+    @Test
+    fun `display-links export folds multiline titles into one Markdown link`() {
+        val href = "https://example.com/release"
+        // JSON string with real newlines in the title field.
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl4", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl4",
+                        "urls": [
+                          { "href": "$href", "title": "Release notes\n\nQ3" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [Release notes Q3](<$href>)" in markdown)
+        assertFalse("Release notes\n\nQ3" in markdown)
+    }
+
     // ------------------------------------------------------------- timestamps --
 
     @Test

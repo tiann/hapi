@@ -81,7 +81,8 @@ function formatToolInput(name: string, input: unknown): string {
 
 /** Explicit Markdown link so spaced hrefs stay one destination (autolink stops at space). */
 export function formatDisplayLinkMarkdown(url: { href: string; title?: string }): string {
-    const labelRaw = (url.title?.trim() || url.href)
+    // Fold title newlines to spaces so a blank line cannot split the MD link.
+    const labelRaw = (url.title?.replace(/\s+/g, ' ').trim() || url.href)
     const label = labelRaw
         .replace(/\\/g, '\\\\')
         .replace(/\[/g, '\\[')

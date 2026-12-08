@@ -1,9 +1,11 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
     existsSync,
-    linkSync,
     mkdirSync,
     readFileSync,
+    renameSync,
+    rmSync,
+    statSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs'
@@ -26,11 +28,60 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
 /**
  * Session-scoped secret for POST /display-links. Stored under happy home with
  * mode 0600 - never published in hub metadata or launch argv.
+ *
+ * Empty-file recovery and first publish serialize on `${path}.lock` (mkdir)
+ * so two publishers cannot both unlink a live credential after the other
+ * already published. The final path is only renamed into place after the
+ * private temp holds the complete token (works without hard links).
  */
-/**
- * Write the token privately, then publish the final path only when contents
- * are complete (link-create-if-absent). Concurrent losers read the winner.
- */
+
+const TOKEN_LOCK_STALE_MS = 10_000
+const TOKEN_LOCK_WAIT_MS = 5_000
+
+function sleepMs(ms: number): void {
+    const buf = new Int32Array(new SharedArrayBuffer(4))
+    Atomics.wait(buf, 0, 0, ms)
+}
+
+function withDisplayLinksTokenLock<T>(path: string, fn: () => T): T {
+    const lockDir = `${path}.lock`
+    const deadline = Date.now() + TOKEN_LOCK_WAIT_MS
+    while (true) {
+        try {
+            mkdirSync(lockDir)
+            try {
+                return fn()
+            } finally {
+                try {
+                    rmSync(lockDir, { recursive: true, force: true })
+                } catch {
+                    // Best-effort unlock.
+                }
+            }
+        } catch (error) {
+            const code = error && typeof error === 'object' && 'code' in error
+                ? (error as NodeJS.ErrnoException).code
+                : undefined
+            if (code !== 'EEXIST') throw error
+            try {
+                const age = Date.now() - statSync(lockDir).mtimeMs
+                if (age > TOKEN_LOCK_STALE_MS) {
+                    rmSync(lockDir, { recursive: true, force: true })
+                    continue
+                }
+            } catch {
+                // Lock vanished or unreadable — retry acquire.
+                continue
+            }
+            if (Date.now() >= deadline) {
+                throw new Error('timed out waiting for display-links token lock')
+            }
+            sleepMs(25)
+        }
+    }
+}
+
+/** Write privately, then rename into place so the final path is never empty. */
 function publishDisplayLinksTokenFile(path: string, token: string): string {
     const tmp = join(
         dirname(path),
@@ -38,43 +89,16 @@ function publishDisplayLinksTokenFile(path: string, token: string): string {
     )
     writeFileSync(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
     try {
-        try {
-            linkSync(tmp, path)
-        } catch (error) {
-            const code = error && typeof error === 'object' && 'code' in error
-                ? (error as NodeJS.ErrnoException).code
-                : undefined
-            if (code === 'EEXIST') {
-                // Another publisher won — fall through to read.
-            } else if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EINVAL') {
-                // Some filesystems reject hard links; exclusive create is next-best.
-                try {
-                    writeFileSync(path, `${token}\n`, {
-                        encoding: 'utf8',
-                        mode: 0o600,
-                        flag: 'wx',
-                    })
-                } catch (fallbackError) {
-                    const fallbackCode = fallbackError && typeof fallbackError === 'object'
-                        && 'code' in fallbackError
-                        ? (fallbackError as NodeJS.ErrnoException).code
-                        : undefined
-                    if (fallbackCode !== 'EEXIST') throw fallbackError
-                }
-            } else {
-                throw error
-            }
-        }
-    } finally {
+        renameSync(tmp, path)
+    } catch (error) {
         try {
             unlinkSync(tmp)
         } catch {
-            // Best-effort cleanup of the private temp.
+            // Best-effort cleanup if rename failed.
         }
+        throw error
     }
-    const existing = readFileSync(path, 'utf8').trim()
-    if (existing) return existing
-    throw new Error('display-links token file exists but is empty')
+    return token
 }
 
 export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapiHomeDir()): string {
@@ -82,12 +106,18 @@ export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapi
     if (existsSync(path)) {
         const existing = readFileSync(path, 'utf8').trim()
         if (existing) return existing
-        // Stale empty placeholder from an interrupted create — recreate.
-        unlinkSync(path)
     }
-    const token = randomBytes(32).toString('hex')
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    return publishDisplayLinksTokenFile(path, token)
+    return withDisplayLinksTokenLock(path, () => {
+        // Re-read under the lock before removing anything — a peer may have
+        // published between our unlocked empty observation and acquire.
+        if (existsSync(path)) {
+            const existing = readFileSync(path, 'utf8').trim()
+            if (existing) return existing
+            unlinkSync(path)
+        }
+        return publishDisplayLinksTokenFile(path, randomBytes(32).toString('hex'))
+    })
 }
 
 export type DisplayLinksCredential =

@@ -16,9 +16,11 @@
 import { randomBytes } from 'node:crypto'
 import {
     existsSync,
-    linkSync,
     mkdirSync,
     readFileSync,
+    renameSync,
+    rmSync,
+    statSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs'
@@ -55,6 +57,74 @@ const HAPI_HOME = resolveHapiHome()
 const SETTINGS = process.env.HAPI_SETTINGS ?? join(HAPI_HOME, 'settings.json')
 const DISPLAY_LINKS_LOCAL_PATH = '/display-links'
 const DISPLAY_LINKS_TOKEN_HEADER = 'x-hapi-display-links-token'
+const TOKEN_LOCK_STALE_MS = 10_000
+const TOKEN_LOCK_WAIT_MS = 5_000
+
+function sleepMs(ms) {
+    const buf = new Int32Array(new SharedArrayBuffer(4))
+    Atomics.wait(buf, 0, 0, ms)
+}
+
+/** Match CLI ensureDisplayLinksToken — mkdir lock + rename publish. */
+function ensureDisplayLinksTokenFile(tokenPath) {
+    if (existsSync(tokenPath)) {
+        const existing = readFileSync(tokenPath, 'utf8').trim()
+        if (existing) return existing
+    }
+    mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
+    const lockDir = `${tokenPath}.lock`
+    const deadline = Date.now() + TOKEN_LOCK_WAIT_MS
+    while (true) {
+        try {
+            mkdirSync(lockDir)
+            try {
+                if (existsSync(tokenPath)) {
+                    const existing = readFileSync(tokenPath, 'utf8').trim()
+                    if (existing) return existing
+                    unlinkSync(tokenPath)
+                }
+                const candidate = randomBytes(32).toString('hex')
+                const tmp = join(
+                    dirname(tokenPath),
+                    `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
+                )
+                writeFileSync(tmp, `${candidate}\n`, { encoding: 'utf8', mode: 0o600 })
+                try {
+                    renameSync(tmp, tokenPath)
+                } catch (error) {
+                    try {
+                        unlinkSync(tmp)
+                    } catch {
+                        // Best-effort cleanup if rename failed.
+                    }
+                    throw error
+                }
+                return candidate
+            } finally {
+                try {
+                    rmSync(lockDir, { recursive: true, force: true })
+                } catch {
+                    // Best-effort unlock.
+                }
+            }
+        } catch (error) {
+            if (error?.code !== 'EEXIST') throw error
+            try {
+                const age = Date.now() - statSync(lockDir).mtimeMs
+                if (age > TOKEN_LOCK_STALE_MS) {
+                    rmSync(lockDir, { recursive: true, force: true })
+                    continue
+                }
+            } catch {
+                continue
+            }
+            if (Date.now() >= deadline) {
+                throw new Error('timed out waiting for display-links token lock')
+            }
+            sleepMs(25)
+        }
+    }
+}
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
 const LOCAL_SESSION_ONLY_ERROR =
@@ -281,60 +351,7 @@ try {
 const tokenPath = join(HAPI_HOME, 'sessions', session.id, 'display-links.token')
 let localToken = ''
 try {
-    if (existsSync(tokenPath)) {
-        localToken = readFileSync(tokenPath, 'utf8').trim()
-        if (!localToken) {
-            // Stale empty placeholder — recreate like CLI ensureDisplayLinksToken.
-            unlinkSync(tokenPath)
-        }
-    }
-    if (!localToken) {
-        // Match CLI: write privately, then link-create-if-absent so the final
-        // path is only visible with complete contents; losers read the winner.
-        const candidate = randomBytes(32).toString('hex')
-        mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
-        const tmp = join(
-            dirname(tokenPath),
-            `.display-links-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
-        )
-        writeFileSync(tmp, `${candidate}\n`, { encoding: 'utf8', mode: 0o600 })
-        try {
-            try {
-                linkSync(tmp, tokenPath)
-                localToken = candidate
-            } catch (error) {
-                if (error && typeof error === 'object' && error.code === 'EEXIST') {
-                    localToken = readFileSync(tokenPath, 'utf8').trim()
-                    if (!localToken) throw new Error('display-links token file exists but is empty')
-                } else if (error && typeof error === 'object'
-                    && (error.code === 'EPERM' || error.code === 'ENOTSUP' || error.code === 'EINVAL')) {
-                    try {
-                        writeFileSync(tokenPath, `${candidate}\n`, {
-                            encoding: 'utf8',
-                            mode: 0o600,
-                            flag: 'wx',
-                        })
-                        localToken = candidate
-                    } catch (fallbackError) {
-                        if (fallbackError && typeof fallbackError === 'object' && fallbackError.code === 'EEXIST') {
-                            localToken = readFileSync(tokenPath, 'utf8').trim()
-                            if (!localToken) throw new Error('display-links token file exists but is empty')
-                        } else {
-                            throw fallbackError
-                        }
-                    }
-                } else {
-                    throw error
-                }
-            }
-        } finally {
-            try {
-                unlinkSync(tmp)
-            } catch {
-                // Best-effort cleanup of the private temp.
-            }
-        }
-    }
+    localToken = ensureDisplayLinksTokenFile(tokenPath)
 } catch (error) {
     console.error(`session display-links credential unavailable (${error instanceof Error ? error.message : error})`)
     process.exit(5)

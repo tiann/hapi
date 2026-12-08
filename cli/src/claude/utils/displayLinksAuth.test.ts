@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import {
     createDisplayLinksCredentialSource,
     ensureDisplayLinksToken,
@@ -105,10 +106,30 @@ describe('display-links credential home', () => {
         const first = ensureDisplayLinksToken(sessionId, root)
         expect(first).toMatch(/^[0-9a-f]{64}$/)
         expect(readFileSync(path, 'utf8').trim()).toBe(first)
-        // Second ensure after publish must reuse, not replace.
         expect(ensureDisplayLinksToken(sessionId, root)).toBe(first)
-        // Concurrent loser: final path already published → same token.
-        const raced = ensureDisplayLinksToken(sessionId, root)
-        expect(raced).toBe(first)
+    })
+
+    it('two processes recovering the same empty file share one live credential', () => {
+        root = mkdtempSync(join(tmpdir(), 'hapi-home-race2-'))
+        const sessionId = 'cccccccc-dddd-eeee-ffff-000011112222'
+        const path = join(root, 'sessions', sessionId, 'display-links.token')
+        mkdirSync(join(root, 'sessions', sessionId), { recursive: true, mode: 0o700 })
+        writeFileSync(path, '\n', { encoding: 'utf8', mode: 0o600 })
+        const modulePath = resolve(__dirname, 'displayLinksAuth.ts')
+        const worker = `
+            import { ensureDisplayLinksToken } from ${JSON.stringify(modulePath)};
+            process.stdout.write(ensureDisplayLinksToken(${JSON.stringify(sessionId)}, ${JSON.stringify(root)}));
+        `
+        const run = () => spawnSync('bun', ['-e', worker], {
+            encoding: 'utf8',
+            env: { ...process.env },
+        })
+        const a = run()
+        const b = run()
+        expect(a.status, `a stderr: ${a.stderr}`).toBe(0)
+        expect(b.status, `b stderr: ${b.stderr}`).toBe(0)
+        expect(a.stdout).toMatch(/^[0-9a-f]{64}$/)
+        expect(b.stdout).toBe(a.stdout)
+        expect(readFileSync(path, 'utf8').trim()).toBe(a.stdout)
     })
 })
