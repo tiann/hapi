@@ -1574,6 +1574,33 @@ describe('AgyAcpRemoteLauncher Stop', () => {
         expect(backend.cancelCalls).toHaveLength(2);
     });
 
+    it('does not send a prompt Stopped in auto while live wakeup settlement is pending', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let openSettle!: () => void;
+        const settleGate = new Promise<void>((resolve) => { openSettle = resolve; });
+        Object.assign(backend, {
+            getAgentVersion: () => '1.5.21',
+            hasMessageHandler: () => true,
+            flushPendingMessageBuffers: () => settleGate
+        });
+        queue.push('build it', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
+        await vi.waitFor(() => expect(client.rpcHandlerManager.handlers.has(RPC_METHODS.Abort)).toBe(true));
+
+        const aborted = client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
+        openSettle();
+        await aborted;
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await run;
+
+        expect(backend.prompts).toHaveLength(0);
+        expect(sessionEvents(client)).toContainEqual({ type: 'abort-restore', text: 'build it' });
+        expect(backend.setModeCalls).toEqual(['auto', 'default']);
+    });
+
     it('restarts agy when it ignores the cancel', async () => {
         const { session, queue, client } = makeSession();
         const first = new FakeAgyBackend();

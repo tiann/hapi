@@ -1594,7 +1594,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     // After the pre-prompt drain: an earlier wakeup may still be running until then.
                     beforeHandlerSwap: live ? beginWindow : switchMode,
-                    shouldSend: () => modeReady,
+                    // A stopped turn that entered `auto` is never sent, wherever the Stop landed since the switch.
+                    shouldSend: () => modeReady && !(turn.aborted && this.autoBackend === backend),
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
