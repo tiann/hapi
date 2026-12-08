@@ -4,7 +4,7 @@ import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import {
     DISPLAY_LINKS_TOKEN_HEADER,
-    readDisplayLinksToken,
+    ensureDisplayLinksToken,
 } from '@/claude/utils/displayLinksAuth'
 import { configuration } from '@/configuration'
 import { initializeToken } from '@/ui/tokenInit'
@@ -260,9 +260,12 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     const paintOrigin = assertDisplayLinksPaintBase(paintBase)
 
     const sessionId = typeof session.id === 'string' ? session.id : 'unknown'
-    const localToken = readDisplayLinksToken(sessionId)
-    if (!localToken) {
-        throw new Error('session has no local display-links token (restart session CLI)')
+    let localToken: string
+    try {
+        localToken = ensureDisplayLinksToken(sessionId)
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        throw new Error(`session display-links credential unavailable (${detail})`)
     }
     const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintOrigin).toString()
     console.error(`hapi display-links: session=${sessionId} local=${localUrl}`)

@@ -86,9 +86,10 @@ export function formatDisplayLinkMarkdown(url: { href: string; title?: string })
         .replace(/\\/g, '\\\\')
         .replace(/\[/g, '\\[')
         .replace(/\]/g, '\\]')
-    // encodeURI turns spaces into %20 while keeping :/?# intact for already-valid hrefs.
-    const destination = encodeURI(url.href)
-    return `[${label}](${destination})`
+    // Angle-bracket destinations keep raw spaces, existing %escapes, and IPv6
+    // host brackets intact (encodeURI would turn %20→%2520 and [→%5B).
+    const destination = url.href.replace(/[<>]/g, '')
+    return `[${label}](<${destination}>)`
 }
 
 function formatAgentContentBlock(block: NormalizedAgentContent): string | null {

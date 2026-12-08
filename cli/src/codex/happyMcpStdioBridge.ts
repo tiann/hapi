@@ -43,6 +43,7 @@ import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
 import {
   DISPLAY_LINKS_MCP_AUTH_ARG,
+  ensureDisplayLinksToken,
   readDisplayLinksToken,
 } from '@/claude/utils/displayLinksAuth';
 import {
@@ -386,17 +387,20 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                   );
                 }
                 assertBoundDisplayLinksSession(bridgeSessionId, args.sessionId);
-                // Read the credential only at call time so an unreadable token
-                // file cannot take change_title / display_image offline at boot.
+                // Load/create the credential only at call time so an unreadable
+                // token file cannot take change_title / display_image offline at
+                // boot, and restoring HAPI_HOME write access recovers without a
+                // session restart when the file was never created.
                 let displayLinksAuthToken: string | null = null;
                 try {
-                  displayLinksAuthToken = readDisplayLinksToken(bridgeSessionId);
+                  displayLinksAuthToken = readDisplayLinksToken(bridgeSessionId)
+                    ?? ensureDisplayLinksToken(bridgeSessionId);
                 } catch (error) {
                   const detail = error instanceof Error ? error.message : String(error);
                   return {
                     content: [{
                       type: 'text' as const,
-                      text: `Failed to display links: display-links credential unreadable (${detail})`,
+                      text: `Failed to display links: display-links credential unavailable (${detail})`,
                     }],
                     isError: true,
                   };

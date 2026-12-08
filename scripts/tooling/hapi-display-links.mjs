@@ -13,9 +13,10 @@
  * never copy a URL from model prose. http/https only.
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { resolveDisplayLinksHubBase } from './hapi-display-links-hub.mjs'
 
 const HAPI_HOST = resolveDisplayLinksHubBase()
@@ -271,13 +272,20 @@ try {
 }
 
 const tokenPath = join(HAPI_HOME, 'sessions', session.id, 'display-links.token')
-if (!existsSync(tokenPath)) {
-    console.error('session has no local display-links token (restart session CLI)')
-    process.exit(5)
-}
-const localToken = readFileSync(tokenPath, 'utf8').trim()
-if (!localToken) {
-    console.error('session display-links token file is empty (restart session CLI)')
+let localToken = ''
+try {
+    if (existsSync(tokenPath)) {
+        localToken = readFileSync(tokenPath, 'utf8').trim()
+    }
+    if (!localToken) {
+        // Match CLI ensureDisplayLinksToken: create when startup could not
+        // (or the file was emptied) so paint recovers without a session restart.
+        localToken = randomBytes(32).toString('hex')
+        mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
+        writeFileSync(tokenPath, `${localToken}\n`, { encoding: 'utf8', mode: 0o600 })
+    }
+} catch (error) {
+    console.error(`session display-links credential unavailable (${error instanceof Error ? error.message : error})`)
     process.exit(5)
 }
 

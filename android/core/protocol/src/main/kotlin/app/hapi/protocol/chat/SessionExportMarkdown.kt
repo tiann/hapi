@@ -24,24 +24,16 @@ private fun getSessionTitle(export: SessionExport): String {
     return export.session.id.take(8)
 }
 
-/** Port of web `formatDisplayLinkMarkdown` — explicit link + encodeURI-style dest. */
+/** Port of web `formatDisplayLinkMarkdown` — explicit link + angle-bracket dest. */
 internal fun formatDisplayLinkMarkdown(href: String, title: String?): String {
     val labelRaw = title?.takeIf { it.isNotBlank() } ?: href
     val label = labelRaw
         .replace("\\", "\\\\")
         .replace("[", "\\[")
         .replace("]", "\\]")
-    return "[$label](${encodeUriLikeJs(href)})"
-}
-
-/** Minimal JS `encodeURI` stand-in: keep URI delimiters, percent-encode the rest (incl. space). */
-private fun encodeUriLikeJs(href: String): String = buildString(href.length + 8) {
-    for (ch in href) {
-        val keep = ch.isLetterOrDigit() ||
-            ";,/?:@&=+\$-_.!~*'()#".indexOf(ch) >= 0
-        if (keep) append(ch)
-        else append('%').append(ch.code.toString(16).uppercase().padStart(2, '0'))
-    }
+    // Angle brackets keep raw spaces, existing %escapes, and IPv6 host brackets.
+    val destination = href.replace("<", "").replace(">", "")
+    return "[$label](<$destination>)"
 }
 
 private fun escapeYamlString(value: String): String = value

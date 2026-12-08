@@ -51,11 +51,21 @@ vi.mock('@/claude/utils/displayLinksAuth', async () => {
         readDisplayLinksToken: vi.fn((sessionId: string) => (
             sessionId === '2acd2599-525c-4774-825f-09ce7802549d' ? 'test-display-links-token' : null
         )),
+        ensureDisplayLinksToken: vi.fn((sessionId: string) => {
+            if (sessionId === '2acd2599-525c-4774-825f-09ce7802549d') {
+                return 'test-display-links-token'
+            }
+            throw new Error(`unexpected ensureDisplayLinksToken(${sessionId})`)
+        }),
     }
 })
 
 import { runHappyMcpStdioBridge } from './happyMcpStdioBridge'
-import { DISPLAY_LINKS_MCP_AUTH_ARG, readDisplayLinksToken } from '@/claude/utils/displayLinksAuth'
+import {
+    DISPLAY_LINKS_MCP_AUTH_ARG,
+    ensureDisplayLinksToken,
+    readDisplayLinksToken,
+} from '@/claude/utils/displayLinksAuth'
 
 describe('runHappyMcpStdioBridge tool forwarding', () => {
     const previousOrigin = process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
@@ -69,6 +79,13 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         vi.mocked(readDisplayLinksToken).mockImplementation((sessionId: string) => (
             sessionId === '2acd2599-525c-4774-825f-09ce7802549d' ? 'test-display-links-token' : null
         ))
+        vi.mocked(ensureDisplayLinksToken).mockReset()
+        vi.mocked(ensureDisplayLinksToken).mockImplementation((sessionId: string) => {
+            if (sessionId === '2acd2599-525c-4774-825f-09ce7802549d') {
+                return 'test-display-links-token'
+            }
+            throw new Error(`unexpected ensureDisplayLinksToken(${sessionId})`)
+        })
         // Isolate from the wrapping HAPI chat identity so overlay-target tests
         // are not skipped by an originating-session mismatch.
         delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
@@ -213,9 +230,44 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             sessionId,
         })).resolves.toMatchObject({
             isError: true,
-            content: [{ type: 'text', text: expect.stringMatching(/credential unreadable|EACCES/i) }],
+            content: [{ type: 'text', text: expect.stringMatching(/credential unavailable|EACCES/i) }],
         })
         expect(harness.callTool).not.toHaveBeenCalled()
+        expect(ensureDisplayLinksToken).not.toHaveBeenCalled()
+    })
+
+    it('creates a missing display-links credential at call time without restart', async () => {
+        const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = sessionId
+        vi.mocked(readDisplayLinksToken).mockReturnValue(null)
+        vi.mocked(ensureDisplayLinksToken).mockReturnValue('recovered-display-links-token')
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            toolName,
+            '--hapi-session-id',
+            sessionId,
+        ])
+        const handler = harness.tools.get(toolName)
+        await expect(handler?.({
+            urls: [{ href: 'https://example.com/recovered' }],
+            sessionId,
+        })).resolves.toEqual({
+            content: [{ type: 'text', text: 'forwarded' }],
+            isError: false,
+        })
+        expect(readDisplayLinksToken).toHaveBeenCalledWith(sessionId)
+        expect(ensureDisplayLinksToken).toHaveBeenCalledWith(sessionId)
+        expect(harness.callTool).toHaveBeenCalledWith({
+            name: toolName,
+            arguments: {
+                urls: [{ href: 'https://example.com/recovered' }],
+                sessionId,
+                [DISPLAY_LINKS_MCP_AUTH_ARG]: 'recovered-display-links-token',
+            },
+        })
     })
 
     it('registers only the bound session display_links name, not a sibling overlay name', async () => {

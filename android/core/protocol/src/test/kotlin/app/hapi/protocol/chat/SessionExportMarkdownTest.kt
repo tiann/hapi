@@ -495,14 +495,16 @@ class SessionExportMarkdownTest {
             """.trimIndent(),
         )
         val markdown = serializeSessionMarkdown(export)
-        assertTrue("- Link: [Public](https://example.com/public)" in markdown)
-        assertTrue("- Link: [$longHref]($longHref)" in markdown)
+        assertTrue("- Link: [Public](<https://example.com/public>)" in markdown)
+        assertTrue("- Link: [$longHref](<$longHref>)" in markdown)
         assertFalse("- Links:" in markdown)
     }
 
     @Test
-    fun `display-links export encodes spaces so the destination stays clickable`() {
+    fun `display-links export keeps spaces percent-escapes and IPv6 brackets clickable`() {
         val spaced = "https://example.com/report Q3.pdf"
+        val encoded = "https://example.com/report%20Q3.pdf"
+        val ipv6 = "http://[2001:db8::1]:3000/report"
         val export = export(
             metadataJson = """{ "path": "/p", "host": "h" }""",
             messagesJson = """
@@ -516,7 +518,9 @@ class SessionExportMarkdownTest {
                         "type": "display-links",
                         "id": "u-dl2",
                         "urls": [
-                          { "href": "$spaced", "title": "Q3" }
+                          { "href": "$spaced", "title": "Q3" },
+                          { "href": "$encoded", "title": "Encoded" },
+                          { "href": "$ipv6", "title": "IPv6" }
                         ]
                       }
                     }
@@ -525,8 +529,11 @@ class SessionExportMarkdownTest {
             """.trimIndent(),
         )
         val markdown = serializeSessionMarkdown(export)
-        assertTrue("- Link: [Q3](https://example.com/report%20Q3.pdf)" in markdown)
-        assertFalse("report Q3.pdf)" in markdown)
+        assertTrue("- Link: [Q3](<$spaced>)" in markdown)
+        assertTrue("- Link: [Encoded](<$encoded>)" in markdown)
+        assertFalse("%2520" in markdown)
+        assertTrue("- Link: [IPv6](<$ipv6>)" in markdown)
+        assertFalse("%5B" in markdown)
     }
 
     // ------------------------------------------------------------- timestamps --

@@ -202,10 +202,44 @@ describe('serializeSessionMarkdown', () => {
             }
         ]))
 
-        expect(markdown).toContain('[Public](https://example.com/public)')
-        expect(markdown).toContain('[Q3](https://example.com/report%20Q3.pdf)')
-        expect(markdown).not.toContain('report Q3.pdf)')
+        expect(markdown).toContain('[Public](<https://example.com/public>)')
+        expect(markdown).toContain('[Q3](<https://example.com/report Q3.pdf>)')
+        expect(markdown).toContain('report Q3.pdf')
+        expect(markdown).not.toContain('report%20Q3.pdf')
         expect(markdown).not.toContain('Exact-copy')
+    })
+
+    it('preserves existing percent-escapes and IPv6 brackets in display-links export', () => {
+        const encoded = 'https://example.com/report%20Q3.pdf'
+        const ipv6 = 'http://[2001:db8::1]:3000/report'
+        const markdown = serializeSessionMarkdown(makeExport([
+            {
+                id: 'links-esc',
+                seq: 1,
+                localId: null,
+                createdAt: Date.UTC(2026, 5, 5, 10, 3, 0),
+                invokedAt: Date.UTC(2026, 5, 5, 10, 3, 0),
+                scheduledAt: null,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: {
+                            type: 'display-links',
+                            id: 'dl-esc',
+                            urls: [
+                                { href: encoded, title: 'Encoded' },
+                                { href: ipv6, title: 'IPv6' },
+                            ],
+                        }
+                    }
+                }
+            }
+        ]))
+        expect(markdown).toContain(`[Encoded](<${encoded}>)`)
+        expect(markdown).not.toContain('%2520')
+        expect(markdown).toContain(`[IPv6](<${ipv6}>)`)
+        expect(markdown).not.toContain('%5B')
     })
 
     it('whitelists HAPI per-session display_links tool-call input in export markdown', () => {
