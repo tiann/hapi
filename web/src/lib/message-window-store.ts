@@ -909,6 +909,7 @@ function applyLatestResponse(
                 ? { ...message, queueDismissed: true }
                 : message
         ))
+    const authoritativeResponseIds = new Set(retainedResponseMessages.map((message) => message.id))
     const concurrentServerRows = previous.messages.filter((message) => (
         !optimisticMessage(message)
         && options.requestBaseline.get(message.id) !== message
@@ -916,10 +917,9 @@ function applyLatestResponse(
     const preserved = options.replaceServerRows
         ? previous.messages.filter((message) => (
             optimisticMessage(message)
-            // The steered marker is live-only (the hub never persists it), so
-            // an authoritative replacement must keep the client row to carry
-            // the badge onto the fresh server copy.
-            || message.steered === true
+            // The live-only badge merges onto the matching authoritative row.
+            // Cached rows absent from that page follow the replacement rules.
+            || (message.steered === true && authoritativeResponseIds.has(message.id))
             || options.requestBaseline.get(message.id) !== message
         ))
         : previous.messages

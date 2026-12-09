@@ -2788,6 +2788,31 @@ describe('optimistic and queued-message operations', () => {
         expect(getMessageWindowState(id).messages.find(message => message.id === 'opt-1')).toBeDefined()
     })
 
+    it('drops a steered row omitted by an authoritative rewind refresh', async () => {
+        const id = sessionId('steered-rewind-refresh')
+        const old = makeAgentMessage({ id: 'old', seq: 1, at: 1_000 })
+        const steer = makeUserMessage({
+            id: 'rewound-steer',
+            seq: 2,
+            localId: 'steer-rewind',
+            createdAt: 2_000,
+            invokedAt: null
+        })
+        const reply = makeAgentMessage({ id: 'reply', seq: 3, at: 3_000 })
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse([old, steer, reply], { epoch: 7 }))
+            .mockResolvedValueOnce(latestResponse([old, reply], { epoch: 8, reset: true }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        markMessagesConsumed(id, ['steer-rewind'], 2_500, true)
+        expect(getMessageWindowState(id).messages.find(message => message.id === steer.id)?.steered).toBe(true)
+
+        await syncTailMessages(api, id)
+
+        expect(getMessageWindowState(id).epoch).toBe(8)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual(['old', 'reply'])
+    })
+
     it('reconciles queued candidates without a secondary pending collection', () => {
         const id = sessionId('queued-reconcile')
         ingestIncomingMessages(id, [
