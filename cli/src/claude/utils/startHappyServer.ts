@@ -475,7 +475,8 @@ function createHapiMcpServer(
     async function displayInlineMedia(
         args: { path: string; title?: string },
         mediaKind: 'image' | 'video' | 'media',
-        toolName: 'display_image' | 'display_video' | 'display_media'
+        toolName: 'display_image' | 'display_video' | 'display_media',
+        signal?: AbortSignal
     ) {
         const bytes = await readBoundedRegularFile(args.path, maxInlineMediaBytes);
         const mimeType = mediaKind === 'video'
@@ -487,6 +488,7 @@ function createHapiMcpServer(
             throw new Error(mediaKind === 'video' ? 'Unsupported video content' : 'Unsupported image content');
         }
 
+        signal?.throwIfAborted();
         const media = registerGeneratedImage({
             id: randomUUID(),
             path: args.path,
@@ -558,7 +560,7 @@ function createHapiMcpServer(
             description: 'Attach the current HAPI session to a GitHub pull request. Call as soon as you open, adopt, or are handed a PR for this session\'s work. Requires hub githubPrAwareness. Self-session only.',
             title: 'Link Pull Request',
             inputSchema: linkPrInputSchema,
-        }, wrapWithAuthorizer('link_pr', async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }) => {
+        }, wrapWithAuthorizer('link_pr', async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }, extra?: { signal?: AbortSignal }) => {
             if (enableLinkPr === 'dynamic') {
                 const awarenessEnabled = await fetchGithubPrAwarenessEnabled();
                 if (!awarenessEnabled) {
@@ -592,6 +594,7 @@ function createHapiMcpServer(
             })
 
             try {
+                extra?.signal?.throwIfAborted()
                 const response = await upsertSessionExternalRef(client.sessionId, ref)
                 if (!response.ok) {
                     throw new Error(response.error ?? `HTTP ${response.status}`)
@@ -636,11 +639,11 @@ function createHapiMcpServer(
         description: DISPLAY_IMAGE_TOOL_DESCRIPTION,
         title: 'Display Image',
         inputSchema: displayImageInputSchema,
-    }, async (args: { path: string; title?: string }) => {
+    }, async (args: { path: string; title?: string }, extra?: { signal?: AbortSignal }) => {
         logger.debug('[hapiMCP] Display image:', args.path);
 
         try {
-            const image = await displayInlineMedia(args, 'image', 'display_image');
+            const image = await displayInlineMedia(args, 'image', 'display_image', extra?.signal);
 
             return {
                 content: [
@@ -670,11 +673,11 @@ function createHapiMcpServer(
         description: DISPLAY_VIDEO_TOOL_DESCRIPTION,
         title: 'Display Video',
         inputSchema: displayVideoInputSchema,
-    }, async (args: { path: string; title?: string }) => {
+    }, async (args: { path: string; title?: string }, extra?: { signal?: AbortSignal }) => {
         logger.debug('[hapiMCP] Display video:', args.path);
 
         try {
-            const video = await displayInlineMedia(args, 'video', 'display_video');
+            const video = await displayInlineMedia(args, 'video', 'display_video', extra?.signal);
 
             return {
                 content: [
@@ -704,11 +707,11 @@ function createHapiMcpServer(
         description: DISPLAY_MEDIA_TOOL_DESCRIPTION,
         title: 'Display Media',
         inputSchema: displayMediaInputSchema,
-    }, async (args: { path: string; title?: string }) => {
+    }, async (args: { path: string; title?: string }, extra?: { signal?: AbortSignal }) => {
         logger.debug('[hapiMCP] Display media:', args.path);
 
         try {
-            const media = await displayInlineMedia(args, 'media', 'display_media');
+            const media = await displayInlineMedia(args, 'media', 'display_media', extra?.signal);
             return {
                 content: [{ type: 'text' as const, text: `Displayed media: ${media.fileName}` }],
                 isError: false,

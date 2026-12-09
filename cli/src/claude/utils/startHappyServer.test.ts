@@ -10,6 +10,7 @@ import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
 import * as peerMessages from '@/modules/pingPeer/pingPeer'
 import * as peerSpawn from '@/modules/spawnPeer/spawnPeer'
+import * as generatedImages from '@/modules/common/generatedImages'
 import {
     applyHubAgentTitlePolicy,
     resetAgentTitlePolicyForTests
@@ -1475,6 +1476,81 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         await client.close()
         client = null
         await call
+    })
+
+    it.each(['display_image', 'display_video', 'display_media'] as const)(
+        'does not publish %s after cancellation during file reading', async (tool) => {
+            let release!: () => void
+            let entered!: () => void
+            const gate = new Promise<void>((resolve) => { release = resolve })
+            const reading = new Promise<void>((resolve) => { entered = resolve })
+            vi.spyOn(generatedImages, 'readBoundedRegularFile').mockImplementation(async () => {
+                entered()
+                await gate
+                return Buffer.from([1])
+            })
+            vi.spyOn(generatedImages, 'detectImageMimeType').mockReturnValue('image/png')
+            vi.spyOn(generatedImages, 'detectVideoMimeType').mockReturnValue('video/mp4')
+            vi.spyOn(generatedImages, 'detectDisplayMediaMimeType').mockReturnValue('image/png')
+            const register = vi.spyOn(generatedImages, 'registerGeneratedImage')
+            const sendAgentMessage = vi.fn()
+            const sessionClient = {
+                sessionId: 'agy-session', getMetadata: () => ({}), updateMetadata: vi.fn(),
+                sendAgentMessage, sendClaudeSessionMessage: vi.fn()
+            } as unknown as ApiSessionClient
+            const server = await startHappyServer(sessionClient, {
+                enableLinkPr: false, authorizeToolCall: async () => ({ approved: true })
+            })
+            stopServer = server.stop
+            client = new Client({ name: 'media-abort-test', version: '1.0.0' }, { capabilities: {} })
+            await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+            const call = client.callTool({ name: tool, arguments: { path: '/image' } }).catch(() => undefined)
+            await reading
+            server.stop()
+            stopServer = null
+            release()
+            await client.close()
+            client = null
+            await call
+            expect(register).not.toHaveBeenCalled()
+            expect(sendAgentMessage).not.toHaveBeenCalled()
+        }
+    )
+
+    it('does not publish a PR link after cancellation during the awareness check', async () => {
+        let authorized = false
+        let entered!: () => void
+        let release!: () => void
+        const checking = new Promise<void>((resolve) => { entered = resolve })
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        mockFetchGithubPrAwarenessEnabled.mockImplementation(async () => {
+            if (authorized) {
+                entered()
+                await gate
+            }
+            return true
+        })
+        const sessionClient = {
+            sessionId: 'agy-session', getMetadata: () => ({}), updateMetadata: vi.fn(),
+            sendAgentMessage: vi.fn(), sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            awarenessPollMs: 0,
+            authorizeToolCall: async () => { authorized = true; return { approved: true } }
+        })
+        stopServer = server.stop
+        client = new Client({ name: 'pr-abort-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        const call = client.callTool({ name: 'link_pr', arguments: { url: 'https://github.com/tiann/hapi/pull/2849' } }).catch(() => undefined)
+        await checking
+        server.stop()
+        stopServer = null
+        release()
+        await client.close()
+        client = null
+        await call
+        expect(mockUpsertSessionExternalRef).not.toHaveBeenCalled()
+        mockFetchGithubPrAwarenessEnabled.mockReset().mockResolvedValue(false)
     })
 
     it('aborts pending approval and skips tool execution when the HTTP caller disconnects mid-approval', async () => {

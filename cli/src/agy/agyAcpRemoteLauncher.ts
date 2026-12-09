@@ -440,6 +440,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private restoringIdleTurn: AgyTurn | null = null;
     private recoveringStoppedBackend = false;
     private retryTurnAfterWakeupAbort: AgyTurn | null = null;
+    private restoreWakeupRetry = false;
     private bridgeSessionPermissionAtSetup: PermissionMode | undefined = undefined;
     // Stop discards the activity that owns the handler: its later command starts are dropped
     // until that activity ends (the aborted turn or wakeup settles before it reports ready).
@@ -549,6 +550,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     wakeRecovery?.();
                 });
                 try {
+                    this.acpSessionId ??= session.sessionId;
                     this.syncTranscriptCursor();
                     await this.startMcpBridge(titleSync);
                     this.restoringIdleTurn = this.lastDispatchedTurn;
@@ -565,6 +567,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 } catch (error) {
                     this.backendLost = true;
                     this.stopMcpBridge();
+                    if (this.stoppedBackendRetirement && !(error instanceof AgyAcpRetirementError)) continue;
                     if (!this.shouldExit) this.reportTurnError(`Failed to restart Antigravity after Stop: ${errorMessage(error)}`);
                     if (error instanceof AgyAcpRetirementError) break;
                     if (this.shouldExit || session.queue.isClosed()) break;
@@ -606,8 +609,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.retryTurnAfterWakeupAbort) {
                 const retryTurn = this.retryTurnAfterWakeupAbort;
                 this.retryTurnAfterWakeupAbort = null;
+                const restoreRetry = this.restoreWakeupRetry;
+                this.restoreWakeupRetry = false;
                 if (retryTurn.sentAt === null && !retryTurn.deliveryIndeterminate) {
-                    if (session.queue.isClosed()) {
+                    if (restoreRetry || session.queue.isClosed()) {
                         retryTurn.acknowledge();
                         session.sendSessionEvent({ type: 'abort-restore', text: batch.message });
                     } else {
@@ -2779,7 +2784,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleAbort(): Promise<void> {
-        this.retryTurnAfterWakeupAbort = null;
+        if (this.retryTurnAfterWakeupAbort) this.restoreWakeupRetry = true;
         const hadTurn = this.turn !== null
             || this.reactiveWakeupAbort !== null
             || this.permissionHandler?.hasPendingBridgeApprovals() === true;
