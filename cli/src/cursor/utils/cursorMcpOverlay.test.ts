@@ -133,6 +133,26 @@ describe('installCursorMcpOverlay', () => {
         expect(enableEnv?.CURSOR_CONFIG_DIR).toBe(custom);
     });
 
+    it('passes the exact install cursorDir into enable when symlink target has trailing whitespace', () => {
+        const cwd = makeProjectDir();
+        const realCursorDir = join(cwd, 'real-cursor ');
+        mkdirSync(realCursorDir, { recursive: true });
+        const link = join(cwd, '.cursor');
+        symlinkSync(realCursorDir, link);
+        let seenDir: string | undefined;
+        installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
+            serverId: 'hapi-trailing-space',
+            mcpConfigDir: link,
+            enableCursorMcp: (_cwd, _id, cursorDir) => {
+                seenDir = cursorDir;
+                return { status: 0 };
+            },
+        });
+        expect(seenDir).toBe(realpathSync(realCursorDir));
+        expect(seenDir?.endsWith(' ')).toBe(true);
+        expect(existsSync(join(seenDir!, 'mcp.json'))).toBe(true);
+    });
+
     it('writes per-session bridge into .cursor/mcp.json and removes only that id on cleanup', () => {
         const cwd = makeProjectDir(JSON.stringify({
             mcpServers: {

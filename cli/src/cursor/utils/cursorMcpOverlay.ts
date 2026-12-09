@@ -120,13 +120,17 @@ type EnableCursorMcpResult = {
     stderr?: string | null;
 };
 
-export type EnableCursorMcp = (cwd: string, id: string) => EnableCursorMcpResult;
+export type EnableCursorMcp = (cwd: string, id: string, cursorDir: string) => EnableCursorMcpResult;
 
 const LOCK_RETRY_INTERVAL_MS = 50;
 const MAX_LOCK_ATTEMPTS = 100;
 
-function defaultEnableCursorMcp(cwd: string, id: string): EnableCursorMcpResult {
-    const cursorDir = syncCursorConfigDirEnv();
+/**
+ * Enable against the exact install path — do not re-resolve/trim
+ * {@link resolveCursorMcpConfigDir} (symlink targets with trailing whitespace
+ * would miss the mcp.json just written).
+ */
+function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): EnableCursorMcpResult {
     return spawnSync('agent', ['mcp', 'enable', id], {
         cwd,
         encoding: 'utf-8',
@@ -437,7 +441,8 @@ export function installCursorMcpOverlay(
         }
     };
 
-    const enable = (options.enableCursorMcp ?? defaultEnableCursorMcp)(cwd, serverId);
+    const enableFn = options.enableCursorMcp ?? defaultEnableCursorMcp;
+    const enable = enableFn(cwd, serverId, cursorDir);
 
     if (enable.status !== 0) {
         const detail = (enable.stderr || enable.stdout || '').trim();

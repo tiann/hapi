@@ -96,12 +96,33 @@ export function resolveDisplayLinksOwningSessionId(env = process.env) {
 }
 
 /**
+ * Match CLI precedence: a nonempty HAPI_API_URL override wins over settings.
+ * Whitespace-only / invalid overrides fail closed — never fall through to a
+ * saved settings hub (would POST CLI_API_TOKEN to the wrong origin).
+ *
  * @param {NodeJS.ProcessEnv} [env]
  * @param {{ settingsPath?: string }} [options]
+ * @returns {string}
  */
 export function resolveDisplayLinksHubBase(env = process.env, options = {}) {
-    const fromApi = env.HAPI_API_URL?.trim()
-    if (fromApi) return fromApi
+    if (typeof env.HAPI_API_URL === 'string') {
+        const fromApi = env.HAPI_API_URL.trim()
+        if (!fromApi) {
+            throw new Error(
+                'HAPI_API_URL is set but empty/whitespace; refusing to fall back to settings hub',
+            )
+        }
+        let parsed
+        try {
+            parsed = new URL(fromApi)
+        } catch {
+            throw new Error(`HAPI_API_URL is not a valid URL: ${fromApi}`)
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new Error(`HAPI_API_URL must be http(s): ${fromApi}`)
+        }
+        return fromApi
+    }
     const fromSettings = readHubFromSettings(resolveSettingsPath(env, options.settingsPath))
     if (fromSettings) return fromSettings
     return 'http://localhost:3006'

@@ -28,6 +28,36 @@ describe('resolveDisplayLinksHubBase', () => {
         }, { settingsPath: '/tmp/hapi-display-links-missing-settings.json' })).toBe('http://127.0.0.1:3006')
     })
 
+    it('fails closed on whitespace-only HAPI_API_URL (no settings hub fallback)', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-display-links-hub-ws-'))
+        try {
+            const settingsPath = join(root, 'settings.json')
+            writeFileSync(settingsPath, JSON.stringify({
+                apiUrl: 'http://127.0.0.1:4999',
+            }))
+            expect(() => resolveDisplayLinksHubBase({
+                HAPI_API_URL: '   ',
+            }, { settingsPath })).toThrow(/empty\/whitespace/)
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('fails closed on invalid HAPI_API_URL (no settings hub fallback)', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-display-links-hub-bad-'))
+        try {
+            const settingsPath = join(root, 'settings.json')
+            writeFileSync(settingsPath, JSON.stringify({
+                apiUrl: 'http://127.0.0.1:4999',
+            }))
+            expect(() => resolveDisplayLinksHubBase({
+                HAPI_API_URL: 'not a url',
+            }, { settingsPath })).toThrow(/not a valid URL/)
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
     it('ignores inherited HAPI_HOST when HAPI_API_URL is unset (CLI default hub)', () => {
         expect(resolveDisplayLinksHubBase({
             HAPI_HOST: 'http://stale-hub.example:3999',
