@@ -12,8 +12,11 @@ import {
     assertNonBlankHapiApiUrlOverride,
     displayLinksAuthRequestHeaders,
     displayLinksSessionRequestHeaders,
+    extractDisplayLinksPaintBase,
     handleDisplayLinksCommand,
+    looksLikeHref,
     parseDisplayLinksArgs,
+    resolveDisplayLinksPaintBaseWithRetry,
 } from './displayLinks'
 
 describe('parseDisplayLinksArgs', () => {
@@ -24,6 +27,16 @@ describe('parseDisplayLinksArgs', () => {
             sessionArg: null,
             href,
             title: 'Issue 1516',
+        })
+    })
+
+    it('treats a quoted leading-space href as URL-first (not a session arg)', () => {
+        expect(looksLikeHref('  https://example.com/report')).toBe(true)
+        expect(parseDisplayLinksArgs(['  https://example.com/report', 'Report'])).toEqual({
+            help: false,
+            sessionArg: null,
+            href: 'https://example.com/report',
+            title: 'Report',
         })
     })
 
@@ -261,5 +274,64 @@ describe('handleDisplayLinksCommand resolved hub base', () => {
             'http://hub.test:3006/api/auth',
             `http://hub.test:3006/api/sessions/${owningId}`,
         ])
+    })
+})
+
+describe('resolveDisplayLinksPaintBaseWithRetry', () => {
+    it('returns immediately when metadata already has a paint URL', async () => {
+        const fetchDetail = vi.fn()
+        const result = await resolveDisplayLinksPaintBaseWithRetry({
+            session: {
+                id: 's1',
+                metadata: { hapiDisplayLinksUrl: 'http://127.0.0.1:9/' },
+            },
+            hubBase: 'http://hub.test',
+            headers: {},
+            fetchDetail,
+            sleep: async () => {},
+        })
+        expect(result.paintBase).toBe('http://127.0.0.1:9/')
+        expect(fetchDetail).not.toHaveBeenCalled()
+    })
+
+    it('retries session GET when the first metadata lacks a paint URL', async () => {
+        const fetchDetail = vi.fn()
+            .mockResolvedValueOnce({
+                id: 's1',
+                metadata: {},
+            })
+            .mockResolvedValueOnce({
+                id: 's1',
+                metadata: { hapiDisplayLinksUrl: 'http://127.0.0.1:4242/' },
+            })
+        const sleeps: number[] = []
+        const result = await resolveDisplayLinksPaintBaseWithRetry({
+            session: { id: 's1', metadata: {} },
+            hubBase: 'http://hub.test',
+            headers: { Authorization: 'Bearer x' },
+            fetchDetail,
+            sleep: async (ms) => { sleeps.push(ms) },
+            attempts: 5,
+            delayMs: 10,
+        })
+        expect(result.paintBase).toBe('http://127.0.0.1:4242/')
+        expect(fetchDetail).toHaveBeenCalledTimes(2)
+        expect(fetchDetail).toHaveBeenCalledWith('http://hub.test', 's1', { Authorization: 'Bearer x' })
+        expect(sleeps.length).toBeGreaterThanOrEqual(1)
+    })
+
+    it('throws the restart-session error after exhausted retries', async () => {
+        const fetchDetail = vi.fn().mockResolvedValue({ id: 's1', metadata: {} })
+        await expect(resolveDisplayLinksPaintBaseWithRetry({
+            session: { id: 's1', metadata: {} },
+            hubBase: 'http://hub.test',
+            headers: {},
+            fetchDetail,
+            sleep: async () => {},
+            attempts: 3,
+            delayMs: 1,
+        })).rejects.toThrow(/hapiDisplayLinksUrl\/hapiMcpUrl/)
+        expect(fetchDetail).toHaveBeenCalledTimes(2)
+        expect(extractDisplayLinksPaintBase({})).toBeNull()
     })
 })

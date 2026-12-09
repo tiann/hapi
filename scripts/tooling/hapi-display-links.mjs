@@ -200,8 +200,27 @@ function sessionMatchesPrefix(session, prefix) {
     return agentIds.some((id) => typeof id === 'string' && id.startsWith(prefix))
 }
 
+/** True when the arg is an http(s) URL after trimming (quoted leading space OK). */
 function looksLikeHref(value) {
-    return typeof value === 'string' && /^https?:\/\//i.test(value)
+    return typeof value === 'string' && /^https?:\/\//i.test(value.trim())
+}
+
+function extractDisplayLinksPaintBase(metadata) {
+    if (!metadata || typeof metadata !== 'object') return null
+    if (typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()) {
+        return metadata.hapiDisplayLinksUrl.trim()
+    }
+    if (typeof metadata.hapiMcpUrl === 'string' && metadata.hapiMcpUrl.trim()) {
+        return metadata.hapiMcpUrl.trim()
+    }
+    return null
+}
+
+const PAINT_BASE_RETRY_ATTEMPTS = 5
+const PAINT_BASE_RETRY_DELAY_MS = 200
+
+function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 // Arg shapes:
@@ -211,13 +230,14 @@ const args = process.argv.slice(2)
 let sessionArg
 let href
 let title
-if (args.length > 0 && looksLikeHref(args[0]) && !SELF_TOKENS.has(args[0])) {
+if (args.length > 0 && looksLikeHref(args[0]) && !SELF_TOKENS.has(args[0].trim())) {
     sessionArg = null
-    href = args[0]
+    // Trim so a quoted leading-space href is not treated as a session arg.
+    href = args[0].trim()
     title = args[1]
 } else {
     sessionArg = args[0]
-    href = args[1]
+    href = typeof args[1] === 'string' ? args[1].trim() : args[1]
     title = args[2]
 }
 
@@ -369,12 +389,27 @@ if (wantsSelf) {
     }
 }
 
-// Prefer durable session listener; hapiMcpUrl can be a closed bridge after handoff.
-const paintBase = (typeof session.metadata?.hapiDisplayLinksUrl === 'string' && session.metadata.hapiDisplayLinksUrl.trim())
-    ? session.metadata.hapiDisplayLinksUrl.trim()
-    : (typeof session.metadata?.hapiMcpUrl === 'string' && session.metadata.hapiMcpUrl.trim()
-        ? session.metadata.hapiMcpUrl.trim()
-        : null)
+// Prefer durable listener; hapiMcpUrl can go stale after handoff. Retry when the
+// listener has queued metadata but the first GET raced ahead of hub ack
+// (same bound as CLI resolveDisplayLinksPaintBaseWithRetry).
+async function resolvePaintBaseWithRetry(initialSession) {
+    let current = initialSession
+    for (let attempt = 0; attempt < PAINT_BASE_RETRY_ATTEMPTS; attempt++) {
+        const found = extractDisplayLinksPaintBase(current?.metadata)
+        if (found) return { paintBase: found, session: current }
+        if (attempt >= PAINT_BASE_RETRY_ATTEMPTS - 1) break
+        await sleepMs(PAINT_BASE_RETRY_DELAY_MS)
+        const sessionId = typeof current?.id === 'string' ? current.id : null
+        if (!sessionId) break
+        const refreshed = await fetchSessionDetail(sessionId)
+        if (refreshed) current = refreshed
+    }
+    return { paintBase: null, session: current }
+}
+
+const paintResolved = await resolvePaintBaseWithRetry(session)
+session = paintResolved.session
+const paintBase = paintResolved.paintBase
 if (!paintBase) {
     console.error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
     process.exit(5)

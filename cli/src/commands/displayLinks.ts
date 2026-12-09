@@ -111,7 +111,9 @@ export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
         return {
             help: false,
             sessionArg: null,
-            href: args[0]!,
+            // Trim so a quoted leading-space href is not treated as a session arg
+            // and still reaches the shared URL parser as a clean http(s) string.
+            href: (args[0] ?? '').trim(),
             title: args[1],
         }
     }
@@ -123,13 +125,78 @@ export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
     return {
         help: false,
         sessionArg: args[0] ?? null,
-        href: args[1]!,
+        href: (args[1] ?? '').trim(),
         title: args[2],
     }
 }
 
-function looksLikeHref(value: string): boolean {
-    return /^https?:\/\//i.test(value)
+/** True when the arg is an http(s) URL after trimming (quoted leading space OK). */
+export function looksLikeHref(value: string): boolean {
+    return /^https?:\/\//i.test(value.trim())
+}
+
+/** Prefer durable listener URL; fall back to hapiMcpUrl. */
+export function extractDisplayLinksPaintBase(
+    metadata: Record<string, unknown> | null | undefined,
+): string | null {
+    if (!metadata) return null
+    if (typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()) {
+        return metadata.hapiDisplayLinksUrl.trim()
+    }
+    if (typeof metadata.hapiMcpUrl === 'string' && metadata.hapiMcpUrl.trim()) {
+        return metadata.hapiMcpUrl.trim()
+    }
+    return null
+}
+
+const PAINT_BASE_RETRY_ATTEMPTS = 5
+const PAINT_BASE_RETRY_DELAY_MS = 200
+
+function sleepMs(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * Loopback metadata is queued at listener start — a session GET can race ahead
+ * of the hub acknowledgement. Boundedly refresh the session until the paint
+ * URL appears (or give up with the same restart-session error).
+ */
+export async function resolveDisplayLinksPaintBaseWithRetry(options: {
+    session: Record<string, unknown>
+    hubBase: string
+    headers: Record<string, string>
+    fetchDetail?: (
+        hubBase: string,
+        sessionId: string,
+        headers: Record<string, string>,
+    ) => Promise<Record<string, unknown> | null>
+    sleep?: (ms: number) => Promise<void>
+    attempts?: number
+    delayMs?: number
+}): Promise<{ paintBase: string, session: Record<string, unknown> }> {
+    const attempts = options.attempts ?? PAINT_BASE_RETRY_ATTEMPTS
+    const delayMs = options.delayMs ?? PAINT_BASE_RETRY_DELAY_MS
+    const sleep = options.sleep ?? sleepMs
+    const fetchDetail = options.fetchDetail ?? fetchSessionDetail
+    let session = options.session
+
+    for (let attempt = 0; attempt < attempts; attempt++) {
+        const metadata = session.metadata && typeof session.metadata === 'object'
+            ? session.metadata as Record<string, unknown>
+            : {}
+        const paintBase = extractDisplayLinksPaintBase(metadata)
+        if (paintBase) {
+            return { paintBase, session }
+        }
+        if (attempt >= attempts - 1) break
+        await sleep(delayMs)
+        const sessionId = typeof session.id === 'string' ? session.id : null
+        if (!sessionId) break
+        const refreshed = await fetchDetail(options.hubBase, sessionId, options.headers)
+        if (refreshed) session = refreshed
+    }
+
+    throw new Error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
 }
 
 function showHelp(): void {
@@ -295,20 +362,14 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     // stays unhardened (core follow-up); this only gates display-links paths.
     const hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
     const headers = await authHeaders(hubBase)
-    const session = await resolveSession(hubBase, parsed.sessionArg, headers)
-    const metadata = session.metadata && typeof session.metadata === 'object'
-        ? session.metadata as Record<string, unknown>
-        : {}
-    // Prefer the session-owned durable listener; hapiMcpUrl can go stale after a
-    // remote→local handoff closes HappyServer while leaving metadata behind.
-    const paintBase = typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()
-        ? metadata.hapiDisplayLinksUrl.trim()
-        : (typeof metadata.hapiMcpUrl === 'string' && metadata.hapiMcpUrl.trim()
-            ? metadata.hapiMcpUrl.trim()
-            : null)
-    if (!paintBase) {
-        throw new Error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
-    }
+    const initialSession = await resolveSession(hubBase, parsed.sessionArg, headers)
+    // Prefer durable listener; hapiMcpUrl can go stale after handoff. Retry when
+    // the listener has queued metadata but the first GET raced ahead of ack.
+    const { paintBase, session } = await resolveDisplayLinksPaintBaseWithRetry({
+        session: initialSession,
+        hubBase,
+        headers,
+    })
     const paintOrigin = assertDisplayLinksPaintBase(paintBase)
 
     const sessionId = typeof session.id === 'string' ? session.id : 'unknown'
