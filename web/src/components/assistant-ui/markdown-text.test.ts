@@ -65,6 +65,28 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
     })
 
+    it.each([
+        'https://example.com/資料（改訂版）.pdf',
+        'https://example.com/files/設計－改訂.pdf',
+    ])('preserves filename punctuation in the complete destination: %s', (url) => {
+        expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
+    })
+
+    it('repairs emphasis after a table separator has been padded', () => {
+        const markdown = '| A | B |\n| --- |\n| one | two |\n\n预览 **https://example.com/preview**，后续'
+        expect(render(markdown)).toContain(
+            '<p>预览 <strong><a href="https://example.com/preview">https://example.com/preview</a></strong>，后续</p>'
+        )
+    })
+
+    it.each(['https://example.com/notes', 'http://example.com/notes'])(
+        'keeps intraword underscores literal around %s', (url) => {
+            expect(render(`file__${url}__，`)).toBe(
+                `<p>file__<a href="${url}__">${url}__</a>，</p>`
+            )
+        }
+    )
+
     it('preserves trailing underscores in custom protocol destinations', () => {
         expect(render('editor://open?file=Notes_，')).toBe(
             '<p><a href="editor://open?file=Notes_">editor://open?file=Notes_</a>，</p>'

@@ -4,9 +4,9 @@
  * GFM can swallow punctuation, following prose and closing emphasis delimiters
  * into a URL. Move the suffix out and repair a matching emphasis wrapper.
  */
-// The CJK Symbols and Punctuation block also contains letters, numbers and
-// combining marks (e.g. 々), which may be valid URL path characters.
-const CJK_PUNCT = /(?![\p{L}\p{M}\p{N}])[\u3000-\u303F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65\u2018-\u201F\u2026]/u
+// Use prose punctuation rather than fullwidth character ranges: filenames
+// can contain fullwidth hyphens and other non-boundary characters.
+const CJK_PUNCT = /[、。，．；：！？　（）［］｛｝＜＞〈〉《》「」『』【】〔〕〖〗〘〙〚〛｟｠｢｣“”‘’…｡､]/u
 // Keep bracket-only suffixes that may be part of the URL (#479/#486).
 const BRACKETS_ONLY = /^[（）［］｛｝＜＞〈〉《》「」『』【】〔〕〖〗〘〙〚〛｟｠｢｣]+$/
 const TRAILING_ASCII_PUNCT = /[*_~.,:;!?'"]+$/
@@ -40,7 +40,7 @@ function punctuationBoundary(url: string): number {
                 if (url[end] === url[i]) depth++
                 if (url[end] === closer && --depth === 0) break
             }
-            if (depth === 0 && /^[/?#]/.test(url.slice(end + 1))) {
+            if (depth === 0 && /^(?:[/?#]|\.[\p{L}\p{N}])/u.test(url.slice(end + 1))) {
                 i = end
                 continue
             }
@@ -50,11 +50,19 @@ function punctuationBoundary(url: string): number {
     return -1
 }
 
-function unescapedOpening(source: string, start: number | undefined, opening: string): boolean {
+function canOpenEmphasis(source: string, start: number | undefined, opening: string): boolean {
     if (start === undefined || source.slice(start - opening.length, start) !== opening) return false
     let slashes = 0
     for (let i = start - opening.length - 1; i >= 0 && source[i] === '\\'; i--) slashes++
-    return slashes % 2 === 0
+    if (slashes % 2 !== 0) return false
+
+    const before = source.slice(0, start - opening.length).match(/.$/u)?.[0] ?? '\n'
+    const after = source.slice(start).match(/^./u)?.[0] ?? '\n'
+    const beforePunct = /[\p{P}\p{S}]/u.test(before)
+    const afterPunct = /[\p{P}\p{S}]/u.test(after)
+    const leftFlanking = !/\s/u.test(after) && (!afterPunct || /\s/u.test(before) || beforePunct)
+    const rightFlanking = !/\s/u.test(before) && (!beforePunct || /\s/u.test(after) || afterPunct)
+    return leftFlanking && (opening[0] !== '_' || !rightFlanking || beforePunct)
 }
 
 function visitLinks(node: MdastNode, source?: string): void {
@@ -98,8 +106,12 @@ function visitLinks(node: MdastNode, source?: string): void {
         const closing = custom ? candidateTail : tail.match(/^([*_~])\1*/)?.[0]
         const sourceStart = linkStart ?? child.data?.autolinkStart
         const wrapper = opening === closing && opening
-            && (source === undefined || unescapedOpening(source, sourceStart, opening))
+            && (source === undefined || canOpenEmphasis(source, sourceStart, opening))
             ? emphasisType(opening) : undefined
+        if (!wrapper && candidateTail?.startsWith('_')) {
+            trimmed = url.slice(0, boundary).replace(TRAILING_CUSTOM_PUNCT, '')
+            tail = url.slice(trimmed.length)
+        }
         if (custom && wrapper && closing) {
             trimmed = trimmed.slice(0, -closing.length)
             tail = url.slice(trimmed.length)
