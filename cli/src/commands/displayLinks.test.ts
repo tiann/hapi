@@ -14,7 +14,9 @@ import {
     displayLinksSessionRequestHeaders,
     extractDisplayLinksPaintBase,
     handleDisplayLinksCommand,
+    isDisplayLinksLoopbackRefused,
     looksLikeHref,
+    MISSING_OWNING_SESSION_STAMP_ERROR,
     parseDisplayLinksArgs,
     resolveDisplayLinksPaintBaseWithRetry,
 } from './displayLinks'
@@ -320,6 +322,40 @@ describe('resolveDisplayLinksPaintBaseWithRetry', () => {
         expect(sleeps.length).toBeGreaterThanOrEqual(1)
     })
 
+    it('refreshes when the first paint URL is a closed loopback (old then replacement)', async () => {
+        const refused = Object.assign(new TypeError('fetch failed'), {
+            cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9'), { code: 'ECONNREFUSED' }),
+        })
+        expect(isDisplayLinksLoopbackRefused(refused)).toBe(true)
+
+        const fetchDetail = vi.fn().mockResolvedValue({
+            id: 's1',
+            metadata: { hapiDisplayLinksUrl: 'http://127.0.0.1:4242/' },
+        })
+        const probe = vi.fn()
+            .mockRejectedValueOnce(refused)
+            .mockResolvedValueOnce(undefined)
+
+        const result = await resolveDisplayLinksPaintBaseWithRetry({
+            session: {
+                id: 's1',
+                metadata: { hapiDisplayLinksUrl: 'http://127.0.0.1:9/' },
+            },
+            hubBase: 'http://hub.test',
+            headers: {},
+            fetchDetail,
+            probe,
+            sleep: async () => {},
+            attempts: 4,
+            delayMs: 1,
+        })
+        expect(result.paintBase).toBe('http://127.0.0.1:4242/')
+        expect(probe).toHaveBeenCalledTimes(2)
+        expect(probe).toHaveBeenNthCalledWith(1, 'http://127.0.0.1:9/')
+        expect(probe).toHaveBeenNthCalledWith(2, 'http://127.0.0.1:4242/')
+        expect(fetchDetail).toHaveBeenCalledTimes(1)
+    })
+
     it('throws the restart-session error after exhausted retries', async () => {
         const fetchDetail = vi.fn().mockResolvedValue({ id: 's1', metadata: {} })
         await expect(resolveDisplayLinksPaintBaseWithRetry({
@@ -333,5 +369,14 @@ describe('resolveDisplayLinksPaintBaseWithRetry', () => {
         })).rejects.toThrow(/hapiDisplayLinksUrl\/hapiMcpUrl/)
         expect(fetchDetail).toHaveBeenCalledTimes(2)
         expect(extractDisplayLinksPaintBase({})).toBeNull()
+    })
+})
+
+describe('MISSING_OWNING_SESSION_STAMP_ERROR', () => {
+    it('does not advise a bare UUID without the owning stamp', () => {
+        expect(MISSING_OWNING_SESSION_STAMP_ERROR).toMatch(/Rerun inside the target HAPI-wrapped session/)
+        expect(MISSING_OWNING_SESSION_STAMP_ERROR).toMatch(/export the owning session/)
+        expect(MISSING_OWNING_SESSION_STAMP_ERROR).not.toMatch(/pass the chat URL uuid explicitly/)
+        expect(MISSING_OWNING_SESSION_STAMP_ERROR).toMatch(/bare UUID argument still needs the stamp/)
     })
 })

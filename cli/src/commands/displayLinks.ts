@@ -156,10 +156,51 @@ function sleepMs(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/** True when fetch failed because nothing is listening on the paint loopback. */
+export function isDisplayLinksLoopbackRefused(error: unknown): boolean {
+    const codes = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH'])
+    let current: unknown = error
+    for (let depth = 0; depth < 4 && current; depth++) {
+        if (typeof current === 'object' && current !== null) {
+            const record = current as { code?: unknown, cause?: unknown, message?: unknown }
+            if (typeof record.code === 'string' && codes.has(record.code)) return true
+            const message = typeof record.message === 'string' ? record.message : ''
+            if (/ECONNREFUSED|ECONNRESET/i.test(message)) return true
+            current = record.cause
+            continue
+        }
+        if (typeof current === 'string' && /ECONNREFUSED|ECONNRESET/i.test(current)) return true
+        break
+    }
+    return false
+}
+
+/**
+ * Prove the paint listener accepts a TCP connection without publishing a card.
+ * GET returns 404 from a live handler; connection refused means a stale URL.
+ */
+export async function probeDisplayLinksPaintBase(
+    paintBase: string,
+    fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+    const origin = assertDisplayLinksPaintBase(paintBase)
+    const url = new URL(DISPLAY_LINKS_LOCAL_PATH, origin).toString()
+    try {
+        await fetchImpl(url, {
+            method: 'GET',
+            redirect: 'error',
+            signal: AbortSignal.timeout(750),
+        })
+    } catch (error) {
+        if (isDisplayLinksLoopbackRefused(error)) throw error
+        // HTTP response / non-refused network noise still means a listener answered.
+    }
+}
+
 /**
  * Loopback metadata is queued at listener start — a session GET can race ahead
- * of the hub acknowledgement. Boundedly refresh the session until the paint
- * URL appears (or give up with the same restart-session error).
+ * of the hub acknowledgement, or still report a closed listener's URL after
+ * reopen. Boundedly refresh until a reachable paint URL appears.
  */
 export async function resolveDisplayLinksPaintBaseWithRetry(options: {
     session: Record<string, unknown>
@@ -173,12 +214,16 @@ export async function resolveDisplayLinksPaintBaseWithRetry(options: {
     sleep?: (ms: number) => Promise<void>
     attempts?: number
     delayMs?: number
+    /** When set, a nonempty URL that fails this probe is treated as stale. */
+    probe?: (paintBase: string) => Promise<void>
 }): Promise<{ paintBase: string, session: Record<string, unknown> }> {
     const attempts = options.attempts ?? PAINT_BASE_RETRY_ATTEMPTS
     const delayMs = options.delayMs ?? PAINT_BASE_RETRY_DELAY_MS
     const sleep = options.sleep ?? sleepMs
     const fetchDetail = options.fetchDetail ?? fetchSessionDetail
+    const probe = options.probe
     let session = options.session
+    let lastRefused: unknown = null
 
     for (let attempt = 0; attempt < attempts; attempt++) {
         const metadata = session.metadata && typeof session.metadata === 'object'
@@ -186,7 +231,17 @@ export async function resolveDisplayLinksPaintBaseWithRetry(options: {
             : {}
         const paintBase = extractDisplayLinksPaintBase(metadata)
         if (paintBase) {
-            return { paintBase, session }
+            if (!probe) {
+                return { paintBase, session }
+            }
+            try {
+                await probe(paintBase)
+                return { paintBase, session }
+            } catch (error) {
+                if (!isDisplayLinksLoopbackRefused(error)) throw error
+                lastRefused = error
+                // Stale closed listener — refresh within the same budget.
+            }
         }
         if (attempt >= attempts - 1) break
         await sleep(delayMs)
@@ -196,8 +251,22 @@ export async function resolveDisplayLinksPaintBaseWithRetry(options: {
         if (refreshed) session = refreshed
     }
 
+    if (lastRefused) {
+        throw new Error(
+            'session display-links listener URL is unreachable (stale loopback after reopen; restart session CLI)',
+            { cause: lastRefused },
+        )
+    }
     throw new Error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
 }
+
+/** Recovery copy when neither owning-session env is set (do not suggest a bare UUID). */
+export const MISSING_OWNING_SESSION_STAMP_ERROR =
+    'cannot self-resolve session: owning chat id is not set '
+    + '($HAPI_CURSOR_ORIGIN_SESSION_ID or $HAPI_SESSION_ID). '
+    + 'Rerun inside the target HAPI-wrapped session, or export the owning session '
+    + 'environment variable for that chat (remote Cursor: prefer '
+    + '$HAPI_CURSOR_ORIGIN_SESSION_ID — a bare UUID argument still needs the stamp).'
 
 function showHelp(): void {
     console.log(`
@@ -292,12 +361,7 @@ async function resolveSession(
 
     if (wantsSelf) {
         if (!owningSessionId) {
-            throw new Error(
-                'cannot self-resolve session: owning chat id is not set '
-                + '($HAPI_CURSOR_ORIGIN_SESSION_ID or $HAPI_SESSION_ID). '
-                + 'Run inside the target HAPI-wrapped session, or pass the chat URL uuid explicitly '
-                + '(remote Cursor: do not trust a worker-row $HAPI_SESSION_ID alone).'
-            )
+            throw new Error(MISSING_OWNING_SESSION_STAMP_ERROR)
         }
         const session = await fetchSessionDetail(hubBase, owningSessionId, headers)
         if (!session) {
@@ -369,6 +433,7 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
         session: initialSession,
         hubBase,
         headers,
+        probe: probeDisplayLinksPaintBase,
     })
     const paintOrigin = assertDisplayLinksPaintBase(paintBase)
 

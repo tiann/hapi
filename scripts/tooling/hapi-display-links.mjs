@@ -346,8 +346,9 @@ if (wantsSelf) {
         console.error(
             'cannot self-resolve session: owning chat id is not set '
             + '($HAPI_CURSOR_ORIGIN_SESSION_ID or $HAPI_SESSION_ID). '
-            + 'Run inside the target HAPI-wrapped session, or pass the chat URL uuid explicitly '
-            + '(remote Cursor: do not trust a worker-row $HAPI_SESSION_ID alone).',
+            + 'Rerun inside the target HAPI-wrapped session, or export the owning session '
+            + 'environment variable for that chat (remote Cursor: prefer '
+            + '$HAPI_CURSOR_ORIGIN_SESSION_ID — a bare UUID argument still needs the stamp).',
         )
         process.exit(4)
     }
@@ -389,14 +390,55 @@ if (wantsSelf) {
     }
 }
 
+function isDisplayLinksLoopbackRefused(error) {
+    const codes = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH'])
+    let current = error
+    for (let depth = 0; depth < 4 && current; depth++) {
+        if (current && typeof current === 'object') {
+            if (typeof current.code === 'string' && codes.has(current.code)) return true
+            if (typeof current.message === 'string' && /ECONNREFUSED|ECONNRESET/i.test(current.message)) {
+                return true
+            }
+            current = current.cause
+            continue
+        }
+        if (typeof current === 'string' && /ECONNREFUSED|ECONNRESET/i.test(current)) return true
+        break
+    }
+    return false
+}
+
+async function probeDisplayLinksPaintBase(paintBase) {
+    const origin = assertDisplayLinksPaintBase(paintBase)
+    const url = new URL(DISPLAY_LINKS_LOCAL_PATH, origin).toString()
+    try {
+        await hubFetch(url, {
+            method: 'GET',
+            signal: AbortSignal.timeout(750),
+        })
+    } catch (error) {
+        if (isDisplayLinksLoopbackRefused(error)) throw error
+        // Live listener answered with a non-refused error/HTTP response.
+    }
+}
+
 // Prefer durable listener; hapiMcpUrl can go stale after handoff. Retry when the
-// listener has queued metadata but the first GET raced ahead of hub ack
-// (same bound as CLI resolveDisplayLinksPaintBaseWithRetry).
+// listener has queued metadata but the first GET raced ahead of hub ack, or when
+// reopen left a closed listener URL in hub metadata (CLI twin).
 async function resolvePaintBaseWithRetry(initialSession) {
     let current = initialSession
+    let lastRefused = null
     for (let attempt = 0; attempt < PAINT_BASE_RETRY_ATTEMPTS; attempt++) {
         const found = extractDisplayLinksPaintBase(current?.metadata)
-        if (found) return { paintBase: found, session: current }
+        if (found) {
+            try {
+                await probeDisplayLinksPaintBase(found)
+                return { paintBase: found, session: current, refused: null }
+            } catch (error) {
+                if (!isDisplayLinksLoopbackRefused(error)) throw error
+                lastRefused = error
+            }
+        }
         if (attempt >= PAINT_BASE_RETRY_ATTEMPTS - 1) break
         await sleepMs(PAINT_BASE_RETRY_DELAY_MS)
         const sessionId = typeof current?.id === 'string' ? current.id : null
@@ -404,14 +446,20 @@ async function resolvePaintBaseWithRetry(initialSession) {
         const refreshed = await fetchSessionDetail(sessionId)
         if (refreshed) current = refreshed
     }
-    return { paintBase: null, session: current }
+    return { paintBase: null, session: current, refused: lastRefused }
 }
 
 const paintResolved = await resolvePaintBaseWithRetry(session)
 session = paintResolved.session
 const paintBase = paintResolved.paintBase
 if (!paintBase) {
-    console.error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
+    if (paintResolved.refused) {
+        console.error(
+            'session display-links listener URL is unreachable (stale loopback after reopen; restart session CLI)',
+        )
+    } else {
+        console.error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
+    }
     process.exit(5)
 }
 let paintOrigin
