@@ -6,6 +6,7 @@ import {
     DISPLAY_LINKS_TOKEN_HEADER,
     ensureDisplayLinksToken,
 } from '@/claude/utils/displayLinksAuth'
+import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
 import { configuration } from '@/configuration'
 import { initializeToken } from '@/ui/tokenInit'
 import type { CommandDefinition } from './types'
@@ -13,16 +14,18 @@ import type { CommandDefinition } from './types'
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
 const LOCAL_SESSION_ONLY_ERROR =
     'display-links only supports the current local session; run inside the target HAPI-wrapped session. '
-    + 'An explicit session prefix is only accepted when it matches the current $HAPI_SESSION_ID.'
+    + 'An explicit session prefix is only accepted when it matches the owning chat id '
+    + '($HAPI_CURSOR_ORIGIN_SESSION_ID when set, else $HAPI_SESSION_ID).'
 
 /**
  * hapiMcpUrl is loopback on the owning CLI. Opening it for another hub session
  * hits the caller host (wrong server / coincident port). Self tokens and the
- * current $HAPI_SESSION_ID (full id or prefix) are the only safe targets.
+ * owning chat id (full id or prefix) are the only safe targets — not a
+ * remote-Cursor worker-row $HAPI_SESSION_ID when origin is stamped.
  */
 export function assertLocalDisplayLinksTarget(
     sessionArg: string | null,
-    selfSessionId: string = process.env.HAPI_SESSION_ID?.trim() ?? ''
+    selfSessionId: string = resolveDisplayLinksOwningSessionId(),
 ): void {
     if (!sessionArg || SELF_TOKENS.has(sessionArg)) {
         return
@@ -126,7 +129,8 @@ ${chalk.bold('Notes:')}
   urls are http/https only. javascript/data/vbscript/file are rejected.
 
 ${chalk.bold('Env:')}
-  HAPI_SESSION_ID (self-target), HAPI_API_URL / CLI_API_TOKEN
+  HAPI_CURSOR_ORIGIN_SESSION_ID (Cursor owning chat; preferred) or HAPI_SESSION_ID,
+  HAPI_API_URL / CLI_API_TOKEN
 `)
 }
 
@@ -182,19 +186,23 @@ async function resolveSession(
     headers: Record<string, string>
 ): Promise<Record<string, unknown>> {
     const wantsSelf = !sessionArg || SELF_TOKENS.has(sessionArg)
-    const hapiSessionId = process.env.HAPI_SESSION_ID?.trim()
+    // Owning chat row — never a remote-Cursor worker id when origin is stamped.
+    const owningSessionId = resolveDisplayLinksOwningSessionId()
 
     if (wantsSelf) {
-        if (!hapiSessionId) {
+        if (!owningSessionId) {
             throw new Error(
-                'cannot self-resolve session: $HAPI_SESSION_ID is not set. '
-                + 'Run inside the target HAPI-wrapped session (self-target). '
-                + 'An explicit session prefix is only accepted when it matches the current $HAPI_SESSION_ID.'
+                'cannot self-resolve session: owning chat id is not set '
+                + '($HAPI_CURSOR_ORIGIN_SESSION_ID or $HAPI_SESSION_ID). '
+                + 'Run inside the target HAPI-wrapped session, or pass the chat URL uuid explicitly '
+                + '(remote Cursor: do not trust a worker-row $HAPI_SESSION_ID alone).'
             )
         }
-        const session = await fetchSessionDetail(hapiSessionId, headers)
+        const session = await fetchSessionDetail(owningSessionId, headers)
         if (!session) {
-            throw new Error(`GET /api/sessions/${hapiSessionId} failed (HAPI_SESSION_ID set but hub has no such row)`)
+            throw new Error(
+                `GET /api/sessions/${owningSessionId} failed (owning chat id set but hub has no such row)`
+            )
         }
         return session
     }
@@ -205,11 +213,13 @@ async function resolveSession(
         if (session) return session
     }
 
-    // Accepted self-prefix of $HAPI_SESSION_ID → detail GET only (no list scan).
-    if (hapiSessionId && hapiSessionId.startsWith(sessionArg)) {
-        const session = await fetchSessionDetail(hapiSessionId, headers)
+    // Accepted self-prefix of owning chat id → detail GET only (no list scan).
+    if (owningSessionId && owningSessionId.startsWith(sessionArg)) {
+        const session = await fetchSessionDetail(owningSessionId, headers)
         if (!session) {
-            throw new Error(`GET /api/sessions/${hapiSessionId} failed (accepted self prefix but hub has no such row)`)
+            throw new Error(
+                `GET /api/sessions/${owningSessionId} failed (accepted self prefix but hub has no such row)`
+            )
         }
         return session
     }

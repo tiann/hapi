@@ -28,6 +28,7 @@ import { homedir } from 'node:os'
 import {
     resolveDisplayLinksCliToken,
     resolveDisplayLinksHubBase,
+    resolveDisplayLinksOwningSessionId,
 } from './hapi-display-links-hub.mjs'
 
 const HAPI_HOST = resolveDisplayLinksHubBase()
@@ -151,13 +152,15 @@ function ensureDisplayLinksTokenFile(tokenPath) {
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
 const LOCAL_SESSION_ONLY_ERROR =
     'display-links only supports the current local session; run inside the target HAPI-wrapped session. '
-    + 'An explicit session prefix is only accepted when it matches the current $HAPI_SESSION_ID.'
+    + 'An explicit session prefix is only accepted when it matches the owning chat id '
+    + '($HAPI_CURSOR_ORIGIN_SESSION_ID when set, else $HAPI_SESSION_ID).'
 
 function assertLocalDisplayLinksTarget(sessionArg) {
     if (!sessionArg || SELF_TOKENS.has(sessionArg)) {
         return
     }
-    const selfSessionId = process.env.HAPI_SESSION_ID?.trim() ?? ''
+    // Same rule as CLI: origin stamp beats worker-row HAPI_SESSION_ID.
+    const selfSessionId = resolveDisplayLinksOwningSessionId()
     if (selfSessionId && (sessionArg === selfSessionId || selfSessionId.startsWith(sessionArg))) {
         return
     }
@@ -225,7 +228,8 @@ if (args.length > 0 && looksLikeHref(args[0]) && !SELF_TOKENS.has(args[0])) {
 
 if (!href) {
     console.error('usage: hapi-display-links.mjs [self] <href> [title]')
-    console.error('  or: HAPI_SESSION_ID=<uuid> hapi-display-links.mjs <href> [title]')
+    console.error('  or: HAPI_CURSOR_ORIGIN_SESSION_ID=<chat-uuid> hapi-display-links.mjs <href> [title]')
+    console.error('  (non-Cursor: HAPI_SESSION_ID=<uuid>; remote Cursor: prefer origin / chat URL uuid)')
     process.exit(2)
 }
 
@@ -311,20 +315,23 @@ async function listSessions() {
 
 let session
 const wantsSelf = !sessionArg || SELF_TOKENS.has(sessionArg)
-const hapiSessionId = process.env.HAPI_SESSION_ID?.trim()
+const owningSessionId = resolveDisplayLinksOwningSessionId()
 
 if (wantsSelf) {
-    if (!hapiSessionId) {
+    if (!owningSessionId) {
         console.error(
-            'cannot self-resolve session: $HAPI_SESSION_ID is not set. '
-            + 'Run inside the target HAPI-wrapped session (self-target). '
-            + 'An explicit session prefix is only accepted when it matches the current $HAPI_SESSION_ID.',
+            'cannot self-resolve session: owning chat id is not set '
+            + '($HAPI_CURSOR_ORIGIN_SESSION_ID or $HAPI_SESSION_ID). '
+            + 'Run inside the target HAPI-wrapped session, or pass the chat URL uuid explicitly '
+            + '(remote Cursor: do not trust a worker-row $HAPI_SESSION_ID alone).',
         )
         process.exit(4)
     }
-    session = await fetchSessionDetail(hapiSessionId)
+    session = await fetchSessionDetail(owningSessionId)
     if (!session) {
-        console.error(`GET /api/sessions/${hapiSessionId} failed (HAPI_SESSION_ID set but hub has no such row)`)
+        console.error(
+            `GET /api/sessions/${owningSessionId} failed (owning chat id set but hub has no such row)`,
+        )
         process.exit(4)
     }
 } else {
@@ -332,11 +339,13 @@ if (wantsSelf) {
     if (looksFull) {
         session = await fetchSessionDetail(sessionArg)
     }
-    // Accepted self-prefix of $HAPI_SESSION_ID → detail GET only (no list scan).
-    if (!session && hapiSessionId && hapiSessionId.startsWith(sessionArg)) {
-        session = await fetchSessionDetail(hapiSessionId)
+    // Accepted self-prefix of owning chat id → detail GET only (no list scan).
+    if (!session && owningSessionId && owningSessionId.startsWith(sessionArg)) {
+        session = await fetchSessionDetail(owningSessionId)
         if (!session) {
-            console.error(`GET /api/sessions/${hapiSessionId} failed (accepted self prefix but hub has no such row)`)
+            console.error(
+                `GET /api/sessions/${owningSessionId} failed (accepted self prefix but hub has no such row)`,
+            )
             process.exit(4)
         }
     }

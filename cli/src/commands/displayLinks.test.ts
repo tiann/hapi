@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import {
+    HAPI_CURSOR_ORIGIN_SESSION_ID_ENV,
+    HAPI_SESSION_ID_ENV,
+    resolveDisplayLinksOwningSessionId,
+} from '@/agent/hapiSessionEnv'
 import { configuration } from '@/configuration'
 import {
     assertDisplayLinksPaintBase,
@@ -67,40 +72,79 @@ describe('assertDisplayLinksPaintBase', () => {
     })
 })
 
-describe('assertLocalDisplayLinksTarget', () => {
-    const previous = process.env.HAPI_SESSION_ID
-    const selfId = '2acd2599-525c-4774-825f-09ce7802549d'
+describe('resolveDisplayLinksOwningSessionId', () => {
+    const previousSession = process.env[HAPI_SESSION_ID_ENV]
+    const previousOrigin = process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+    const chatId = '2acd2599-525c-4774-825f-09ce7802549d'
+    const workerId = '9b46cfe7-daf1-446a-bb24-a23208ed9e2a'
 
     afterEach(() => {
-        if (previous === undefined) {
-            delete process.env.HAPI_SESSION_ID
-        } else {
-            process.env.HAPI_SESSION_ID = previous
-        }
+        if (previousSession === undefined) delete process.env[HAPI_SESSION_ID_ENV]
+        else process.env[HAPI_SESSION_ID_ENV] = previousSession
+        if (previousOrigin === undefined) delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+        else process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = previousOrigin
+    })
+
+    it('uses Cursor origin when stamped and ignores worker-row HAPI_SESSION_ID', () => {
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = chatId
+        process.env[HAPI_SESSION_ID_ENV] = workerId
+        expect(resolveDisplayLinksOwningSessionId()).toBe(chatId)
+    })
+
+    it('uses HAPI_SESSION_ID only when origin is unset', () => {
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+        process.env[HAPI_SESSION_ID_ENV] = chatId
+        expect(resolveDisplayLinksOwningSessionId()).toBe(chatId)
+    })
+})
+
+describe('assertLocalDisplayLinksTarget', () => {
+    const previousSession = process.env[HAPI_SESSION_ID_ENV]
+    const previousOrigin = process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+    const selfId = '2acd2599-525c-4774-825f-09ce7802549d'
+    const workerId = '9b46cfe7-daf1-446a-bb24-a23208ed9e2a'
+
+    afterEach(() => {
+        if (previousSession === undefined) delete process.env[HAPI_SESSION_ID_ENV]
+        else process.env[HAPI_SESSION_ID_ENV] = previousSession
+        if (previousOrigin === undefined) delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+        else process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = previousOrigin
     })
 
     it('allows omitted session arg and self tokens', () => {
-        process.env.HAPI_SESSION_ID = selfId
+        process.env[HAPI_SESSION_ID_ENV] = selfId
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
         expect(() => assertLocalDisplayLinksTarget(null)).not.toThrow()
         expect(() => assertLocalDisplayLinksTarget('self')).not.toThrow()
         expect(() => assertLocalDisplayLinksTarget('@me')).not.toThrow()
     })
 
     it('allows targeting the current session by id or prefix', () => {
-        process.env.HAPI_SESSION_ID = selfId
+        process.env[HAPI_SESSION_ID_ENV] = selfId
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
         expect(() => assertLocalDisplayLinksTarget(selfId)).not.toThrow()
         expect(() => assertLocalDisplayLinksTarget(selfId.slice(0, 8))).not.toThrow()
     })
 
+    it('accepts operator chat uuid when origin is stamped even if HAPI_SESSION_ID is a worker row', () => {
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = selfId
+        process.env[HAPI_SESSION_ID_ENV] = workerId
+        expect(() => assertLocalDisplayLinksTarget(selfId)).not.toThrow()
+        expect(() => assertLocalDisplayLinksTarget(selfId.slice(0, 8))).not.toThrow()
+        expect(() => assertLocalDisplayLinksTarget(workerId)).toThrow(/owning chat id/)
+    })
+
     it('refuses another session id so loopback hapiMcpUrl is not opened on the caller', () => {
-        process.env.HAPI_SESSION_ID = selfId
+        process.env[HAPI_SESSION_ID_ENV] = selfId
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
         expect(() => assertLocalDisplayLinksTarget('9b46cfe7-daf1-446a-bb24-a23208ed9e2a')).toThrow(
             /current local session/
         )
     })
 
-    it('refuses an explicit prefix when HAPI_SESSION_ID is unset', () => {
-        delete process.env.HAPI_SESSION_ID
+    it('refuses an explicit prefix when owning chat id is unset', () => {
+        delete process.env[HAPI_SESSION_ID_ENV]
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
         expect(() => assertLocalDisplayLinksTarget('9b46cfe7')).toThrow(/current local session/)
     })
 })

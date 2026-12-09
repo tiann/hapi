@@ -64,6 +64,23 @@ export function resolveDisplayLinksCliToken(env = process.env, options = {}) {
 }
 
 /**
+ * Owning operator-chat hub row for display-links self-target.
+ * Prefer HAPI_CURSOR_ORIGIN_SESSION_ID (Cursor ACP launcher stamp) when set —
+ * never fall through to HAPI_SESSION_ID in that case (remote Cursor worker-row
+ * bug). When origin is unset, HAPI_SESSION_ID is the chat (non-Cursor).
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string}
+ */
+export function resolveDisplayLinksOwningSessionId(env = process.env) {
+    const origin = typeof env.HAPI_CURSOR_ORIGIN_SESSION_ID === 'string'
+        ? env.HAPI_CURSOR_ORIGIN_SESSION_ID.trim()
+        : ''
+    if (origin) return origin
+    return typeof env.HAPI_SESSION_ID === 'string' ? env.HAPI_SESSION_ID.trim() : ''
+}
+
+/**
  * @param {NodeJS.ProcessEnv} [env]
  * @param {{ settingsPath?: string }} [options]
  */

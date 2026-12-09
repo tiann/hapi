@@ -43,7 +43,8 @@ export function exportHapiSessionEnv(sessionId: string): void {
 }
 
 /**
- * Stamp Cursor ACP's originating chat id for display_links overlay binding.
+ * Stamp Cursor ACP's originating chat id (`client.sessionId`) for display_links
+ * overlay binding **and** shell self-target (`resolveDisplayLinksOwningSessionId`).
  * Call only from Cursor ACP launch paths — never from shared session bootstrap
  * (wrapper-parity captures Claude/Codex/Gemini child env snapshots).
  */
@@ -52,6 +53,25 @@ export function exportCursorOriginSessionEnv(sessionId: string): void {
         return;
     }
     process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = sessionId;
+}
+
+/**
+ * Hub session row that owns the operator chat for display-links shell paint.
+ *
+ * Remote Cursor can export a worker-row {@link HAPI_SESSION_ID_ENV} while the
+ * operator watches a different chat UUID (docs/guide/session-jobs.md). The
+ * Cursor ACP launcher stamps {@link HAPI_CURSOR_ORIGIN_SESSION_ID_ENV} with
+ * `client.sessionId` — that is the explicit owning-chat source. When it is
+ * set, use it and **do not** fall through to `HAPI_SESSION_ID` (a true id of
+ * the wrong row). When unset (non-Cursor / one-row-per-chat), `HAPI_SESSION_ID`
+ * is the chat. Prefer refusing over painting to a silent wrong session.
+ */
+export function resolveDisplayLinksOwningSessionId(
+    env: NodeJS.ProcessEnv = process.env,
+): string {
+    const origin = env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]?.trim() ?? '';
+    if (origin) return origin;
+    return env[HAPI_SESSION_ID_ENV]?.trim() ?? '';
 }
 
 /**

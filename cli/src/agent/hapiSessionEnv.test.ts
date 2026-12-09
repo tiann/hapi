@@ -5,7 +5,8 @@ import {
     HAPI_SESSION_ID_ENV,
     exportCursorOriginSessionEnv,
     exportHapiHubAuthEnv,
-    exportHapiSessionEnv
+    exportHapiSessionEnv,
+    resolveDisplayLinksOwningSessionId,
 } from './hapiSessionEnv'
 
 describe('exportHapiSessionEnv', () => {
@@ -44,6 +45,19 @@ describe('exportCursorOriginSessionEnv', () => {
     it('ignores empty session ids', () => {
         exportCursorOriginSessionEnv('')
         expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBeUndefined()
+    })
+})
+
+describe('resolveDisplayLinksOwningSessionId', () => {
+    afterEach(() => {
+        delete process.env[HAPI_SESSION_ID_ENV]
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+    })
+
+    it('never falls through from origin to a worker-row HAPI_SESSION_ID', () => {
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = 'chat-row'
+        process.env[HAPI_SESSION_ID_ENV] = 'worker-row'
+        expect(resolveDisplayLinksOwningSessionId()).toBe('chat-row')
     })
 })
 

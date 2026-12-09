@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import {
     resolveDisplayLinksCliToken,
     resolveDisplayLinksHubBase,
+    resolveDisplayLinksOwningSessionId,
 } from './hapi-display-links-hub.mjs'
 
 describe('resolveDisplayLinksHubBase', () => {
@@ -111,5 +112,21 @@ describe('resolveDisplayLinksCliToken', () => {
         expect(resolveDisplayLinksCliToken({
             CLI_API_TOKEN: '',
         }, { settingsPath: '/tmp/hapi-display-links-missing-settings.json' })).toBeNull()
+    })
+})
+
+describe('resolveDisplayLinksOwningSessionId', () => {
+    it('prefers Cursor origin and does not fall through to worker-row HAPI_SESSION_ID', () => {
+        expect(resolveDisplayLinksOwningSessionId({
+            HAPI_CURSOR_ORIGIN_SESSION_ID: 'chat-row-uuid',
+            HAPI_SESSION_ID: 'worker-row-uuid',
+        })).toBe('chat-row-uuid')
+    })
+
+    it('uses HAPI_SESSION_ID only when origin is unset', () => {
+        expect(resolveDisplayLinksOwningSessionId({
+            HAPI_SESSION_ID: 'chat-row-uuid',
+        })).toBe('chat-row-uuid')
+        expect(resolveDisplayLinksOwningSessionId({})).toBe('')
     })
 })
