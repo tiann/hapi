@@ -1,3 +1,7 @@
+---
+description: "Attach long-running processes such as batch imports or overnight scripts to a HAPI session so the session list shows their progress after the agent goes idle."
+---
+
 # Session-attached jobs
 
 Hub-persisted progress for work that **outlives the agent** — batch imports, `nohup` scripts, long drains — so the session list still shows something truthful while the chat is idle (`active: false`).
@@ -22,6 +26,8 @@ HAPI's Agent-to-Agent control plane ([discussion #1332](https://github.com/tiann
 Jobs enrich **Layer 0** session summaries (same layer as cite / inspect / ping). They are **not** Google A2A Tasks, and they are **not** a substitute for handoffs or work ads. Do not write job heartbeats into the A2A ledger. A privileged reader may *observe* `attachedJob` later; workers still must not poll the ledger as a work queue.
 
 ## When to attach
+
+**Default is not to attach.** A job is worth the operator's list chrome only when a process must keep running after this agent goes idle *and* someone would reopen the chat to ask "how's it doing?". Short work — tests, builds, installs, typechecks, one-shot scripts — never belongs here, even when the command takes a while.
 
 Attach a job **before** (or immediately when) you start process-shaped work that will keep running after the agent goes idle:
 
@@ -56,6 +62,54 @@ Treat this like `ping_peer` / `inspect_peer`: it is first-class HAPI tooling, no
 `hapi job run` registers the job, heartbeats on a timer while the child runs, then marks `completed`/`failed` from the **exit code**. An idle agent **cannot** heartbeat. Heartbeats do **not** advance `--done` / `--total` — those flags on `job run` are **initial meter state only**.
 
 Prefer `"$HAPI_SESSION_ID"` only when it matches the operator chat URL uuid. Remote Cursor runner: pass `/sessions/<id>` explicitly (see "Which session id").
+
+#### Detached supervisor (agent tool shells)
+
+`job run` **is** the long-lived supervisor. Do **not** wrap it in `nohup hapi job run … &` and trust the **shell** exit code — that only means the fork succeeded. A stale CLI that rejects `--progress` still yields shell exit 0 under `&`, with no row in `hapi job list`.
+
+Prefer:
+
+```bash
+hapi job run "$HAPI_SESSION_ID" beets \
+  --label 'beets import' --progress unknown --detach --detach-log /tmp/beets-job.log \
+  -- ./beets-import.sh
+# Parent exits 0 only after the hub meter is registered.
+# Then: hapi job list "$HAPI_SESSION_ID"   # must show the key
+```
+
+If you must background by hand: `setsid hapi job run … >log 2>&1 </dev/null & disown`, then **verify** with `hapi job list`. Empty list means never registered. Look for `[hapi job run] starting` / `registered` lines in the log — silence means the process never entered `run`.
+
+If you see `unexpected flag: --progress`, your binary predates progress modes (tiann/hapi#1424) — upgrade the CLI; do not keep feeding new docs to a stale `/opt` binary.
+
+**Detach registration guarantee (common path):** the parent exits 0 only after hub registration, and cancel uses a handshake file with observed supervisor exit (fail-closed `cleanup-pending` if exit is unproven). It does **not** claim soundness under every cancel/merge race — see [Detached cancel / merge limitations](#detached-cancel--merge-limitations) below.
+
+#### Late attach (`job attach --pid`)
+
+When the long process is **already running** (you started it before reaching for `job`):
+
+```bash
+# Keep this watcher in a long-lived shell (or `tmux`/`setsid`), not a one-shot
+# agent tool call that exits when the turn ends.
+hapi job attach "$HAPI_SESSION_ID" xfer \
+  --pid "$PID" --label 'qmrestore' --progress unknown \
+  --started-at "$PROCESS_START_EPOCH_MS"
+# Verify: hapi job list "$HAPI_SESSION_ID"   # must show xfer running
+```
+
+The supervisor heartbeats until the PID exits, then marks `completed` and keeps the last `--detail`; stderr notes that the exit code is unknown (attach is not the parent). Prefer `job run` when you can wrap the command from the start.
+
+#### `job set` warning
+
+`hapi job set` prints a stderr warning **only when the hub returns `status: running`**: idle agents cannot heartbeat; the UI goes amber after ~15m. Prefer `job run` / `job attach`. If you must `set` a running meter, keep `job update`ing from a live process for the whole run. Terminal `set --status completed|failed` does not print that warning.
+
+#### Detached cancel / merge limitations
+
+Registration confirmation covers the **common path** (parent waits for hub register; handshake cancel; observed supervisor exit; `replaceFromRunId` precondition). Two residual races are **out of scope** for the current CLI slice and tracked in [tiann/hapi#2670](https://github.com/tiann/hapi/issues/2670):
+
+1. **Timed-out PUT after cleanup PATCH** — if cancel cleanup hits a run-mismatch on the prior generation, a delayed registration PUT with the same precondition can still create a **running** meter after the supervisor has exited without starting the workload. The meter is visible; clear it with `hapi job clear` / `update --status failed`.
+2. **Same-key session merge remapping the precondition** — the CLI observes the surviving session's job list for `replaceFromRunId`, while PUT uses hub redirect rules; after a same-key merge the precondition can 409 a valid register (or disagree about which logical key is being claimed).
+
+These are **visible wrong indicators**, not silent destruction of live agent work. Do not treat `cleanup-pending` or a stuck running chip after a failed detach as proof the workload started — verify with `hapi job list` and process liveness.
 
 #### Progress mode
 
@@ -155,7 +209,7 @@ Agents must inventory their own jobs — do not wait for the operator to notice 
 2. If a job is `running` but the process is dead (or you cannot prove it is alive): `clear` or `update` with `status: failed`. Prefer `clear` when progress is meaningless. **Never ask the operator to clean meters.**
 3. Leave live jobs with fresh heartbeats alone; mention them if still running when you summarize.
 
-Hub does **not** auto-clear silent jobs (quiet legitimate long runners must not be murdered). A structured `stale` flag on list is a follow-up; until then, agent judgment + the ~15m UI amber threshold apply.
+Hub does **not** auto-clear silent jobs (quiet legitimate long runners must not be murdered). List marks a `running` job with no heartbeat for 15m as `stale` (same threshold as the UI amber meter); `stale` means unconfirmed, not dead, so check the process before you clear or fail it.
 
 ### MCP (update / clear / list only)
 
@@ -215,10 +269,11 @@ hapi job run "$HAPI_SESSION_ID" beets \
 When the hub accepts terminal status (and the opt-in was set on that run):
 
 1. Claims a one-shot wake for that `runId` (retries / duplicate terminal PATCH do not re-fire).
-2. Resumes the owning session if inactive (same resume path as `ping-peer`).
-3. Posts a user message naming job key, status, last detail, plus optional `--wake-prompt`.
+2. **If a turn is already running (`active && thinking`), drops the wake** — the agent is present and can read `job list`; injecting a message would interrupt it. The claim is settled so a later idle flip does not re-fire.
+3. Otherwise resumes the owning session if inactive (same resume path as `ping-peer`).
+4. Posts a message naming job key, status, last detail, plus optional `--wake-prompt`. It is tagged `sentFrom: 'hapi-system'` and renders as a quiet status line, not as operator input.
 
-This does **not** treat heartbeats as thinking. Default remains off until dogfood proves the loop.
+This does **not** treat heartbeats as thinking. Default remains off: `--wake-on-terminal` is only for batches the operator asked to be woken for, never a default on every `job run`.
 
 ## Progress honesty (tiers)
 
@@ -304,11 +359,11 @@ hapi job run <session> <job-key> --label <text> --progress unknown|fraction|unti
 hapi job --help
 ```
 
-Needs a hub/CLI build that includes `job` (soup / feat — global npm releases may lag).
+Requires HAPI 0.34.5 or newer on both the hub and the CLI. Run `hapi --version` to check, and upgrade if `hapi job` is not recognized.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| `GET` | `/api/sessions/:id/jobs` | List jobs |
+| `GET` | `/api/sessions/:id/jobs` | List jobs; each job has `stale: boolean`, and `staleMs` is the threshold |
 | `PUT` | `/api/sessions/:id/jobs/:jobKey` | Upsert (`AttachedJobUpsert`; optional `startedAt`, `runId`) |
 | `PATCH` | `/api/sessions/:id/jobs/:jobKey` | Progress/heartbeat (`AttachedJobPatch`; **no** `startedAt`; optional `expectedRunId`) |
 | `DELETE` | `/api/sessions/:id/jobs/:jobKey?expectedRunId=` | Clear (optional fence; 409 on run mismatch) |
@@ -322,7 +377,7 @@ Attached jobs ship with a **tri-state** "Pin in-progress sessions" control (not 
 | Mode | Floats to In progress |
 |------|------------------------|
 | Off | Nothing |
-| Long-running jobs (default) | Sessions with a running attached job (even when the agent is idle) |
+| Long-running jobs (default) | Unarchived sessions with a running attached job (even when the agent is idle) |
 | Working & pending | Jobs **plus** thinking / pending / in-agent background tasks (storage key `all`). Quiet connected stays in project folders. |
 
 Unset preference defaults to **Long-running jobs** — that is the product stand for this capability. Legacy `true` maps to Working & pending; legacy `false` maps to Off.

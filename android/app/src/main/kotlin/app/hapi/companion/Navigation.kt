@@ -15,6 +15,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -37,18 +39,27 @@ import app.hapi.companion.di.viewModelFactory
 import app.hapi.companion.feature.chat.ChatMedia
 import app.hapi.companion.feature.chat.ChatHost
 import app.hapi.companion.feature.chat.ChatViewModel
+import app.hapi.companion.feature.agentterminal.AgentTerminalViewModel
+import app.hapi.companion.feature.agentterminal.SocketIoAgentTerminalGateway
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
+import app.hapi.companion.feature.chat.attachments.PrepareResult
+import app.hapi.companion.feature.chat.attachments.ScratchlistPromoter
 import app.hapi.companion.feature.chat.blocks.fetchGeneratedMediaFile
 import app.hapi.companion.feature.chat.composer.DictationController
 import app.hapi.companion.feature.chat.composer.HapiDictationApi
 import app.hapi.companion.feature.chat.composer.MediaRecorderDictation
 import app.hapi.companion.feature.files.ApiFilesGateway
+import app.hapi.companion.feature.files.DirectoryExpandPrefs
+import app.hapi.companion.feature.files.DirectorySortPrefs
+import app.hapi.companion.feature.files.FilePaths
 import app.hapi.companion.feature.files.FileViewerScreen
 import app.hapi.companion.feature.files.FileViewerStrings
 import app.hapi.companion.feature.files.FileViewerViewModel
 import app.hapi.companion.feature.files.FilesScreen
 import app.hapi.companion.feature.files.FilesStrings
 import app.hapi.companion.feature.files.FilesViewModel
+import app.hapi.companion.feature.files.MarkdownPreviewPrefs
+import app.hapi.companion.feature.files.PendingDownloadPrefs
 import app.hapi.companion.feature.files.ViewerMode
 import app.hapi.companion.feature.home.HomeScreen
 import app.hapi.companion.feature.newsession.ApiNewSessionGateway
@@ -58,6 +69,10 @@ import app.hapi.companion.feature.newsession.NewSessionStrings
 import app.hapi.companion.feature.newsession.NewSessionViewModel
 import app.hapi.companion.feature.pairing.ManualEntryScreen
 import app.hapi.companion.feature.pairing.PairingScreen
+import app.hapi.companion.feature.pairing.PasskeySignInScreen
+import app.hapi.companion.feature.passkey.CredentialManagerPasskeyPlatform
+import app.hapi.companion.feature.passkey.findActivity
+import app.hapi.companion.feature.pairing.PairingError
 import app.hapi.companion.feature.pairing.PairingUiState
 import app.hapi.companion.feature.pairing.PairingViewModel
 import app.hapi.companion.feature.pairing.QrScanScreen
@@ -65,13 +80,22 @@ import app.hapi.companion.feature.scratchlist.ContentResolverAttachmentImporter
 import app.hapi.companion.feature.scratchlist.ScratchlistMedia
 import app.hapi.companion.feature.scratchlist.ScratchlistScreen
 import app.hapi.companion.feature.scratchlist.ScratchlistViewModel
+import app.hapi.companion.feature.sessions.ApiSessionExportFetcher
 import app.hapi.companion.feature.sessions.InMemorySessionListOrderStore
+import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.feature.sessions.SessionListOrderStore
 import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.share.ShareScreen
 import app.hapi.companion.feature.share.ShareSessionGateway
 import app.hapi.companion.feature.share.ShareTarget
 import app.hapi.companion.feature.share.ShareTargetController
+import app.hapi.companion.feature.settings.DictationSettingsViewModel
+import app.hapi.companion.feature.settings.MachinesScreen
+import app.hapi.companion.feature.settings.MachinesViewModel
+import app.hapi.companion.feature.settings.PasskeysGateway
+import app.hapi.companion.feature.settings.PasskeysScreen
+import app.hapi.companion.feature.settings.PasskeysViewModel
+import app.hapi.companion.feature.settings.RenameMachineGateway
 import app.hapi.companion.feature.settings.SettingsGeneralScreen
 import app.hapi.companion.feature.settings.SettingsHubScreen
 import app.hapi.companion.feature.settings.SettingsViewModel
@@ -79,14 +103,28 @@ import app.hapi.companion.feature.settings.StorageScreen
 import app.hapi.companion.feature.settings.StorageViewModel
 import app.hapi.companion.feature.settings.UsageScreen
 import app.hapi.companion.feature.settings.UsageViewModel
+import app.hapi.companion.feature.terminal.SharedPrefsTerminalFontPrefs
+import app.hapi.companion.feature.terminal.SocketIoTerminalGateway
+import app.hapi.companion.feature.terminal.TerminalEventListener
+import app.hapi.companion.feature.terminal.TerminalScreen
+import app.hapi.companion.feature.terminal.TerminalViewModel
+import app.hapi.data.HubSession
 import app.hapi.data.auth.AuthTerminalReason
 import app.hapi.data.sse.SseSubscriptionKey
+import app.hapi.protocol.wire.PasskeySummary
 import app.hapi.protocol.wire.SessionListOrder
+import kotlinx.serialization.json.JsonObject
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
@@ -96,15 +134,64 @@ object Routes {
     const val SHARE = "share/{requestId}"
     fun share(requestId: String) = "share/$requestId"
 
-    /** Read-only chat (B-M2d2). */
+    /** Hex digits for [encodeRouteArg] (uppercase, like JS encodeURIComponent). */
+    private val HEX = "0123456789ABCDEF".toCharArray()
+
+    /**
+     * Percent-encode a single path-segment route argument: every byte outside
+     * the RFC 3986 unreserved set (`A-Za-z0-9-._~`) becomes `%XX`.
+     *
+     * Navigation matches deep-link routes against the *encoded* URI string and
+     * a `{arg}` group cannot span a literal `/`, so a decoded session id like
+     * `a/b` interpolated raw (`chat/a/b`) fails to match `chat/{sessionId}`.
+     * The library percent-decodes the matched group once when handing it to
+     * `entry.arguments` (its `NavUriUtils.decode` == `Uri.decode`, same
+     * `%XX`-UTF-8 semantics as the web router), so encoding at interpolation
+     * is the whole round trip — consumers keep reading plain decoded ids.
+     * Unreserved ids (hub UUIDs) encode to themselves, so existing route
+     * strings are unchanged. ChatHost's inspector routes use `Uri.encode`
+     * for the same reason.
+     */
+    fun encodeRouteArg(value: String): String = buildString(value.length) {
+        for (byte in value.toByteArray(Charsets.UTF_8)) {
+            val c = byte.toInt() and 0xFF
+            when {
+                c in 'A'.code..'Z'.code || c in 'a'.code..'z'.code || c in '0'.code..'9'.code ||
+                    c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code -> append(c.toChar())
+                else -> {
+                    append('%')
+                    append(HEX[c ushr 4])
+                    append(HEX[c and 0xF])
+                }
+            }
+        }
+    }
+
+    /** Read-only chat (B-M2d2); `sessionId` is [encodeRouteArg]-encoded in the route. */
     const val CHAT = "chat/{sessionId}"
 
-    fun chat(sessionId: String) = "chat/$sessionId"
+    fun chat(sessionId: String) = "chat/${encodeRouteArg(sessionId)}"
+
+    /**
+     * Whether tapping a session citation should navigate at all, and how.
+     *
+     * Chat A and chat B share one destination id (`chat/{sessionId}`), and
+     * Navigation Compose's `launchSingleTop` matches destination *id* even
+     * when the arguments differ — so single-top would REPLACE A's entry with
+     * B and Back would skip A (home → A → citation B → Back landed on home).
+     * A citation to a DIFFERENT session therefore takes the default push
+     * (web SPA `history.pushState` parity: the cited chat sits above the
+     * citing one, so Back returns to the citing conversation and its draft).
+     *
+     * Citing the chat already on top is a no-op instead: pushing an identical
+     * entry would add a dead duplicate to the stack.
+     */
+    fun isSelfCitation(currentSessionId: String?, targetId: String): Boolean = currentSessionId == targetId
 
     /** Session files browser (B-M4c): Changes / Browse / Search tabs. */
     const val FILES = "chat/{sessionId}/files"
 
-    fun files(sessionId: String) = "chat/$sessionId/files"
+    fun files(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/files"
 
     /**
      * File viewer (B-M4c). `path` is base64url (no padding) so slashes and
@@ -121,7 +208,7 @@ object Routes {
         mode: String? = null,
         line: Int? = null,
     ): String = buildString {
-        append("chat/").append(sessionId).append("/file?path=").append(encodeFilePath(path))
+        append("chat/").append(encodeRouteArg(sessionId)).append("/file?path=").append(encodeFilePath(path))
         staged?.let { append("&staged=").append(it) }
         mode?.let { append("&mode=").append(it) }
         line?.let { append("&line=").append(it) }
@@ -139,7 +226,12 @@ object Routes {
     /** Per-session scratchlist workbench (B-M4d), pushed above its chat. */
     const val SCRATCHLIST = "chat/{sessionId}/scratchlist"
 
-    fun scratchlist(sessionId: String) = "chat/$sessionId/scratchlist"
+    fun scratchlist(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/scratchlist"
+
+    /** Interactive remote terminal, pushed above its chat. */
+    const val TERMINAL = "chat/{sessionId}/terminal"
+
+    fun terminal(sessionId: String) = "chat/${encodeRouteArg(sessionId)}/terminal"
 
     /** New-session form (B-M3d); optional machine preselect. */
     const val NEW_SESSION = "newSession?machineId={machineId}"
@@ -152,6 +244,7 @@ object Routes {
     const val PAIRING_LANDING = "pairing/landing"
     const val PAIRING_SCAN = "pairing/scan"
     const val PAIRING_MANUAL = "pairing/manual"
+    const val PAIRING_PASSKEY = "pairing/passkey"
 
     /**
      * Settings hub (category directory) + flat subpage routes (B-M4e → P2
@@ -162,6 +255,10 @@ object Routes {
     const val SETTINGS_GENERAL = "settings/general"
     const val SETTINGS_USAGE = "settings/usage"
     const val SETTINGS_STORAGE = "settings/storage"
+    const val SETTINGS_PASSKEYS = "settings/passkeys"
+
+    /** Machines management (rename) under settings (web `/settings/machines`). */
+    const val SETTINGS_MACHINES = "settings/machines"
 }
 
 /**
@@ -233,23 +330,7 @@ fun HapiNavigation() {
         }
     }
 
-    // Last hub signed out (or roster wiped): nothing to show but pairing.
-    // Any other active-hub change invalidates an open chat (old hub's session).
-    LaunchedEffect(registryState.activeHubUrl) {
-        val activeHubUrl = registryState.activeHubUrl
-        if (activeHubUrl == null) {
-            val onPairing = navController.currentDestination
-                ?.hierarchy?.any { it.route == Routes.PAIRING } == true
-            if (!onPairing) {
-                navController.navigateClearingBackStack(Routes.PAIRING)
-            }
-        } else if (
-            navController.currentDestination?.route in
-                setOf(Routes.CHAT, Routes.FILES, Routes.FILE_VIEWER, Routes.SCRATCHLIST)
-        ) {
-            navController.popBackStack(Routes.HOME, inclusive = false)
-        }
-    }
+    HandleActiveHubNavigation(navController, registryState.activeHubUrl)
 
     // Pending payloads outlive pairing and HubGraph replacement. A target is
     // persisted before navigation, so process restoration follows the same path.
@@ -374,6 +455,12 @@ fun HapiNavigation() {
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 connectionChrome = hubGraph.connectionChrome,
                 runnerSkewChrome = hubGraph.runnerSkewChrome,
+                sessionExport = remember(hubGraph, graph) {
+                    SessionExportSupport(
+                        fetcher = ApiSessionExportFetcher(hubGraph.session.api),
+                        formatStore = graph.sessionExportFormatStore,
+                    )
+                },
             )
         }
 
@@ -397,6 +484,31 @@ fun HapiNavigation() {
                 factory = viewModelFactory { SettingsViewModelHolder(graph, hubGraph) },
             )
             SettingsGeneralScreen(
+                viewModel = holder.viewModel,
+                dictation = holder.dictation,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.SETTINGS_MACHINES) {
+            val hubGraph = activeHubGraph ?: return@composable
+            val holder = viewModel<MachinesViewModelHolder>(
+                key = "settingsMachines:${hubGraph.hubUrl}",
+                factory = viewModelFactory { MachinesViewModelHolder(hubGraph) },
+            )
+            MachinesScreen(
+                viewModel = holder.viewModel,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.SETTINGS_PASSKEYS) {
+            val hubGraph = activeHubGraph ?: return@composable
+            val holder = viewModel<PasskeysViewModelHolder>(
+                key = "settingsPasskeys:${hubGraph.hubUrl}",
+                factory = viewModelFactory { PasskeysViewModelHolder(hubGraph) },
+            )
+            PasskeysScreen(
                 viewModel = holder.viewModel,
                 onBack = { navController.popBackStack() },
             )
@@ -448,7 +560,12 @@ fun HapiNavigation() {
             }
             val holder = viewModel<ChatViewModelHolder>(
                 key = "chat:${hubGraph.hubUrl}:$sessionId",
-                factory = viewModelFactory { ChatViewModelHolder(hubGraph, sessionId, appContext) },
+                factory = viewModelFactory {
+                    ChatViewModelHolder(
+                        hubGraph, sessionId, appContext,
+                        graph.dictationProviderId, graph.dictationLanguage,
+                    )
+                },
             )
             DisposableEffect(holder) {
                 composedChat.value = ComposedChat(hubGraph.hubUrl, holder.viewModel)
@@ -500,6 +617,14 @@ fun HapiNavigation() {
                                 fileName,
                             )
                         },
+                        // Markdown images pointing at workspace files
+                        // (`![](chart.png)`) load through the session-file
+                        // loader for this session. The workspace root used to
+                        // containment-check absolute paths (web `workspacePath`)
+                        // rides on the media object from ChatScreen, where the
+                        // session detail is in scope.
+                        sessionFileImageLoader = hubGraph.sessionFileImageLoader,
+                        sessionId = sessionId,
                     )
                 },
                 onBack = closeChat,
@@ -517,7 +642,16 @@ fun HapiNavigation() {
                     // a hint chip (no per-line highlight — B-M4c trade-off).
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
                 },
+                onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
+                onOpenTerminal = { navController.navigate(Routes.terminal(sessionId)) },
+                agentTerminal = holder.agentTerminal,
+                sessionExport = remember(hubGraph, graph) {
+                    SessionExportSupport(
+                        fetcher = ApiSessionExportFetcher(hubGraph.session.api),
+                        formatStore = graph.sessionExportFormatStore,
+                    )
+                },
             )
         }
 
@@ -528,17 +662,51 @@ fun HapiNavigation() {
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val filesContext = LocalContext.current
+            val appContext = filesContext.applicationContext
             val holder = viewModel<FilesViewModelHolder>(
                 key = "files:${hubGraph.hubUrl}:$sessionId",
                 factory = viewModelFactory {
-                    FilesViewModelHolder(hubGraph, sessionId, filesStrings(filesContext))
+                    FilesViewModelHolder(
+                        hubGraph,
+                        sessionId,
+                        filesStrings(filesContext),
+                        graph.directorySortPrefs,
+                        graph.directoryExpandPrefs,
+                        graph.pendingDownloadPrefs,
+                    )
                 },
             )
+            // "Add to composer" reuses the chat ViewModel of the entry below
+            // this route (same holder key + the chat entry as owner), so the
+            // backticked reference lands in the live composer draft, not a
+            // stale one. Guarded: without a chat below, the menu item hides
+            // (web `canAddToComposer` twin).
+            val chatEntry = remember(entry) {
+                runCatching { navController.getBackStackEntry(Routes.CHAT) }.getOrNull()
+            }
+            val chatHolder = chatEntry?.let { owner ->
+                viewModel<ChatViewModelHolder>(
+                    viewModelStoreOwner = owner,
+                    key = "chat:${hubGraph.hubUrl}:$sessionId",
+                    factory = viewModelFactory {
+                        ChatViewModelHolder(
+                            hubGraph, sessionId, appContext,
+                            graph.dictationProviderId, graph.dictationLanguage,
+                        )
+                    },
+                )
+            }
             FilesScreen(
                 viewModel = holder.viewModel,
                 onBack = { navController.popBackStack() },
                 onOpenFile = { path, staged ->
                     navController.navigate(Routes.fileViewer(sessionId, path, staged = staged))
+                },
+                onAddFileToComposer = chatHolder?.let { chat ->
+                    { path ->
+                        chat.viewModel.insertComposerText(FilePaths.formatFileReference(path))
+                        navController.popBackStack()
+                    }
                 },
             )
         }
@@ -587,6 +755,8 @@ fun HapiNavigation() {
                     FileViewerViewModelHolder(
                         hubGraph, sessionId, path, staged, mode, line,
                         fileViewerStrings(viewerContext),
+                        graph.markdownPreviewPrefs,
+                        graph.pendingDownloadPrefs,
                     )
                 },
             )
@@ -618,7 +788,12 @@ fun HapiNavigation() {
                 viewModel<ChatViewModelHolder>(
                     viewModelStoreOwner = owner,
                     key = "chat:${hubGraph.hubUrl}:$sessionId",
-                    factory = viewModelFactory { ChatViewModelHolder(hubGraph, sessionId, appContext) },
+                    factory = viewModelFactory {
+                        ChatViewModelHolder(
+                            hubGraph, sessionId, appContext,
+                            graph.dictationProviderId, graph.dictationLanguage,
+                        )
+                    },
                 )
             }
             ScratchlistScreen(
@@ -631,10 +806,54 @@ fun HapiNavigation() {
                 onBack = { navController.popBackStack() },
                 onSendToComposer = chatHolder?.let { chat ->
                     { scratchEntry ->
-                        chat.viewModel.insertComposerText(scratchEntry.text)
+                        chat.viewModel.promoteScratchlistEntryToComposer(scratchEntry)
                         navController.popBackStack()
                     }
                 },
+                // "Send to queue" stays on this screen (busy state machine +
+                // entry delete live in the scratchlist ViewModel); true =
+                // hub accepted.
+                onSendToQueue = chatHolder?.let { chat -> chat.viewModel::sendScratchlistEntryToQueue },
+            )
+            // Session supersession from the scratchlist route: a queue
+            // promote on an inactive session can resume into a different
+            // session id. ChatHost's event collector is out of composition
+            // while this destination covers it (no-replay SharedFlow), so
+            // the chat ViewModel retains the id as consumable state and it
+            // is handled here — after the promote settles (staging, send
+            // and the accepted entry delete all live under the busy flag),
+            // replace the chat stack with the superseding session so Back
+            // never returns to the obsolete id. The claim is a
+            // compare-and-set: if Back cancels this wait, ChatHost consumes
+            // the retained id on return instead (never both).
+            val supersededChat = chatHolder?.viewModel
+            val supersededBy = supersededChat?.supersededBySessionId?.collectAsState()?.value
+            LaunchedEffect(supersededBy, supersededChat, holder) {
+                if (supersededBy != null) {
+                    holder.viewModel.busyPromoteEntryId.first { it == null }
+                    if (supersededChat.consumeSupersededBySessionId(supersededBy)) {
+                        navController.navigate(Routes.chat(supersededBy)) {
+                            popUpTo(Routes.CHAT) { inclusive = true }
+                        }
+                    }
+                }
+            }
+        }
+
+        composable(
+            route = Routes.TERMINAL,
+            arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
+        ) { entry ->
+            val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
+            val hubGraph = activeHubGraph ?: return@composable
+            val appContext = LocalContext.current.applicationContext
+            val holder = viewModel<TerminalViewModelHolder>(
+                key = "terminal:${hubGraph.hubUrl}:$sessionId",
+                factory = viewModelFactory { TerminalViewModelHolder(hubGraph, sessionId, appContext) },
+            )
+            TerminalScreen(
+                viewModel = holder.viewModel,
+                onBack = { navController.popBackStack() },
             )
         }
 
@@ -689,6 +908,19 @@ fun HapiNavigation() {
                     }
                 }
                 NavigateHomeOnSuccess(navController, state)
+                val context = LocalContext.current
+                // Passkey sign-in starts the single system sheet right here.
+                // A passkey failure (incl. "enter the Hub address") continues
+                // on the passkey screen, which shares this ViewModel's state.
+                // Plain remember: returning to this screen must not re-navigate.
+                var passkeyStarted by remember { mutableStateOf(false) }
+                LaunchedEffect(state, passkeyStarted) {
+                    if (!passkeyStarted || state == PairingUiState.Validating) return@LaunchedEffect
+                    passkeyStarted = false
+                    if ((state as? PairingUiState.Error)?.error is PairingError.Passkey) {
+                        navController.navigate(Routes.PAIRING_PASSKEY)
+                    }
+                }
 
                 PairingScreen(
                     state = state,
@@ -700,6 +932,12 @@ fun HapiNavigation() {
                     },
                     onScanQr = { navController.navigate(Routes.PAIRING_SCAN) },
                     onManualEntry = { navController.navigate(Routes.PAIRING_MANUAL) },
+                    onPasskeySignIn = {
+                        context.findActivity()?.let { activity ->
+                            passkeyStarted = true
+                            viewModel.signInWithPasskey(null, CredentialManagerPasskeyPlatform(activity))
+                        }
+                    },
                     onPairPrefill = viewModel::pairFromPrefill,
                     onSwitchToPrefilledHub = viewModel::switchToPrefilledHub,
                     onDismissPrefill = viewModel::dismissPrefill,
@@ -729,6 +967,27 @@ fun HapiNavigation() {
                 ManualEntryScreen(
                     state = state,
                     onPair = viewModel::pair,
+                    onBack = { navController.popBackStack() },
+                    onDismissError = viewModel::dismissError,
+                )
+            }
+
+            composable(Routes.PAIRING_PASSKEY) { entry ->
+                val viewModel = pairingViewModel(navController, entry)
+                val state by viewModel.state.collectAsState()
+                val prefill by viewModel.prefill.collectAsState()
+                val context = LocalContext.current
+                NavigateHomeOnSuccess(navController, state)
+
+                PasskeySignInScreen(
+                    state = state,
+                    initialHubUrl = prefill?.hubUrl.orEmpty(),
+                    onSignIn = { hubUrl ->
+                        // The system sheet needs the hosting Activity.
+                        context.findActivity()?.let { activity ->
+                            viewModel.signInWithPasskey(hubUrl, CredentialManagerPasskeyPlatform(activity))
+                        }
+                    },
                     onBack = { navController.popBackStack() },
                     onDismissError = viewModel::dismissError,
                 )
@@ -818,6 +1077,7 @@ private class SessionListViewModelHolder : ViewModel() {
             hubKey = hubGraph.hubUrl,
             connectionState = hubGraph.sseEngine.connectionState(SseSubscriptionKey.Global),
             orderStore = orderStore,
+            cursorChatStoreProbe = hubGraph.session.api::getCursorChatStoreStatus,
         ).also { model = it }
     }
 
@@ -832,8 +1092,14 @@ private class ChatViewModelHolder(
     hubGraph: HubGraph,
     sessionId: String,
     appContext: Context,
+    // Defaults keep the holder compilable for callers that predate dictation
+    // overrides (e.g. forks with extra chat entry points): null flows mean
+    // auto provider + auto language, i.e. the pre-override behavior.
+    dictationProviderId: StateFlow<String?> = MutableStateFlow(null),
+    dictationLanguage: StateFlow<String?> = MutableStateFlow(null),
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val attachmentPreparer = AttachmentPreparer(appContext)
 
     val viewModel = ChatViewModel(
         sessionId = sessionId,
@@ -847,25 +1113,83 @@ private class ChatViewModelHolder(
         scope = scope,
         drafts = hubGraph.chatDrafts,
         scratchlist = hubGraph.scratchlistStore,
+        recentSkills = hubGraph.recentSkills(sessionId),
+        lifecycleForeground = hubGraph.lifecycleForeground,
+        globalConnectionNotice = hubGraph.connectionChrome.notice,
+        // Scratchlist promote seams (web `scratchlistAttachmentFlow.ts`):
+        // hub blob fetch + the Android pick pipeline for rehydration.
+        scratchlistBlobFetcher = ScratchlistPromoter.AttachmentFetcher { id, attachmentId ->
+            try {
+                hubGraph.session.api.getScratchlistAttachment(id, attachmentId)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                null
+            }
+        },
+        scratchlistPickPreparer = ScratchlistPromoter.PickPreparer { attachment, bytes, mimeType ->
+            val resolved = mimeType.takeIf { it.isNotBlank() } ?: attachment.mimeType
+            when (val prepared = attachmentPreparer.prepareFetched(attachment.filename, resolved, bytes)) {
+                is PrepareResult.Ready -> prepared.attachment
+                else -> null
+            }
+        },
     )
 
     /**
      * Holder-scoped so a recording survives rotation; [onCleared] discards
-     * any take still open when the screen goes away for good.
+     * any take still open when the screen goes away for good. The provider /
+     * language overrides read the app-graph caches live, so settings changes
+     * apply from the next take without recreating the chat.
      */
     val dictation = DictationController(
         api = HapiDictationApi(hubGraph.session.api),
         recorder = MediaRecorderDictation(appContext),
         scope = scope,
+        preferredProviderId = { dictationProviderId.value },
+        languageCode = { dictationLanguage.value },
     )
 
+    /**
+     * Agent PTY panel, chat-embedded. Lives with the chat VM so the
+     * socket (and its unsubscribe-on-destroy) follows the chat screen's
+     * lifetime, not the panel's show/hide toggles. Lazy: it only connects
+     * once the panel is first opened (web connects at hidden mount).
+     */
+    val agentTerminal = AgentTerminalViewModel(
+        sessionId = sessionId,
+        sessionStore = hubGraph.sessionStore,
+        gatewayFactory = { listener: app.hapi.companion.feature.agentterminal.AgentTerminalEventListener ->
+            SocketIoAgentTerminalGateway(
+                baseUrl = hubGraph.hubUrl,
+                sessionId = sessionId,
+                tokenProvider = { hubGraph.session.freshTerminalToken() },
+                listener = listener,
+                scope = scope,
+                httpClient = hubGraph.terminalHttpClient,
+            )
+        },
+        scope = scope,
+    )
+
+    // Tear down the agent PTY immediately if the active hub switches or signs
+    // out before navigation pops this chat entry; disposed in onCleared() so
+    // HubGraph.scope never retains a closed holder.
+    private val hubCloseHandle = hubGraph.scope.coroutineContext[Job]?.invokeOnCompletion {
+        agentTerminal.close()
+    }
+
     override fun onCleared() {
+        hubCloseHandle?.dispose()
         dictation.cancel()
         // Leaving the chat for good (not rotation): un-sent uploaded
         // attachments are discarded after a best-effort hub delete (B-M3f;
         // attachments are not part of drafts v1).
         viewModel.discardAttachments()
         viewModel.stop()
+        // Best-effort unsubscribe + socket stop before the scope dies (the
+        // hub also idles the stream on socket-level disconnect).
+        agentTerminal.close()
         scope.cancel()
     }
 }
@@ -875,14 +1199,25 @@ private class FilesViewModelHolder(
     hubGraph: HubGraph,
     sessionId: String,
     strings: FilesStrings,
+    sortPrefs: DirectorySortPrefs,
+    expandPrefs: DirectoryExpandPrefs,
+    pendingDownloadPrefs: PendingDownloadPrefs,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val pendingOwner = "files:${hubGraph.hubUrl}:$sessionId"
 
     val viewModel = FilesViewModel(
         sessionId = sessionId,
         gateway = ApiFilesGateway(hubGraph.session.api),
         scope = scope,
         strings = strings,
+        sortSource = sortPrefs.sort,
+        onSortChanged = { sort -> sortPrefs.setSort(sort) },
+        expandedSource = expandPrefs.expandedPaths(hubGraph.hubUrl, sessionId),
+        onExpandedChanged = { paths -> expandPrefs.setExpandedPaths(hubGraph.hubUrl, sessionId, paths) },
+        pendingDownloadSource = pendingDownloadPrefs.pendingDownload(pendingOwner),
+        onPendingDownloadChanged = { request -> pendingDownloadPrefs.setPendingDownload(pendingOwner, request) },
+        sessions = hubGraph.sessionStore.sessions,
     )
 
     override fun onCleared() {
@@ -899,8 +1234,12 @@ private class FileViewerViewModelHolder(
     mode: ViewerMode?,
     line: Int?,
     strings: FileViewerStrings,
+    markdownPrefs: MarkdownPreviewPrefs,
+    pendingDownloadPrefs: PendingDownloadPrefs,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Include path so two stacked viewers of different files never collide.
+    private val pendingOwner = "viewer:${hubGraph.hubUrl}:$sessionId:$path"
 
     val viewModel = FileViewerViewModel(
         sessionId = sessionId,
@@ -911,6 +1250,12 @@ private class FileViewerViewModelHolder(
         gateway = ApiFilesGateway(hubGraph.session.api),
         scope = scope,
         strings = strings,
+        // The pref stores the non-default Source choice (web twin); the VM
+        // state is the preview flag, so flip at the seam.
+        markdownPreviewSource = markdownPrefs.source.map { source -> !source },
+        onMarkdownPreviewChanged = { preview -> markdownPrefs.setSource(!preview) },
+        pendingDownloadSource = pendingDownloadPrefs.pendingDownload(pendingOwner),
+        onPendingDownloadChanged = { request -> pendingDownloadPrefs.setPendingDownload(pendingOwner, request) },
     )
 
     override fun onCleared() {
@@ -944,6 +1289,60 @@ private class SettingsViewModelHolder(
         fetchHealth = { hubGraph.session.api.health() },
         scope = scope,
         probeHealth = probeHealth,
+        fetchCursorRetry = { hubGraph.session.api.getHubSettings().autoBridgeTransientModelErrors },
+        updateCursorRetry = { hubGraph.session.api.setCursorAutoRetry(it).autoBridgeTransientModelErrors },
+        fetchFollowUpDefault = { hubGraph.session.api.getHubSettings().followUpDefault },
+        updateFollowUpDefault = { hubGraph.session.api.setFollowUpDefault(it).followUpDefault },
+        fetchSessionSummaries = { hubGraph.session.api.getHubSettings() },
+        setSummaryContract = { hubGraph.session.api.setSessionSummaryContract(it) },
+        fallbackUrlsFlow = graph.hubRegistry.state.map { it.fallbackUrlsFor(hubGraph.hubUrl) }.distinctUntilChanged(),
+        activeBaseUrlFlow = hubGraph.endpointRouter.activeBaseUrl,
+        saveFallbackUrls = { urls -> graph.hubRegistry.setFallbackUrls(hubGraph.hubUrl, urls) },
+    )
+
+    /** Dictation provider/language rows: app-wide prefs + this hub's providers. */
+    val dictation = DictationSettingsViewModel(
+        prefs = graph.dictationPrefs,
+        api = HapiDictationApi(hubGraph.session.api),
+        scope = scope,
+    )
+
+    override fun onCleared() {
+        scope.cancel()
+    }
+}
+
+private class PasskeysViewModelHolder(hubGraph: HubGraph) : ViewModel() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val viewModel = PasskeysViewModel(
+        gateway = object : PasskeysGateway {
+            override val hubUrl: String = hubGraph.hubUrl
+            private val api = hubGraph.session.api
+            override suspend fun list(): List<PasskeySummary> = api.getPasskeys().passkeys
+            override suspend fun registerOptions(): String = api.passkeyRegisterOptions()
+            override suspend fun registerVerify(response: JsonObject, name: String?) =
+                api.passkeyRegisterVerify(response, name)
+            override suspend fun delete(id: String) = api.deletePasskey(id)
+        },
+        scope = scope,
+    )
+
+    override fun onCleared() {
+        scope.cancel()
+    }
+}
+
+/** Shell for the machines screen; live store keeps names current after rename. */
+private class MachinesViewModelHolder(hubGraph: HubGraph) : ViewModel() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val viewModel = MachinesViewModel(
+        machineStore = hubGraph.machineStore,
+        renameGateway = RenameMachineGateway { machineId, displayName ->
+            hubGraph.session.api.renameMachine(machineId, displayName)
+        },
+        scope = scope,
     )
 
     override fun onCleared() {
@@ -956,6 +1355,7 @@ private class UsageViewModelHolder(hubGraph: HubGraph) : ViewModel() {
 
     val viewModel = UsageViewModel(
         gateway = hubGraph.session.api::getUsageSummary,
+        loadQuotas = hubGraph.session.api::getUsageQuotas,
         scope = scope,
     )
 
@@ -994,6 +1394,61 @@ private class ScratchlistViewModelHolder(
 
     override fun onCleared() {
         viewModel.stop()
+        scope.cancel()
+    }
+}
+
+/**
+ * Token for the `/terminal` socket.io namespaces (user terminal and agent
+ * PTY), re-fetched on EVERY connection attempt. The namespace handshake is the
+ * only auth check there is — no 401 re-auth path — so an expired cached JWT
+ * would be re-submitted until the retry budget is gone; ensureFreshToken()
+ * returns the cached JWT only while it is provably fresh and re-exchanges an
+ * expired one. Store reads may block and the exchange is network I/O (same
+ * pattern as the settings holder).
+ */
+private suspend fun HubSession.freshTerminalToken(): String? =
+    withContext(Dispatchers.IO) { ensureFreshToken() }
+
+/** Shell for the interactive remote terminal. */
+private class TerminalViewModelHolder(
+    hubGraph: HubGraph,
+    sessionId: String,
+    appContext: Context,
+) : ViewModel() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val viewModel = TerminalViewModel(
+        sessionId = sessionId,
+        sessionStore = hubGraph.sessionStore,
+        // Factory-injection solves VM↔gateway ordering: the gateway gets the
+        // event listener the VM constructs it with.
+        gatewayFactory = { listener: TerminalEventListener ->
+            SocketIoTerminalGateway(
+                baseUrl = hubGraph.hubUrl,
+                sessionId = sessionId,
+                tokenProvider = { hubGraph.session.freshTerminalToken() },
+                listener = listener,
+                scope = scope,
+                httpClient = hubGraph.terminalHttpClient,
+            )
+        },
+        fontPrefs = SharedPrefsTerminalFontPrefs(appContext),
+        terminalIds = hubGraph.terminalIds,
+        scope = scope,
+    )
+
+    // Tear down immediately if the active hub switches or signs out before
+    // navigation pops this back-stack entry; disposed in onCleared() so
+    // HubGraph.scope never retains a closed holder.
+    private val hubCloseHandle = hubGraph.scope.coroutineContext[Job]?.invokeOnCompletion {
+        viewModel.close()
+        scope.cancel()
+    }
+
+    override fun onCleared() {
+        hubCloseHandle?.dispose()
+        viewModel.close()
         scope.cancel()
     }
 }
@@ -1057,6 +1512,45 @@ private fun NavigateHomeOnSuccess(navController: NavHostController, state: Pairi
     }
 }
 
+private val hubScopedSessionRoutes =
+    setOf(Routes.CHAT, Routes.FILES, Routes.FILE_VIEWER, Routes.SCRATCHLIST, Routes.TERMINAL)
+
+@Composable
+internal fun HandleActiveHubNavigation(navController: NavHostController, activeHubUrl: String?) {
+    // Restore the Hub alongside the back stack: the effect also runs on
+    // first composition, which by itself does not indicate a Hub switch.
+    var lastHandledHubUrl by rememberSaveable { mutableStateOf(activeHubUrl) }
+    LaunchedEffect(activeHubUrl) {
+        val hubChanged = lastHandledHubUrl != activeHubUrl
+        lastHandledHubUrl = activeHubUrl
+        if (activeHubUrl == null) {
+            val onPairing = navController.currentDestination
+                ?.hierarchy?.any { it.route == Routes.PAIRING } == true
+            if (!onPairing) {
+                navController.navigateClearingBackStack(Routes.PAIRING)
+            }
+        } else if (hubChanged) {
+            val currentEntry = navController.currentBackStackEntry
+            val currentRoute = currentEntry?.destination?.route
+            if (currentRoute in hubScopedSessionRoutes) {
+                navController.popBackStack(Routes.HOME, inclusive = false)
+            } else if (
+                currentRoute == Routes.SHARE &&
+                navController.previousBackStackEntry?.destination?.route in hubScopedSessionRoutes
+            ) {
+                // The pending share lives in the inbox. Keep its picker open, but
+                // don't let Cancel or Back reveal a session from the old Hub.
+                val requestId = currentEntry?.arguments?.getString("requestId") ?: return@LaunchedEffect
+                if (!navController.popBackStack(Routes.HOME, inclusive = false)) {
+                    // A notification can open chat directly over pairing, without Home.
+                    navController.navigateClearingBackStack(Routes.HOME)
+                }
+                navController.navigate(Routes.share(requestId))
+            }
+        }
+    }
+}
+
 private fun NavHostController.navigateClearingBackStack(route: String) {
     navigate(route) {
         popUpTo(0) { inclusive = true }
@@ -1064,9 +1558,43 @@ private fun NavHostController.navigateClearingBackStack(route: String) {
     }
 }
 
+/**
+ * Open a cited session from inside a chat. The cited chat is PUSHED above the
+ * citing one so Back returns to the citing conversation and its unsent draft
+ * (web SPA `history.pushState` parity) — unlike the supersede callback, which
+ * replaces this entry.
+ *
+ * Plain `navigate(route)` on purpose. Every chat shares the destination id
+ * `chat/{sessionId}`, and Navigation Compose's `launchSingleTop` matches the
+ * destination *id* even when the arguments differ, so a single-top push would
+ * REPLACE the citing chat with the cited one and Back would skip it
+ * (home → A → citation B → Back landed on home).
+ *
+ * A citation to a session that is ALREADY on the back stack (A → B → citation
+ * back to A) returns to that entry instead of pushing a second one, the way
+ * the share flow does. Each entry owns its own `ChatViewModelHolder`: with two
+ * `A` entries, the upper one sent the draft (store cleared) while the lower one
+ * still held the same text in memory and offered it again on Back — a double
+ * send. The web keeps one live chat per session id and re-reads the draft on
+ * mount; one entry per session is the native equivalent, at the price of Back
+ * from the returned-to chat going to what was under it rather than to the chat
+ * the citation was tapped in. Self-citations (the current chat) are dropped by
+ * the caller ([Routes.isSelfCitation]) and here: an identical entry on top
+ * would only add a dead duplicate.
+ */
+internal fun NavHostController.navigateToCitedSession(targetId: String) {
+    val current = currentBackStackEntry
+    if (current?.destination?.route == Routes.CHAT && current.arguments?.getString("sessionId") == targetId) return
+    val route = Routes.chat(targetId)
+    // Argument-aware in Navigation 2.9 (`hasRoute` + matching args), so this
+    // finds the top-most entry for exactly this decoded id, encoded or not.
+    if (!popBackStack(route, inclusive = false)) navigate(route)
+}
+
 /** Why the app fell back to pairing (resolved with a Context at the emit site). */
 private fun terminalNoticeRes(reason: AuthTerminalReason): Int = when (reason) {
     AuthTerminalReason.ACCESS_TOKEN_REJECTED -> R.string.pairing_notice_token_revoked
+    AuthTerminalReason.PASSKEY_SESSION_INVALID -> R.string.pairing_notice_passkey_session_invalid
     AuthTerminalReason.RETRY_EXHAUSTED -> R.string.pairing_notice_retry_exhausted
     AuthTerminalReason.MISSING_CREDENTIALS -> R.string.pairing_notice_missing_credentials
 }
@@ -1079,12 +1607,15 @@ private fun filesStrings(context: Context) = FilesStrings(
     unknownError = context.getString(R.string.files_error_unknown),
     listDirectoryFailed = context.getString(R.string.files_error_list),
     searchFailed = context.getString(R.string.files_error_search),
+    downloadFailedTitle = context.getString(R.string.files_download_failed),
+    downloadFailedDefault = context.getString(R.string.files_download_failed_default),
 )
 
 /** Resource-resolved [FileViewerStrings] (B-M5a Strings seam). */
 private fun fileViewerStrings(context: Context) = FileViewerStrings(
     loadDiffFailed = context.getString(R.string.files_error_load_diff),
     readFileFailed = context.getString(R.string.files_error_read_file),
+    downloadFailedDefault = context.getString(R.string.files_download_failed_default),
 )
 
 /** Resource-resolved [NewSessionStrings] (B-M5a Strings seam). */
@@ -1102,5 +1633,10 @@ private fun newSessionStrings(context: Context) = NewSessionStrings(
     runnerUpgradeRequired = context.getString(R.string.new_session_error_runner_upgrade_required),
     noAvailableAgents = context.getString(R.string.new_session_error_no_available_agents),
     selectedAgentUnavailable = context.getString(R.string.new_session_error_selected_agent_unavailable),
+    agyNotListed = context.getString(R.string.new_session_agy_not_listed),
+    opencodeLoadFailedDetail = context.getString(R.string.new_session_error_opencode_models_detail),
+    opencodeDefaultLabel = context.getString(R.string.new_session_opencode_default),
+    selectVariant = context.getString(R.string.new_session_select_variant),
     grokAutoUnavailable = context.getString(R.string.new_session_grok_auto_unavailable),
+    grokAutoUnavailableDesc = context.getString(R.string.new_session_grok_auto_unavailable_desc),
 )

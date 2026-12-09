@@ -254,6 +254,32 @@ describe('claudeCommand resume identity', () => {
         expect(runClaudeMock).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: 'hapi-owner', model: 'sonnet' }))
     })
 
+    it('resumes in the default mode when the stored mode is not a Claude mode', async () => {
+        // The warning itself belongs to the storedMode test; here only the
+        // call site matters: runClaude gets the explicit default mode.
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        getLocalResumeTargetByAgentSessionIdMock.mockResolvedValue({
+            target: owner({ permissionMode: 'read-only' }),
+            historical: false
+        })
+        try {
+            await claudeCommand.run(createCommandContext(['-r', claudeId]))
+            expect(runClaudeMock).toHaveBeenCalledWith({
+                existingSessionId: 'hapi-owner',
+                resumeSessionId: claudeId,
+                workingDirectory: directory,
+                startingMode: 'local',
+                permissionMode: 'default',
+                model: 'opus',
+                effort: 'high'
+            })
+        } finally {
+            logSpy.mockRestore()
+            warnSpy.mockRestore()
+        }
+    })
+
     it('refuses to start a second terminal on a locally controlled session', async () => {
         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
@@ -308,5 +334,46 @@ describe('claudeCommand resume identity', () => {
 
         expect(getLocalResumeTargetByAgentSessionIdMock).not.toHaveBeenCalled()
         expect(runClaudeMock).toHaveBeenNthCalledWith(1, { claudeArgs: ['--resume', claudeId, '--fork-session'] })
+    })
+
+    it('preserves explicit --resume-session-at for terminal resume without --fork-session (HAPI reopen and passthrough)', async () => {
+        const boundaryUuid = '22222222-2222-4222-8222-222222222222'
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+        getLocalResumeTargetByAgentSessionIdMock.mockResolvedValueOnce({ target: owner(), historical: false })
+        getLocalResumeTargetByAgentSessionIdMock.mockResolvedValueOnce({ target: null, historical: false })
+        try {
+            await claudeCommand.run(createCommandContext(['--resume', claudeId, '--resume-session-at', boundaryUuid]))
+            await claudeCommand.run(createCommandContext(['--resume', claudeId, '--resume-session-at', boundaryUuid]))
+        } finally {
+            logSpy.mockRestore()
+        }
+
+        expect(runClaudeMock).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            existingSessionId: 'hapi-owner',
+            resumeSessionId: claudeId,
+            startingMode: 'local',
+            startupResumeSessionAt: boundaryUuid
+        }))
+        const firstInvocationOptions = (runClaudeMock.mock.calls[0] as unknown as [{ claudeArgs?: string[] }] | undefined)?.[0]
+        expect(firstInvocationOptions?.claudeArgs).toBeUndefined()
+
+        expect(runClaudeMock).toHaveBeenNthCalledWith(2, {
+            claudeArgs: ['--resume', claudeId],
+            startupResumeSessionAt: boundaryUuid
+        })
+    })
+
+    it('keeps --resume-session-at on claudeArgs when --fork-session or runner spawn is used', async () => {
+        const boundaryUuid = '22222222-2222-4222-8222-222222222222'
+        await claudeCommand.run(createCommandContext(['--resume', claudeId, '--resume-session-at', boundaryUuid, '--fork-session']))
+        await claudeCommand.run(createCommandContext(['--resume', claudeId, '--resume-session-at', boundaryUuid, '--started-by', 'runner']))
+
+        expect(runClaudeMock).toHaveBeenNthCalledWith(1, {
+            claudeArgs: ['--resume', claudeId, '--resume-session-at', boundaryUuid, '--fork-session']
+        })
+        expect(runClaudeMock).toHaveBeenNthCalledWith(2, {
+            startedBy: 'runner',
+            claudeArgs: ['--resume', claudeId, '--resume-session-at', boundaryUuid]
+        })
     })
 })

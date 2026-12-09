@@ -10,8 +10,8 @@ This README covers development builds.
 ## Current capabilities
 
 The app provides sessions/chat, approvals and questions, new sessions,
-attachments, scheduled sends, `/` command suggestions, `@` session/file references,
-files/Git, Scratchlist, standard dictation, usage/storage,
+attachments, scheduled sends, `/` command suggestions, skills picker, `@` session/file references,
+files/Git, native CoreText remote terminal (interactive shell + live Agent PTY for active sessions), Scratchlist, standard dictation, usage/storage,
 settings and encrypted APNs notifications. It pairs with multiple hubs and
 keeps one active. The chat's … menu also forks the conversation, rewinds or
 forks at a loaded user message with a native history point (a separate sheet,
@@ -19,7 +19,18 @@ so transcript rows are untouched), and exports the session as JSON through the
 Files save panel (Markdown export stays web-only). Session lists support machine filtering, pinning, rename and
 archive (active) or reopen/delete (inactive), from the row's context menu or the
 chat's … menu; sending to an inactive session or reopening it can resume it and
-migrate the draft/navigation when the returned session ID changes.
+migrate the draft/navigation when the returned session ID changes. Spawned peer
+sessions (`metadata.groupLeaderId`) nest under their leader, folded by default
+(persisted per hub and namespace). The leader's detail line carries the member
+summary (`2 members · 1 waiting · 1 working ⌄`; only waiting is coloured, member
+unread rolls up onto the folded leader's title, and an open group shows just the
+count); tapping it unfolds the members as compact rows indented under the leader,
+with one separator closing the group. Under a project header the row drops the
+repeated project name when a worktree or the member summary fills the line. Search/filter
+auto-expands groups and ranks leaders by their best member; **Dissolve group** in
+the leader's context menu archives members before the leader, with
+unconfirmed-archive retry persistence. In-chat `/sessions/<id>`
+citations also open the referenced session directly.
 
 Agent-displayed media (`display_image`, `display_video`, `display_media`) uses
 MIME-based cards: images load automatically, while video, audio and other files
@@ -31,7 +42,8 @@ the authenticated hub API, then private temporary files with a bounded per-chat
 cache; the generated-media endpoint must still be available when first loading.
 
 Model, permission and Codex collaboration controls follow the session's agent/capabilities;
-usage/storage require the owner namespace. See the [native app guide](../docs/guide/native-apps.md)
+usage/storage require the owner namespace. Settings → Usage shows session totals
+and CLI account quotas reported by online runners. See the [native app guide](../docs/guide/native-apps.md)
 for platform differences, web-only features and everyday use.
 
 ## Requirements
@@ -159,6 +171,21 @@ The app supports multiple hubs with one active selection. See the
   an already-paired hub can be selected directly.
 - **Simulator:** use manual entry because `DataScannerViewController` is
   unavailable. Camera pairing is optional on physical devices too.
+- **Passkeys:** Settings → Hubs → Passkeys manages this namespace's credentials.
+  Web and App credentials share RP ID `auth.hapi.run`: a credential created in
+  either client signs in to the same Hub from both. Configure the Hub's
+  `HAPI_PUBLIC_URL` as its canonical HTTPS origin. Native sign-in is one
+  system sheet; see [Address-free Passkey sign-in](#address-free-passkey-sign-in).
+  A passkey session replaces the access token in secure per-Hub storage;
+  silent re-auth exchanges `{passkeySession}` and treats its 401 as terminal.
+  Registration also validates the Hub-bound user handle before system UI.
+  Ceremonies need a signed build with Associated Domains enabled and
+  `webcredentials:auth.hapi.run`, backed by
+  `https://auth.hapi.run/.well-known/apple-app-site-association` (source:
+  `web/passkey-site/.well-known/`). No association file is needed on a user's
+  Hub domain. `PasskeysTests`, `PasskeyAuthTests`, and `PasskeyHubBindingTests`
+  cover the wire flow and isolation rules. Discoverable-handle registration tests also run on non-Apple platforms;
+  opaque-handle SHA-256 validation fails closed without CryptoKit.
 - **Hubs:** Settings → Hubs switches between paired hubs and adds another.
 - **Sign out:** Settings → Hubs → Sign Out removes that hub's credentials and
   falls back to another paired hub or pairing. A rejected access token, or a freshly
@@ -273,10 +300,10 @@ background/lock-screen delivery and actions on a signed physical device.
 |---|---|
 | `Hapi.xcodeproj/` | App, notification extension and app-hosted tests. App sources use Xcode synchronized folders. |
 | `Hapi/Models/` | `AppModel` pairing/navigation, active `HubSession`, per-chat `ChatSession`, and `PushCoordinator`. |
-| `Hapi/Features/` | SwiftUI screens and app models for pairing, sessions, chat, new sessions, files, Scratchlist and settings; UIKit transcript hosting. |
+| `Hapi/Features/` | SwiftUI screens and app models for pairing, sessions, chat, new sessions, files, native terminal, Scratchlist and settings; UIKit transcript hosting. |
 | `Packages/HapiKit/Sources/HapiProtocol/` | Foundation wire models, catalogs, pairing parser, versioned patches, chat reduction, message-window logic and Git parsers. |
-| `Packages/HapiKit/Sources/HapiClient/` | Auth/REST/SSE, stores and disk snapshots, message windows, chat interaction, attachments, dictation, push and testable feature logic. |
-| `Packages/HapiKit/Sources/HapiUI/` | Reusable Markdown, syntax highlighting, diff rendering, theme and typography. |
+| `Packages/HapiKit/Sources/HapiClient/` | Auth/REST/SSE, direct-WebSocket `/terminal` Socket.IO client, stores and disk snapshots, message windows, chat interaction, attachments, dictation, push and testable feature logic. |
+| `Packages/HapiKit/Sources/HapiUI/` | Reusable Markdown, syntax highlighting, diff rendering, CoreText VT100/xterm terminal renderer, theme and typography. |
 | `HapiNotificationService/` | SDK-only extension that decrypts APNs content using the shared Keychain key. |
 | `Packages/HapiKit/Tests/`, `HapiTests/` | Package and app-hosted verification. |
 
@@ -486,7 +513,7 @@ Mac-specific behavior, compiled with `targetEnvironment(macCatalyst)`:
 
 Shared with iPad: the menu bar / hardware-keyboard commands in
 `AppCommands.swift` — New Session ⌘N, Settings ⌘, Toggle Sidebar ⌃⌘S, and a
-Session menu (Session Settings ⌘I, Session Files ⌘⇧O, Rename, Export, Stop ⌘.,
+Session menu (Session Settings ⌘I, Session Files ⌘⇧O, Terminal ⌘⇧T, Rename, Export, Stop ⌘.,
 Previous/Next Session ⌥⌘↑/↓). Dropping files on the composer or pasting an
 image-only clipboard or copied files adds attachments
 (`ItemProviderAttachmentLoader` copies the provider file before preparing it).
@@ -758,3 +785,33 @@ TEST_RUNNER_HAPI_HOME_CAPTURE=/tmp/hapi-home-review \
 Unread state uses the hub’s [revision read-state contract](../docs/api/client-contract/read-state.md).
 Only a foreground transcript laid out at the latest tail acknowledges content.
 Local pending reads persist before the dot clears and retry when connectivity returns.
+
+### Address-free Passkey sign-in
+
+Pairing → **Sign in with a Passkey** runs one system ceremony; there is no
+options request and no discovery/confirm step:
+
+1. The app self-issues the challenge
+   `{"v":2,"operation":"login","channel":"native","iat":<epoch ms>,"nonce":<32 random bytes, base64url>}`
+   (`PasskeyAssertionRequest.nativeLogin(now:)`, mirroring
+   `createPasskeyNativeLoginChallenge` in `shared/src/passkey.ts`) and asks for
+   a resident credential on RP `auth.hapi.run` with user verification
+   required, no allow list, and no extensions.
+2. The selected credential's v2 user handle names the Hub (HTTPS implicit).
+3. `GET /health` on that Hub, then `POST /api/passkey/login/verify {response}`.
+   The Hub accepts the self-issued challenge once, within five minutes of
+   `iat` (one minute of clock skew), and verifies the assertion itself; the
+   handle is only a locator.
+
+A handle that does not name its Hub (long addresses use an opaque, hash-bound
+handle; the handle holds 46 ASCII authority bytes plus a 16-byte account tag)
+fails with `PairingFailure.passkeyHubAddressRequired` before any request, and
+the app opens manual passkey entry. With a typed Hub URL the order is
+`/health` first (no prompt for an unreachable Hub), then the ceremony; the
+handle must belong to that Hub (`PairingFailure.passkeyWrongHub` otherwise),
+then verify. The self-issued challenge is not Hub-bound, so an assertion is
+only ever posted to the Hub its handle names; credentials with pre-v2 handles
+cannot be matched and must be re-registered. Registration still uses Hub-issued, Hub-bound v1 challenges and
+validates the handle's Hub origin (or hash) before opening system UI. No
+central server is required; the credential must be available through the
+local/synced provider.

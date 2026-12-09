@@ -173,12 +173,12 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBeUndefined()
     })
 
-    it('includes pending request kinds and background task count', () => {
+    it.each(['ExitPlanMode', 'CursorCreatePlan'])('includes pending request kinds and background task count for %s', (tool) => {
         const summary = toSessionSummary(makeSession({
             backgroundTaskCount: 2,
             agentState: {
                 requests: {
-                    req1: { tool: 'ExitPlanMode', arguments: {} }
+                    req1: { tool, arguments: {} }
                 }
             }
         }))
@@ -211,6 +211,25 @@ describe('toSessionSummary', () => {
         }))
 
         expect(summary.metadata?.hapiMcpUrl).toBe('http://127.0.0.1:42133/')
+    })
+
+    it('includes externalRefs in summary metadata', () => {
+        const externalRefs = [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1160,
+            url: 'https://github.com/tiann/hapi/pull/1160',
+            role: 'primary' as const
+        }]
+        const summary = toSessionSummary(makeSession({
+            metadata: {
+                path: '/proj',
+                host: 'local',
+                externalRefs
+            }
+        }))
+
+        expect(summary.metadata?.externalRefs).toEqual(externalRefs)
     })
 
     it('includes structured pendingRequests for hover-tooltip copy', () => {
@@ -364,6 +383,13 @@ describe('summary derivation helpers', () => {
     it('defaults attachedJob to null', () => {
         expect(toSessionSummary(makeSession()).attachedJob).toBeNull()
         expect(toSessionSummary(makeSession()).attachedJobUpdatedAt).toBe(0)
+    })
+
+    it('preserves server-owned Codex import state, including explicit clearing', () => {
+        for (const codexImportedAt of [123, null, undefined]) {
+            expect(toSessionSummaryMetadata({ path: '/work', host: 'test', codexImportedAt })?.codexImportedAt)
+                .toBe(codexImportedAt)
+        }
     })
 
     it('toSessionSummaryMetadata returns null for null metadata', () => {

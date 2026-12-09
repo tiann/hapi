@@ -4,10 +4,12 @@ import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@/types/api'
 import type { Session } from '@/types/api'
+import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
+import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
+import type { VisibleChatBlock } from '@/chat/toolGroups'
 import {
     applySessionDetailPatch,
-    canApplyVersionedSummaryPatch,
     isGlobalScopedMessageStreamEvent,
     isNewerVersionedPatch,
     isRenderIrrelevantPatch,
@@ -177,6 +179,37 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
     })
 })
 
+describe('useSSE scratchlist status invalidation', () => {
+    beforeEach(() => {
+        vi.useFakeTimers()
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+
+    afterEach(() => {
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+    })
+
+    it('invalidates both the session scratchlist and batch status queries', () => {
+        const { unmount, queryClient } = renderUseSSE()
+        const invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
+
+        act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({
+                type: 'session-updated',
+                sessionId: 'session-1',
+                data: { scratchlistUpdatedAt: 1234 }
+            })
+            vi.advanceTimersByTime(20)
+        })
+
+        expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('session-1') })
+        expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlistSessionIds })
+        unmount()
+    })
+})
+
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
     return {
         id: 'session-1',
@@ -202,58 +235,6 @@ function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
         ...overrides
     } as SessionSummary
 }
-
-describe('canApplyVersionedSummaryPatch (PR #897 review, HAPI Bot 2026-07-23 Major)', () => {
-    it('allows non-versioned patches without a detail cache', () => {
-        expect(canApplyVersionedSummaryPatch({}, false)).toBe(true)
-        expect(canApplyVersionedSummaryPatch({ metadata: undefined, agentState: undefined }, false)).toBe(true)
-    })
-
-    it('refuses metadata/agentState/todos summary patches when detail version source is missing', () => {
-        expect(
-            canApplyVersionedSummaryPatch(
-                { metadata: { version: 1, value: null } },
-                false
-            )
-        ).toBe(false)
-        expect(
-            canApplyVersionedSummaryPatch(
-                { agentState: { version: 1, value: null } },
-                false
-            )
-        ).toBe(false)
-        expect(
-            canApplyVersionedSummaryPatch(
-                { todos: { version: 1, value: [] } },
-                false
-            )
-        ).toBe(false)
-    })
-
-    it('allows teamState-only patches without detail (summary no-op)', () => {
-        expect(
-            canApplyVersionedSummaryPatch(
-                { teamState: { version: 1, value: null } },
-                false
-            )
-        ).toBe(true)
-    })
-
-    it('allows versioned summary patches when detail is present', () => {
-        expect(
-            canApplyVersionedSummaryPatch(
-                { metadata: { version: 2, value: null } },
-                true
-            )
-        ).toBe(true)
-        expect(
-            canApplyVersionedSummaryPatch(
-                { todos: { version: 2, value: [] } },
-                true
-            )
-        ).toBe(true)
-    })
-})
 
 describe('isNewerVersionedPatch (PR #897 review, HAPI Bot 2026-06-16 Major)', () => {
     // Pin the version-monotonicity contract for structured metadata /
@@ -468,6 +449,57 @@ describe('applySessionDetailPatch (PR #897 review, Copilot keep-alive)', () => {
     })
 })
 
+describe('activeTurnStartedAt session patches (#2783)', () => {
+    const idle = {
+        id: 'session-1',
+        active: true,
+        thinking: false,
+        activeAt: 1_000,
+        updatedAt: 11_000,
+        activeTurnStartedAt: null,
+        metadataVersion: 1,
+        agentStateVersion: 1,
+        todosUpdatedAt: 0,
+        teamStateUpdatedAt: 0
+    } as unknown as Session
+    const queuedTurnPatch = { thinking: true, activeTurnStartedAt: 20_000, updatedAt: 20_000 }
+
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('sets the turn start, keeps it when omitted, and clears it on null', () => {
+        const started = applySessionDetailPatch(idle, queuedTurnPatch)
+        expect(started?.activeTurnStartedAt).toBe(20_000)
+        const kept = applySessionDetailPatch(started!, { updatedAt: 21_000 })
+        expect(kept?.activeTurnStartedAt).toBe(20_000)
+        const cleared = applySessionDetailPatch(kept!, { thinking: false, activeTurnStartedAt: null })
+        expect(cleared?.activeTurnStartedAt).toBeNull()
+    })
+
+    it('keeps Fork/Branch on the completed turn while a queued prompt has not been invoked yet', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        queryClient.setQueryData(queryKeys.session('session-1'), { session: idle })
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'session-updated', sessionId: 'session-1', data: queuedTurnPatch
+        }))
+        const cached = queryClient.getQueryData<{ session: Session }>(queryKeys.session('session-1'))!.session
+        expect(cached.activeTurnStartedAt).toBe(20_000)
+        // The queued prompt is not in the visible blocks yet: only the
+        // completed turn is. With a stale null turn start the running check
+        // would anchor on u1 and report no safe boundary at all.
+        const blocks = [
+            { kind: 'user-text', id: 'u1', localId: null, createdAt: 10_000, invokedAt: 10_000, text: 'hi' },
+            { kind: 'agent-text', id: 'a1', localId: null, createdAt: 11_000, text: 'done' }
+        ] as unknown as VisibleChatBlock[]
+        expect(findLatestCompletedBoundaryId(blocks, cached.thinking, cached.activeTurnStartedAt ?? null))
+            .toBe('agent-text:a1')
+        unmount()
+    })
+})
+
 describe('useSSE user-activity ordering', () => {
     beforeEach(() => {
         FakeEventSource.instances = []
@@ -496,6 +528,19 @@ describe('useSSE user-activity ordering', () => {
         patch('old', { lastUserMessageAt: 4_000 })
         expect(read()[0]!.lastUserMessageAt).toBe(200_000)
         expect(read().map(s => s.id)).toEqual(['old', 'new'])
+        unmount()
+    })
+
+    it('observes an expiry even without a detail row to patch during a cold fetch', async () => {
+        const { queryClient, unmount } = renderUseSSE()
+        let resolve!: (value: { session: Session }) => void
+        const stopped = { active: false, activeAt: 10, thinking: false, activeTurnStartedAt: null } as Session
+        const fetch = vi.fn().mockImplementationOnce(() => new Promise(done => { resolve = done })).mockResolvedValue({ session: stopped })
+        const read = readSessionWithLiveUpdates(queryClient, 'cold', fetch)
+        act(() => FakeEventSource.instances[0]?.simulateMessage({ type: 'session-updated', sessionId: 'cold',
+            data: { active: false, activeAt: 10, thinking: false, activeTurnStartedAt: null } }))
+        resolve({ session: { active: true, activeAt: 10, thinking: true, activeTurnStartedAt: 5 } as Session })
+        expect((await read).session).toMatchObject({ active: false, activeAt: 10, thinking: false, activeTurnStartedAt: null })
         unmount()
     })
 

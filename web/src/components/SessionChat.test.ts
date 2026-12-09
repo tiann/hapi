@@ -15,30 +15,10 @@ import {
     shouldAutoClearPendingSchedule,
     shouldClearReasoningEffortForModelChange,
     shouldRouteToScratchlist,
-    isRewindForkFallbackError,
 } from './SessionChat'
 import { ApiError } from '@/api/client'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { AttachmentMetadata, DecryptedMessage } from '@/types/api'
-
-describe('isRewindForkFallbackError', () => {
-    it('recognizes the structured safe-Fork boundary code', () => {
-        expect(isRewindForkFallbackError(new ApiError(
-            'native boundary is ambiguous',
-            409,
-            'ambiguous_native_boundary_fork_safe'
-        ))).toBe(true)
-    })
-
-    it('does not classify unsafe or message-only errors as fallback candidates', () => {
-        expect(isRewindForkFallbackError(new ApiError(
-            'native boundary is ambiguous',
-            409,
-            'ambiguous_native_boundary'
-        ))).toBe(false)
-        expect(isRewindForkFallbackError(new Error('ambiguous native boundary'))).toBe(false)
-    })
-})
 
 describe('applyModelChangeWithReasoningRollback', () => {
     it('restores the previous effort when the model switch fails after clearing it', async () => {
@@ -482,6 +462,31 @@ describe('applyGlobalSelectAll', () => {
         expect(event.defaultPrevented).toBe(true)
         const selection = window.getSelection()
         expect(selection?.toString()).toBe('assistant reply text')
+    })
+
+    it('selects the file preview instead of the conversation inside the files panel', () => {
+        setupThread()
+        const panel = document.createElement('aside')
+        panel.setAttribute('data-session-files-panel', 'true')
+        const header = document.createElement('div')
+        header.textContent = 'Files'
+        const scroll = document.createElement('div')
+        scroll.setAttribute('data-hapi-file-scroll', 'true')
+        scroll.textContent = 'const answer = 42'
+        panel.append(header, scroll)
+        document.body.appendChild(panel)
+
+        // Focus stays on <body> after clicking file text; the selection anchor decides.
+        window.getSelection()?.collapse(scroll.firstChild!, 3)
+        const fromSelection = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, cancelable: true })
+        expect(applyGlobalSelectAll(fromSelection)).toBe(true)
+        expect(window.getSelection()?.toString()).toBe('const answer = 42')
+
+        window.getSelection()?.removeAllRanges()
+        const fromTarget = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, cancelable: true })
+        Object.defineProperty(fromTarget, 'target', { value: scroll })
+        expect(applyGlobalSelectAll(fromTarget)).toBe(true)
+        expect(window.getSelection()?.toString()).toBe('const answer = 42')
     })
 
     it('ignores non-Ctrl/Cmd+A shortcuts', () => {

@@ -1,3 +1,7 @@
+import { HubClock } from '@/lib/hubClock'
+import type { AttachedJob } from '@hapi/protocol'
+import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
+import { isAuthRejectionStatus } from '@/lib/authConnection'
 import type {
     AttachmentMetadata,
     AbortChunkedUploadResponse,
@@ -13,6 +17,8 @@ import type {
     CodexDesktopStatusResponse,
     CodexArchiveSessionResponse,
     DecryptedMessage,
+    ForkBoundary,
+    ForkPreviewResponse,
     CodexCollaborationMode,
     CopilotAgentMode,
     FileSearchResponse,
@@ -21,6 +27,8 @@ import type {
     MessagesResponse,
     ClaudeImportSessionsResponse,
     ClaudeLocalSessionsResponse,
+    CursorImportSessionsResponse,
+    CursorLocalSessionsResponse,
     OpencodeImportSessionsResponse,
     OpencodeLocalSessionsResponse,
     PermissionMode,
@@ -38,6 +46,7 @@ import type {
     SessionResponse,
     SessionContentMatchesResponse,
     SessionTitleSuggestionResponse,
+    ScratchlistSessionIdsResponse,
     SessionsResponse,
     SessionContentSearchResponse
 } from '@/types/api'
@@ -80,6 +89,8 @@ import type {
 import { fetchThroughAuthProxy } from '@/api/authProxy'
 import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
+import type { PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
+
 import type { CancelMessageResponse, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { TranscriptionMode, TranscriptionProvider, TranscriptionProviderInfo } from '@hapi/protocol/voice'
 
@@ -224,6 +235,32 @@ function parseErrorDisplay(bodyText: string): string | undefined {
     }
 }
 
+const MAX_ERROR_BODY_IN_MESSAGE = 300
+const HTML_ERROR_BODY_PLACEHOLDER = '(HTML error page omitted)'
+
+/**
+ * Error-body text that is safe to put in `Error.message`. A reverse proxy in
+ * front of the hub can answer with its own HTML error page (e.g. a Cloudflare
+ * 524); that page must not surface verbatim wherever the message is shown.
+ * Short plain-text proxy errors (`error code: 502`) stay visible, and long
+ * text is capped. Callers keep the raw body in `ApiError.body`.
+ */
+export function errorBodyForMessage(body: string, contentType: string | null): string {
+    const trimmed = body.trim()
+    if (!trimmed) return ''
+    const head = trimmed.slice(0, 64).toLowerCase()
+    if (
+        contentType?.toLowerCase().includes('text/html')
+        || head.startsWith('<!doctype html')
+        || head.startsWith('<html')
+    ) {
+        return HTML_ERROR_BODY_PLACEHOLDER
+    }
+    return trimmed.length > MAX_ERROR_BODY_IN_MESSAGE
+        ? `${trimmed.slice(0, MAX_ERROR_BODY_IN_MESSAGE)}…`
+        : trimmed
+}
+
 /**
  * User-facing message for a failed API call: unwrap the hub's human error
  * string instead of leaking the raw `HTTP <status>: <body>` envelope.
@@ -250,10 +287,12 @@ export class ApiError extends Error {
 }
 
 export class ApiClient {
+    readonly hubClock = new HubClock()
     private token: string
     private readonly baseUrl: string | null
     private readonly getToken: (() => string | null) | null
     private readonly onUnauthorized: (() => Promise<string | null>) | null
+    private followUpDefaultSupport: Promise<boolean> | null = null
 
     constructor(token: string, options?: ApiClientOptions) {
         this.token = token
@@ -313,7 +352,7 @@ export class ApiClient {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${body}`,
+                `HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(body, res.headers.get('content-type'))}`,
                 res.status,
                 code,
                 body || undefined
@@ -323,21 +362,71 @@ export class ApiClient {
         return await res.json() as T
     }
 
-    async authenticate(auth: { initData: string } | { accessToken: string }): Promise<AuthResponse> {
+    async authenticate(
+        auth: { initData: string } | { accessToken: string } | { passkeySession: string },
+        options?: { signal?: AbortSignal }
+    ): Promise<AuthResponse> {
         const res = await fetchThroughAuthProxy(this.buildUrl('/api/auth'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(auth)
+            body: JSON.stringify(auth),
+            ...(options?.signal ? { signal: options.signal } : {})
         })
 
         if (!res.ok) {
-            const body = await res.text().catch(() => '')
+            let body: string
+            try { body = await res.text() }
+            catch (error) {
+                // Headers already establish a transient server failure. A partial
+                // credential rejection must still remain retryable.
+                if (!isAuthRejectionStatus(res.status)) {
+                    throw new ApiError(`Auth failed: HTTP ${res.status} ${res.statusText}`, res.status)
+                }
+                throw error
+            }
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const shown = errorBodyForMessage(body, res.headers.get('content-type'))
+            const detail = shown ? `: ${shown}` : ''
             throw new ApiError(`Auth failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
         return await res.json() as AuthResponse
+    }
+
+    /** Unauthenticated JSON POST used by the passkey login ceremony. */
+    private async postPublic<T>(path: string, body: unknown, label: string): Promise<T> {
+        const res = await fetchThroughAuthProxy(this.buildUrl(path), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body)
+        })
+        if (!res.ok) {
+            const text = await res.text().catch(() => '')
+            const code = parseErrorCode(text)
+            const shown = errorBodyForMessage(text, res.headers.get('content-type'))
+            const detail = shown ? `: ${shown}` : ''
+            throw new ApiError(`${label}: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, text || undefined)
+        }
+        return await res.json() as T
+    }
+
+    async startPasskeyBrowser(operation: 'login' | 'register', body: PasskeyBrowserStartRequest): Promise<PasskeyBrowserStartResponse> {
+        const path = `/api/passkey/browser/${operation}/start`
+        return operation === 'register'
+            ? await this.request(path, { method: 'POST', body: JSON.stringify(body) })
+            : await this.postPublic(path, body, 'Passkey sign-in failed')
+    }
+
+    async exchangePasskeyCode(code: string, verifier: string): Promise<PasskeyBrowserExchangeResponse> {
+        return await this.postPublic('/api/passkey/browser/exchange', { code, verifier }, 'Passkey sign-in failed')
+    }
+
+    async listPasskeys(): Promise<PasskeyListResponse> {
+        return await this.request<PasskeyListResponse>('/api/passkeys')
+    }
+
+    async deletePasskey(id: string): Promise<void> {
+        await this.request(`/api/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE' })
     }
 
     async bind(auth: { initData: string; accessToken: string }): Promise<AuthResponse> {
@@ -350,7 +439,8 @@ export class ApiClient {
         if (!res.ok) {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const shown = errorBodyForMessage(body, res.headers.get('content-type'))
+            const detail = shown ? `: ${shown}` : ''
             throw new ApiError(`Bind failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -373,7 +463,15 @@ export class ApiClient {
     }
 
     async getSessions(): Promise<SessionsResponse> {
-        return await this.request<SessionsResponse>('/api/sessions')
+        const sample = this.hubClock.beginSample()
+        const response = await this.request<SessionsResponse>('/api/sessions')
+        if (response.serverTime !== undefined) this.hubClock.observe(response.serverTime, sample)
+        return response
+    }
+
+    async getScratchlistSessionIds(): Promise<string[]> {
+        const response = await this.request<ScratchlistSessionIdsResponse>('/api/sessions/scratchlist-status')
+        return response.sessionIds
     }
 
     async getHealth(): Promise<HubHealthResponse> {
@@ -506,6 +604,21 @@ export class ApiClient {
 
     async importClaudeSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null; model?: string | null; effort?: string | null; permissionMode?: PermissionMode }): Promise<ClaudeImportSessionsResponse> {
         return await this.request<ClaudeImportSessionsResponse>('/api/claude/import-sessions', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async getCursorSessions(cwd?: string | null, machineId?: string | null): Promise<CursorLocalSessionsResponse> {
+        const params = new URLSearchParams()
+        if (cwd?.trim()) params.set('cwd', cwd.trim())
+        if (machineId?.trim()) params.set('machineId', machineId.trim())
+        const query = params.size ? `?${params.toString()}` : ''
+        return await this.request<CursorLocalSessionsResponse>(`/api/cursor/sessions${query}`)
+    }
+
+    async importCursorSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null }): Promise<CursorImportSessionsResponse> {
+        return await this.request<CursorImportSessionsResponse>('/api/cursor/import-sessions', {
             method: 'POST',
             body: JSON.stringify(payload)
         })
@@ -796,6 +909,10 @@ export class ApiClient {
         scheduledAt?: number | null,
         deliveryMode?: MessageDeliveryMode,
     ): Promise<void> {
+        // No explicit mode: the hub applies its follow-up default. Hubs that do
+        // not advertise one reject `default`, so ask those to queue instead.
+        const resolvedDeliveryMode = deliveryMode
+            ?? (await this.hubSupportsFollowUpDefault() ? 'default' : 'queue')
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
             method: 'POST',
             body: JSON.stringify({
@@ -803,7 +920,7 @@ export class ApiClient {
                 localId: localId ?? undefined,
                 attachments: attachments ?? undefined,
                 scheduledAt: scheduledAt ?? undefined,
-                deliveryMode: deliveryMode ?? undefined,
+                deliveryMode: resolvedDeliveryMode,
             })
         })
     }
@@ -858,22 +975,42 @@ export class ApiClient {
         })
     }
 
-    async forkConversation(sessionId: string, messageLocalId?: string, latestCompleted = false): Promise<{ sessionId: string }> {
+    async branchConversation(sessionId: string, options: BranchConversationRequest): Promise<BranchConversationResponse> {
+        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/branch`, {
+            method: 'POST', body: JSON.stringify(options)
+        })
+    }
+
+    async forkConversation(sessionId: string, messageLocalId?: string, latestCompleted = false, boundary?: ForkBoundary): Promise<{ sessionId: string }> {
         return await this.request<{ sessionId: string }>(
             `/api/sessions/${encodeURIComponent(sessionId)}/fork`,
             {
                 method: 'POST',
-                body: JSON.stringify(latestCompleted ? { latestCompleted: true } : messageLocalId ? { messageLocalId } : {})
+                body: JSON.stringify({
+                    ...(latestCompleted ? { latestCompleted: true } : {}),
+                    ...(messageLocalId ? { messageLocalId } : {}),
+                    ...(boundary ? { boundary } : {})
+                })
             }
         )
     }
 
-    async rewindConversation(sessionId: string, messageLocalId: string): Promise<{ success: true }> {
+    async forkPreview(sessionId: string, intent: 'current' | 'message' | 'rewind', messageLocalId?: string): Promise<ForkPreviewResponse> {
+        return await this.request<ForkPreviewResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/fork-preview`,
+            {
+                method: 'POST',
+                body: JSON.stringify({ intent, ...(messageLocalId ? { messageLocalId } : {}) })
+            }
+        )
+    }
+
+    async rewindConversation(sessionId: string, messageLocalId: string, boundary?: ForkBoundary): Promise<{ success: true }> {
         return await this.request<{ success: true }>(
             `/api/sessions/${encodeURIComponent(sessionId)}/rewind`,
             {
                 method: 'POST',
-                body: JSON.stringify({ messageLocalId })
+                body: JSON.stringify({ messageLocalId, ...(boundary ? { boundary } : {}) })
             }
         )
     }
@@ -935,7 +1072,7 @@ export class ApiClient {
         if (!res.ok) {
             const detail = body?.error ?? text
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${detail}`,
+                `HTTP ${res.status} ${res.statusText}: ${body?.error ?? errorBodyForMessage(text, res.headers.get('content-type'))}`,
                 res.status,
                 undefined,
                 detail || undefined
@@ -1017,7 +1154,7 @@ export class ApiClient {
         if (parsed && typeof parsed === 'object' && 'ok' in parsed) {
             return parsed
         }
-        throw new Error(`HTTP ${res.status} ${res.statusText}: ${text}`)
+        throw new Error(`HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(text, res.headers.get('content-type'))}`)
     }
 
     async switchSession(sessionId: string): Promise<void> {
@@ -1122,7 +1259,25 @@ export class ApiClient {
     }
 
     async getHubSettings(): Promise<HubSettingsResponse> {
-        return await this.request<HubSettingsResponse>('/api/hub-settings')
+        const settings = await this.request<HubSettingsResponse>('/api/hub-settings')
+        this.followUpDefaultSupport = Promise.resolve(settings.followUpDefault !== undefined)
+        return settings
+    }
+
+    /** Hubs before the follow-up default omit `followUpDefault` and reject `deliveryMode: 'default'`. */
+    private hubSupportsFollowUpDefault(): Promise<boolean> {
+        if (this.followUpDefaultSupport) return this.followUpDefaultSupport
+        const probe: Promise<boolean> = this.getHubSettings()
+            .then((settings) => settings.followUpDefault !== undefined)
+            .catch(() => {
+                // Another settings read may have succeeded meanwhile; use it.
+                if (this.followUpDefaultSupport !== probe) return this.followUpDefaultSupport ?? false
+                // Queue this send; ask again on the next one.
+                this.followUpDefaultSupport = null
+                return false
+            })
+        this.followUpDefaultSupport = probe
+        return probe
     }
 
     async updateHubSettings(settings: UpdateHubSettingsRequest): Promise<HubSettingsResponse> {
@@ -1400,6 +1555,60 @@ export class ApiClient {
         })
     }
 
+    async setSessionTranslateInput(sessionId: string, enabled: boolean): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ translateInput: enabled })
+        })
+    }
+
+    async getFeatures(): Promise<{
+        githubPrAwareness: { enabled: boolean; source: 'env' | 'file' | 'default' }
+        prChipDisplay: import('@hapi/protocol').PrChipDisplayProfile
+        inputTranslation?: { available: boolean }
+    }> {
+        return await this.request('/api/features')
+    }
+
+    async patchFeatures(patch: { githubPrAwareness?: boolean }): Promise<{
+        githubPrAwareness: { enabled: boolean; source: 'env' | 'file' | 'default' }
+        prChipDisplay: import('@hapi/protocol').PrChipDisplayProfile
+        inputTranslation?: { available: boolean }
+    }> {
+        return await this.request('/api/features', {
+            method: 'PATCH',
+            body: JSON.stringify(patch)
+        })
+    }
+
+    async setSessionExternalRefs(
+        sessionId: string,
+        externalRefs: import('@/types/api').ExternalRef[]
+    ): Promise<{ ok: true; externalRefs: import('@/types/api').ExternalRef[] }> {
+        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/external-refs`, {
+            method: 'PUT',
+            body: JSON.stringify({ externalRefs })
+        })
+    }
+
+    async upsertSessionExternalRef(
+        sessionId: string,
+        ref: import('@/types/api').ExternalRef
+    ): Promise<{ ok: true; externalRefs: import('@/types/api').ExternalRef[] }> {
+        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/external-refs/upsert`, {
+            method: 'POST',
+            body: JSON.stringify({ ref })
+        })
+    }
+
+    async removePrimarySessionExternalRef(
+        sessionId: string
+    ): Promise<{ ok: true; externalRefs: import('@/types/api').ExternalRef[] }> {
+        return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/external-refs/remove-primary`, {
+            method: 'POST'
+        })
+    }
+
     async suggestSessionTitle(sessionId: string): Promise<SessionTitleSuggestionResponse> {
         return await this.request<SessionTitleSuggestionResponse>(
             `/api/sessions/${encodeURIComponent(sessionId)}/title-suggestion`,
@@ -1418,6 +1627,12 @@ export class ApiClient {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/pin`, {
             method: 'PUT',
             body: JSON.stringify({ mode })
+        })
+    }
+
+    async clearStaleSessionJob(sessionId: string, job: AttachedJob): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/jobs/${encodeURIComponent(job.key)}/clear-stale`, {
+            method: 'POST', body: JSON.stringify({ runId: job.runId, startedAt: job.startedAt, heartbeatAt: job.heartbeatAt })
         })
     }
 

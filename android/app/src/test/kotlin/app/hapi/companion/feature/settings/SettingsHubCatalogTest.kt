@@ -14,22 +14,31 @@ import kotlin.test.assertTrue
 class SettingsHubCatalogTest {
 
     @Test
-    fun `owners see general usage and storage in catalog order`() {
+    fun `owners see every category in catalog order`() {
         val routes = SettingsHubCatalog.visibleEntries(SettingsHubState(isOwner = true))
             .map { it.route }
 
         assertEquals(
-            listOf(Routes.SETTINGS_GENERAL, Routes.SETTINGS_USAGE, Routes.SETTINGS_STORAGE),
+            listOf(
+                Routes.SETTINGS_GENERAL,
+                Routes.SETTINGS_PASSKEYS,
+                Routes.SETTINGS_MACHINES,
+                Routes.SETTINGS_USAGE,
+                Routes.SETTINGS_STORAGE,
+            ),
             routes,
         )
     }
 
     @Test
-    fun `non-owners see only the ungated general category`() {
+    fun `non-owners see only the ungated general passkeys and machines categories`() {
         val routes = SettingsHubCatalog.visibleEntries(SettingsHubState(isOwner = false))
             .map { it.route }
 
-        assertEquals(listOf(Routes.SETTINGS_GENERAL), routes)
+        assertEquals(
+            listOf(Routes.SETTINGS_GENERAL, Routes.SETTINGS_PASSKEYS, Routes.SETTINGS_MACHINES),
+            routes,
+        )
     }
 
     @Test
@@ -38,6 +47,16 @@ class SettingsHubCatalogTest {
 
         assertTrue(general.isVisible(SettingsHubState(isOwner = true)))
         assertTrue(general.isVisible(SettingsHubState(isOwner = false)))
+    }
+
+    @Test
+    fun `machines stay visible regardless of ownership like the web category`() {
+        // Web's `machines` is absent from `OWNER_ONLY_CATEGORIES`: the hub
+        // scopes renames to the caller's namespace, so the row is ungated.
+        val machines = SettingsHubCatalog.entries.first { it.route == Routes.SETTINGS_MACHINES }
+
+        assertTrue(machines.isVisible(SettingsHubState(isOwner = true)))
+        assertTrue(machines.isVisible(SettingsHubState(isOwner = false)))
     }
 
     @Test

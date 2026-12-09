@@ -68,6 +68,7 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     if (patch.active !== undefined) assign('active', patch.active)
     if (patch.thinking !== undefined) assign('thinking', patch.thinking)
     if (patch.activeAt !== undefined) assign('activeAt', patch.activeAt)
+    if (patch.activeTurnStartedAt !== undefined) assign('activeTurnStartedAt', patch.activeTurnStartedAt)
     // Monotonic with hub applySessionPatch: a rejected stale
     // metadata/agentState replay must not rewind updatedAt.
     if (patch.updatedAt !== undefined) {
@@ -88,6 +89,7 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     if (patch.copilotAgentMode !== undefined) assign('copilotAgentMode', patch.copilotAgentMode)
     if (patch.backgroundTaskCount !== undefined) assign('backgroundTaskCount', patch.backgroundTaskCount)
     if (patch.backgroundTasks !== undefined) assign('backgroundTasks', patch.backgroundTasks)
+    if (patch.derivedToolWork !== undefined) assign('derivedToolWork', patch.derivedToolWork)
     // Version gates: dual SSE can deliver duplicates out of order.
     // Only mark changed when a strictly newer version lands —
     // otherwise keep previous object identity (no redundant render).

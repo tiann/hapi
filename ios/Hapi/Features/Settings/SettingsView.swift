@@ -19,18 +19,25 @@ final class SettingsModel {
     /// True when the active hub's JWT namespace is `OwnerGate.ownerNamespace`.
     /// Starts false (fail closed) until the gate resolves.
     private(set) var isOwner = false
+    private(set) var cursorRetry: Bool?
+    /// Nil until loaded, and on hubs that do not advertise the setting.
+    private(set) var followUpDefault: MessageDeliveryMode?
+    private(set) var cursorRetryPending = false
+    private(set) var cursorRetryError: String?
     private(set) var hubInfo: HubInfoState = .loading
 
     var hubUrl: String { session.hubUrl }
 
     private let session: HubSession
+    private var registry: HubRegistry?
     private var started = false
 
     init(session: HubSession) {
         self.session = session
     }
 
-    func start() {
+    func start(registry: HubRegistry? = nil) {
+        if let registry { self.registry = registry }
         guard !started else { return }
         started = true
         Task { await self.loadOwnerGate() }
@@ -48,11 +55,47 @@ final class SettingsModel {
     private func loadOwnerGate() async {
         let jwt = try? await session.authManager.validToken()
         isOwner = OwnerGate.isOwnerNamespace(jwt: jwt)
+        if isOwner { await updateCursorRetry() }
+    }
+
+    func updateCursorRetry(_ enabled: Bool? = nil, followUp: MessageDeliveryMode? = nil) async {
+        guard isOwner, !cursorRetryPending else { return }
+        if let enabled, cursorRetry == nil || cursorRetry == enabled { return }
+        if let followUp, followUpDefault == nil || followUpDefault == followUp { return }
+        cursorRetryPending = true
+        defer { cursorRetryPending = false }
+        do {
+            let settings: HubSettingsResponse
+            if let enabled { settings = try await session.api.setCursorAutoRetry(enabled) }
+            else if let followUp { settings = try await session.api.setFollowUpDefault(followUp) }
+            else { settings = try await session.api.hubSettings() }
+            cursorRetry = settings.autoBridgeTransientModelErrors
+            followUpDefault = settings.followUpDefault
+            cursorRetryError = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            cursorRetry = nil
+            followUpDefault = nil
+            let status = (error as? APIError)?.status
+            if status == 403 || status == 404 { cursorRetryError = nil }
+            else {
+                if enabled != nil || followUp != nil, let settings = try? await session.api.hubSettings() {
+                    cursorRetry = settings.autoBridgeTransientModelErrors
+                    followUpDefault = settings.followUpDefault
+                }
+                cursorRetryError = error.localizedDescription
+            }
+        }
     }
 
     private func loadHubInfo() async {
         do {
-            hubInfo = .loaded(try await session.api.health())
+            let health = try await session.api.health()
+            if let hubId = health.hubId {
+                registry?.setHubId(hubId, for: session.hubUrl)
+            }
+            hubInfo = .loaded(health)
         } catch is CancellationError {
             // View dismissed mid-flight; nothing to show.
         } catch {
@@ -68,7 +111,9 @@ final class SettingsModel {
 struct SettingsView: View {
     @State private var model: SettingsModel
     @State private var languagePrefs: LanguagePrefs
+    @AppStorage(ReadingPrefs.autoExpandReasoningKey) private var autoExpandReasoning = false
     @State private var confirmSignOut = false
+    @State private var copiedDiagnostics = false
     @Environment(AppModel.self) private var appModel
     @Environment(ThemePrefs.self) private var themePrefs
     @Environment(\.dismiss) private var dismiss
@@ -90,6 +135,8 @@ struct SettingsView: View {
                 languageSection
                 notificationsSection
                 if model.isOwner {
+                    followUpSection
+                    cursorRetrySection
                     insightsSection
                 }
                 aboutSection
@@ -104,7 +151,7 @@ struct SettingsView: View {
                 }
             }
             .task {
-                model.start()
+                model.start(registry: appModel.registry)
                 PushCoordinator.shared.refreshStatus()
             }
         }
@@ -115,8 +162,9 @@ struct SettingsView: View {
 
     // MARK: - Sections
 
-    /// Every action here leaves Settings: switching or signing out replaces
-    /// the home screen (it is keyed by hub), and pairing opens from home.
+    /// Every action here except Passkeys leaves Settings: switching or signing
+    /// out replaces the home screen (it is keyed by hub), and pairing opens
+    /// from home. Passkeys manages the active hub's passkeys in place.
     private var hubsSection: some View {
         Section("Hubs") {
             ForEach(appModel.hubs, id: \.self) { hub in
@@ -138,6 +186,12 @@ struct SettingsView: View {
                 }
                 .accessibilityAddTraits(isActive ? .isSelected : [])
             }
+            NavigationLink {
+                PasskeysView(session: session)
+            } label: {
+                detailRow(title: "Passkeys", detail: "Sign in to this hub without the access token")
+            }
+            .accessibilityIdentifier("settings.passkeys")
             Button("Add Hub…") {
                 // Pairing opens from home, where an incoming bind link can
                 // close it to make room for the root confirm sheet.
@@ -162,6 +216,43 @@ struct SettingsView: View {
         }
     }
 
+    /// Hidden on hubs that do not advertise the setting; load and write
+    /// errors surface in `cursorRetrySection`, which shares the request.
+    @ViewBuilder private var followUpSection: some View {
+        if let mode = model.followUpDefault {
+            Section {
+                Picker("Follow-up default", selection: Binding(
+                    get: { mode },
+                    set: { value in Task { await model.updateCursorRetry(followUp: value) } }
+                )) {
+                    Text("Steer").tag(MessageDeliveryMode.steer)
+                    Text("Queue").tag(MessageDeliveryMode.queue)
+                }
+                .disabled(model.cursorRetryPending)
+            }
+        }
+    }
+
+    @ViewBuilder private var cursorRetrySection: some View {
+        if let enabled = model.cursorRetry {
+            Section {
+                Toggle("Automatically retry transient model errors once", isOn: Binding(
+                    get: { enabled },
+                    set: { value in Task { await model.updateCursorRetry(value) } }
+                ))
+                .disabled(model.cursorRetryPending)
+            } header: { Text(verbatim: "Cursor") }
+              footer: {
+                  if let error = model.cursorRetryError { Text(error) }
+              }
+        } else if let error = model.cursorRetryError {
+            Section {
+                Text(error).foregroundStyle(.secondary)
+                Button("Retry") { Task { await model.updateCursorRetry() } }.disabled(model.cursorRetryPending)
+            } header: { Text("Automatically retry transient model errors once") }
+        }
+    }
+
     private var appearanceSection: some View {
         Section("Appearance") {
             Picker("Theme", selection: themeBinding) {
@@ -169,6 +260,7 @@ struct SettingsView: View {
                     Text(mode.label).tag(mode)
                 }
             }
+            Toggle("Auto-expand reasoning", isOn: $autoExpandReasoning)
         }
     }
 
@@ -218,6 +310,8 @@ struct SettingsView: View {
                     UserDefaults.standard.set(["zh-Hans"], forKey: "AppleLanguages")
                 case .russian:
                     UserDefaults.standard.set(["ru"], forKey: "AppleLanguages")
+                case .japanese:
+                    UserDefaults.standard.set(["ja"], forKey: "AppleLanguages")
                 }
             }
         )
@@ -245,6 +339,10 @@ struct SettingsView: View {
                     "Registered hubs",
                     value: "\(push.registeredHubs.count) / \(push.pairedHubs.count)"
                 )
+                Toggle("Permission requests", isOn: pushPrefBinding(\.permissionRequest))
+                Toggle("Input requests", isOn: pushPrefBinding(\.inputRequest))
+                Toggle("Ready for input", isOn: pushPrefBinding(\.ready))
+                Toggle("Model errors", isOn: pushPrefBinding(\.modelError))
                 Button("Re-register push") {
                     PushCoordinator.shared.reregisterAll()
                 }
@@ -258,6 +356,19 @@ struct SettingsView: View {
                 Text("Pushes are end-to-end encrypted; only this device can read them.")
             }
         }
+    }
+
+    private func pushPrefBinding(
+        _ keyPath: WritableKeyPath<PushNotificationPreferences, Bool>
+    ) -> Binding<Bool> {
+        Binding(
+            get: { PushCoordinator.shared.preferences[keyPath: keyPath] },
+            set: { newValue in
+                var updated = PushCoordinator.shared.preferences
+                updated[keyPath: keyPath] = newValue
+                PushCoordinator.shared.updatePreferences(updated)
+            }
+        )
     }
 
     private func permissionLabel(_ status: UNAuthorizationStatus) -> String {
@@ -294,6 +405,26 @@ struct SettingsView: View {
             LabeledContent("App version", value: appVersion)
             LabeledContent("Protocol version", value: String(ProtocolVersion.supported))
             hubRow
+            Button {
+                let report = DiagnosticsCoordinator.shared.buildReport(
+                    appModel: appModel,
+                    hubInfo: model.hubInfo
+                )
+                UIPasteboard.general.string = report
+                copiedDiagnostics = true
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1.5))
+                    copiedDiagnostics = false
+                }
+            } label: {
+                HStack {
+                    Text(copiedDiagnostics ? "Diagnostics copied" : "Copy diagnostics")
+                    Spacer()
+                    Image(systemName: copiedDiagnostics ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(copiedDiagnostics ? Color.green : Color.secondary)
+                }
+            }
+            .accessibilityIdentifier("settings-copy-diagnostics")
             PrivacyPolicyLink()
         }
     }

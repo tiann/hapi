@@ -1,3 +1,7 @@
+---
+description: "Paid native HAPI apps for iOS, Android and macOS (Mac Catalyst): pairing with your hub, passkey sign-in, notifications and settings."
+---
+
 # Native apps (iOS / Android)
 
 HAPI offers native iOS and Android apps for controlling sessions on a hub
@@ -14,6 +18,7 @@ any phone browser and includes features the apps do not have yet; see
 | Platform | Device requirement | Download |
 |---|---|---|
 | iOS / iPadOS | iOS 17 or newer | [App Store](https://apps.apple.com/app/id6805699104) |
+| macOS | macOS 14 or newer, Apple silicon (same App Store purchase as iOS, runs via Mac Catalyst) | [App Store](https://apps.apple.com/app/id6805699104) |
 | Android | Android 8.0 (API 26) or newer | [Google Play](https://play.google.com/store/apps/details?id=run.hapi.companion) |
 
 Store builds include native push through the encrypted push relay; no Firebase
@@ -68,6 +73,12 @@ working connection. Prefer HTTPS on both platforms.
 Camera pairing is optional. Use manual entry on an iOS Simulator or any device
 without a usable scanner.
 
+After you pair a device with the access token, you can add a passkey for that hub in **Settings → Passkeys**. iOS syncs it through iCloud Keychain, and Android 9+ through Google Password Manager. On another device, choose **Sign in with a passkey** and pick the credential in the system sheet (it shows the Hub address): one check signs you in to that Hub, without typing its URL. Manual Hub entry remains available for long addresses or credentials without a discoverable address.
+
+- Web and App passkeys use the shared `auth.hapi.run` relying party. Register once in either client to sign in to that same Hub from both. Configure the Hub’s `HAPI_PUBLIC_URL` as its canonical HTTPS origin; no association files are needed on your own domain.
+- Rotating the hub's access token, or deleting the passkey, signs out every device that signed in with it.
+- See [Authentication](./authentication.md) for all sign-in methods.
+
 ## Sessions and everyday use
 
 Start an agent on your computer with `hapi` and choose an installed agent, or
@@ -92,10 +103,11 @@ directory browsing and session creation.
 | Android incoming shares | Share files, photos, text or links to HAPI, choose a session and confirm sending from its composer. The picker can switch paired hubs and explicitly restore stopped sessions. |
 | Session controls | Both support pin, rename, stopping a turn and sending to resume an inactive session. Active sessions can be archived; inactive sessions can be reopened explicitly or deleted. |
 | Files and Git | Open **Session files** from the chat menu to browse/search files, inspect Git status and read diffs. |
+| Remote terminal | On iOS, open **Terminal** from an active session's … menu (`⌘⇧T` on iPad/Mac) for a native interactive shell in the session workspace and live Agent PTY view/control on active PTY sessions, with scrollback, quick keys and **Send to Chat** excerpts. |
 | Scratchlist | On iOS, tap the tray beside the composer attachment button to enter **Save draft** mode; Android uses the chat menu. Text and attachments sync within the session. |
 | Dictation | Record audio, transcribe through a configured hub provider, then edit the inserted text before sending. |
 | Usage and storage | Available only to the hub owner (`default` namespace). |
-| Display | English/Simplified Chinese, theme preferences, system text scaling and machine filtering on the session list. |
+| Display | English/Simplified Chinese/Russian, theme preferences, system text scaling and machine filtering on the session list. |
 
 ### Share to an Android session
 
@@ -121,8 +133,7 @@ Web sidebar adds directory grouping, client-side search ranking and a sort and
 filter menu. Both native apps mirror that menu: sort by last message or date
 created, **Active first** (on by default; manual pins still come first), show
 all, active or archived sessions, and an unread-only lens, alongside machine
-filtering and relevance-ranked text search. Android adds a date range; iOS adds
-**Mark All as Read**. Rows in all three clients use the same presence badges
+filtering and relevance-ranked text search. Android adds a date range; iOS adds **Mark All as Read**, session groups under their leader with **Dissolve group**, and clickable `/sessions/<id>` links in chat. Rows in all three clients use the same presence badges
 and show a running [attached job](./session-jobs.md). Android and iOS README
 files describe their platform-specific filter presentation and session-row
 differences.
@@ -152,15 +163,17 @@ send it automatically. See [Voice input and assistant](./voice-assistant.md).
 
 ### Features available through the web
 
-Use the web app for the remote terminal, Work Graph, realtime dictation and
-voice assistant, Markdown export, and the skills picker. These have no native
-UI. On iOS, the chat's … menu forks the current conversation, rewinds or forks
-at a user message with a native history point, and exports the session as
-JSON; Android has no fork, rewind or export UI. Session history actions also
-depend on the agent's capabilities.
-Both apps display existing scheduled messages. On iOS, the composer's clock
-schedules a text-only send up to 7 days ahead (relative presets or a specific
-time); Android has no form to create scheduled sends.
+Use the web app for Work Graph, realtime dictation and voice assistant, and
+Markdown export. These have no native UI. On iOS, active sessions also include a
+native remote terminal (interactive shell + live Agent PTY) and a composer
+skills picker; the chat's … menu forks the current conversation, rewinds or
+forks at a user message with a native history point, and exports the session as
+JSON. On Android, the chat composer includes `$` skills autocomplete; Android
+does not yet include the remote terminal, fork, rewind or JSON export UI.
+Session history actions also depend on the agent's capabilities.
+Both apps display existing scheduled messages and can schedule new ones: the
+composer's clock schedules a text-only send up to 7 days ahead (relative
+presets or a specific time).
 Android's full-text file export is a reader action,
 separate from exporting an entire session.
 

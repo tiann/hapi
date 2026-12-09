@@ -17,6 +17,9 @@ function createGateway() {
                     if (payload.method.endsWith(':cursor-chat-store-status')) {
                         return JSON.stringify({ onDisk: false, store: null })
                     }
+                    if (payload.method.endsWith(':preview-fork-boundary')) {
+                        return JSON.stringify({ nativeTurnId: 'turn-2', cutBeforeLocalId: 'u2' })
+                    }
                     return JSON.stringify({
                         success: true,
                         method: payload.method,
@@ -297,16 +300,49 @@ describe('RpcGateway permission RPC error surfacing (tiann/hapi#1735)', () => {
         expect(error).toBeInstanceOf(PermissionRequestNotFoundError)
     })
 
-    it('does not relabel an unrelated RPC error as PermissionRequestNotFoundError', async () => {
-        const gateway = createGatewayWithResponse('Some other failure unrelated to a missing request')
-        // Only the specific shared message is treated as "not found"; anything
-        // else on this RPC method currently resolves rather than being
-        // mislabeled — a narrower, orthogonal gap than what this PR fixes.
-        await expect(gateway.approvePermission('session-1', 'request-1')).resolves.toBeUndefined()
+    it('propagates rejected replies without reporting a stale request', async () => {
+        const message = 'Select an option offered by Cursor, or skip the question'
+        const gateway = createGatewayWithResponse(message)
+        await expect(gateway.approvePermission('session-1', 'request-1')).rejects.toThrow(message)
+        await expect(gateway.denyPermission('session-1', 'request-1')).rejects.toThrow(message)
     })
 
     it('resolves normally when the CLI accepts the answer', async () => {
         const { gateway } = createGateway()
         await expect(gateway.approvePermission('session-1', 'request-1')).resolves.toBeUndefined()
+    })
+})
+
+describe('RpcGateway preview boundary error surfacing', () => {
+    it('surfaces a resolved CLI error envelope as a rejected preview', async () => {
+        // RpcHandlerManager serializes a thrown handler error as a RESOLVED
+        // {error} envelope; the preview must not mistake it for a cut.
+        const socket = {
+            timeout() {
+                return {
+                    async emitWithAck() {
+                        return JSON.stringify({ error: 'Native history is ambiguous' })
+                    }
+                }
+            }
+        }
+        const io = {
+            of() {
+                return { sockets: { get() { return socket } } }
+            }
+        } as unknown as Server
+        const rpcRegistry = {
+            getSocketIdForMethod() { return 'socket-1' }
+        } as unknown as RpcRegistry
+        const gateway = new RpcGateway(io, rpcRegistry)
+
+        await expect(gateway.previewForkBoundary('session-1', { mode: 'current' }))
+            .rejects.toThrow('Native history is ambiguous')
+    })
+
+    it('answers the boundary when the CLI reports success', async () => {
+        const { gateway } = createGateway()
+        await expect(gateway.previewForkBoundary('session-1', { mode: 'current' }))
+            .resolves.toEqual({ nativeTurnId: 'turn-2', cutBeforeLocalId: 'u2' })
     })
 })

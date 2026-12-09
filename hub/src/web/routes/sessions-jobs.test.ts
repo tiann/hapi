@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import { ATTACHED_JOB_STALE_MS } from '@hapi/protocol'
 import type { AttachedJob, AttachedJobPatch, AttachedJobUpsert } from '@hapi/protocol'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
@@ -164,6 +165,17 @@ describe('session-attached jobs routes (tiann/hapi#1404)', () => {
         expect(body.sessions[0]!.attachedJob?.key).toBe('beets')
         expect(body.sessions[0]!.attachedJob?.remaining).toBe(120)
 
+        const path = `http://localhost/api/sessions/${session.id}/jobs/beets/clear-stale`
+        const clear = (data: object) => app.request(path, { method: 'POST', body: JSON.stringify(data) })
+        const { startedAt, heartbeatAt, runId } = jobs.get('beets')!
+        expect((await clear({ startedAt, heartbeatAt, runId })).status).toBe(409) // fresh
+        jobs.set('beets', { ...jobs.get('beets')!, heartbeatAt: 1 })
+        expect((await clear({ startedAt, heartbeatAt, runId })).status).toBe(409) // heartbeat changed
+        expect((await clear({ startedAt, heartbeatAt: 1, runId: 'previous' })).status).toBe(409)
+        expect((await clear({ startedAt, heartbeatAt: 1, runId })).status).toBe(200)
+        expect(jobs.size).toBe(0)
+        jobs.set('beets', listedBody.jobs[0]!)
+
         const staleDel = await app.request(
             `http://localhost/api/sessions/${session.id}/jobs/beets?expectedRunId=run-stale`,
             { method: 'DELETE' }
@@ -179,6 +191,52 @@ describe('session-attached jobs routes (tiann/hapi#1404)', () => {
         const listed = await list.json() as { jobs: AttachedJob[]; primary: AttachedJob | null }
         expect(listed.jobs).toEqual([])
         expect(listed.primary).toBeNull()
+    })
+
+    it('flags running jobs without a recent heartbeat as stale on GET /sessions/:id/jobs', async () => {
+        const session = createSession()
+        const now = Date.now()
+        const job = (key: string, status: AttachedJob['status'], heartbeatAt: number): AttachedJob => ({
+            key,
+            label: key,
+            status,
+            heartbeatAt,
+            startedAt: heartbeatAt,
+            updatedAt: heartbeatAt
+        })
+        const jobs = [
+            job('fresh', 'running', now - 60_000),
+            job('silent', 'running', now - ATTACHED_JOB_STALE_MS - 60_000),
+            job('ended', 'failed', now - ATTACHED_JOB_STALE_MS - 60_000)
+        ]
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: session.id, session }),
+            resolveAttachedJobSessionId: (id: string) => id,
+            listSessionJobs: () => jobs,
+            getPrimaryAttachedJob: () => jobs[0]
+        } as unknown as SyncEngine
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine))
+
+        const res = await app.request(`http://localhost/api/sessions/${session.id}/jobs`)
+        expect(res.status).toBe(200)
+        const body = await res.json() as {
+            jobs: Array<AttachedJob & { stale: boolean }>
+            primary: AttachedJob | null
+            staleMs: number
+        }
+        expect(body.jobs.map((j) => [j.key, j.stale])).toEqual([
+            ['fresh', false],
+            ['silent', true],
+            ['ended', false]
+        ])
+        expect(body.staleMs).toBe(ATTACHED_JOB_STALE_MS)
+        expect(body.primary?.key).toBe('fresh')
     })
 
     it('includes attachedJob on content-search session summaries', async () => {

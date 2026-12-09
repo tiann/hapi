@@ -12,6 +12,10 @@ struct HapiApp: App {
 
     private let log = Logger(subsystem: "run.hapi.companion", category: "app")
 
+    init() {
+        DiagnosticsCoordinator.shared.start()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

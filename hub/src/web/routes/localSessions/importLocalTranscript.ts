@@ -100,6 +100,10 @@ function buildImportMetadata(options: {
         machineId: machine.id,
         flavor: source.flavor
     }
+    if (source.importTimestampKey) {
+        const importedAt = existing[source.importTimestampKey]
+        metadata[source.importTimestampKey] = typeof importedAt === 'number' ? importedAt : Date.now()
+    }
     // The primary native id follows the transcript only when the session does
     // not carry one yet: Codex fork provenance renames the primary id while
     // keeping the alias, and a re-sync must preserve it. A rotated Claude id
@@ -314,6 +318,13 @@ export function runLocalImportSync(options: {
                         sessionId: transcript.id,
                         error: { code: 'session_active', message: result.message }
                     }, 'failed')
+                }
+                if (result.status === 'transcript_diverged') {
+                    return finishErrorState({
+                        sessionId: transcript.id,
+                        hapiSessionId: result.targetSessionId,
+                        error: { code: 'transcript_diverged', message: result.message }
+                    }, 'diverged')
                 }
                 if (result.targetSessionId) {
                     const resolved = store.sessions.getSessionByNamespace(result.targetSessionId, namespace)

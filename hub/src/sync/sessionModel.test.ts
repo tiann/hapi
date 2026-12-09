@@ -366,6 +366,289 @@ describe('session model', () => {
         expect(cache.getSession(newSession.id)?.pinned).toBe(true)
     })
 
+    it('preserves target externalRefs updated during merge metadata retry', async () => {
+        const store = new Store(':memory:')
+        const events: SyncEvent[] = []
+        const cache = new SessionCache(store, createPublisher(events))
+
+        const oldRefs = [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1,
+            url: 'https://github.com/tiann/hapi/pull/1',
+            role: 'primary' as const,
+            source: 'user' as const,
+            linkedAt: 1
+        }]
+        const healthRefs = [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1,
+            url: 'https://github.com/tiann/hapi/pull/1',
+            role: 'primary' as const,
+            source: 'agent' as const,
+            linkedAt: 1,
+            openState: 'open' as const,
+            checks: 'success' as const,
+            merge: 'clean' as const,
+            estateCode: 'babysit.green'
+        }]
+
+        const oldSession = cache.getOrCreateSession(
+            'session-merge-refs-old',
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex', externalRefs: oldRefs },
+            null,
+            'default'
+        )
+        const newSession = cache.getOrCreateSession(
+            'session-merge-refs-new',
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
+            null,
+            'default'
+        )
+
+        const originalUpdate = store.sessions.updateSessionMetadata.bind(store.sessions)
+        let metadataAttempts = 0
+        store.sessions.updateSessionMetadata = (...args) => {
+            metadataAttempts += 1
+            if (metadataAttempts === 1 && args[0] === newSession.id) {
+                const row = store.sessions.getSessionByNamespace(newSession.id, 'default')
+                if (row) {
+                    originalUpdate(
+                        newSession.id,
+                        { path: '/tmp/project', host: 'localhost', flavor: 'codex', externalRefs: healthRefs },
+                        row.metadataVersion,
+                        'default',
+                        { touchUpdatedAt: false }
+                    )
+                }
+                return {
+                    result: 'version-mismatch',
+                    version: row?.metadataVersion ?? 1,
+                    value: healthRefs
+                }
+            }
+            return originalUpdate(...args)
+        }
+
+        await cache.mergeSessions(oldSession.id, newSession.id, 'default')
+
+        const merged = store.sessions.getSessionByNamespace(newSession.id, 'default')
+        const refs = (merged?.metadata as { externalRefs?: unknown })?.externalRefs
+        expect(refs).toEqual(healthRefs)
+    })
+
+    it('retains source session when metadata merge exhausts version retries', async () => {
+        const store = new Store(':memory:')
+        const events: SyncEvent[] = []
+        const cache = new SessionCache(store, createPublisher(events))
+
+        const oldRefs = [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 2,
+            url: 'https://github.com/tiann/hapi/pull/2',
+            role: 'primary' as const,
+            source: 'user' as const,
+            linkedAt: 1
+        }]
+
+        const oldSession = cache.getOrCreateSession(
+            'session-merge-retry-old',
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex', externalRefs: oldRefs },
+            null,
+            'default'
+        )
+        const newSession = cache.getOrCreateSession(
+            'session-merge-retry-new',
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
+            null,
+            'default'
+        )
+
+        store.scratchlist.create(oldSession.id, 'keep on source', { entryId: 'merge-note', createdAt: 100 })
+        store.messages.addMessage(oldSession.id, { role: 'user', content: { type: 'text', text: 'keep me' } })
+
+        const originalUpdate = store.sessions.updateSessionMetadata.bind(store.sessions)
+        store.sessions.updateSessionMetadata = (...args) => {
+            if (args[0] === newSession.id) {
+                return { result: 'version-mismatch', version: 1, value: args[1] }
+            }
+            return originalUpdate(...args)
+        }
+
+        await expect(
+            cache.mergeSessions(oldSession.id, newSession.id, 'default')
+        ).rejects.toThrow('Failed to preserve session metadata during merge')
+
+        expect(store.sessions.getSessionByNamespace(oldSession.id, 'default')).not.toBeNull()
+        expect(store.messages.getMessages(oldSession.id).length).toBe(1)
+        expect(store.messages.getMessages(newSession.id).length).toBe(0)
+        expect(store.scratchlist.list(oldSession.id).length).toBe(1)
+        expect(store.scratchlist.list(newSession.id).length).toBe(0)
+    })
+
+    it('retains source data when metadata merge hits a store error', async () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+
+        const oldSession = cache.getOrCreateSession(
+            'session-merge-store-err-old',
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'codex',
+                externalRefs: [{
+                    kind: 'github_pr' as const,
+                    repo: 'tiann/hapi',
+                    number: 3,
+                    url: 'https://github.com/tiann/hapi/pull/3',
+                    role: 'primary' as const,
+                    source: 'user' as const,
+                    linkedAt: 1
+                }]
+            },
+            null,
+            'default'
+        )
+        const newSession = cache.getOrCreateSession(
+            'session-merge-store-err-new',
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
+            null,
+            'default'
+        )
+        store.messages.addMessage(oldSession.id, { role: 'user', content: { type: 'text', text: 'still here' } })
+
+        const originalUpdate = store.sessions.updateSessionMetadata.bind(store.sessions)
+        store.sessions.updateSessionMetadata = (...args) => {
+            if (args[0] === newSession.id) {
+                return { result: 'error' }
+            }
+            return originalUpdate(...args)
+        }
+
+        await expect(
+            cache.mergeSessions(oldSession.id, newSession.id, 'default')
+        ).rejects.toThrow('Failed to preserve session metadata during merge')
+
+        expect(store.sessions.getSessionByNamespace(oldSession.id, 'default')).not.toBeNull()
+        expect(store.messages.getMessages(oldSession.id).length).toBe(1)
+        expect(store.messages.getMessages(newSession.id).length).toBe(0)
+    })
+
+    it('preserves unparsed stored metadata fields when linking a PR', async () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+
+        const session = cache.getOrCreateSession(
+            'session-unparsed-meta',
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'codex',
+                name: 'Keep Me'
+            },
+            null,
+            'default'
+        )
+        const row = store.sessions.getSessionByNamespace(session.id, 'default')
+        if (!row) throw new Error('expected session row')
+
+        // Poison path's runtime type so MetadataSchema fails while other fields remain.
+        const poisoned = store.sessions.updateSessionMetadata(
+            session.id,
+            {
+                path: 123 as unknown as string,
+                host: 'localhost',
+                name: 'Keep Me',
+                summary: { text: 'saved', updatedAt: 1 }
+            },
+            row.metadataVersion,
+            'default',
+            { touchUpdatedAt: false }
+        )
+        expect(poisoned.result).toBe('success')
+        expect(cache.refreshSession(session.id)?.metadata).toBeNull()
+
+        const refs = await cache.mutateSessionExternalRefs(session.id, () => [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1163,
+            url: 'https://github.com/tiann/hapi/pull/1163',
+            role: 'primary' as const,
+            source: 'user' as const,
+            linkedAt: 1
+        }])
+        expect(refs).toHaveLength(1)
+
+        const after = store.sessions.getSessionByNamespace(session.id, 'default')
+        const meta = after?.metadata as Record<string, unknown>
+        expect(meta.name).toBe('Keep Me')
+        expect(meta.summary).toEqual({ text: 'saved', updatedAt: 1 })
+        expect(meta.externalRefs).toEqual(refs)
+    })
+
+    it('keeps machine-spawn stub adoptable after attaching a PR', async () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const allocatedId = crypto.randomUUID()
+
+        const stub = store.sessions.getOrCreateSession(
+            `machine-spawn:${allocatedId}`,
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'claude',
+                machineId: 'machine-1',
+                startedBy: 'runner',
+                startedFromRunner: true,
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            allocatedId
+        )
+        expect(stub.tag).toBe(`machine-spawn:${allocatedId}`)
+        cache.refreshSession(allocatedId)
+
+        await cache.setSessionExternalRefs(allocatedId, [{
+            kind: 'github_pr',
+            repo: 'tiann/hapi',
+            number: 1163,
+            url: 'https://github.com/tiann/hapi/pull/1163',
+            role: 'primary',
+            source: 'user',
+            linkedAt: 1,
+        }])
+
+        const afterLink = store.sessions.getSessionByNamespace(allocatedId, 'default')
+        expect(afterLink?.tag).toBe(`machine-spawn:${allocatedId}`)
+
+        const cliTag = crypto.randomUUID()
+        const adopted = store.sessions.adoptPreallocatedSession(
+            allocatedId,
+            cliTag,
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'claude',
+                machineId: 'machine-1',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                hostPid: 4242,
+            },
+            { controlledByUser: false },
+            'default'
+        )
+        expect(adopted.tag).toBe(cliTag)
+        const meta = adopted.metadata as { externalRefs?: unknown[]; hostPid?: number }
+        expect(meta.hostPid).toBe(4242)
+        expect(Array.isArray(meta.externalRefs)).toBe(true)
+        expect(meta.externalRefs).toHaveLength(1)
+    })
+
     it('preserves global pin from old session when merging into resumed session', async () => {
         const store = new Store(':memory:')
         const events: SyncEvent[] = []
@@ -3961,7 +4244,7 @@ describe('session model', () => {
         }
     })
 
-    it('includes first user message in local resumable sessions', () => {
+    it('includes title metadata and the first user message in local resumable sessions', () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
             store,
@@ -3979,7 +4262,8 @@ describe('session model', () => {
                     machineId: 'machine-1',
                     flavor: 'codex',
                     codexSessionId: 'codex-thread-1',
-                    name: 'Generated title'
+                    name: 'Generated title',
+                    promptTitle: 'Build the picker'
                 },
                 null,
                 'default'
@@ -3997,6 +4281,7 @@ describe('session model', () => {
 
             expect(sessions.find((item) => item.sessionId === session.id)).toMatchObject({
                 name: 'Generated title',
+                promptTitle: 'Build the picker',
                 firstUserMessage: 'Build the picker with search'
             })
         } finally {
@@ -5224,5 +5509,217 @@ describe('session model', () => {
             expect(meta?.lifecycleStateSince).toBe(1234)
             expect(meta?.name).toBe('parallel-rename')
         })
+    })
+})
+
+describe('DSH native-id deduplication', () => {
+    function confirmedMetadata(machineId: string, sessionId: string, overrides: Record<string, unknown> = {}) {
+        return {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh' as const,
+            machineId,
+            dshSessionId: sessionId,
+            dshConfirmedNativeId: { machineId, sessionId },
+            ...overrides
+        }
+    }
+
+    function createCache() {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        return { store, cache }
+    }
+
+    it('merges same-machine rows with matching confirmed ids', async () => {
+        const { store, cache } = createCache()
+        const peer = cache.getOrCreateSession('dsh-dedup-peer', confirmedMetadata('m1', 'd1'), null, 'default')
+        const trigger = cache.getOrCreateSession('dsh-dedup-trigger', confirmedMetadata('m1', 'd1'), null, 'default')
+        store.messages.addMessage(peer.id, {
+            role: 'user',
+            content: { type: 'text', text: 'kept transcript' }
+        } as never)
+
+        await cache.deduplicateByAgentSessionId(trigger.id)
+
+        const survivors = [peer.id, trigger.id].filter((id) => cache.getSession(id) != null)
+        expect(survivors).toHaveLength(1)
+        const stored = store.messages.getMessages(peer.id, 10).concat(store.messages.getMessages(trigger.id, 10))
+        expect(JSON.stringify(stored)).toContain('kept transcript')
+    })
+
+    const distinctPairs = [
+        ['different machines', confirmedMetadata('m1', 'd1'), confirmedMetadata('m2', 'd1')],
+        ['missing machine id', confirmedMetadata('m1', 'd1'), {
+            path: '/tmp/project', host: 'localhost', flavor: 'dsh' as const, dshSessionId: 'd1',
+            dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd1' }
+        }],
+        ['confirmation on another machine', confirmedMetadata('m1', 'd1'), confirmedMetadata('m1', 'd1', {
+            dshConfirmedNativeId: { machineId: 'm2', sessionId: 'd1' }
+        })],
+        ['confirmation for another native id', confirmedMetadata('m1', 'd1'), confirmedMetadata('m1', 'd1', {
+            dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd2' }
+        })]
+    ] as const
+
+    it.each(distinctPairs)('keeps %s separate', async (_label, first, second) => {
+        const { cache } = createCache()
+        const a = cache.getOrCreateSession('dsh-distinct-a', first, null, 'default')
+        const b = cache.getOrCreateSession('dsh-distinct-b', second, null, 'default')
+
+        await cache.deduplicateByAgentSessionId(b.id)
+
+        expect(cache.getSession(a.id)).toBeDefined()
+        expect(cache.getSession(b.id)).toBeDefined()
+    })
+
+    it('keeps colliding machine/session tuples separate', async () => {
+        const { store, cache } = createCache()
+        const a = cache.getOrCreateSession('dsh-collision-a', confirmedMetadata('runner:west', 'thread'), null, 'default')
+        const b = cache.getOrCreateSession('dsh-collision-b', confirmedMetadata('runner', 'west:thread'), null, 'default')
+        store.messages.addMessage(a.id, {
+            role: 'user',
+            content: { type: 'text', text: 'first transcript' }
+        } as never)
+        store.messages.addMessage(b.id, {
+            role: 'user',
+            content: { type: 'text', text: 'second transcript' }
+        } as never)
+
+        await cache.deduplicateByAgentSessionId(b.id)
+
+        expect(cache.getSession(a.id)).toBeDefined()
+        expect(cache.getSession(b.id)).toBeDefined()
+        expect(JSON.stringify(store.messages.getMessages(a.id, 10))).toContain('first transcript')
+        expect(JSON.stringify(store.messages.getMessages(b.id, 10))).toContain('second transcript')
+    })
+
+    it('keeps unconfirmed and older-CLI rows out of DSH dedup', async () => {
+        const { cache } = createCache()
+        const unconfirmed = {
+            path: '/tmp/project', host: 'localhost', flavor: 'dsh' as const, machineId: 'm1', dshSessionId: 'd1'
+        }
+        const a = cache.getOrCreateSession('dsh-unconfirmed-a', unconfirmed, null, 'default')
+        const b = cache.getOrCreateSession('dsh-unconfirmed-b', unconfirmed, null, 'default')
+        const c = cache.getOrCreateSession('dsh-confirmed-c', confirmedMetadata('m1', 'd1'), null, 'default')
+
+        await cache.deduplicateByAgentSessionId(b.id)
+        await cache.deduplicateByAgentSessionId(c.id)
+
+        for (const id of [a.id, b.id, c.id]) expect(cache.getSession(id)).toBeDefined()
+    })
+
+    it('erases the confirmation on an older-CLI metadata write while keeping the resume token', async () => {
+        const { cache } = createCache()
+        const peer = cache.getOrCreateSession('dsh-older-peer', confirmedMetadata('m1', 'd1'), null, 'default')
+        const reopened = cache.getOrCreateSession('dsh-older-reopened', confirmedMetadata('m1', 'd1'), null, 'default')
+        const current = cache.getSession(reopened.id)!
+        expect(cache.applySessionPatch(reopened.id, {
+            metadata: {
+                version: current.metadataVersion + 1,
+                value: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'dsh',
+                    machineId: 'm1',
+                    dshSessionId: 'd1'
+                }
+            }
+        })).toBe(true)
+
+        await cache.deduplicateByAgentSessionId(reopened.id)
+
+        expect(cache.getSession(reopened.id)?.metadata?.dshSessionId).toBe('d1')
+        expect(cache.getSession(reopened.id)?.metadata).not.toHaveProperty('dshConfirmedNativeId')
+        expect(cache.getSession(peer.id)).toBeDefined()
+    })
+
+    it.each([null, 'd1', { machineId: 'm1' }])('parses a malformed confirmation as absent (%s)', (malformed) => {
+        const { store, cache } = createCache()
+        const session = cache.getOrCreateSession('dsh-malformed', confirmedMetadata('m1', 'd1'), null, 'default')
+        const current = store.sessions.getSession(session.id)!
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { ...current.metadata!, dshConfirmedNativeId: malformed } as never,
+            current.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+        cache.refreshSession(session.id)
+
+        expect(cache.getSession(session.id)?.metadata).not.toBeNull()
+        expect(cache.getSession(session.id)?.metadata?.dshSessionId).toBe('d1')
+    })
+
+    it('ignores stale native ids from other flavors', async () => {
+        const { cache } = createCache()
+        const claude = cache.getOrCreateSession('dsh-stale-claude', {
+            path: '/tmp/project', host: 'localhost', flavor: 'claude', claudeSessionId: 'c1'
+        }, null, 'default')
+        const dsh = cache.getOrCreateSession('dsh-stale-dsh', confirmedMetadata('m1', 'd1', { claudeSessionId: 'c1' }), null, 'default')
+
+        await cache.deduplicateByAgentSessionId(dsh.id)
+        expect(cache.getSession(claude.id)).toBeDefined()
+        expect(cache.getSession(dsh.id)).toBeDefined()
+
+        const { cache: secondCache } = createCache()
+        const codex = secondCache.getOrCreateSession('dsh-stale-codex', {
+            path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'codex-1',
+            dshSessionId: 'd1', dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd1' }
+        }, null, 'default')
+        const dshPeer = secondCache.getOrCreateSession('dsh-stale-peer', confirmedMetadata('m1', 'd1', {
+            codexSessionId: 'codex-1'
+        }), null, 'default')
+
+        await secondCache.deduplicateByAgentSessionId(codex.id)
+        expect(secondCache.getSession(codex.id)).toBeDefined()
+        expect(secondCache.getSession(dshPeer.id)).toBeDefined()
+    })
+
+    it.each(['source', 'target'] as const)('re-checks cached identities between candidate merges (%s)', async (changed) => {
+        const { cache } = createCache()
+        const target = cache.getOrCreateSession('dsh-race-target', confirmedMetadata('m1', 'd1'), null, 'default')
+        const source = cache.getOrCreateSession('dsh-race-source', confirmedMetadata('m1', 'd1'), null, 'default')
+        const survivor = cache.getOrCreateSession('dsh-race-survivor', confirmedMetadata('m1', 'd1'), null, 'default')
+        cache.markSessionActive(target.id, 100)
+        // Pin the merge order: active target, then the source, then the row
+        // whose confirmation will be dropped while the first merge is paused.
+        cache.getSession(source.id)!.updatedAt = 300
+        cache.getSession(survivor.id)!.updatedAt = 100
+
+        const originalMerge = cache.mergeSessions.bind(cache)
+        let afterFirstMerge!: () => void
+        const firstMerged = new Promise<void>((resolve) => { afterFirstMerge = resolve })
+        let resumeMerges!: () => void
+        const gate = new Promise<void>((resolve) => { resumeMerges = resolve })
+        let merges = 0
+        cache.mergeSessions = async (...args: Parameters<SessionCache['mergeSessions']>) => {
+            await originalMerge(...args)
+            merges += 1
+            if (merges === 1) {
+                afterFirstMerge()
+                await gate
+            }
+        }
+
+        const dedup = cache.deduplicateByAgentSessionId(source.id)
+        await firstMerged
+        const changedId = changed === 'source' ? survivor.id : target.id
+        const current = cache.getSession(changedId)!
+        cache.applySessionPatch(changedId, {
+            metadata: {
+                version: current.metadataVersion + 1,
+                value: {
+                    ...current.metadata!,
+                    dshConfirmedNativeId: undefined
+                }
+            }
+        })
+        resumeMerges()
+        await dedup
+
+        expect(merges).toBe(1)
+        expect(cache.getSession(survivor.id)).toBeDefined()
+        expect(cache.getSession(survivor.id)?.metadata?.dshSessionId).toBe('d1')
     })
 })

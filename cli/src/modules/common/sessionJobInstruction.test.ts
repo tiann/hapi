@@ -5,24 +5,16 @@ import {
 } from './sessionJobInstruction'
 
 describe('sessionJobInstruction', () => {
-    it('requires job run and forbids MCP set / fake percent', () => {
-        expect(SESSION_JOB_INSTRUCTION).toContain('session_job')
-        expect(SESSION_JOB_INSTRUCTION).toContain('ping_peer')
+    it('defaults to not attaching and points at the full rules', () => {
+        expect(SESSION_JOB_INSTRUCTION).toMatch(/default is NOT/)
+        expect(SESSION_JOB_INSTRUCTION).toMatch(/never tests or builds/)
         expect(SESSION_JOB_INSTRUCTION).toContain('hapi job run')
-        expect(SESSION_JOB_INSTRUCTION).toContain('idle agents cannot')
-        expect(SESSION_JOB_INSTRUCTION).toMatch(/action=set \(refused\)/)
-        expect(SESSION_JOB_INSTRUCTION).toContain('Never invent a fake percent')
-        expect(SESSION_JOB_INSTRUCTION).toContain('HAPI_SESSION_ID')
-        expect(SESSION_JOB_INSTRUCTION).toMatch(/operator chat URL uuid|URL uuid explicitly/i)
-        expect(SESSION_JOB_INSTRUCTION).toMatch(/action=list on start\/resume/i)
-        expect(SESSION_JOB_INSTRUCTION).toMatch(/before done\/archive/i)
-        expect(SESSION_JOB_INSTRUCTION).toMatch(/never ask the operator/i)
-        expect(SESSION_JOB_INSTRUCTION).toContain('--progress until')
+        expect(SESSION_JOB_INSTRUCTION).toContain('hapi job --help')
+        expect(SESSION_JOB_INSTRUCTION).not.toMatch(/REQUIRED|MUST|FORBIDDEN/)
+    })
 
-        expect(SESSION_JOB_INSTRUCTION).toMatch(/--progress unknown\|fraction\|until/)
-        expect(SESSION_JOB_INSTRUCTION).toMatch(/frozen 0\/N/)
-        expect(SESSION_JOB_INSTRUCTION).toMatch(/--progress until/)
-        expect(SESSION_JOB_INSTRUCTION).toMatch(/Exit≠semantic failure|Exit!=semantic failure/)
+    it('stays small', () => {
+        expect(SESSION_JOB_INSTRUCTION.length).toBeLessThanOrEqual(200)
     })
 
     it('appends after an existing prompt block', () => {

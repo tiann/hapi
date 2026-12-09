@@ -7,6 +7,7 @@ import app.hapi.data.store.LastSeenStore
 import app.hapi.data.store.MachineListStore
 import app.hapi.data.store.SessionListStore
 import app.hapi.protocol.wire.AttachedJob
+import app.hapi.protocol.wire.CursorChatStoreStatus
 import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.SessionListOrder
 import app.hapi.protocol.wire.SessionListSort
@@ -69,6 +70,9 @@ data class SessionRowUi(
 val SessionSummary.runningAttachedJob: AttachedJob?
     get() = attachedJob?.takeIf { it.isRunning }
 
+private val SessionSummary.hasUnarchivedJob: Boolean
+    get() = runningAttachedJob != null && metadata?.lifecycleState != "archived"
+
 /**
  * The agent icon's presence badge (web `SessionRowSummary`, #2296). Every
  * state has its own mark, so none is shown by the absence of one: solid and
@@ -88,7 +92,7 @@ enum class SessionPresence {
         /** Same precedence as web: background-only before an attached job. */
         fun of(summary: SessionSummary): SessionPresence = when {
             summary.active && !summary.thinking && summary.backgroundTaskCount > 0 -> Background
-            (summary.active && summary.thinking) || summary.runningAttachedJob != null -> Working
+            (summary.active && summary.thinking) || summary.hasUnarchivedJob -> Working
             summary.active -> Waiting
             else -> Stopped
         }
@@ -106,7 +110,7 @@ enum class SessionListStatus {
     Archived;
 
     fun includes(summary: SessionSummary): Boolean {
-        val live = summary.active || summary.runningAttachedJob != null
+        val live = summary.active || summary.hasUnarchivedJob
         return when (this) {
             All -> true
             Active -> live
@@ -145,6 +149,7 @@ data class SessionListUiState(
      * the uncustomized order so the toolbar dot never flashes before prefs load.
      */
     val order: SessionListOrder = SessionListOrder.Default,
+    val grouped: Boolean = true,
     /**
      * Local epoch-days that carry any session activity — the picker's
      * activity hint, derived before any list filtering (web
@@ -161,13 +166,15 @@ data class SessionListUiState(
      * so routine foreground reconnects never flash; null while connected.
      */
     val connectionStatus: HomeConnectionStatus? = null,
+    /** Hub advertises the AI title-suggestion endpoint (health capability). */
+    val titleSuggestionAvailable: Boolean = false,
 ) {
     val hasMachineFilters: Boolean get() = machineFilters.size >= 2
     val hasActiveFilters: Boolean
         get() = activeMachineFilter != null || dateRange != null || statusFilter != SessionListStatus.All || unreadOnly
 
     /** Filters or a non-default order: the toolbar button carries a dot (web). */
-    val isCustomized: Boolean get() = hasActiveFilters || !order.isDefault
+    val isCustomized: Boolean get() = hasActiveFilters || !order.isDefault || !grouped
     val isSearching: Boolean get() = searchQuery.isNotBlank()
 }
 
@@ -195,8 +202,8 @@ class SessionListViewModel(
     private val machineStore: MachineListStore,
     private val lastSeenStore: LastSeenStore,
     private val scope: CoroutineScope,
-    /** Last-seen baseline scope, e.g. the hub origin. */
-    private val hubKey: String = "default",
+    /** Hub scope shared by the last-seen baseline and saved Home state. */
+    internal val hubKey: String = "default",
     /** Current clock zone; resolved for every date derivation, including after resume. */
     private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
     /** Global SSE transport state (`SseEngine.connectionState(Global)`); none in tests by default. */
@@ -207,6 +214,15 @@ class SessionListViewModel(
      * Home's unpersisted default, and the share picker passes the base order.
      */
     private val orderStore: SessionListOrderStore = InMemorySessionListOrderStore(),
+    /**
+     * Cursor chat-store probe (`GET /api/sessions/:id/cursor-chat-store`).
+     * Fail-loud default: an unwired probe throws, which the gate catches as
+     * "unknown" → soft-allow reopen + unverified hint (tiann/hapi#1084).
+     * Navigation wires it to the hub API.
+     */
+    private val cursorChatStoreProbe: suspend (String) -> CursorChatStoreStatus = {
+        error("cursor chat-store probe not wired")
+    },
 ) {
     private val machineFilter = MutableStateFlow<String?>(null)
     private val statusFilter = MutableStateFlow(SessionListStatus.All)
@@ -234,9 +250,162 @@ class SessionListViewModel(
     /** Reopen succeeded — navigate into this (possibly superseding) session id. */
     val reopened: SharedFlow<String> = _reopened.asSharedFlow()
 
+    /**
+     * Hub capability `titleSuggestion` (drives the rename dialog's Suggest
+     * button; web parity: `App.tsx` gates on `capabilities.titleSuggestion`).
+     */
+    private val _titleSuggestionAvailable = MutableStateFlow(false)
+
+    // ------------------------------------------- Cursor chat-store gate (C) --
+
+    /**
+     * One row's probe lifecycle: `onDisk == null && !failed` = no settled
+     * verdict yet. [refreshing] marks a re-probe in flight over a settled
+     * verdict — web React Query keeps serving the cached `data` while it
+     * refetches, so it never feeds the gate.
+     */
+    private data class CursorProbeEntry(
+        val sessionId: String,
+        val onDisk: Boolean? = null,
+        val failed: Boolean = false,
+        /** Set once a failed probe has been retried while its machine is online — stops list-SSE churn from re-probing in a loop. */
+        val retriedOnMachineOnline: Boolean = false,
+        val refreshing: Boolean = false,
+        val startedAtMs: Long,
+    )
+
+    private val mutableCursorProbe = MutableStateFlow<CursorProbeEntry?>(null)
+
+    /** Cursor reopen gate for the row whose actions sheet is open (null = none). */
+    data class CursorReopenGateUi(
+        val sessionId: String?,
+        val gate: CursorReopenGate,
+    )
+
+    /**
+     * List-level Cursor reopen gate — web `SessionList.tsx` probes on menu
+     * open (`useCursorChatStoreStatus`, staleTime 5s) and gates the row menu
+     * via `resolveCursorReopenGate`. Applicability is re-derived from the
+     * live list, so a session that activates (or vanishes) clears the gate
+     * even while its sheet is open.
+     */
+    val cursorReopenGate: StateFlow<CursorReopenGateUi> = combine(
+        mutableCursorProbe,
+        sessionStore.sessions,
+    ) { entry, sessions ->
+        if (entry == null) return@combine CursorReopenGateUi(null, CursorReopenGate(null, false))
+        val summary = sessions.firstOrNull { it.id == entry.sessionId }
+        val applicable = summary != null && isCursorChatStoreProbeApplicable(
+            active = summary.active,
+            flavor = summary.metadata?.flavor,
+            cursorSessionId = summary.metadata?.agentSessionId,
+            path = summary.metadata?.path,
+        )
+        CursorReopenGateUi(
+            sessionId = entry.sessionId,
+            gate = resolveCursorReopenGate(
+                applicable = applicable,
+                onDisk = entry.onDisk,
+                probeFailed = entry.failed,
+                isLoading = entry.onDisk == null && !entry.failed,
+            ),
+        )
+    }.stateIn(
+        scope,
+        SharingStarted.Eagerly,
+        CursorReopenGateUi(null, CursorReopenGate(null, false)),
+    )
+
+    /**
+     * Long-press hook: seed the gate for the row about to open its sheet.
+     * Non-applicable rows clear it; a fresh probe starts unless one settled
+     * within the 5s staleness window (web `staleTime: 5_000`). A re-probe
+     * over a settled verdict keeps that verdict on screen while it runs
+     * (web serves the cached query data during a background refetch): a
+     * hung runner must not flip Reopen back to "Checking" for the hub's
+     * whole RPC timeout.
+     */
+    fun beginCursorReopenProbe(summary: SessionSummary) {
+        val applicable = isCursorChatStoreProbeApplicable(
+            active = summary.active,
+            flavor = summary.metadata?.flavor,
+            cursorSessionId = summary.metadata?.agentSessionId,
+            path = summary.metadata?.path,
+        )
+        if (!applicable) {
+            mutableCursorProbe.value = null
+            return
+        }
+        val existing = mutableCursorProbe.value
+        if (existing != null && existing.sessionId == summary.id &&
+            nowMs() - existing.startedAtMs < CURSOR_PROBE_STALE_MS
+        ) {
+            return
+        }
+        val initial = existing
+            ?.takeIf { it.sessionId == summary.id && (it.onDisk != null || it.failed) }
+            // Keep the settled verdict (and the machine-online retry cap);
+            // only the staleness clock restarts.
+            ?.copy(refreshing = true, startedAtMs = nowMs())
+            ?: CursorProbeEntry(sessionId = summary.id, startedAtMs = nowMs())
+        mutableCursorProbe.value = initial
+        launchCursorProbe(initial)
+    }
+
+    /**
+     * Runs one probe for [initial]'s row and CASes the settled entry over it
+     * (the CAS drops the result if the row's sheet closed or re-probed in
+     * between — never resurrect a closed gate).
+     */
+    private fun launchCursorProbe(initial: CursorProbeEntry) {
+        scope.launch {
+            val settled = try {
+                initial.copy(onDisk = cursorChatStoreProbe(initial.sessionId).onDisk, failed = false, refreshing = false)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                initial.copy(onDisk = null, failed = true, refreshing = false)
+            }
+            mutableCursorProbe.compareAndSet(initial, settled)
+        }
+    }
+
     private var refreshJob: Job? = null
 
     init {
+        // Failed-probe retry (#1084): the hub 503s the probe while the
+        // row's machine is stopped (`no_machine_online`), so a failed probe
+        // often just means "machine stopped". While the open sheet's row
+        // holds a failed verdict and its machine is online, re-probe once so
+        // a definitive verdict can replace the failure — bypassing the 5s
+        // staleness window, which would otherwise keep serving the failed
+        // verdict. This is level-triggered, not an edge: a probe that fails
+        // while the machine is already online is retried at once (one extra
+        // request per failure, harmless). The `retriedOnMachineOnline` flag
+        // caps it at one retry per failure so session-list SSE churn cannot
+        // re-probe in a loop while the machine stays online. A re-probe
+        // already in flight (`refreshing`) is left to settle on its own.
+        scope.launch {
+            combine(
+                mutableCursorProbe,
+                sessionStore.sessions,
+                machineStore.machines,
+            ) { entry, sessions, machines -> Triple(entry, sessions, machines) }
+                .collect { (entry, sessions, machines) ->
+                    if (entry?.failed != true || entry.retriedOnMachineOnline) return@collect
+                    if (entry.refreshing) return@collect
+                    val machineId = sessions.firstOrNull { it.id == entry.sessionId }
+                        ?.metadata?.machineId ?: return@collect
+                    if (machines.none { it.id == machineId && it.active }) return@collect
+                    val retried = entry.copy(
+                        retriedOnMachineOnline = true,
+                        refreshing = true,
+                        startedAtMs = nowMs(),
+                    )
+                    if (!mutableCursorProbe.compareAndSet(entry, retried)) return@collect
+                    launchCursorProbe(retried)
+                }
+        }
         scope.launch {
             combine(sessionStore.sessions, machineFilter) { _, filter -> filter }.collect { selected ->
                 // Validate against the current snapshot, not an older combined
@@ -256,6 +425,7 @@ class SessionListViewModel(
 
             }
         }
+        probeTitleSuggestion()
     }
 
     val uiState: StateFlow<SessionListUiState> = combine(
@@ -271,9 +441,13 @@ class SessionListViewModel(
             },
             lastRefreshedAt,
             connectionStatus,
-        ) { chrome, refreshedAt, status -> chrome.copy(lastRefreshedAt = refreshedAt, connectionStatus = status) },
+            _titleSuggestionAvailable,
+        ) { chrome, refreshedAt, status, titleSuggestion ->
+            chrome.copy(lastRefreshedAt = refreshedAt, connectionStatus = status, titleSuggestionAvailable = titleSuggestion)
+        },
         orderStore.order,
-    ) { (sessions, machines, lastSeen), inputs, chrome, order ->
+        orderStore.grouped,
+    ) { (sessions, machines, lastSeen), inputs, chrome, order, grouped ->
         buildUiState(
             sessions = sessions,
             machines = machines,
@@ -288,7 +462,12 @@ class SessionListViewModel(
             statusFilter = inputs.statusFilter,
             unreadOnly = inputs.unreadOnly,
             order = order,
-        ).copy(lastRefreshedAt = chrome.lastRefreshedAt, connectionStatus = chrome.connectionStatus)
+        ).copy(
+            grouped = grouped,
+            lastRefreshedAt = chrome.lastRefreshedAt,
+            connectionStatus = chrome.connectionStatus,
+            titleSuggestionAvailable = chrome.titleSuggestionAvailable,
+        )
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
@@ -314,6 +493,7 @@ class SessionListViewModel(
      */
     fun start() {
         refresh(showIndicator = false)
+        probeTitleSuggestion()
     }
 
     /** Screen exit. The hub-lifetime global pipe stays up by design. */
@@ -344,6 +524,9 @@ class SessionListViewModel(
                 isOffline.value = false
                 lastRefreshedAt.value = nowMs()
                 hasRefreshedOnce.value = true
+                // A list that just loaded proves the hub is reachable: recover
+                // a capability probe that failed while it was not.
+                if (!_titleSuggestionAvailable.value) probeTitleSuggestion()
                 try {
                     machineStore.refresh()
                 } catch (cancellation: CancellationException) {
@@ -357,6 +540,26 @@ class SessionListViewModel(
                 isOffline.value = true
             } finally {
                 isRefreshing.value = false
+            }
+        }
+    }
+
+    /**
+     * Reads the hub's `titleSuggestion` capability into [_titleSuggestionAvailable].
+     * The store caches a successful answer (including `false`), so repeated
+     * probes are network-free once known; a probe that failed — the hub was
+     * unreachable at start — is retried on the next screen entry and after the
+     * next successful refresh, so Generate does not stay hidden for the
+     * retained ViewModel's lifetime.
+     */
+    private fun probeTitleSuggestion() {
+        scope.launch {
+            try {
+                _titleSuggestionAvailable.value = sessionStore.titleSuggestionAvailable()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                // Unreachable: stays off until the next probe.
             }
         }
     }
@@ -399,6 +602,10 @@ class SessionListViewModel(
     }
 
     /** Persisted sort key (app-wide). */
+    fun setGrouped(enabled: Boolean) {
+        scope.launch { orderStore.setGrouped(enabled) }
+    }
+
     fun setSort(sort: SessionListSort) {
         scope.launch { orderStore.setSort(sort) }
     }
@@ -480,6 +687,28 @@ class SessionListViewModel(
             }
         }
     }
+
+    /** `PATCH /sessions/:id/summary` with optimistic `metadata.summary`; failures surface on [errors]. */
+    fun updateSessionSummary(sessionId: String, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            try {
+                sessionStore.updateSessionSummary(sessionId, trimmed)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                _errors.tryEmit(SessionListError.SummaryFailed(sessionId, error.message))
+            }
+        }
+    }
+
+    /**
+     * `POST /sessions/:id/title-suggestion` — suspending (the rename dialog
+     * awaits it inline); failures propagate to the caller's catch → dialog error.
+     */
+    suspend fun suggestSessionTitle(sessionId: String): String =
+        sessionStore.suggestSessionTitle(sessionId)
 
     /** `DELETE /sessions/:id` with optimistic removal; 409 while active gets explicit wording (in the UI). */
     fun deleteSession(sessionId: String) {
@@ -675,6 +904,7 @@ class SessionListViewModel(
         val dateRange: SessionDateRange?,
         val lastRefreshedAt: Long? = null,
         val connectionStatus: HomeConnectionStatus? = null,
+        val titleSuggestionAvailable: Boolean = false,
     )
 
     /**
@@ -713,6 +943,9 @@ class SessionListViewModel(
     }
 
     companion object {
+        /** Web `useCursorChatStoreStatus` staleness window — re-probe after this. */
+        const val CURSOR_PROBE_STALE_MS: Long = 5_000
+
         /** `getSessionTitle` (`web/src/lib/sessionTitle.ts`). */
         fun sessionTitle(summary: SessionSummary): String {
             val metadata = summary.metadata
@@ -757,6 +990,7 @@ sealed interface SessionListError {
     data class PinFailed(override val sessionId: String, override val message: String?) : SessionListError
     data class ArchiveFailed(override val sessionId: String, override val message: String?) : SessionListError
     data class RenameFailed(override val sessionId: String, override val message: String?) : SessionListError
+    data class SummaryFailed(override val sessionId: String, override val message: String?) : SessionListError
     data class DeleteFailed(
         override val sessionId: String,
         override val message: String?,

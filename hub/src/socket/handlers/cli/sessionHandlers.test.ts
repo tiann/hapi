@@ -217,6 +217,68 @@ describe('cli session handlers', () => {
         expect(store.messages.getAllMessages(session.id).map(reasoningTextOf)).toEqual(['thinking', 'more'])
     })
 
+    it('collapses a live text stream into its settled boundary message', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('text-stream-session', {}, null, 'default')
+        const socket = new FakeSocket()
+
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            }
+        })
+
+        // Idle flushes: the CLI re-sends the growing buffer under one id,
+        // marked live; the boundary flush re-sends the full text with only
+        // the snapshot marker. Only the settled row may survive.
+        const textContent = (streamId: string, text: string, live: boolean) => ({
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'message',
+                    message: text,
+                    id: streamId,
+                    streamSnapshot: true,
+                    ...(live ? { live: true } : {})
+                }
+            }
+        })
+        for (const text of ['He', 'Hello', 'Hello wor', 'Hello world, the ans']) {
+            socket.trigger('message', { sid: session.id, message: textContent('text-1', text, true) })
+        }
+        socket.trigger('message', { sid: session.id, message: textContent('text-1', 'Hello world, the answer.', false) })
+
+        const bodies = store.messages.getAllMessages(session.id)
+            .map((message) => (message.content as { content: { data: { message: string } } }).content.data.message)
+        expect(bodies).toEqual(['Hello world, the answer.'])
+    })
+
+    it('keeps plain text messages without a stream id untouched', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('plain-text-session', {}, null, 'default')
+        const socket = new FakeSocket()
+
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            }
+        })
+
+        for (const text of ['one', 'two']) {
+            socket.trigger('message', {
+                sid: session.id,
+                message: { role: 'agent', content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'message', message: text } } }
+            })
+        }
+
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(2)
+    })
+
     it('keeps every reasoning snapshot that carries no stream id', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('reasoning-idless-session', {}, null, 'default')
@@ -525,15 +587,18 @@ describe('cli session handlers', () => {
     })
 
 it.each([
+        ['codexImportedAt', 1234],
         ['supersededBySessionId', 'foreign-session'],
         ['opencodeClearOperation', { replacementSessionId: 'foreign-session', state: 'reserved', updatedAt: Date.now() }],
         ['opencodeForkPending', true],
         ['titleSuggestionAutoAttemptedAt', 1234],
         ['titleSuggestionTurn', { first: false, completed: true }],
         ['promptTitle', 'Forged title'],
+        ['translateInput', true],
         ['jobsAcceptedFromSessionIds', ['foreign-session']],
         ['jobsTransferredToSessionId', 'foreign-session'],
         ['jobKeyRedirects', { 'foreign-session/beets': 'beets.foreign' }],
+        ['groupLeaderId', 'foreign-session'],
     ] as const)(
         'ignores a forged hub-owned %s addition from CLI metadata',
         (field, forged) => {
@@ -556,6 +621,108 @@ it.each([
             expect(store.sessions.getSessionByNamespace(session.id, 'default')?.metadata).not.toHaveProperty(field)
         }
     )
+
+    it.each([
+        ['replace', 'other-leader'],
+        ['clear', null],
+    ] as const)('keeps the hub-set group leader when CLI metadata tries to %s it', (_name, forged) => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession(
+            'group-member', { path: '/tmp/project', groupLeaderId: 'leader-1' }, null, 'default'
+        )
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => { throw new Error('unexpected access error') }
+        })
+        socket.trigger('update-metadata', {
+            sid: session.id,
+            expectedVersion: session.metadataVersion,
+            metadata: { path: '/tmp/project', groupLeaderId: forged }
+        }, () => {})
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.metadata)
+            .toMatchObject({ groupLeaderId: 'leader-1' })
+    })
+
+    it('rejects malformed waiting without wiping prior metadata (#2616)', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('waiting-ingress', {
+            path: '/tmp/project',
+            host: 'h',
+            lifecycleState: 'running',
+            waiting: { since: 1_700_000_000_000, reason: 'watch CI on tip' },
+        }, null, 'default')
+        const socket = new FakeSocket()
+        let reply: { result: string } | undefined
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({
+                ok: true,
+                value: store.sessions.getSessionByNamespace(session.id, 'default') as StoredSession,
+            }),
+            emitAccessError: () => { throw new Error('unexpected access error') }
+        })
+        socket.trigger('update-metadata', {
+            sid: session.id,
+            expectedVersion: session.metadataVersion,
+            metadata: {
+                path: '/tmp/project',
+                host: 'h',
+                // Missing required `since` — must fail closed before persist.
+                waiting: { reason: 'watch CI' },
+            },
+        }, (ack: unknown) => { reply = ack as { result: string } })
+        expect(reply).toEqual({ result: 'error' })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.metadata).toMatchObject({
+            path: '/tmp/project',
+            waiting: { since: 1_700_000_000_000, reason: 'watch CI on tip' },
+        })
+    })
+
+    it('preserves the hub-owned translateInput toggle across CLI metadata replacements', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('preserve-translate', {
+            path: '/tmp/project', translateInput: true
+        }, null, 'default')
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => { throw new Error('unexpected access error') }
+        })
+        socket.trigger('update-metadata', {
+            sid: session.id,
+            expectedVersion: session.metadataVersion,
+            metadata: { path: '/tmp/project', translateInput: false }
+        }, () => {})
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.metadata)
+            .toMatchObject({ translateInput: true })
+    })
+
+    it.each([1234, null])('preserves Codex import state %s across CLI bootstrap replacements', (codexImportedAt) => {
+        const store = new Store(':memory:')
+        try {
+            const session = store.sessions.getOrCreateSession('preserve-import-state', {
+                path: '/tmp/project', codexImportedAt
+            }, null, 'default')
+            const socket = new FakeSocket()
+            registerSessionHandlers(socket as unknown as CliSocketWithData, {
+                store,
+                resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+                emitAccessError: () => { throw new Error('unexpected access error') }
+            })
+            socket.trigger('update-metadata', {
+                sid: session.id,
+                expectedVersion: session.metadataVersion,
+                metadata: { path: '/tmp/project' }
+            }, () => {})
+            expect(store.sessions.getSessionByNamespace(session.id, 'default')?.metadata)
+                .toHaveProperty('codexImportedAt', codexImportedAt)
+        } finally {
+            store.close()
+        }
+    })
 
     it('preserves existing hub-owned clear and job-redirect metadata across CLI metadata updates', () => {
         const store = new Store(':memory:')
@@ -709,5 +876,56 @@ it.each([
         expect(updatedBody.message.seq).toBe(firstSeq)
         expect((updatedBody.message.content as { content: { data: Record<string, unknown> } }).content.data.status).toBe('in_progress')
         store.close()
+    })
+})
+
+describe('updates sent without an acknowledgement', () => {
+    function registered() {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('ackless-update', { path: '/tmp', host: 'h' }, null, 'default')
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            }
+        })
+        return { store, session, socket }
+    }
+
+    // A client that leaves out the acknowledgement is wrong; each of these used to throw inside the
+    // socket handler, which ends the hub process.
+    it('are applied all the same: update-state and update-metadata', () => {
+        const { store, session, socket } = registered()
+
+        expect(() => socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion,
+            agentState: { controlledByUser: true }
+        })).not.toThrow()
+        expect(() => socket.trigger('update-metadata', {
+            sid: session.id,
+            expectedVersion: session.metadataVersion,
+            metadata: { path: '/elsewhere', host: 'h' }
+        })).not.toThrow()
+
+        const after = store.sessions.getSession(session.id)
+        expect(after?.agentState).toMatchObject({ controlledByUser: true })
+        expect(after?.metadata).toMatchObject({ path: '/elsewhere' })
+    })
+
+    it('are refused without throwing when the payload is malformed or the version is stale', () => {
+        const { store, session, socket } = registered()
+
+        expect(() => socket.trigger('update-state', {})).not.toThrow()
+        expect(() => socket.trigger('update-metadata', {})).not.toThrow()
+        expect(() => socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: 99,
+            agentState: { controlledByUser: true }
+        })).not.toThrow()
+
+        expect(store.sessions.getSession(session.id)?.agentState).toBeNull()
     })
 })

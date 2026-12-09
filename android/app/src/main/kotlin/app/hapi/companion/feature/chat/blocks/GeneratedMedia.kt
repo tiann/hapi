@@ -4,11 +4,20 @@ import app.hapi.companion.R
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Client-side routing for generated media blocks — the Kotlin mirror of the
@@ -211,24 +220,47 @@ internal suspend fun fetchGeneratedMediaFile(
     }
     dest.parentFile?.mkdirs()
     val request = Request.Builder().url(url).build()
-    client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-        val body = response.body ?: throw IOException("HTTP ${response.code}")
-        val staging = File.createTempFile("generated-media", ".part", dest.parentFile)
-        try {
-            body.byteStream().use { input -> staging.outputStream().use { input.copyTo(it) } }
-            if (staging.length() == 0L) throw IOException("Empty body")
-            if (!staging.renameTo(dest)) {
-                dest.delete()
-                staging.copyTo(dest, overwrite = true)
-                staging.delete()
-            }
-            dest
-        } catch (t: Throwable) {
-            staging.delete()
-            throw t
-        }
+    val call = client.newCall(request)
+    val response = call.awaitCancellable()
+    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+        if (cause != null) call.cancel()
     }
+    try {
+        response.use { resp ->
+            currentCoroutineContext().ensureActive()
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            val body = resp.body ?: throw IOException("HTTP ${resp.code}")
+            val staging = File.createTempFile("generated-media", ".part", dest.parentFile)
+            try {
+                body.byteStream().use { input -> staging.outputStream().use { input.copyTo(it) } }
+                if (staging.length() == 0L) throw IOException("Empty body")
+                if (!staging.renameTo(dest)) {
+                    dest.delete()
+                    staging.copyTo(dest, overwrite = true)
+                    staging.delete()
+                }
+                dest
+            } catch (t: Throwable) {
+                staging.delete()
+                throw t
+            }
+        }
+    } finally {
+        cancelHandle?.dispose()
+    }
+}
+
+private suspend fun Call.awaitCancellable(): Response = suspendCancellableCoroutine { continuation ->
+    enqueue(object : Callback {
+        override fun onResponse(call: Call, response: Response) {
+            continuation.resume(response) { _, resp, _ -> resp.close() }
+        }
+
+        override fun onFailure(call: Call, e: IOException) {
+            if (!continuation.isCancelled) continuation.resumeWithException(e)
+        }
+    })
+    continuation.invokeOnCancellation { cancel() }
 }
 
 /** `m:ss` readout for the audio player (minutes roll over: 61 min -> "61:00"). */

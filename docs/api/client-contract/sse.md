@@ -1,3 +1,7 @@
+---
+description: "The HAPI hub server-sent events stream (GET /api/events): connection, event types and reconnection."
+---
+
 # SSE stream (`GET /api/events`)
 
 **Audience:** Implementers of native HAPI clients (iOS / Android). This page specifies the hub's server-sent-events stream: subscription model, framing, resume protocol, the `SyncEvent` union, and the versioned session-patch algorithm. Companion pages: [auth](./auth.md), [REST](./rest.md), [pagination](./pagination.md), [messages](./messages.md).
@@ -165,7 +169,7 @@ The most bug-prone part of the protocol. `session-updated.data` is either a **fu
 
 Patch application, field by field:
 
-- **Flat fields** — `active`, `thinking`, `activeAt`, `model`, `modelReasoningEffort`, `effort`, `serviceTier`, `permissionMode`, `collaborationMode`, `copilotAgentMode`, `backgroundTaskCount`, `backgroundTasks` (Claude's full `{id, type, description}` list): last-write-wins assignment when present. `activeTurnStartedAt` appears in patches but the reference implementation deliberately never applies it from a patch (`web/src/lib/sessionPatch.ts`) — take it from full-session payloads only; the `sse/` fixtures pin this.
+- **Flat fields** — `active`, `thinking`, `activeAt`, `model`, `modelReasoningEffort`, `effort`, `serviceTier`, `permissionMode`, `collaborationMode`, `copilotAgentMode`, `backgroundTaskCount`, `backgroundTasks` (Claude's full `{id, type, description}` list), `activeTurnStartedAt`: last-write-wins assignment when present. For the nullable fields (`activeTurnStartedAt`, `serviceTier`, …) an explicit `null` clears the cached value and an absent key keeps it. `activeTurnStartedAt` marks the start of the running turn; a client that ignores it in patches keeps a stale turn start and can treat a queued prompt's turn as already completed.
 - **`lastUserMessageAt`** — max-monotonic when present, in both detail and summary caches. Include it in render-relevance checks: a patch containing only this field can reorder the list. Full-session summary upserts and delayed REST list responses must also retain a newer cached value.
 - **`updatedAt`** — max-monotonic: `updatedAt = max(cached.updatedAt, patch.updatedAt)`. A stale replay must never move the clock backward.
 - **Versioned sub-patches** — `metadata`, `agentState`, `todos`, `teamState` each arrive as a wrapper `{version: number, value: …}`. Apply `value` and store `version` **only when `version` is strictly greater than the cached watermark**:
@@ -216,6 +220,7 @@ Client rules:
 - Treat both `running` and `idle` as "a CLI still owns this session". Comparing against the `'running'` literal makes an `idle` session read as a dead row.
 - Surface `idle` distinctly from `active`-and-recently-working, so an operator can tell a busy fleet from a pile of keep-alive zombies (web: the `idle` bucket in `SessionList`).
 - Sessions that are meant to sit quiet indefinitely can set `metadata.idleReconcileExempt: true` to opt out of reconciliation entirely.
+- Externally blocked work (CI, vendor, peer reply) can set `metadata.waiting: { since, reason? }` via MCP `session_waiting` (or CLI `update-metadata`) so keepalive-idle reconcile does not treat the row as a zombie; clear it when the wait ends. Malformed `waiting` patches are rejected at ingress without wiping the rest of metadata.
 
 ---
 

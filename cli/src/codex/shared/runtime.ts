@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { configuration } from '@/configuration';
-import { bootstrapSession, bootstrapExistingSession } from '@/agent/sessionFactory';
+import { bootstrapSession, bootstrapExistingSession, isPreSharedCodexRow } from '@/agent/sessionFactory';
 import { notifyRunnerSessionStarted } from '@/runner/controlClient';
 import { getProcessStartMarker, killProcessByChildProcess } from '@/utils/process';
 import { logger } from '@/ui/logger';
@@ -191,7 +191,8 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             ? await bootstrapExistingSession({
                 ...shared,
                 sessionId: existingSessionId,
-                requireMetadataFlush: metadata => Boolean(metadata?.capabilities?.conversationHistory)
+                // The legacy marker must be readable before bind checks it (#2086).
+                requireMetadataFlush: metadata => Boolean(metadata?.capabilities?.conversationHistory) || isPreSharedCodexRow(metadata)
             })
             : await bootstrapSession({
                 ...shared,
@@ -267,6 +268,12 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     const key = (connection: string, request: Envelope) => `${connection}:${typeof request.id}:${request.id}`;
     const before = (request: Envelope, connection: string): Promise<Envelope> => operation(async () => {
         const params = record(request.params);
+        const queueRoot = roots.get(string(params.threadId) ?? '');
+        if (queueRoot && ['thread/queue/add', 'thread/queue/update', 'thread/queue/delete',
+            'thread/queue/reorder', 'thread/queue/start'].includes(request.method ?? '')) {
+            if (request.id === undefined) throw new Error('Queue mutations require a JSON-RPC request ID');
+            return { id: request.id, result: await queueRoot.nativeQueueMutation(request.method!, params) };
+        }
         if (['thread/revert', 'thread/rollback'].includes(request.method ?? '')) {
             throw new Error('In-place rewind is unavailable with concurrent HAPI clients. Use /fork or Fork at message instead.');
         }

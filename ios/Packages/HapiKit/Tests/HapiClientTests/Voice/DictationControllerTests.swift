@@ -41,8 +41,8 @@ private actor FakeDictationApi: DictationTranscribing {
         providersFailure = message.map { TestError(message: $0) }
     }
 
-    func setTranscribeFailure(_ message: String) {
-        transcribeFailure = TestError(message: message)
+    func setTranscribeFailure(_ message: String?) {
+        transcribeFailure = message.map { TestError(message: $0) }
     }
 
     func transcriptionProviders() async throws -> TranscriptionProvidersResponse {
@@ -81,6 +81,8 @@ private final class FakeRecorder: DictationRecorder {
 
     var startFailure: TestError?
     var stopResult: Data? = Data([1, 2, 3])
+    var simulatedLevel: Float = 0.65
+    private var interruptionHandler: (@MainActor () -> Void)?
     private(set) var startCalls = 0
     private(set) var stopCalls = 0
     private(set) var cancelCalls = 0
@@ -99,6 +101,18 @@ private final class FakeRecorder: DictationRecorder {
 
     func cancel() {
         cancelCalls += 1
+    }
+
+    func currentAudioLevel() -> Float {
+        simulatedLevel
+    }
+
+    func setInterruptionHandler(_ handler: (@MainActor () -> Void)?) {
+        interruptionHandler = handler
+    }
+
+    func simulateInterruption() {
+        interruptionHandler?()
     }
 }
 
@@ -347,6 +361,86 @@ struct DictationControllerTests {
         #expect(harness.recorder.stopCalls == 0)
         #expect(await harness.api.transcribeCalls.isEmpty)
         #expect(harness.events.isEmpty)
+    }
+
+    @Test func stopAndSendEmitsTranscribedAndSendEvent() async throws {
+        let harness = DictationHarness()
+
+        harness.controller.toggle()
+        #expect(await eventually {
+            if case .recording = harness.controller.state { return true }
+            return false
+        })
+        harness.controller.stopAndSend()
+        #expect(await eventually { harness.controller.state == .idle && !harness.events.isEmpty })
+
+        #expect(harness.events == [.transcribedAndSend("hello world")])
+        #expect(harness.controller.failedTake == nil)
+    }
+
+    @Test func failedUploadRetainsAudioForRetryAndClearsOnSuccess() async throws {
+        let harness = DictationHarness()
+        await harness.api.setTranscribeFailure("network timeout")
+
+        harness.controller.toggle()
+        #expect(await eventually {
+            if case .recording = harness.controller.state { return true }
+            return false
+        })
+        harness.controller.stopAndSend()
+        #expect(await eventually {
+            harness.controller.state == .idle && harness.controller.failedTake != nil
+        })
+
+        #expect(harness.controller.failedTake == FailedDictationTake(message: "network timeout", autoSend: true))
+        #expect(await harness.api.transcribeCalls.count == 1)
+
+        await harness.api.setTranscribeFailure(nil)
+        harness.controller.retryFailedTranscription()
+        #expect(await eventually {
+            harness.controller.state == .idle && harness.events.count == 2
+        })
+
+        #expect(harness.controller.failedTake == nil)
+        #expect(await harness.api.transcribeCalls.count == 2)
+        #expect(await harness.api.transcribeCalls[1].audio == Data([1, 2, 3]))
+        #expect(harness.events == [.error("network timeout"), .transcribedAndSend("hello world")])
+    }
+
+    @Test func discardFailedTranscriptionDropsRetainedAudio() async throws {
+        let harness = DictationHarness()
+        await harness.api.setTranscribeFailure("server 500")
+
+        harness.controller.toggle()
+        #expect(await eventually {
+            if case .recording = harness.controller.state { return true }
+            return false
+        })
+        harness.controller.toggle()
+        #expect(await eventually {
+            harness.controller.state == .idle && harness.controller.failedTake != nil
+        })
+
+        harness.controller.discardFailedTranscription()
+        #expect(harness.controller.failedTake == nil)
+
+        await harness.api.setTranscribeFailure(nil)
+        harness.controller.retryFailedTranscription()
+        #expect(await harness.api.transcribeCalls.count == 1)
+    }
+
+    @Test func systemInterruptionStopsRecordingAndEmitsError() async throws {
+        let harness = DictationHarness()
+
+        harness.controller.toggle()
+        #expect(await eventually {
+            if case .recording = harness.controller.state { return true }
+            return false
+        })
+
+        harness.recorder.simulateInterruption()
+        #expect(harness.controller.state == .idle)
+        #expect(harness.events == [.error("Recording interrupted")])
     }
 }
 
