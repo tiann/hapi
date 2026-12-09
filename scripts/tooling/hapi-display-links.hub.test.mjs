@@ -43,6 +43,20 @@ describe('resolveDisplayLinksHubBase', () => {
         }
     })
 
+    it('fails closed on whitespace-only settings.apiUrl (no serverUrl fallthrough)', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-display-links-hub-settings-ws-'))
+        try {
+            const settingsPath = join(root, 'settings.json')
+            writeFileSync(settingsPath, JSON.stringify({
+                apiUrl: '   ',
+                serverUrl: 'http://127.0.0.1:4201',
+            }))
+            expect(() => resolveDisplayLinksHubBase({}, { settingsPath })).toThrow(/settings\.apiUrl/)
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
     it('fails closed on invalid HAPI_API_URL (no settings hub fallback)', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-display-links-hub-bad-'))
         try {

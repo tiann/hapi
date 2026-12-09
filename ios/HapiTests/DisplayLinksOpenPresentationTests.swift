@@ -43,6 +43,8 @@ final class DisplayLinksOpenPresentationTests: XCTestCase {
         XCTAssertEqual(HrefPolicy.classify(href), .confirmFirst)
 
         // Card still mounts the open affordance with the expected identifier.
+        // Host in a real UIWindow — SwiftUI accessibility ids do not surface on a
+        // detached UIHostingController view (same harness as Scratchlist / Permission).
         let block = DisplayLinksBlock(
             id: "links-1",
             localId: nil,
@@ -51,36 +53,50 @@ final class DisplayLinksOpenPresentationTests: XCTestCase {
             urls: [DisplayLinkItem(href: href, title: "Report")],
             meta: nil
         )
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
         let host = UIHostingController(
             rootView: DisplayLinksBlockView(block: block)
                 .environment(\.hapiOpenURL, HapiOpenURLAction { url in
                     recorder.record(url)
                 })
-                .frame(width: 320, height: 200)
         )
-        host.view.bounds = CGRect(x: 0, y: 0, width: 320, height: 200)
+        window.rootViewController = host
+        window.bounds = CGRect(x: 0, y: 0, width: 320, height: 200)
+        window.makeKeyAndVisible()
         host.view.layoutIfNeeded()
         XCTAssertTrue(
-            hasAccessibilityIdentifier(in: host.view, identifier: "display-links-open-0"),
+            hasAccessibilityIdentifier("display-links-open-0", in: window),
             "expected display-links open affordance to mount with accessibility id"
         )
     }
 
-    private func hasAccessibilityIdentifier(in root: UIView, identifier: String) -> Bool {
-        if root.accessibilityIdentifier == identifier { return true }
-        if let elements = root.accessibilityElements {
+    private func hasAccessibilityIdentifier(_ identifier: String, in view: UIView) -> Bool {
+        if view.accessibilityIdentifier == identifier { return true }
+        if let elements = view.accessibilityElements {
             for element in elements {
-                if let view = element as? UIView, hasAccessibilityIdentifier(in: view, identifier: identifier) {
-                    return true
-                }
                 if let identifiable = element as? UIAccessibilityIdentification,
                    identifiable.accessibilityIdentifier == identifier {
                     return true
                 }
             }
         }
-        for child in root.subviews {
-            if hasAccessibilityIdentifier(in: child, identifier: identifier) { return true }
+        let elementCount = view.accessibilityElementCount()
+        if elementCount != NSNotFound {
+            for index in 0..<elementCount {
+                guard let element = view.accessibilityElement(at: index) else { continue }
+                if let identifiable = element as? UIAccessibilityIdentification,
+                   identifiable.accessibilityIdentifier == identifier {
+                    return true
+                }
+                if let child = element as? UIView,
+                   hasAccessibilityIdentifier(identifier, in: child) {
+                    return true
+                }
+            }
+        }
+        for child in view.subviews {
+            if hasAccessibilityIdentifier(identifier, in: child) { return true }
         }
         return false
     }

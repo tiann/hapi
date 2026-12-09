@@ -55,12 +55,23 @@ export function cursorHapiMcpServerId(sessionId: string): string {
  * {@link syncCursorConfigDirEnv}).
  */
 export function resolveCursorMcpConfigDir(override?: string): string {
-    const fromEnv = process.env.CURSOR_CONFIG_DIR?.trim()
-        || process.env.HAPI_CURSOR_MCP_CONFIG_DIR?.trim();
-    const trimmed = override?.trim() || fromEnv || '';
+    // Do not `.trim()` — trailing whitespace is a real path component (same as
+    // HAPI_HOME). A first install may export the exact symlink target as
+    // CURSOR_CONFIG_DIR; a same-process reinstall must hit that same directory.
+    const fromEnv = (typeof process.env.CURSOR_CONFIG_DIR === 'string'
+        && process.env.CURSOR_CONFIG_DIR.length > 0
+        ? process.env.CURSOR_CONFIG_DIR
+        : undefined)
+        ?? (typeof process.env.HAPI_CURSOR_MCP_CONFIG_DIR === 'string'
+            && process.env.HAPI_CURSOR_MCP_CONFIG_DIR.length > 0
+            ? process.env.HAPI_CURSOR_MCP_CONFIG_DIR
+            : undefined);
+    const raw = (typeof override === 'string' && override.length > 0 ? override : undefined)
+        ?? fromEnv
+        ?? '';
     // Always absolute: relative CURSOR_CONFIG_DIR is resolved against HAPI's cwd
     // at install time so `agent mcp enable` (session cwd) cannot miss the overlay.
-    const candidate = resolvePath(trimmed.length > 0 ? trimmed : join(homedir(), '.cursor'));
+    const candidate = resolvePath(raw.length > 0 ? raw : join(homedir(), '.cursor'));
     const entry = lstatSync(candidate, { throwIfNoEntry: false });
     if (!entry) {
         return candidate;

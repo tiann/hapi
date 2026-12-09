@@ -69,7 +69,7 @@ describe('installCursorMcpOverlay', () => {
         const homeCursor = join(homedir(), '.cursor');
         const expected = existsSync(homeCursor) ? realpathSync(homeCursor) : homeCursor;
         expect(resolveCursorMcpConfigDir()).toBe(expected);
-        expect(resolveCursorMcpConfigDir(' /tmp/custom-cursor ')).toBe('/tmp/custom-cursor');
+        expect(resolveCursorMcpConfigDir('/tmp/custom-cursor')).toBe('/tmp/custom-cursor');
     });
 
     it('resolves a relative CURSOR_CONFIG_DIR against the install cwd', () => {
@@ -149,6 +149,35 @@ describe('installCursorMcpOverlay', () => {
             },
         });
         expect(seenDir).toBe(realpathSync(realCursorDir));
+        expect(seenDir?.endsWith(' ')).toBe(true);
+        expect(existsSync(join(seenDir!, 'mcp.json'))).toBe(true);
+    });
+
+    it('preserves CURSOR_CONFIG_DIR trailing whitespace across a second same-process install', () => {
+        const cwd = makeProjectDir();
+        const realCursorDir = join(cwd, 'real-cursor-reinstall ');
+        mkdirSync(realCursorDir, { recursive: true });
+        const link = join(cwd, '.cursor');
+        symlinkSync(realCursorDir, link);
+
+        installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
+            serverId: 'hapi-reinstall-1',
+            mcpConfigDir: link,
+            enableCursorMcp: noopEnable,
+        });
+        const exported = process.env.CURSOR_CONFIG_DIR;
+        expect(exported?.endsWith(' ')).toBe(true);
+
+        let seenDir: string | undefined;
+        installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
+            serverId: 'hapi-reinstall-2',
+            // No mcpConfigDir — second install must honor exported CURSOR_CONFIG_DIR as-is.
+            enableCursorMcp: (_cwd, _id, cursorDir) => {
+                seenDir = cursorDir;
+                return { status: 0 };
+            },
+        });
+        expect(seenDir).toBe(exported);
         expect(seenDir?.endsWith(' ')).toBe(true);
         expect(existsSync(join(seenDir!, 'mcp.json'))).toBe(true);
     });

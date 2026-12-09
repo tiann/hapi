@@ -45,17 +45,55 @@ function resolveSettingsPath(env = process.env, settingsPath) {
     return join(resolveDisplayLinksHapiHome(env), 'settings.json')
 }
 
-function readHubFromSettings(settingsPath) {
+/**
+ * Validate a selected hub base (env or settings) before auth.
+ * Blank/invalid values must throw — never silently retarget credentials.
+ *
+ * @param {string} raw
+ * @param {string} label
+ * @returns {string}
+ */
+function assertValidHubUrl(raw, label) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : ''
+    if (!trimmed) {
+        throw new Error(
+            `${label} is set but empty/whitespace; refusing to fall back to another hub`,
+        )
+    }
+    let parsed
     try {
-        const settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
-        if (typeof settings?.apiUrl === 'string' && settings.apiUrl.trim()) {
-            return settings.apiUrl.trim()
-        }
-        if (typeof settings?.serverUrl === 'string' && settings.serverUrl.trim()) {
-            return settings.serverUrl.trim()
-        }
+        parsed = new URL(trimmed)
+    } catch {
+        throw new Error(`${label} is not a valid URL: ${trimmed}`)
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(`${label} must be http(s): ${trimmed}`)
+    }
+    return trimmed
+}
+
+/**
+ * Match CLI `initializeApiUrl` settings branch: truthy `apiUrl` wins (including
+ * whitespace-only), then legacy `serverUrl`. Selected value is validated before
+ * return — a blank/invalid apiUrl must not fall through to serverUrl/localhost.
+ *
+ * @param {string} settingsPath
+ * @returns {string | null}
+ */
+function readHubFromSettings(settingsPath) {
+    let settings
+    try {
+        settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
     } catch {
         // Missing or malformed settings — fall through to default.
+        return null
+    }
+    // CLI uses truthy check (`if (settings.apiUrl)`), so whitespace-only is selected.
+    if (settings?.apiUrl) {
+        return assertValidHubUrl(settings.apiUrl, 'settings.apiUrl')
+    }
+    if (settings?.serverUrl) {
+        return assertValidHubUrl(settings.serverUrl, 'settings.serverUrl')
     }
     return null
 }
@@ -115,22 +153,7 @@ export function resolveDisplayLinksOwningSessionId(env = process.env) {
  */
 export function resolveDisplayLinksHubBase(env = process.env, options = {}) {
     if (typeof env.HAPI_API_URL === 'string') {
-        const fromApi = env.HAPI_API_URL.trim()
-        if (!fromApi) {
-            throw new Error(
-                'HAPI_API_URL is set but empty/whitespace; refusing to fall back to settings hub',
-            )
-        }
-        let parsed
-        try {
-            parsed = new URL(fromApi)
-        } catch {
-            throw new Error(`HAPI_API_URL is not a valid URL: ${fromApi}`)
-        }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            throw new Error(`HAPI_API_URL must be http(s): ${fromApi}`)
-        }
-        return fromApi
+        return assertValidHubUrl(env.HAPI_API_URL, 'HAPI_API_URL')
     }
     const fromSettings = readHubFromSettings(resolveSettingsPath(env, options.settingsPath))
     if (fromSettings) return fromSettings
