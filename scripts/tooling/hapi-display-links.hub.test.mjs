@@ -2,7 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolveDisplayLinksHubBase } from './hapi-display-links-hub.mjs'
+import {
+    resolveDisplayLinksCliToken,
+    resolveDisplayLinksHubBase,
+} from './hapi-display-links-hub.mjs'
 
 describe('resolveDisplayLinksHubBase', () => {
     it('uses HAPI_API_URL when set', () => {
@@ -71,5 +74,42 @@ describe('resolveDisplayLinksHubBase', () => {
         } finally {
             rmSync(home, { recursive: true, force: true })
         }
+    })
+})
+
+describe('resolveDisplayLinksCliToken', () => {
+    it('uses non-empty CLI_API_TOKEN over settings', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-display-links-token-env-'))
+        try {
+            const settingsPath = join(root, 'settings.json')
+            writeFileSync(settingsPath, JSON.stringify({ cliApiToken: 'from-settings' }))
+            expect(resolveDisplayLinksCliToken({
+                CLI_API_TOKEN: 'from-env',
+            }, { settingsPath })).toBe('from-env')
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('falls back to settings when CLI_API_TOKEN is empty (initializeToken parity)', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-display-links-token-empty-'))
+        try {
+            const settingsPath = join(root, 'settings.json')
+            writeFileSync(settingsPath, JSON.stringify({ cliApiToken: 'from-settings' }))
+            expect(resolveDisplayLinksCliToken({
+                CLI_API_TOKEN: '',
+            }, { settingsPath })).toBe('from-settings')
+            expect(resolveDisplayLinksCliToken({
+                CLI_API_TOKEN: '   ',
+            }, { settingsPath })).toBe('from-settings')
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('returns null when env and settings both lack a token', () => {
+        expect(resolveDisplayLinksCliToken({
+            CLI_API_TOKEN: '',
+        }, { settingsPath: '/tmp/hapi-display-links-missing-settings.json' })).toBeNull()
     })
 })

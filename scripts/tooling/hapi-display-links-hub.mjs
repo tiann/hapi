@@ -36,6 +36,33 @@ function readHubFromSettings(settingsPath) {
     return null
 }
 
+function readCliTokenFromSettings(settingsPath) {
+    try {
+        const settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
+        if (typeof settings?.cliApiToken === 'string' && settings.cliApiToken.trim()) {
+            return settings.cliApiToken.trim()
+        }
+    } catch {
+        // Missing or malformed settings — no saved token.
+    }
+    return null
+}
+
+/**
+ * Match CLI `initializeToken` / `configuration.cliApiToken`:
+ * non-empty CLI_API_TOKEN → settings.cliApiToken → null.
+ * Empty env must not block the settings fallback (`??` would).
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {{ settingsPath?: string }} [options]
+ * @returns {string | null}
+ */
+export function resolveDisplayLinksCliToken(env = process.env, options = {}) {
+    const fromEnv = typeof env.CLI_API_TOKEN === 'string' ? env.CLI_API_TOKEN.trim() : ''
+    if (fromEnv) return fromEnv
+    return readCliTokenFromSettings(resolveSettingsPath(env, options.settingsPath))
+}
+
 /**
  * @param {NodeJS.ProcessEnv} [env]
  * @param {{ settingsPath?: string }} [options]

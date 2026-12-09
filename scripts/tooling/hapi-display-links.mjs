@@ -25,7 +25,10 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { resolveDisplayLinksHubBase } from './hapi-display-links-hub.mjs'
+import {
+    resolveDisplayLinksCliToken,
+    resolveDisplayLinksHubBase,
+} from './hapi-display-links-hub.mjs'
 
 const HAPI_HOST = resolveDisplayLinksHubBase()
 
@@ -233,7 +236,9 @@ try {
     process.exit(4)
 }
 
-const token = process.env.CLI_API_TOKEN ?? JSON.parse(readFileSync(SETTINGS, 'utf8')).cliApiToken
+// Match initializeToken: empty CLI_API_TOKEN is not an override — fall back to
+// settings.json the same way the built-in `hapi display-links` command does.
+const token = resolveDisplayLinksCliToken()
 if (!token) {
     console.error('missing CLI_API_TOKEN env and no cliApiToken in settings')
     process.exit(2)
