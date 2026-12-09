@@ -194,6 +194,78 @@ describe('kimiWireScanner', () => {
         expect(events).toHaveLength(1);
     });
 
+    it('resumes a migrated journal at its end without replaying its kept turns', async () => {
+        const keptRecords = [
+            JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'old prompt' }], origin: { kind: 'user' } }),
+            JSON.stringify({
+                type: 'context.append_loop_event',
+                event: { type: 'content.part', uuid: 'old-answer', part: { type: 'text', text: 'old answer' } }
+            }),
+            JSON.stringify({
+                type: 'context.append_loop_event',
+                event: { type: 'step.end', uuid: 'old-step', usage: { inputOther: 10, output: 5, inputCacheRead: 0, inputCacheCreation: 0 } }
+            })
+        ];
+        const original = [
+            JSON.stringify({ type: 'metadata', protocol_version: '1.4', created_at: 1 }),
+            ...keptRecords
+        ].join('\n') + '\n';
+        await writeFile(wirePath, original);
+        const baselineStats = await stat(wirePath);
+        const baseline = {
+            device: baselineStats.dev,
+            inode: baselineStats.ino,
+            offset: baselineStats.size,
+            prefixHash: hashPrefix(original)
+        };
+
+        // kimi-code 2.9.1 rewrites a 1.4 journal to 1.5 when the session is
+        // restored: the metadata record changes, while the prompts and replies
+        // hapi already mirrored stay.
+        const migrated = [
+            JSON.stringify({ type: 'metadata', protocol_version: '1.5', created_at: 1, format: 'v2' }),
+            ...keptRecords
+        ].join('\n') + '\n';
+        await writeFile(wirePath, migrated);
+        expect((await stat(wirePath)).ino).toBe(baseline.inode);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: baseline,
+            onEvent: (event) => events.push(event)
+        });
+        await wait(300);
+
+        // The historical boundary cannot be established, so the scanner
+        // resumes at the migrated journal's end instead of replaying it.
+        expect(events).toHaveLength(0);
+
+        const newTurn = [
+            JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'new prompt' }], origin: { kind: 'user' } }),
+            JSON.stringify({
+                type: 'context.append_loop_event',
+                event: { type: 'content.part', uuid: 'new-answer', part: { type: 'text', text: 'new answer' } }
+            }),
+            JSON.stringify({
+                type: 'context.append_loop_event',
+                event: { type: 'step.end', uuid: 'new-step', usage: { inputOther: 20, output: 7, inputCacheRead: 0, inputCacheCreation: 0 } }
+            })
+        ].join('\n') + '\n';
+        await appendFile(wirePath, newTurn);
+        await wait(700);
+
+        expect(events).toHaveLength(3);
+        expect(events[0]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'new prompt' }] });
+        expect(events[1]).toMatchObject({
+            type: 'context.append_loop_event',
+            event: { type: 'content.part', part: { type: 'text', text: 'new answer' } }
+        });
+        expect(events[2]).toMatchObject({
+            type: 'context.append_loop_event',
+            event: { type: 'step.end', usage: { inputOther: 20, output: 7 } }
+        });
+    });
+
     it('skips the copied prefix when a replaced wire file keeps the prelaunch records', async () => {
         const firstLine = JSON.stringify({
             type: 'turn.prompt',
@@ -240,7 +312,7 @@ describe('kimiWireScanner', () => {
         });
     });
 
-    it('reads a replaced wire file from the start when it holds new records only', async () => {
+    it('resumes a replaced wire file at its end when the baseline prefix is gone', async () => {
         const firstLine = JSON.stringify({
             type: 'turn.prompt',
             input: [{ type: 'text', text: 'first resumed turn' }],
@@ -260,8 +332,8 @@ describe('kimiWireScanner', () => {
             prefixHash: hashPrefix(firstLine)
         };
 
-        // The replacement is a different journal, not a copy of the prelaunch
-        // one, so every record in it is new.
+        // The replacement does not carry the captured prefix, so hapi cannot
+        // tell which of its records were already mirrored.
         const replacementPath = join(testDir, 'wire-replacement.jsonl');
         await writeFile(replacementPath, newLine);
         await rename(replacementPath, wirePath);
@@ -273,14 +345,25 @@ describe('kimiWireScanner', () => {
         });
 
         await wait(300);
+        expect(events).toHaveLength(0);
+
+        await appendFile(
+            wirePath,
+            JSON.stringify({
+                type: 'turn.prompt',
+                input: [{ type: 'text', text: 'after replacement' }],
+                origin: { kind: 'user' }
+            }) + '\n'
+        );
+        await wait(700);
         expect(events).toHaveLength(1);
         expect(events[0]).toMatchObject({
             type: 'turn.prompt',
-            input: [{ type: 'text', text: 'new conversation' }]
+            input: [{ type: 'text', text: 'after replacement' }]
         });
     });
 
-    it('reads an in-place rewritten journal from the start when it holds new records', async () => {
+    it('resumes an in-place rewritten journal at its end and emits only later appends', async () => {
         const oldLine = JSON.stringify({
             type: 'turn.prompt',
             input: [{ type: 'text', text: 'old resumed turn' }],
@@ -313,11 +396,21 @@ describe('kimiWireScanner', () => {
         });
         await wait(300);
 
-        // The captured prefix is gone, so the new records below the resume
-        // offset must not be skipped.
-        expect(events).toHaveLength(2);
-        expect(events[0]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten prompt' }] });
-        expect(events[1]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten answer' }] });
+        // The captured prefix is gone, so the rewritten records cannot be told
+        // apart from already mirrored ones; the journal resumes at its end.
+        expect(events).toHaveLength(0);
+
+        await appendFile(
+            wirePath,
+            JSON.stringify({
+                type: 'turn.prompt',
+                input: [{ type: 'text', text: 'appended after rewrite' }],
+                origin: { kind: 'user' }
+            }) + '\n'
+        );
+        await wait(700);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'appended after rewrite' }] });
     });
 
     it('handles lines split across reads', async () => {

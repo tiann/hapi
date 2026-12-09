@@ -174,6 +174,12 @@ interface KimiWireScannerOptions {
     wireBaseline?: KimiWireBaseline;
 }
 
+type KimiResumePosition = {
+    offset: number;
+    device: number;
+    inode: number;
+};
+
 export interface KimiWireScanner {
     cleanup: () => Promise<void>;
 }
@@ -209,16 +215,16 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
 
     protected async initialize(): Promise<void> {
         if (this.wireBaseline) {
-            // Resume: the locator recorded this file identity and offset when
-            // the launch began. Seed the baseline identity so readWire tells a
-            // replacement journal apart from a copy of the prelaunch one.
+            // Resume: seed the identity the resume position refers to, so
+            // readWire tells a replacement journal apart from a continuation.
+            const resume = await this.resolveResumePosition();
             this.fileState = {
-                device: this.wireBaseline.device,
-                inode: this.wireBaseline.inode,
+                device: resume.device,
+                inode: resume.inode,
                 partialLine: Buffer.alloc(0),
                 nextLineIndex: 0
             };
-            this.setCursor(this.wirePath, await this.verifiedResumeOffset());
+            this.setCursor(this.wirePath, resume.offset);
             return;
         }
         // Prime to EOF: only events written after hapi attaches are forwarded,
@@ -258,21 +264,28 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
     }
 
     /**
-     * The resume offset is only reusable while the journal still starts with
-     * the captured prefix: an in-place rewrite can reach the old size again
-     * before the first poll, and reading past the offset would skip the
-     * records it holds below it. Without a captured prefix hash there is
-     * nothing to compare, so the recorded offset stays in charge.
+     * Reuse the captured offset only while the journal still starts with the
+     * captured prefix. When it no longer does (kimi-code rewrites an older
+     * journal when a session is restored), the historical boundary cannot be
+     * established, so resume from the journal's current end; records written
+     * before the first read are not mirrored.
      */
-    private async verifiedResumeOffset(): Promise<number> {
+    private async resolveResumePosition(): Promise<KimiResumePosition> {
         const baseline = this.wireBaseline;
-        if (!baseline?.prefixHash) {
-            return baseline?.offset ?? 0;
+        if (!baseline) {
+            return { offset: 0, device: 0, inode: 0 };
+        }
+        if (!baseline.prefixHash) {
+            return { offset: baseline.offset, device: baseline.device, inode: baseline.inode };
         }
         const prefixHash = await hashKimiWirePrefix(this.wirePath, baseline.offset);
-        return prefixHash !== null && prefixHash === baseline.prefixHash
-            ? baseline.offset
-            : 0;
+        if (prefixHash !== null && prefixHash === baseline.prefixHash) {
+            return { offset: baseline.offset, device: baseline.device, inode: baseline.inode };
+        }
+        const current = await stat(this.wirePath).catch(() => null);
+        return current
+            ? { offset: current.size, device: current.dev, inode: current.ino }
+            : { offset: 0, device: baseline.device, inode: baseline.inode };
     }
 
     private async replacementKeepsBaseline(size: number): Promise<boolean> {
