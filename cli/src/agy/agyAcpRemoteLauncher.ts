@@ -266,6 +266,7 @@ function asQuestionCard(message: AgentMessage): { message: AgentMessage; shownLa
 export class AgyAcpStartError extends Error {}
 
 class AgyAcpSignInError extends Error {}
+class AgyAcpRetirementError extends Error {}
 
 /** agy reports a signed-in account after a failed start, so one fresh start is due. */
 class AgyAcpSignedInAfterStartError extends Error {}
@@ -542,6 +543,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     break;
                 }
                 try {
+                    this.syncTranscriptCursor();
                     await this.startMcpBridge(titleSync);
                     this.restoringIdleTurn = this.lastDispatchedTurn;
                     this.recoveringStoppedBackend = true;
@@ -558,6 +560,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.backendLost = true;
                     this.stopMcpBridge();
                     if (!this.shouldExit) this.reportTurnError(`Failed to restart Antigravity after Stop: ${errorMessage(error)}`);
+                    if (error instanceof AgyAcpRetirementError) break;
                     if (this.shouldExit || session.queue.isClosed()) break;
                     this.stoppedBackendRetirement = Promise.resolve(true);
                     const retrySignal = this.abortController.signal;
@@ -589,7 +592,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 .filter((localId): localId is string => Boolean(localId));
             const turnRun = this.runTurn(batch.message, batch.mode, batch.hash, localIds);
             this.turnSettled = turnRun.then(() => {}, () => {});
-            await turnRun;
+            try {
+                await turnRun;
+            } finally {
+                session.queue.releaseBatch(batch);
+            }
             if (this.retryTurnAfterWakeupAbort) {
                 const retryTurn = this.retryTurnAfterWakeupAbort;
                 this.retryTurnAfterWakeupAbort = null;
@@ -776,7 +783,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     > {
         const queue = this.session.queue;
         if (queue.size() > 0 || queue.isClosed() || outerSignal.aborted) {
-            return { kind: 'batch', batch: await queue.waitForMessagesAndGetAsString(outerSignal) };
+            return { kind: 'batch', batch: await queue.waitForDeferredBatch(outerSignal) };
         }
 
         const waitController = new AbortController();
@@ -855,7 +862,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
         try {
             checkWakeup();
-            const batch = await queue.waitForMessagesAndGetAsString(waitController.signal);
+            const batch = await queue.waitForDeferredBatch(waitController.signal);
             if (batch) return { kind: 'batch', batch };
             if (wakeupTriggered && !outerSignal.aborted && !this.shouldExit) {
                 return { kind: 'wakeup' };
@@ -1333,6 +1340,24 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 throw new Error('ACP start aborted');
             }
 
+            this.permissionHandler = new AcpPermissionHandler(
+                session.client,
+                backend,
+                () => this.turnPermissionMode ?? (session.getPermissionMode() as PermissionMode | undefined),
+                {
+                    autoApprovalRules: { alwaysToolNameHints: [], alwaysToolIdHints: [], exactToolNames: [] },
+                    autoApproveOnce: true,
+                    requiresUser: isAgyQuestionRequest,
+                    resolveAutoApproval: (request, mode) =>
+                        resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId)),
+                    onUserWait: () => {
+                        const turn = this.turn;
+                        if (!turn) return () => {};
+                        return turn.generation.beginUserWait();
+                    }
+                }
+            );
+            backend.onFormElicitation((request) => this.handleQuestion(request));
             const sessionMeta = this.sessionMetaForBackend(backend);
             let acpSessionId: string | null = null;
             if (resumeSessionId) {
@@ -1407,27 +1432,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // model, not agy's default, so keep the first value.
             if (this.defaultModelId === null) this.defaultModelId = reported;
 
-            this.permissionHandler = new AcpPermissionHandler(
-                session.client,
-                backend,
-                () => this.turnPermissionMode ?? (session.getPermissionMode() as PermissionMode | undefined),
-                {
-                    // agy titles run_command requests with the command line, so
-                    // generic tool-name hints could match command text; only verified
-                    // safe HAPI MCP tools auto-approve outside always-proceed.
-                    autoApprovalRules: { alwaysToolNameHints: [], alwaysToolIdHints: [], exactToolNames: [] },
-                    autoApproveOnce: true,
-                    requiresUser: isAgyQuestionRequest,
-                    resolveAutoApproval: (request, mode) =>
-                        resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId)),
-                    onUserWait: () => {
-                        const turn = this.turn;
-                        if (!turn) return () => {};
-                        return turn.generation.beginUserWait();
-                    }
-                }
-            );
-            backend.onFormElicitation((request) => this.handleQuestion(request));
             void backend.refreshSessionInfo(acpSessionId, session.path);
         } catch (error) {
             // A half-started process must not serve later turns; the next turn
@@ -1435,8 +1439,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.backendLost = true;
             if (this.backend === backend) this.backend = null;
             try {
-                await this.retireBackend(backend);
+                await this.retireBackend(backend, this.recoveringStoppedBackend);
             } catch (retireError) {
+                if (this.recoveringStoppedBackend) {
+                    throw new AgyAcpRetirementError(`Could not confirm Antigravity process exit: ${errorMessage(retireError)}`);
+                }
                 logger.debug('[agy-acp] Failed to retire backend after startup error', retireError);
             }
             if (!(error instanceof AgyAcpSignInError) && !(error instanceof AgyAcpSignedInAfterStartError)) {

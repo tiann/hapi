@@ -4041,8 +4041,15 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await vi.waitFor(() => expect(backend.setModeCalls).toHaveLength(1));
         await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: requestId, approved: false, decision: 'abort' });
         await pending;
+        expect(queue.cancelByLocalId('next')).toBe('in-flight');
         releaseSetup();
         await vi.waitFor(() => expect(replacement.resumeCalls).toContain('agy-conv-new'));
+        const resumedBridge = mcpBridgeHarness.calls[1]!.options as typeof bridgeOpts;
+        const resumeApproval = resumedBridge.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer' }, {});
+        await vi.waitFor(() => expect(Object.keys(agentState(client).requests ?? {}).some((id) => id.startsWith('hapi-mcp-'))).toBe(true));
+        const resumeRequest = Object.keys(agentState(client).requests ?? {}).find((id) => id.startsWith('hapi-mcp-'));
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: resumeRequest, approved: false, decision: 'denied' });
+        await expect(resumeApproval).resolves.toEqual({ approved: false, reason: 'User denied inspect_peer' });
         expect(queue.cancelByLocalId('next')).toBe(true);
         releaseResume();
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
@@ -4090,6 +4097,38 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(recovered.newSessionConfigs).toHaveLength(0);
         queue.close();
         await run;
+    });
+
+    it('does not retry recovery when the failed replacement process cannot be retired', async () => {
+        vi.mocked(probeAgySignIn).mockResolvedValue('inconclusive');
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const replacement = new FakeAgyBackend();
+        replacement.resumeError = new Error('resume rejected');
+        replacement.disconnectError = new Error('process still running');
+        let releaseSetup!: () => void;
+        backend.setModelGate = new Promise<void>((resolve) => { releaseSetup = resolve; });
+        const { run } = launch(session, [backend, replacement]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        const bridgeOpts = mcpBridgeHarness.calls[0]!.options as {
+            authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<unknown>;
+        };
+        const pending = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer', message: 'hi' }, {});
+        await vi.waitFor(() => expect(Object.keys(agentState(client).requests ?? {}).some((id) => id.startsWith('hapi-mcp-'))).toBe(true));
+        const requestId = Object.keys(agentState(client).requests ?? {}).find((id) => id.startsWith('hapi-mcp-'));
+        queue.push('next prompt', { permissionMode: 'request-review', model: 'gemini-4-argon-high' }, 'next');
+        await vi.waitFor(() => expect(backend.setModeCalls).toHaveLength(1));
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: requestId, approved: false, decision: 'abort' });
+        await pending;
+        releaseSetup();
+        await vi.waitFor(() => expect(replacement.resumeCalls).toContain('agy-conv-new'));
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual(expect.objectContaining({
+            type: 'error', message: expect.stringContaining('process still running')
+        })));
+        await vi.waitFor(() => expect(replacement.disconnectOptions).toHaveLength(1));
+        await run;
+        expect(mcpBridgeHarness.calls).toHaveLength(2);
+        expect(queue.peekByLocalId('next')?.message).toBe('next prompt');
     });
 
     it('does not retry a prompt dispatched while its earlier wakeup is being stopped', async () => {

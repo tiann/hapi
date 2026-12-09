@@ -5368,7 +5368,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                 if (method === 'session/set_model') return gate;
                 if (method === 'session/resume') {
                     h.notify(bgCall('call-during-resume', 'sleep 9'));
-                    h.append(bgRows(2, 'sleep 9', `${acp}/task-9`));
+                    h.append(bgRows(6, 'sleep 9', `${acp}/task-9`));
                 }
                 return undefined;
             });
@@ -5377,10 +5377,12 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             h.client.sendSessionEvent.mockClear();
             h.queue.push('next', { permissionMode: 'always-proceed', model: 'gemini-3.8-flash-high' }, 'm2');
             await vi.waitFor(() => expect(h.requests).toContain('session/set_model'));
+            h.append(bgRows(2, 'sleep 8', `${acp}/stopped-task`));
             await h.client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
             release();
             await h.ready();
             await vi.waitFor(() => expect(h.bgEntries().some((entry) => entry.callId.startsWith('call-during-resume#'))).toBe(true));
+            expect(h.bgEntries().some((entry) => entry.taskId === `${acp}/stopped-task`)).toBe(false);
             await h.finish();
         });
 
