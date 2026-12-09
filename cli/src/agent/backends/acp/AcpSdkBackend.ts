@@ -432,6 +432,14 @@ export class AcpSdkBackend implements AgentBackend {
         return this.messageHandler !== null;
     }
 
+    installIdleMessageHandler(onUpdate: (message: AgentMessage) => void): void {
+        this.messageHandler = new AcpMessageHandler(onUpdate, {
+            textChunkMode: this.options.textChunkMode,
+            flavor: this.options.flavor,
+        });
+        this.childEmitSink = onUpdate;
+    }
+
     getAgentVersion(): string | null {
         return this.initializeResult?.agentVersion ?? null;
     }
@@ -1372,7 +1380,7 @@ export class AcpSdkBackend implements AgentBackend {
         });
     }
 
-    async disconnect(options?: { waitForTransport?: boolean }): Promise<void> {
+    async disconnect(options?: { waitForTransport?: boolean; requireProcessExit?: boolean }): Promise<void> {
         if (options?.waitForTransport) {
             this.initializeRetryAbort?.abort();
             if (!this.transport) {
@@ -1416,6 +1424,9 @@ export class AcpSdkBackend implements AgentBackend {
             // (kill unverified, close threw, or this process dies first) the
             // record stays for a restore.
             this.settleToolCallLifetimeRecord(recordSessionId, agentEnded);
+        }
+        if (options?.requireProcessExit && !agentEnded) {
+            throw new Error('ACP process exit was not confirmed');
         }
     }
 

@@ -481,7 +481,7 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   in `request-review`, `acceptEdits`, and `plan`, and auto-approving only in
   `always-proceed`. If agy also requests ACP approval for the same sensitive
   call, both approvals may be shown. Stopping an autonomous wakeup retires its
-  agy process; it restarts when the next prompt arrives. System prompt instructions (`_meta.antigravity.systemPrompt.append`),
+  agy process and restores the conversation in a fresh process. System prompt instructions (`_meta.antigravity.systemPrompt.append`),
   inline image prompts (`promptCapabilities.image` with `@path` fallback), and
   Antigravity manifest/plugin skill discovery are applied automatically when supported.
   [Google Antigravity](https://antigravity.google)

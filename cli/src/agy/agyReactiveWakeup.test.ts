@@ -4765,8 +4765,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             resumeSessionId: string | null = null,
             onMethod: (method: string) => void | Promise<void> = () => {}
         ) {
-            const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'], flavor: 'agy', textChunkMode: 'delta', toolCallLifetimeStore: null });
-            const internal = backend as unknown as { transport: unknown; initializeResult: unknown; handleNotification: (m: string, p: unknown) => void };
+            let backend: AcpSdkBackend;
+            let internal: { transport: unknown; initializeResult: unknown; handleNotification: (m: string, p: unknown) => void };
             const ctor = AcpSdkBackend as unknown as Record<string, number>;
             const saved = { ...ctor };
             Object.assign(ctor, {
@@ -4777,25 +4777,30 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             const notify = (update: Record<string, unknown>) => internal.handleNotification('session/update', { sessionId: acpSessionId, update });
             const requests: string[] = [];
             let prompts = 0;
-            internal.transport = {
-                sendRequest: vi.fn(async (method: string, params: Record<string, unknown>) => {
-                    requests.push(method);
-                    await onMethod(method);
-                    if (method === 'session/new') return { sessionId: acpSessionId, models: { availableModels: [], currentModelId: 'gemini-3.8-flash-low' } };
-                    if (method === 'session/resume') return { sessionId: String(params.sessionId) };
-                    if (method === 'session/list') return { sessions: [] };
-                    if (method === 'session/prompt') {
-                        prompts += 1;
-                        return { stopReason: (await onPrompt(prompts, notify)) ?? 'end_turn' };
-                    }
-                    return {};
-                }),
-                sendNotification: vi.fn(), onNotification: () => {}, onStderrError: () => {}, registerRequestHandler: () => {},
-                isAlive: () => true, getProcessPid: () => 4242, close: async () => true
+            const createBackend = () => {
+                backend = new AcpSdkBackend({ command: 'agy', args: ['acp'], flavor: 'agy', textChunkMode: 'delta', toolCallLifetimeStore: null });
+                internal = backend as unknown as typeof internal;
+                internal.transport = {
+                    sendRequest: vi.fn(async (method: string, params: Record<string, unknown>) => {
+                        requests.push(method);
+                        await onMethod(method);
+                        if (method === 'session/new') return { sessionId: acpSessionId, models: { availableModels: [], currentModelId: 'gemini-3.8-flash-low' } };
+                        if (method === 'session/resume') return { sessionId: String(params.sessionId) };
+                        if (method === 'session/list') return { sessions: [] };
+                        if (method === 'session/prompt') {
+                            prompts += 1;
+                            return { stopReason: (await onPrompt(prompts, notify)) ?? 'end_turn' };
+                        }
+                        return {};
+                    }),
+                    sendNotification: vi.fn(), onNotification: () => {}, onStderrError: () => {}, registerRequestHandler: () => {},
+                    isAlive: () => true, getProcessPid: () => 4242, close: async () => true
+                };
+                internal.initializeResult = { protocolVersion: 1, agentVersion: '1.5.13', agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } };
+                return backend;
             };
-            internal.initializeResult = { protocolVersion: 1, agentVersion: '1.5.13', agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } };
             const { session, queue, client } = makeHarness('always-proceed', resumeSessionId);
-            const launcher = new AgyAcpRemoteLauncher(session, { createBackend: () => backend, brainDir: tempBrainDir, reactivePollMs: 15, reactiveSettleMs: 25, ...launcherOpts });
+            const launcher = new AgyAcpRemoteLauncher(session, { createBackend, brainDir: tempBrainDir, reactivePollMs: 15, reactiveSettleMs: 25, ...launcherOpts });
             const run = launcher.launch();
             const append = (rows: Array<Record<string, unknown>>) => appendFileSync(
                 agyTranscriptPaths(tempBrainDir, acpSessionId)!.compactPath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
@@ -4804,7 +4809,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             const ready = () => vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
             const bgEntries = () => (launcher as unknown as { backgroundCommands: Array<{ callId: string; taskId?: string; synthetic?: boolean }> }).backgroundCommands;
             const finish = async () => { queue.close(); await run; Object.assign(ctor, saved); };
-            return { notify, append, texts, ready, bgEntries, finish, queue, client, requests, backend };
+            return { notify, append, texts, ready, bgEntries, finish, queue, client, requests, get backend() { return backend; } };
         }
         const turnRows = (acp: string) => writeTranscript(tempBrainDir, acp, [
             { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'start' },
@@ -5129,9 +5134,10 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             h.append(bgRows(2, 'sleep 9', `${acp}/task-7`, false));
             h.queue.push('next', { permissionMode: 'always-proceed', model: 'gemini-3.8-flash-high' }, 'msg-2');
             await vi.waitFor(() => expect(h.requests).toContain('session/set_model'));
-            await h.client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
-            // A late start of the stopped wakeup still reaches the old handler.
+            const stopping = h.client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
+            // A late start arrives on the old connection while Stop is in progress.
             h.notify(bgCall('call-cfg-late', 'sleep 8'));
+            await stopping;
             release();
             h.client.sendAgentMessage.mockClear();
             h.client.sendSessionEvent.mockClear();
@@ -5354,6 +5360,32 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             await h.finish();
         });
 
+        it('captures live wakeup events emitted while the stopped session resumes', async () => {
+            const acp = 'conv-live-resume-event';
+            let release = () => {};
+            const gate = new Promise<void>((resolve) => { release = resolve; });
+            const h = startLive(acp, () => { turnRows(acp); }, {}, null, (method) => {
+                if (method === 'session/set_model') return gate;
+                if (method === 'session/resume') {
+                    h.notify(bgCall('call-during-resume', 'sleep 9'));
+                }
+                return undefined;
+            });
+            h.queue.push('start', { permissionMode: 'always-proceed' }, 'm1');
+            await h.ready();
+            h.client.sendSessionEvent.mockClear();
+            h.queue.push('next', { permissionMode: 'always-proceed', model: 'gemini-3.8-flash-high' }, 'm2');
+            await vi.waitFor(() => expect(h.requests).toContain('session/set_model'));
+            await h.client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
+            release();
+            await h.ready();
+            h.client.sendSessionEvent.mockClear();
+            h.append(bgRows(2, 'sleep 9', `${acp}/task-9`));
+            await h.ready();
+            expect(h.bgEntries().some((entry) => entry.callId.startsWith('call-during-resume#'))).toBe(true);
+            await h.finish();
+        });
+
         it('never turns a stopped command into a background task, whichever phase the Stop landed in', async () => {
             const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
             const abort = (h: ReturnType<typeof startLive>) => h.client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
@@ -5395,8 +5427,10 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                 {
                     name: 'pre-prompt quiet wait',
                     run: async (acp, id) => {
+                        let stopScheduled = false;
                         const h = startLive(acp, () => { turnRows(acp); }, {}, null, (m) => {
-                            if (m !== 'session/set_model') return;
+                            if (m !== 'session/set_model' || stopScheduled) return;
+                            stopScheduled = true;
                             h.notify({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '' } });
                             setTimeout(() => { void abort(h); }, 6);
                         });
@@ -5466,7 +5500,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                 h.notify(bgCall(id, 'sleep 9'));
                 await sleep(40);
                 h.queue.push('again', { permissionMode: 'always-proceed' }, 'm9');
-                await vi.waitFor(() => expect(promptCount(h)).toBe(before + 1), { timeout: 3000 });
+                await vi.waitFor(() => expect(promptCount(h), phase.name).toBe(before + 1), { timeout: 3000 });
                 await h.ready();
                 const sent = h.client.sendAgentMessage.mock.calls.map(([m]) => m as { type?: string; callId?: string });
                 expect.soft(sent.filter((m) => m.callId?.startsWith(`${id}#`) && m.type === 'tool-call-result'), phase.name).toHaveLength(0);

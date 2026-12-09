@@ -54,6 +54,14 @@ afterEach(() => {
 });
 
 describe('AcpSdkBackend', () => {
+    it('rejects a strict disconnect when the process tree is not confirmed stopped', async () => {
+        const backend = new AcpSdkBackend({ command: 'agent' });
+        const internal = backend as unknown as { transport: unknown };
+        internal.transport = { close: async () => false };
+        await expect(backend.disconnect({ waitForTransport: true, requireProcessExit: true }))
+            .rejects.toThrow('ACP process exit was not confirmed');
+    });
+
     it('closes an opening transport without sending initialize', async () => {
         const opening = Promise.withResolvers<AcpStdioTransport>();
         const transport = {
