@@ -532,13 +532,14 @@ export class ApiClient {
     }
 
     getReadStateScope(): string | null {
-        try {
-            const token = this.getAuthToken()
-            if (!token) return null
-            const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as { ns?: unknown }
-            if (typeof payload.ns !== 'string') return null
-            return JSON.stringify([this.baseUrl ?? window.location.origin, payload.ns])
-        } catch { return null }
+        const token = this.getAuthToken()
+        if (!token) return null
+        // Persisted read receipts are account data: two Access identities in one
+        // namespace must not share an outbox. The identity key also keeps a
+        // same-account token refresh on the same scope.
+        const identity = decodeJwtIdentityKey(token)
+        if (!identity) return null
+        return JSON.stringify([this.baseUrl ?? window.location.origin, identity])
     }
 
     async updateSessionReadState(sessionId: string, state: SessionReadStateRequest): Promise<{ readState: SessionReadState }> {
