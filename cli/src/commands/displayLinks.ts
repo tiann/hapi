@@ -44,8 +44,8 @@ function isLoopbackHostname(hostname: string): boolean {
 
 /**
  * Publishing posts the session display-links token. Metadata can name any URL;
- * only literal loopback HTTP(S) bases are allowed, and fetch must not follow
- * redirects off-box.
+ * only literal loopback HTTP(S) bases are allowed. Hub and paint fetches must
+ * not follow redirects off-box — use {@link hubFetch} / paint `redirect:'error'`.
  */
 export function assertDisplayLinksPaintBase(paintBase: string): URL {
     let parsed: URL
@@ -157,13 +157,19 @@ export function displayLinksSessionRequestHeaders(jwt: string): Record<string, s
     return buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` })
 }
 
+/**
+ * All hub traffic refuses redirects. Token-exchange POSTs would otherwise
+ * re-send the CLI access token body on cross-origin 307/308; JWT GETs would
+ * accept attacker-chosen session JSON after a redirect. Same as the helper.
+ */
+function hubFetch(url: string, init: RequestInit = {}): Promise<Response> {
+    return fetch(url, { ...init, redirect: 'error' })
+}
+
 async function authHeaders(): Promise<Record<string, string>> {
     const accessToken = getAuthToken()
-    // Never follow redirects: Fetch would re-POST the CLI access token body to a
-    // cross-origin 307/308 target. Same policy as the standalone helper.
-    const authRes = await fetch(`${configuration.apiUrl}/api/auth`, {
+    const authRes = await hubFetch(`${configuration.apiUrl}/api/auth`, {
         method: 'POST',
-        redirect: 'error',
         headers: displayLinksAuthRequestHeaders(),
         body: JSON.stringify({ accessToken }),
     })
@@ -178,7 +184,7 @@ async function authHeaders(): Promise<Record<string, string>> {
 }
 
 async function fetchSessionDetail(sessionId: string, headers: Record<string, string>): Promise<Record<string, unknown> | null> {
-    const res = await fetch(`${configuration.apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`, { headers })
+    const res = await hubFetch(`${configuration.apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`, { headers })
     if (!res.ok) return null
     const body = await res.json() as { session?: Record<string, unknown> } & Record<string, unknown>
     return body.session ?? body
@@ -227,7 +233,7 @@ async function resolveSession(
         return session
     }
 
-    const listRes = await fetch(`${configuration.apiUrl}/api/sessions?limit=500`, { headers })
+    const listRes = await hubFetch(`${configuration.apiUrl}/api/sessions?limit=500`, { headers })
     const listBody = await listRes.json() as { sessions?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>
     const sessions = Array.isArray(listBody) ? listBody : (listBody.sessions ?? [])
     const matches = sessions.filter((candidate) => sessionMatchesPrefix(candidate, sessionArg))

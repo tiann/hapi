@@ -277,11 +277,17 @@ function withHubHeaders(base) {
     return { ...extraHeaders, ...base }
 }
 
-const authRes = await fetch(`${HAPI_HOST}/api/auth`, {
+/**
+ * All hub traffic refuses redirects. Token-exchange POSTs would otherwise
+ * re-send the CLI access token body on cross-origin 307/308; JWT GETs would
+ * accept attacker-chosen session JSON after a redirect. Same as CLI.
+ */
+function hubFetch(url, init = {}) {
+    return fetch(url, { ...init, redirect: 'error' })
+}
+
+const authRes = await hubFetch(`${HAPI_HOST}/api/auth`, {
     method: 'POST',
-    // Never follow redirects: Fetch would re-POST the CLI access token body to a
-    // cross-origin 307/308 target. Same policy as cli display-links.
-    redirect: 'error',
     headers: withHubHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ accessToken: token }),
 })
@@ -293,7 +299,7 @@ const { token: jwt } = await authRes.json()
 const authHeaders = withHubHeaders({ Authorization: `Bearer ${jwt}` })
 
 async function fetchSessionDetail(sessionId) {
-    const detailRes = await fetch(`${HAPI_HOST}/api/sessions/${encodeURIComponent(sessionId)}`, {
+    const detailRes = await hubFetch(`${HAPI_HOST}/api/sessions/${encodeURIComponent(sessionId)}`, {
         headers: authHeaders,
     })
     if (!detailRes.ok) {
@@ -304,7 +310,7 @@ async function fetchSessionDetail(sessionId) {
 }
 
 async function listSessions() {
-    const sessionsRes = await fetch(`${HAPI_HOST}/api/sessions?limit=500`, {
+    const sessionsRes = await hubFetch(`${HAPI_HOST}/api/sessions?limit=500`, {
         headers: authHeaders,
     })
     const sessionsBody = await sessionsRes.json()
