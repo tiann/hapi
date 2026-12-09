@@ -125,6 +125,41 @@ describe('resolveSpawnPeerDirectory', () => {
 })
 
 describe('spawn cancellation', () => {
+    it('keeps the child ID and skips rename and remit when cancelled during spawn', async () => {
+        const controller = new AbortController()
+        let release!: () => void
+        let entered!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const spawning = new Promise<void>((resolve) => { entered = resolve })
+        const http = createHttpMock({
+            post: async (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                if (url.endsWith('/spawn')) {
+                    entered()
+                    await gate
+                    return { status: 200, data: { type: 'success', sessionId: SESSION_ID } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: () => ({ status: 200, data: { session: { id: SESSION_ID, active: true, metadata: {} } } }),
+            patch: () => ({ status: 200, data: { ok: true } })
+        })
+        let clock = 0
+        const run = spawnPeer({
+            directory: '/tmp/project', message: 'work', name: 'child', machineId: MACHINE_ID,
+            localMachineId: 'other', accessToken: 'tok', apiUrl: 'http://hub.test',
+            hubPeerSpawnDefaults: null, http: http as never, signal: controller.signal,
+            waitActiveSecs: 0.01, now: () => clock, sleep: async () => { clock += 1000 }
+        })
+        const result = run.catch((error: unknown) => error)
+        await spawning
+        controller.abort()
+        release()
+        expect(await result).toMatchObject({ message: expect.stringContaining(SESSION_ID) })
+        expect(http.patch).not.toHaveBeenCalled()
+        expect(http.post.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false)
+    })
+
     it('does not dispatch spawn when cancelled during hub defaults lookup', async () => {
         const controller = new AbortController()
         let releaseDefaults!: () => void

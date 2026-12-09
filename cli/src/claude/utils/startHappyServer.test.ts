@@ -1553,6 +1553,35 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         mockFetchGithubPrAwarenessEnabled.mockReset().mockResolvedValue(false)
     })
 
+    it('does not rename after cancellation during metadata refresh', async () => {
+        let entered!: () => void
+        let release!: () => void
+        const refreshing = new Promise<void>((resolve) => { entered = resolve })
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const updateMetadata = vi.fn()
+        const sessionClient = {
+            sessionId: 'agy-session', getMetadata: () => ({}), updateMetadata,
+            refreshMetadata: async () => { entered(); await gate; return true },
+            flushMetadata: vi.fn(async () => true),
+            sendAgentMessage: vi.fn(), sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableLinkPr: false, authorizeToolCall: async () => ({ approved: true })
+        })
+        stopServer = server.stop
+        client = new Client({ name: 'title-abort-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        const call = client.callTool({ name: 'change_title', arguments: { title: 'late rename' } }).catch(() => undefined)
+        await refreshing
+        server.stop()
+        stopServer = null
+        release()
+        await client.close()
+        client = null
+        await call
+        expect(updateMetadata.mock.calls.map(([update]) => (update as (meta: object) => { name?: string })({}).name)).not.toContain('late rename')
+    })
+
     it('aborts pending approval and skips tool execution when the HTTP caller disconnects mid-approval', async () => {
         const inspectSpy = vi.spyOn(peerMessages, 'inspectPeer').mockResolvedValue({
             session: {

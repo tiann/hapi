@@ -304,7 +304,7 @@ function createHapiMcpServer(
             mcp.registerTool<any, any>(name, config, wrapWithAuthorizer(name, handler));
         }
     };
-    const handler = async (title: string) => {
+    const handler = async (title: string, signal?: AbortSignal) => {
         logger.debug('[hapiMCP] Changing title to:', title);
         try {
             const normalized = normalizeSessionDisplayTitle(title);
@@ -321,6 +321,7 @@ function createHapiMcpServer(
                 // Parent-thread mcp_tool_call_end applies the rename later.
                 return { success: true };
             }
+            signal?.throwIfAborted();
             if (!applySessionDisplayRename(client, title)) {
                 return { success: false, error: 'Title must not be empty' };
             }
@@ -518,8 +519,8 @@ function createHapiMcpServer(
             description: CHANGE_TITLE_TOOL_DESCRIPTION,
             title: 'Change Chat Title',
             inputSchema: changeTitleInputSchema,
-        }, async (args: { title: string }) => {
-            const response = await handler(args.title);
+        }, async (args: { title: string }, extra?: { signal?: AbortSignal }) => {
+            const response = await handler(args.title, extra?.signal);
             logger.debug('[hapiMCP] Response:', response);
             const displayTitle = normalizeSessionDisplayTitle(args.title) ?? args.title;
 

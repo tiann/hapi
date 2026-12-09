@@ -641,6 +641,37 @@ describe('pingPeer delivery modes', () => {
         }
     }
 
+    it.each(['auto', 'steer'] as const)('keeps the accepted receipt without steering after cancellation in %s mode', async (deliveryMode) => {
+        const controller = new AbortController()
+        let release!: () => void
+        let entered!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const sending = new Promise<void>((resolve) => { entered = resolve })
+        const http = createHttpMock({
+            get: (url) => url.endsWith('/api/sessions')
+                ? { status: 200, data: { sessions: [active] } }
+                : { status: 200, data: { session: active } },
+            post: async (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                if (url.endsWith('/messages')) {
+                    entered()
+                    await gate
+                    return { status: 200, data: { ok: true } }
+                }
+                return { status: 200, data: { status: 'steered' } }
+            }
+        })
+        const run = pingPeer({ sessionIdPrefix: sessionId, message: 'work', deliveryMode,
+            apiUrl: 'http://hub.test', accessToken: 'tok', http: http as never, signal: controller.signal })
+        await sending
+        controller.abort()
+        release()
+        const result = await run
+        expect(result.delivery).toBe('accepted')
+        expect(result.steerNote).toContain('cancelled')
+        expect(http.post.mock.calls.some(([url]) => url.endsWith('/steer'))).toBe(false)
+    })
+
     it('keeps auto out of the hub wire delivery modes', () => {
         expect(PeerDeliveryModeSchema.parse('auto')).toBe('auto')
         expect(MessageDeliveryModeSchema.safeParse('auto').success).toBe(false)
