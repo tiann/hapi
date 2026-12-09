@@ -98,12 +98,12 @@ function classifyHubMessage(
 
     if (role === 'user' && isRecord(body) && body.type === 'text' && typeof body.text === 'string') {
         if (meta?.isTranscriptEcho === true) return null
+        // localId rows stay uninvoked until the runner consumes them — skip so we
+        // do not attach prompts (or treat /clear as a boundary) that never ran.
+        if (extras.localId && extras.invokedAt == null) return null
         const command = parseSpecialCommand(body.text)
         if (command.type === 'clear') return { kind: 'clear-boundary' }
         if (isLocalOnlyHubUserText(body.text)) return null
-        // localId rows stay uninvoked until the runner consumes them — skip so we
-        // do not attach prompts that never reached Claude.
-        if (extras.localId && extras.invokedAt == null) return null
         const text = formatMessageWithAttachments(body.text, attachmentPaths(body))
         if (!text) return null
         return {
@@ -468,14 +468,21 @@ export function buildClaudeTranscriptLinesFromHubMessages(
         const hubCreatedAt = row.createdAt
 
         if (isMainChainTurn && parentUuid && !knownUuids.has(parentUuid)) {
-            // Prefer a recorded native prompt mapping over a filtered SDK init
-            // parent uuid that never reached the hub.
-            const hasMappedPending = Boolean(
-                opts.promptIdsByLocalId
-                && pendingUsers.some((pending) => mappedUuidFor(pending, opts.promptIdsByLocalId))
+            // Exact mapped parentUuid wins. A filtered SDK init parent (no exact
+            // mapping) may still own a mapped batch when every pending row is
+            // mapped — then reparent. Never steal a later mapped prompt over an
+            // earlier unmapped one.
+            const hasExactMapped = pendingUsers.some(
+                (pending) => mappedUuidFor(pending, opts.promptIdsByLocalId) === parentUuid
             )
+            const unmappedPending = pendingUsers.filter(
+                (pending) => !mappedUuidFor(pending, opts.promptIdsByLocalId)
+            )
+            const mappedOnlyInitParent = !hasExactMapped
+                && unmappedPending.length === 0
+                && pendingUsers.some((pending) => mappedUuidFor(pending, opts.promptIdsByLocalId))
             const pending = takePendingUsers(pendingUsers, {
-                promptUuid: hasMappedPending ? null : parentUuid,
+                promptUuid: mappedOnlyInitParent ? null : parentUuid,
                 promptIdsByLocalId: opts.promptIdsByLocalId
             })
             lines.push(synthesizeUser({
@@ -489,7 +496,7 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             }))
             knownUuids.add(pending.uuid)
             lastLeaf = pending.uuid
-            if (pending.uuid !== parentUuid) {
+            if (mappedOnlyInitParent && pending.uuid !== parentUuid) {
                 data.parentUuid = pending.uuid
             }
         } else if (
@@ -589,10 +596,11 @@ export function isClaudeSessionId(value: string): boolean {
     return CLAUDE_SESSION_ID_RE.test(value)
 }
 
-function writeAllSync(fd: number, body: string): void {
+function writeAllSync(fd: number, body: string, onChunk?: () => void): void {
     const buffer = Buffer.from(body, 'utf8')
     let offset = 0
     while (offset < buffer.length) {
+        onChunk?.()
         offset += writeSync(fd, buffer, offset, buffer.length - offset)
     }
 }
@@ -604,15 +612,17 @@ function writeAllSync(fd: number, body: string): void {
  */
 function publishTranscriptAtomically(
     targetPath: string,
-    body: string
+    body: string,
+    onChunk?: () => void
 ): 'wrote' | 'exists' | 'unsupported' {
     const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
     let fd: number | undefined
     try {
         fd = openSync(temporaryPath, 'wx', 0o600)
-        writeAllSync(fd, body)
+        writeAllSync(fd, body, onChunk)
         closeSync(fd)
         fd = undefined
+        onChunk?.()
         try {
             linkSync(temporaryPath, targetPath)
             return 'wrote'
@@ -730,7 +740,7 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     }
     const body = lines.map((line) => JSON.stringify(line)).join('\n') + '\n'
     throwIfPastDeadline()
-    const published = publishTranscriptAtomically(targetPath, body)
+    const published = publishTranscriptAtomically(targetPath, body, throwIfPastDeadline)
     if (published === 'unsupported') {
         return {
             status: 'unavailable',
