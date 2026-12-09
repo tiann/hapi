@@ -153,17 +153,25 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         setComposerDraftScope(composerScope)
     }, [composerScope])
 
+    // The worker's audience record is shared by all tabs. A second tab still
+    // discovering Access must not say "signed out" and delete it: that would
+    // strip the first tab's tagged notifications to generic ones with no
+    // repost. Wait for a settled state before posting anything.
+    const accessDiscoveryPending = authSource?.type === 'cloudflareAccess' && !token && !authError
+    const pushAudienceSettled = !isAuthSourceLoading && !isAuthLoading && !needsBinding
+        && !accessDiscoveryPending && (Boolean(token) || !authSource || Boolean(authError))
     // Keep the service worker's stored audience in step with the app's active
     // identity: set on sign-in, replaced on an identity switch, cleared on
     // sign-out. A same-identity token refresh keeps the same audience and is
     // deduped, so the worker is only told when the identity actually moves.
     useEffect(() => {
+        if (!pushAudienceSettled) return
         const audience = pushAudienceFromToken(token)
         const dedupeKey = audience ? `${audience.ns}\u0000${audience.sub}` : null
         if (lastPostedPushAudienceRef.current === dedupeKey) return
         lastPostedPushAudienceRef.current = dedupeKey
         postPushAudience(audience)
-    }, [token])
+    }, [token, pushAudienceSettled])
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)
