@@ -26,7 +26,6 @@ import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, setAgySteerPlacement, updateMessageStatus } from '@/lib/message-window-store'
-import type { DecryptedMessage } from '@/types/api'
 import {
     applySessionDetailPatch,
     isNewerVersionedPatch,
@@ -344,7 +343,7 @@ export function useSSE(options: {
         let disconnectNotified = false
         let reconnectRequested = false
         const placementSession = scope === 'full' && !subscription.all ? subscription.sessionId : undefined
-        const observedDispatches = new Map<string, { token: string; row: DecryptedMessage }>()
+        const observedDispatches = new Map<string, { token: string; messageId: string }>()
         const clearPlacements = () => {
             observedDispatches.clear()
             if (placementSession) setAgySteerPlacement(placementSession)
@@ -693,10 +692,10 @@ export function useSSE(options: {
             if (event.type === 'agy-steer-placement') {
                 if (event.sessionId !== placementSession) return
                 const seen = observedDispatches.get(event.localId)
-                if (seen?.token !== event.dispatchId || seen.row.id !== event.messageId) return
-                if (!event.placed || getMessageWindowState(event.sessionId).messages.includes(seen.row)) {
-                    setAgySteerPlacement(event.sessionId, event.messageId, event.placed)
-                }
+                if (seen?.token !== event.dispatchId || seen.messageId !== event.messageId) return
+                const current = getMessageWindowState(event.sessionId).messages.find(message => message.id === event.messageId)
+                if (current?.localId !== event.localId || current.deliveryPending !== true) return
+                setAgySteerPlacement(event.sessionId, event.messageId, event.placed)
                 return
             }
             if ('sessionId' in event && event.sessionId === placementSession) {
@@ -704,7 +703,7 @@ export function useSSE(options: {
                     for (const id of event.localIds) observedDispatches.delete(id)
                 } else if (event.type === 'message-cancelled') {
                     for (const [id, seen] of observedDispatches) {
-                        if (seen.row.id === event.messageId || id === event.localId) observedDispatches.delete(id)
+                        if (seen.messageId === event.messageId || id === event.localId) observedDispatches.delete(id)
                     }
                 } else if (event.type === 'session-ended' || event.type === 'messages-invalidated') {
                     clearPlacements()
@@ -786,7 +785,7 @@ export function useSSE(options: {
                     if (row && row.id !== localId) {
                         if (row.agySteerPlaced) setAgySteerPlacement(event.sessionId, row.id)
                         const current = getMessageWindowState(event.sessionId).messages.find(message => message.id === row.id)
-                        if (event.dispatchId && current?.deliveryPending) observedDispatches.set(localId, { token: event.dispatchId, row: current })
+                        if (event.dispatchId && current?.deliveryPending) observedDispatches.set(localId, { token: event.dispatchId, messageId: row.id })
                     }
                 }
             }

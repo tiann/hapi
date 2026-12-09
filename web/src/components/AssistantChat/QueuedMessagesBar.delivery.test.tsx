@@ -67,7 +67,7 @@ afterEach(async () => {
     addToast.mockClear()
 })
 
-it('labels only the observed live steer and returns to waiting on session-stream loss', async () => {
+it('labels the observed live steer after a queued-row refresh and clears it on stream loss', async () => {
     let source!: TestEventSource
     class TestEventSource {
         static readonly CLOSED = 2
@@ -92,6 +92,9 @@ it('labels only the observed live steer and returns to waiting on session-stream
         send(placement)
         expect(view.first.queryByText('queuedMessages.steerPlaced')).toBeNull()
         send({ type: 'messages-indeterminate', localIds: [localId], dispatching: true, dispatchId: 'current' })
+        const observedRow = getMessageWindowState(sid).messages.find(row => row.id === 'server-one')!
+        act(() => { ingestIncomingMessages(sid, [{ ...observedRow }]) })
+        expect(getMessageWindowState(sid).messages.find(row => row.id === 'server-one')).not.toBe(observedRow)
         send({ ...placement, dispatchId: 'old' })
         expect(view.first.getByText('queuedMessages.deliveryPending')).toBeInTheDocument()
         send(placement)
