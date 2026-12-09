@@ -54,4 +54,11 @@ struct DisplayLinksHrefTests {
         #expect(!isDisplayableHttpHref("https://example.com/reports/%zz"))
         #expect(isDisplayableHttpHref("https://example.com/reports/%5Bdraft%5D.pdf"))
     }
+
+    @Test func rejectsRawQueryBraces() {
+        #expect(!isDisplayableHttpHref("http://example.com/?q={summary}"))
+        #expect(isDisplayableHttpHref("http://example.com/?q=%7Bsummary%7D"))
+        #expect(!isDisplayableHttpHref("https://example.com/path/{id}"))
+        #expect(isDisplayableHttpHref("https://example.com/path/%7Bid%7D"))
+    }
 }

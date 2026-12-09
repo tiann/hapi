@@ -66,4 +66,12 @@ class DisplayLinksHrefTest {
         assertFalse(isDisplayableHttpHref("https://example.com/reports/%zz"))
         assertTrue(isDisplayableHttpHref("https://example.com/reports/%5Bdraft%5D.pdf"))
     }
+
+    @Test
+    fun rejectsRawQueryBraces() {
+        assertFalse(isDisplayableHttpHref("http://example.com/?q={summary}"))
+        assertTrue(isDisplayableHttpHref("http://example.com/?q=%7Bsummary%7D"))
+        assertFalse(isDisplayableHttpHref("https://example.com/path/{id}"))
+        assertTrue(isDisplayableHttpHref("https://example.com/path/%7Bid%7D"))
+    }
 }

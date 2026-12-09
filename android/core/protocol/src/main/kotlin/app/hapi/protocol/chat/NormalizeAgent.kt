@@ -54,10 +54,10 @@ fun isDisplayableHttpHref(href: String): Boolean {
     // Single userinfo `@` (`user:pass@host`) remains valid.
     val authority = authorityPrefix.value.replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
     if (authority.split('@').size > 2) return false
-    // Unencoded brackets in path/query/hash diverge web vs Foundation — require
-    // %5B/%5D there. IPv6 hosts keep brackets in the authority; URL parsing
-    // validates the literal (shared parity).
-    if (trimmed.substring(authorityPrefix.range.last + 1).any { it == '[' || it == ']' }) return false
+    // Unencoded brackets/braces in path/query/hash diverge web vs Foundation —
+    // require %5B/%5D/%7B/%7D there. IPv6 hosts keep brackets in the authority;
+    // URL parsing validates the literal (shared parity).
+    if (trimmed.substring(authorityPrefix.range.last + 1).any { it == '[' || it == ']' || it == '{' || it == '}' }) return false
     // Incomplete percent-escapes: WHATWG keeps a stray `%` while Foundation
     // rewrites it to `%25` — reject so published cards open the same path.
     if (Regex("%(?![0-9A-Fa-f]{2})").containsMatchIn(trimmed)) return false

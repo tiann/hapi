@@ -105,6 +105,13 @@ describe('isDisplayableHttpHref', () => {
         expect(isDisplayableHttpHref('https://example.com/reports/%zz')).toBe(false)
         expect(isDisplayableHttpHref('https://example.com/reports/%5Bdraft%5D.pdf')).toBe(true)
     })
+
+    it('rejects raw query braces that Foundation would percent-encode', () => {
+        expect(isDisplayableHttpHref('http://example.com/?q={summary}')).toBe(false)
+        expect(isDisplayableHttpHref('http://example.com/?q=%7Bsummary%7D')).toBe(true)
+        expect(isDisplayableHttpHref('https://example.com/path/{id}')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/path/%7Bid%7D')).toBe(true)
+    })
 })
 
 describe('parseDisplayLinksInput', () => {
