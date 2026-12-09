@@ -1,20 +1,16 @@
 import { configuration } from '@/configuration';
+import {
+    HAPI_CURSOR_ORIGIN_SESSION_ID_ENV,
+    HAPI_SESSION_ID_ENV,
+    clearInheritedCursorOrigin,
+} from '@/agent/cursorOriginEnv';
 
-/**
- * Canonical env var name exported into the wrapped agent / CLI child process so
- * it can self-target its own hub session (REST, shell helpers) without listing
- * `/api/sessions`. See tiann/hapi#1119.
- */
-export const HAPI_SESSION_ID_ENV = 'HAPI_SESSION_ID';
-
-/**
- * Cursor ACP originating-session stamp. Concurrent `hapi-*` overlays share one
- * user mcp.json; the stdio bridge compares this with `--hapi-session-id` so a
- * sibling overlay selected from another chat cannot publish with that sibling's
- * credential. Distinct from {@link HAPI_SESSION_ID_ENV} so mcp.json target stamps
- * cannot overwrite the launcher identity.
- */
-export const HAPI_CURSOR_ORIGIN_SESSION_ID_ENV = 'HAPI_CURSOR_ORIGIN_SESSION_ID';
+// Re-export leaf symbols so existing `@/agent/hapiSessionEnv` callers stay put.
+export {
+    HAPI_CURSOR_ORIGIN_SESSION_ID_ENV,
+    HAPI_SESSION_ID_ENV,
+    clearInheritedCursorOrigin,
+};
 
 /**
  * Publish the hub session id into `process.env` so every downstream agent spawn
@@ -45,19 +41,6 @@ export function exportHapiSessionEnv(sessionId: string): void {
         return;
     }
     process.env[HAPI_SESSION_ID_ENV] = sessionId;
-}
-
-/**
- * Drop a parent Cursor owning-chat stamp once at wrapped-session process
- * startup (before bootstrap / Cursor ACP stamp). At that moment the env can
- * only mean "inherited". Do not call from `exportHapiSessionEnv` or mid-loop
- * bridge setup — those also run after this process stamps origin for MCP
- * children (`hapi mcp` / display_links refuse when missing).
- */
-export function clearInheritedCursorOrigin(
-    env: NodeJS.ProcessEnv = process.env,
-): void {
-    delete env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV];
 }
 
 /**

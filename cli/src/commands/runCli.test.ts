@@ -29,7 +29,7 @@ vi.mock('@/runtime/assets', () => ({ ensureRuntimeAssets: ensureRuntimeAssetsMoc
 vi.mock('@/projectPath', () => ({ isBunCompiled: isBunCompiledMock }))
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 vi.mock('@/utils/proxyEnv', () => ({ ensureLoopbackProxyBypass: ensureLoopbackProxyBypassMock }))
-vi.mock('@/agent/hapiSessionEnv', () => ({
+vi.mock('@/agent/cursorOriginEnv', () => ({
     clearInheritedCursorOrigin: clearInheritedCursorOriginMock,
 }))
 
