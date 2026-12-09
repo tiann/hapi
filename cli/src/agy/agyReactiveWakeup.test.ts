@@ -1255,7 +1255,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             tool_calls: [{ name: 'run_command', args: { CommandLine: '"rm -rf build"' } }]
         }) + '\n', 'utf8');
 
-        await vi.waitFor(() => expect(backend.setModeCalls).toHaveLength(2));
+        // The watcher keeps retrying the rejected switch, so the count only grows.
+        await vi.waitFor(() => expect(backend.setModeCalls.length).toBeGreaterThanOrEqual(2));
         // The continuation was not sent, so the watcher must still see the wakeup.
         expect(backend.prompts).toHaveLength(1);
         expect((launcher as unknown as { lastTranscriptStepIndex: number }).lastTranscriptStepIndex).toBeLessThan(1);

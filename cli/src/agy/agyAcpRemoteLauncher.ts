@@ -1301,6 +1301,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * idle agy waits in `default`, where HAPI answers its requests in the
      * session's current mode. If agy cannot confirm it left `auto`, it is
      * stopped; the next message starts it again.
+     *
+     * Until agy answers the reset, work it starts on its own can still run a
+     * command `auto` does not ask about. HAPI cannot close that round trip; it
+     * is bounded, and whatever agy does ask about goes to the user.
      */
     private async leaveAutoMode(): Promise<void> {
         const backend = this.autoBackend;
@@ -1343,11 +1347,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     /** Set the batch's mode; false when the turn must not run. */
-    private async applyTurnMode(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
+    private async applyTurnMode(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode, allowAuto: boolean): Promise<boolean> {
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
-        const hasAutoMode = backend.getConfigOptionByCategory(acpSessionId, 'mode')
-            ?.options.some((option) => option.value === 'auto') ?? false;
+        const hasAutoMode = allowAuto && (backend.getConfigOptionByCategory(acpSessionId, 'mode')
+            ?.options.some((option) => option.value === 'auto') ?? false);
         const acpMode = agyAcpModeForPermission(mode.permissionMode, hasAutoMode);
         // Set before the request: a failed switch may still have reached agy.
         if (acpMode === 'auto') this.autoBackend = backend;
@@ -1508,10 +1512,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const live = this.usesLiveWakeupRendering();
             let modeReady = false;
             // A Stop during the switch must not send the stopped message. A Stop that
-            // landed earlier (while the prompt waited to send) is still sent and cancelled.
+            // landed earlier (while the prompt waited to send) is still sent and
+            // cancelled, but not in `auto`: agy could start a command before the cancel.
             const switchMode = async (): Promise<void> => {
                 const stoppedBefore = turn.aborted;
-                modeReady = await this.applyTurnMode(backend, acpSessionId, mode) && (stoppedBefore || !turn.aborted);
+                modeReady = await this.applyTurnMode(backend, acpSessionId, mode, !stoppedBefore) && (stoppedBefore || !turn.aborted);
             };
             const beginWindow = async (): Promise<void> => {
                 // After the pre-prompt drain: an earlier wakeup may still be running until then.
@@ -1580,7 +1585,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             try {
                 const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     ...(live ? { beforeHandlerSwap: beginWindow } : {}),
-                    shouldSend: () => modeReady,
+                    // A message stopped after agy entered `auto` is not sent.
+                    shouldSend: () => modeReady && !(turn.aborted && this.autoBackend === backend),
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();

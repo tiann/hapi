@@ -1174,6 +1174,35 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(backend.prompts).toHaveLength(0);
     });
 
+    it.each([
+        // Transcript-rendered: agy is in `auto` before the prompt waits to send.
+        ['after agy entered auto is not sent', false, 0, ['auto', 'default']],
+        // Live: the switch comes after that wait, so the stopped message never enters `auto`.
+        ['before the mode switch is sent in default and cancelled', true, 1, ['default']]
+    ])('a message stopped while it waited to send %s', async (_name, live, sent, modes) => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        if (live) Object.assign(backend, { getAgentVersion: () => '1.5.21', hasMessageHandler: () => true });
+        backend.preSendDelayMs = 150;
+        let release!: () => void;
+        backend.promptScripts.push(async () => {
+            await new Promise<void>((resolve) => { release = resolve; });
+        });
+        backend.onCancel = () => { if (backend.promptInFlight) release(); };
+        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.waitingToSend).toBe(true));
+        await vi.waitFor(() => expect(client.rpcHandlerManager.handlers.has(RPC_METHODS.Abort)).toBe(true));
+
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await run;
+
+        expect(backend.prompts).toHaveLength(sent);
+        expect(backend.setModeCalls).toEqual(modes);
+    });
+
     it('stops a stalled agy when it does not leave auto in time', async () => {
         const { session, queue, client } = makeSession();
         const first = new FakeAgyBackend();
