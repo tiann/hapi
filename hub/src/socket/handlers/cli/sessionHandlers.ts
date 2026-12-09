@@ -564,7 +564,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const dispatch = data.steered && localIds.length === 1 ? dispatches.get(key) : undefined
         const row = dispatch?.at === undefined ? null : activeDispatchRow(key, data.dispatchId)
         const invokedAt = row && dispatch?.at !== undefined ? dispatch.at : Date.now()
-        const head = row ? store.messages.getNewestMessagePosition(data.sid, true) : null
+        // Cursor readers paginate from the full head, including queued rows.
+        const head = row ? store.messages.getNewestMessagePosition(data.sid) : null
         const invalidate = Boolean(row && head && (invokedAt < head.at || (invokedAt === head.at && row.seq < head.seq)))
         let sessionUpdatedAt: number
         try {

@@ -211,6 +211,47 @@ it('reconciles a late steered confirmation through the epoch bump without an inv
     }
 })
 
+it('bumps the epoch when a newer queued row is the cursor head at steer confirmation', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-queued-head-'))
+    const store = new Store(join(folder, 'hub.db'))
+    let now = Date.now()
+    const originalNow = Date.now
+    Date.now = () => now
+    const sid = store.sessions.getOrCreateSession('agy-queued-head', { flavor: 'agy' }, null, 'default').id
+    const socket = new FakeSocket()
+    const page = () => new MessageService(store, {} as Server, {} as EventPublisher)
+    try {
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+            emitAccessError() {}, onWebappEvent() {}
+        })
+        store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'before' } })
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer', dispatchId: 'dispatch', placed: true })
+
+        now += 1
+        const queued = store.messages.addMessage(sid, { role: 'user', text: 'queued after placement' }, 'queued-after')
+        const latest = page().getMessagesPage(sid, { limit: 20 })
+        expect(latest.page.snapshotHeadAt).toBe(queued.createdAt)
+        expect(latest.page.snapshotHeadSeq).toBe(queued.seq)
+
+        now += 50
+        socket.trigger('messages-consumed', ack)
+
+        const cursor = { at: latest.page.snapshotHeadAt!, seq: latest.page.snapshotHeadSeq! }
+        const refreshed = page().getMessagesPage(sid, { limit: 20, after: cursor, epoch: latest.page.epoch })
+        expect(refreshed.page.reset).toBe(true)
+        expect(refreshed.page.epoch).toBeGreaterThan(latest.page.epoch)
+    } finally {
+        socket.trigger('disconnect', undefined)
+        store.close()
+        Date.now = originalNow
+        rmSync(folder, { recursive: true, force: true })
+    }
+})
+
 it('does not rebroadcast stored messages and retains repeated consumption acknowledgements', () => {
     const store = new Store(':memory:')
     const session = store.sessions.getOrCreateSession('dedupe-replay', {}, null, 'default')
