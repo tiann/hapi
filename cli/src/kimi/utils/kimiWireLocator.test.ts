@@ -21,6 +21,14 @@ vi.mock('./kimiWireFingerprint', async (importOriginal) => {
     };
 });
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return {
+        ...actual,
+        readFile: vi.fn(actual.readFile)
+    };
+});
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A process id far above any realistic pid ceiling: it exists on no platform,
@@ -264,6 +272,7 @@ describe('kimiWireLocator', () => {
 
     it('keeps polling when a same-size replacement cannot be read', async () => {
         const sessionDir = await seedSession('session_unreadable-resume');
+        await seedLock('session_unreadable-resume', process.pid);
         const wirePath = getKimiWirePath(sessionDir);
         // A whole-second mtime round-trips exactly through utimes on every filesystem.
         const fixedTime = Math.floor(Date.now() / 1000);
@@ -281,7 +290,7 @@ describe('kimiWireLocator', () => {
 
         try {
             await locator.prepare();
-            locator.activate();
+            locator.activate(process.pid);
             await wait(120);
             expect(located).toHaveLength(0);
 
@@ -377,6 +386,7 @@ describe('kimiWireLocator', () => {
     it('hashes an identical replacement once and reuses the comparison while its identity is unchanged', async () => {
         vi.mocked(hashKimiWirePrefix).mockClear();
         const sessionDir = await seedSession('session_cached-resume');
+        await seedLock('session_cached-resume', process.pid);
         const wirePath = getKimiWirePath(sessionDir);
         // A whole-second mtime round-trips exactly through utimes on every filesystem.
         const fixedTime = Math.floor(Date.now() / 1000);
@@ -393,7 +403,7 @@ describe('kimiWireLocator', () => {
 
         try {
             await locator.prepare();
-            locator.activate();
+            locator.activate(process.pid);
             await wait(120);
             // Only the baseline fingerprint has been taken so far.
             expect(hashKimiWirePrefix).toHaveBeenCalledTimes(1);
@@ -547,6 +557,45 @@ describe('kimiWireLocator', () => {
             await writeFile(wirePath, JSON.stringify({ type: 'turn.prompt', time: Date.now() }) + '\n', { flag: 'a' });
             await wait(300);
             expect(located).toHaveLength(0);
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    it('does not read a resumed journal across polls when its lock names another holder', async () => {
+        const sessionDir = await seedSession('session_foreign-resume-reads');
+        await seedLock('session_foreign-resume-reads', FOREIGN_PID);
+        const wirePath = getKimiWirePath(sessionDir);
+        const readFileMock = vi.mocked(readFile);
+        const journalReads = () => readFileMock.mock.calls
+            .filter((call) => String(call[0]) === wirePath)
+            .length;
+
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            resumeSessionId: 'session_foreign-resume-reads',
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            // Ignore the baseline capture: only the polls after activation matter.
+            readFileMock.mockClear();
+            locator.activate(process.pid);
+            await wait(120);
+            expect(located).toHaveLength(0);
+            expect(journalReads()).toBe(0);
+
+            // Another process holds this session and grows the journal while
+            // our launch polls. The lock already rules the journal out, so the
+            // scan must not read its contents on any later poll either.
+            await writeFile(wirePath, JSON.stringify({ type: 'turn.prompt', time: Date.now() }) + '\n', { flag: 'a' });
+            await wait(300);
+            expect(located).toHaveLength(0);
+            expect(journalReads()).toBe(0);
         } finally {
             await locator.cleanup();
         }

@@ -266,11 +266,6 @@ class KimiWireLocatorImpl {
         if (this.state !== 'active') {
             return;
         }
-        const candidates = await this.listCandidates();
-        if (this.state !== 'active' || candidates.length === 0) {
-            return;
-        }
-
         if (this.childPid === null) {
             // Without the launched child's pid this launch cannot prove which
             // journal is its own; discovery stays unset for the launch, for
@@ -280,19 +275,15 @@ class KimiWireLocatorImpl {
 
         // A journal belongs to this launch only when kimi-code's session lock
         // for it names a process inside the launched child's subtree and was
-        // stamped after hapi's launch. Without a lock naming this launch
-        // (another holder, no lock on an older or lock-disabled kimi-code, or
-        // the lock not yet re-claimed after the session went idle) there is no
-        // proof the records are ours, so the journal stays unbound (fail
-        // closed).
+        // stamped after hapi's launch. The lock is checked while listing
+        // candidates, before any journal contents are read: without a lock
+        // naming this launch (another holder, no lock on an older or
+        // lock-disabled kimi-code, or the lock not yet re-claimed after the
+        // session went idle) there is no proof the records are ours, so the
+        // journal stays unbound (fail closed).
         const subtree = createChildSubtreeMatcher(this.childPid);
-        const owned: LocatedKimiWire[] = [];
-        for (const candidate of candidates) {
-            if (await this.lockMatchesLaunch(candidate.sessionId, subtree)) {
-                owned.push(candidate);
-            }
-        }
-        if (owned.length === 0) {
+        const owned = await this.listCandidates(subtree);
+        if (this.state !== 'active' || owned.length === 0) {
             return;
         }
         if (owned.length > 1) {
@@ -325,7 +316,7 @@ class KimiWireLocatorImpl {
         return subtree.matches(lock.pid);
     }
 
-    private async listCandidates(): Promise<LocatedKimiWire[]> {
+    private async listCandidates(subtree: ChildSubtreeMatcher): Promise<LocatedKimiWire[]> {
         let entries;
         try {
             entries = await readdir(this.workspaceDir, { withFileTypes: true });
@@ -364,7 +355,17 @@ class KimiWireLocatorImpl {
                 if (!(await this.matchesWorkDir(sessionDir))) {
                     continue;
                 }
-            } else if (this.resumeWireBaseline) {
+            }
+
+            // The lock names the process that owns the session, so it is
+            // checked before reading the journal: a journal held by another
+            // process cannot bind, and rereading it on every poll would cost a
+            // full read for the rest of the launch.
+            if (!(await this.lockMatchesLaunch(entry.name, subtree))) {
+                continue;
+            }
+
+            if (this.resumeSessionId && this.resumeWireBaseline) {
                 const baseline = this.resumeWireBaseline;
                 if (wireStats.size < baseline.size) {
                     // A truncation or incomplete rewrite can land between polls.
