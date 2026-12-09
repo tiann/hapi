@@ -54,7 +54,7 @@ import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
 import { probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
-import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
+import { AGY_HAPI_MCP_TOOLS, AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
 import { applyAgySessionTitleFallback } from './agySessionTitle';
 import { readAgyConversationTitle } from './agyNativeTitle';
 import {
@@ -480,7 +480,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             onChangeTitle: () => titleSync.markManualTitle(),
             workingDirectory: session.path,
             skillLookup: { workingDirectory: session.path, flavor: 'agy' },
-            enabledTools: AGY_SAFE_HAPI_MCP_TOOLS
+            enabledTools: AGY_HAPI_MCP_TOOLS
         });
         this.happyServer = happyServer;
         this.acpMcpServers = toAcpMcpServers(mcpServers);
@@ -792,7 +792,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return {
             antigravity: {
                 systemPrompt: {
-                    append: getAgySystemPromptAppend(AGY_SAFE_HAPI_MCP_TOOLS)
+                    append: getAgySystemPromptAppend(AGY_HAPI_MCP_TOOLS)
                 }
             }
         };

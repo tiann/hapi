@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
-import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './systemPrompt';
+import { AGY_HAPI_MCP_TOOLS, AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './systemPrompt';
 
 function makeRealSessionClient(sessionId = 'agy-session-1'): ApiSessionClient {
     return {
@@ -48,21 +48,24 @@ describe('getAgySystemPromptAppend & server-side AGY HAPI MCP bridge boundary', 
         expect(prompt).toContain('Session jobs (`hapi job run`)');
     });
 
-    it('exposes only AGY_SAFE_HAPI_MCP_TOOLS on the real HTTP/stdio HAPI MCP bridge', async () => {
+    it('exposes only AGY_HAPI_MCP_TOOLS on the real HTTP/stdio HAPI MCP bridge', async () => {
         const bridge = await buildHapiMcpBridge(makeRealSessionClient(), {
             workingDirectory: process.cwd(),
             skillLookup: { workingDirectory: process.cwd(), flavor: 'agy' },
-            enabledTools: AGY_SAFE_HAPI_MCP_TOOLS
+            enabledTools: AGY_HAPI_MCP_TOOLS
         });
         cleanups.push(bridge.server.stop);
 
         const toolsArgIdx = bridge.mcpServers.hapi.args.indexOf('--tools');
         expect(toolsArgIdx).toBeGreaterThanOrEqual(0);
-        expect(bridge.mcpServers.hapi.args[toolsArgIdx + 1]).toBe('change_title,session_job,skill_lookup');
-        expect(Object.keys(bridge.mcpServers.hapi.tools ?? {}).sort()).toEqual([
+        expect(bridge.mcpServers.hapi.args[toolsArgIdx + 1]?.split(',').sort()).toEqual([
             'change_title',
+            'inspect_peer',
+            'list_peers',
+            'ping_peer',
             'session_job',
-            'skill_lookup'
+            'skill_lookup',
+            'spawn_peer'
         ]);
     });
 });

@@ -133,7 +133,7 @@ In the web composer, type `$` to pick the skill from the list. The iOS and Andro
 
 The skill is a plain `SKILL.md`. To change how your leaders work, edit your installed copy; `npx skills update` replaces it with the published version.
 
-The leader needs the peer tools, so the skill does not work with Antigravity, or on a runner with `HAPI_DISABLE_PEER_TOOLS` set.
+The leader needs the peer tools, so the skill does not work on a runner with `HAPI_DISABLE_PEER_TOOLS` set.
 
 ### Spawn defaults
 
@@ -150,7 +150,7 @@ The leader needs the peer tools, so the skill does not work with Antigravity, or
 | Cursor (ACP) | Remote |
 | GitHub Copilot, Kimi, Grok | Remote |
 | DeepSeek Harness | Offered over ACP; usable only if the configured DSH ACP server accepts MCP servers (see [Agents](./agents.md)) |
-| Antigravity | Not offered. It can still receive messages, including steers, from other sessions. |
+| Antigravity | Remote (ACP) |
 
 Any session can be the target of `ping_peer` and `inspect_peer`, whatever its agent.
 
