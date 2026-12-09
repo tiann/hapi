@@ -28,6 +28,12 @@ describe('resolveDisplayLinksHubBase', () => {
         }, { settingsPath: '/tmp/hapi-display-links-missing-settings.json' })).toBe('http://127.0.0.1:3006')
     })
 
+    it('strips trailing whitespace and slashes from HAPI_API_URL (shared assert twin)', () => {
+        expect(resolveDisplayLinksHubBase({
+            HAPI_API_URL: '  http://127.0.0.1:3006///  ',
+        }, { settingsPath: '/tmp/hapi-display-links-missing-settings.json' })).toBe('http://127.0.0.1:3006')
+    })
+
     it('fails closed on whitespace-only HAPI_API_URL (no settings hub fallback)', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-display-links-hub-ws-'))
         try {

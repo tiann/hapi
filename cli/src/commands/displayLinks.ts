@@ -186,11 +186,7 @@ function hubFetch(url: string, init: RequestInit = {}): Promise<Response> {
     return fetch(url, { ...init, redirect: 'error' })
 }
 
-async function authHeaders(): Promise<Record<string, string>> {
-    // Fail closed on the resolved hub base before the CLI token POST — do not
-    // trust configuration.apiUrl alone (initializeApiUrl fall-through is
-    // unhardened on purpose; see assertNonBlankHapiApiUrlOverride).
-    const hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
+async function authHeaders(hubBase: string): Promise<Record<string, string>> {
     const accessToken = getAuthToken()
     const authRes = await hubFetch(`${hubBase}/api/auth`, {
         method: 'POST',
@@ -207,16 +203,21 @@ async function authHeaders(): Promise<Record<string, string>> {
     return displayLinksSessionRequestHeaders(body.token)
 }
 
-async function fetchSessionDetail(sessionId: string, headers: Record<string, string>): Promise<Record<string, unknown> | null> {
-    const res = await hubFetch(`${configuration.apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`, { headers })
+async function fetchSessionDetail(
+    hubBase: string,
+    sessionId: string,
+    headers: Record<string, string>,
+): Promise<Record<string, unknown> | null> {
+    const res = await hubFetch(`${hubBase}/api/sessions/${encodeURIComponent(sessionId)}`, { headers })
     if (!res.ok) return null
     const body = await res.json() as { session?: Record<string, unknown> } & Record<string, unknown>
     return body.session ?? body
 }
 
 async function resolveSession(
+    hubBase: string,
     sessionArg: string | null,
-    headers: Record<string, string>
+    headers: Record<string, string>,
 ): Promise<Record<string, unknown>> {
     const wantsSelf = !sessionArg || SELF_TOKENS.has(sessionArg)
     // Owning chat row — never a remote-Cursor worker id when origin is stamped.
@@ -231,7 +232,7 @@ async function resolveSession(
                 + '(remote Cursor: do not trust a worker-row $HAPI_SESSION_ID alone).'
             )
         }
-        const session = await fetchSessionDetail(owningSessionId, headers)
+        const session = await fetchSessionDetail(hubBase, owningSessionId, headers)
         if (!session) {
             throw new Error(
                 `GET /api/sessions/${owningSessionId} failed (owning chat id set but hub has no such row)`
@@ -242,13 +243,13 @@ async function resolveSession(
 
     const looksFull = /^[0-9a-f-]{36}$/i.test(sessionArg)
     if (looksFull) {
-        const session = await fetchSessionDetail(sessionArg, headers)
+        const session = await fetchSessionDetail(hubBase, sessionArg, headers)
         if (session) return session
     }
 
     // Accepted self-prefix of owning chat id → detail GET only (no list scan).
     if (owningSessionId && owningSessionId.startsWith(sessionArg)) {
-        const session = await fetchSessionDetail(owningSessionId, headers)
+        const session = await fetchSessionDetail(hubBase, owningSessionId, headers)
         if (!session) {
             throw new Error(
                 `GET /api/sessions/${owningSessionId} failed (accepted self prefix but hub has no such row)`
@@ -257,7 +258,7 @@ async function resolveSession(
         return session
     }
 
-    const listRes = await hubFetch(`${configuration.apiUrl}/api/sessions?limit=500`, { headers })
+    const listRes = await hubFetch(`${hubBase}/api/sessions?limit=500`, { headers })
     const listBody = await listRes.json() as { sessions?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>
     const sessions = Array.isArray(listBody) ? listBody : (listBody.sessions ?? [])
     const matches = sessions.filter((candidate) => sessionMatchesPrefix(candidate, sessionArg))
@@ -270,7 +271,7 @@ async function resolveSession(
     }
     const listed = matches[0]!
     const id = typeof listed.id === 'string' ? listed.id : sessionArg
-    return await fetchSessionDetail(id, headers) ?? listed
+    return await fetchSessionDetail(hubBase, id, headers) ?? listed
 }
 
 export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
@@ -288,8 +289,13 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     assertNonBlankHapiApiUrlOverride()
 
     await initializeToken()
-    const headers = await authHeaders()
-    const session = await resolveSession(parsed.sessionArg, headers)
+    // Normalize once (trim + strip trailing /) and reuse for auth + session GETs —
+    // do not re-read configuration.apiUrl for later hubFetch (trailing space/slash
+    // would diverge from the validated auth base). initializeApiUrl fall-through
+    // stays unhardened (core follow-up); this only gates display-links paths.
+    const hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
+    const headers = await authHeaders(hubBase)
+    const session = await resolveSession(hubBase, parsed.sessionArg, headers)
     const metadata = session.metadata && typeof session.metadata === 'object'
         ? session.metadata as Record<string, unknown>
         : {}

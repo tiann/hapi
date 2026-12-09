@@ -6,11 +6,12 @@
  */
 
 /**
- * Validate a hub base before posting CLI credentials (display-links publishers).
+ * Validate + normalize a hub base before CLI credential / session fetches.
  * Mirror `scripts/tooling/hapi-display-links-hub.mjs` `assertValidHubUrl`: blank
- * throws, unparseable throws, non-http(s) throws. Two copies are forced — the
- * `.mjs` helpers are standalone scripts with no build step, so they cannot
- * import this TypeScript module. Do not "consolidate" them into one runtime.
+ * throws, unparseable throws, non-http(s) throws, then strip trailing slashes so
+ * `${base}/api/...` never doubles. Two copies are forced — the `.mjs` helpers
+ * are standalone scripts with no build step, so they cannot import this
+ * TypeScript module. Do not "consolidate" them into one runtime.
  */
 export function assertValidDisplayLinksHubUrl(raw: unknown, label: string): string {
     const trimmed = typeof raw === 'string' ? raw.trim() : ''
@@ -28,7 +29,7 @@ export function assertValidDisplayLinksHubUrl(raw: unknown, label: string): stri
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error(`${label} must be http(s): ${trimmed}`)
     }
-    return trimmed
+    return trimmed.replace(/\/+$/, '')
 }
 
 export const DISPLAY_LINKS_PAYLOAD_TYPE = 'display-links' as const

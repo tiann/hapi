@@ -207,10 +207,19 @@ describe('handleDisplayLinksCommand blank hub override', () => {
 
 describe('handleDisplayLinksCommand resolved hub base', () => {
     const previousConfigUrl = configuration.apiUrl
+    const previousToken = configuration.cliApiToken
+    const previousOrigin = process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+    const previousSession = process.env[HAPI_SESSION_ID_ENV]
+    const owningId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 
     afterEach(() => {
         vi.restoreAllMocks()
         configuration._setApiUrl(previousConfigUrl)
+        configuration._setCliApiToken(previousToken)
+        if (previousOrigin === undefined) delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+        else process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = previousOrigin
+        if (previousSession === undefined) delete process.env[HAPI_SESSION_ID_ENV]
+        else process.env[HAPI_SESSION_ID_ENV] = previousSession
     })
 
     it('does not POST the CLI token when configuration.apiUrl is blank', async () => {
@@ -219,5 +228,38 @@ describe('handleDisplayLinksCommand resolved hub base', () => {
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
         await expect(handleDisplayLinksCommand(['https://example.com/report'])).rejects.toThrow(/empty\/whitespace/)
         expect(fetchSpy).not.toHaveBeenCalled()
+    })
+
+    it('reuses one trimmed no-trailing-slash hub base for auth and session GET', async () => {
+        vi.spyOn(tokenInit, 'initializeToken').mockResolvedValue(undefined as never)
+        configuration._setApiUrl('  http://hub.test:3006///  ')
+        configuration._setCliApiToken('cli-token')
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = owningId
+        delete process.env[HAPI_SESSION_ID_ENV]
+
+        const urls: string[] = []
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            const url = String(input)
+            urls.push(url)
+            if (url === 'http://hub.test:3006/api/auth') {
+                return new Response(JSON.stringify({ token: 'jwt' }), { status: 200 })
+            }
+            if (url === `http://hub.test:3006/api/sessions/${owningId}`) {
+                return new Response(JSON.stringify({
+                    session: {
+                        id: owningId,
+                        // Invalid paint base so we stop after hub GETs without posting a local token.
+                        metadata: { hapiDisplayLinksUrl: 'https://example.com' },
+                    },
+                }), { status: 200 })
+            }
+            return new Response('{}', { status: 500 })
+        })
+
+        await expect(handleDisplayLinksCommand(['https://example.com/report'])).rejects.toThrow(/loopback/)
+        expect(urls).toEqual([
+            'http://hub.test:3006/api/auth',
+            `http://hub.test:3006/api/sessions/${owningId}`,
+        ])
     })
 })

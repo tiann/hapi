@@ -21,12 +21,18 @@ import {
 } from './displayLinks'
 
 describe('assertValidDisplayLinksHubUrl', () => {
-    it('returns trimmed http(s) bases', () => {
+    it('returns trimmed http(s) bases without trailing slashes', () => {
         expect(assertValidDisplayLinksHubUrl('  http://127.0.0.1:3006  ', 'hub')).toBe(
             'http://127.0.0.1:3006',
         )
-        expect(assertValidDisplayLinksHubUrl('https://hub.example', 'hub')).toBe(
+        expect(assertValidDisplayLinksHubUrl('https://hub.example/', 'hub')).toBe(
             'https://hub.example',
+        )
+        expect(assertValidDisplayLinksHubUrl('http://127.0.0.1:3006///', 'hub')).toBe(
+            'http://127.0.0.1:3006',
+        )
+        expect(assertValidDisplayLinksHubUrl('  https://hub.example/hapi/  ', 'hub')).toBe(
+            'https://hub.example/hapi',
         )
     })
 

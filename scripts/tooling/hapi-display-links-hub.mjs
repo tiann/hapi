@@ -46,11 +46,12 @@ function resolveSettingsPath(env = process.env, settingsPath) {
 }
 
 /**
- * Validate a selected hub base (env or settings) before auth.
+ * Validate + normalize a selected hub base (env or settings) before auth.
  * Blank/invalid values must throw — never silently retarget credentials.
+ * Strip trailing slashes so `${base}/api/...` never doubles (same as shared).
  *
- * Twin of shared `assertValidDisplayLinksHubUrl` (same three rules). Duplication
- * is forced: this file is a standalone `.mjs` helper with no build step and
+ * Twin of shared `assertValidDisplayLinksHubUrl` (same rules). Duplication is
+ * forced: this file is a standalone `.mjs` helper with no build step and
  * cannot import `@hapi/protocol` TypeScript — do not ask to consolidate.
  *
  * @param {string} raw
@@ -73,7 +74,7 @@ function assertValidHubUrl(raw, label) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error(`${label} must be http(s): ${trimmed}`)
     }
-    return trimmed
+    return trimmed.replace(/\/+$/, '')
 }
 
 /**
