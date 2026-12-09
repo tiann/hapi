@@ -138,14 +138,10 @@ class FakeAgyBackend {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
     setModeFailures: string[] = [];
-    setModeGate: Promise<void> | null = null;
     resetGate: Promise<void> | null = null;
-    readonly confirmedModes: string[] = [];
-    async setMode(_sessionId: string, modeId: string, opts?: { confirm?: boolean }): Promise<void> {
+    async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
-        if (opts?.confirm) this.confirmedModes.push(modeId);
         if (this.resetGate && modeId === 'default' && this.setModeCalls.includes('auto')) await this.resetGate;
-        if (this.setModeGate && modeId === 'auto') await this.setModeGate;
         if (this.setModeHangs.includes(modeId)) await new Promise<never>(() => {});
         if (this.setModeFailures.includes(modeId)) throw new Error('set_mode timed out');
     }
@@ -169,9 +165,6 @@ class FakeAgyBackend {
     // it sends, and drains late output after the answer while still counting
     // as an open request (a steer is accepted then).
     preSendDelayMs = 0;
-    waitingToSend = false;
-    // setMode calls seen when each prompt reached the point after its pre-prompt drain.
-    readonly modesBeforeSwap: string[][] = [];
     // setMode to these modes never answers.
     setModeHangs: string[] = [];
     postResponseDrainMs = 0;
@@ -189,19 +182,11 @@ class FakeAgyBackend {
         onUpdate: (message: AgentMessage) => void,
         options?: {
             shouldSend?: () => boolean
-            beforeHandlerSwap?: () => Promise<void>
             timing?: { onSent?: () => void; onAnswered?: () => void }
         }
-    ): Promise<boolean> {
+    ): Promise<void> {
         const timing = options?.timing;
-        if (this.preSendDelayMs) {
-            this.waitingToSend = true;
-            await new Promise((resolve) => setTimeout(resolve, this.preSendDelayMs));
-            this.waitingToSend = false;
-        }
-        this.modesBeforeSwap.push([...this.setModeCalls]);
-        await options?.beforeHandlerSwap?.();
-        if (options?.shouldSend && !options.shouldSend()) return false;
+        if (this.preSendDelayMs) await new Promise((resolve) => setTimeout(resolve, this.preSendDelayMs));
         if (this.disconnected) {
             const error = new Error('ACP transport closed');
             Object.defineProperty(error, ACP_INDETERMINATE_SYMBOL, { value: true });
@@ -227,7 +212,6 @@ class FakeAgyBackend {
             await new Promise((resolve) => setTimeout(resolve, this.postResponseDrainMs));
             this.draining = false;
         }
-        return true;
     }
     async cancelPrompt(sessionId: string): Promise<void> {
         this.cancelCalls.push(sessionId);
@@ -1088,8 +1072,6 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(backend.prompts).toHaveLength(5);
         // The always-proceed turn runs in `auto` and leaves it when it ends.
         expect(backend.setModeCalls).toEqual(['default', 'auto', 'default', 'default', 'plan', 'accept-edits']);
-        // Only the reset out of `auto` needs agy's confirmation.
-        expect(backend.confirmedModes).toEqual(['default']);
         expect(backend.setModelCalls).toEqual(['gemini-3.8-flash-low', 'gemini-3.8-flash-high']);
     });
 
@@ -1139,68 +1121,6 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(backend.permissionResponses).toEqual([]);
         queue.close();
         await run;
-    });
-
-    it('enables auto only after the pre-prompt drain on live agy, so a separate wakeup does not run in it', async () => {
-        const { session, queue } = makeSession();
-        const backend = new FakeAgyBackend();
-        Object.assign(backend, { getAgentVersion: () => '1.5.21', hasMessageHandler: () => true });
-        backend.preSendDelayMs = 20;
-        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
-        queue.close();
-
-        await launch(session, [backend]).run;
-
-        expect(backend.modesBeforeSwap).toEqual([[]]);
-        expect(backend.setModeCalls).toEqual(['auto', 'default']);
-    });
-
-    it('does not send a message that was stopped while the mode switch was pending', async () => {
-        const { session, queue, client } = makeSession();
-        const backend = new FakeAgyBackend();
-        let release!: () => void;
-        backend.setModeGate = new Promise<void>((resolve) => { release = resolve; });
-        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
-        const { run } = launch(session, [backend]);
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
-        await vi.waitFor(() => expect(client.rpcHandlerManager.handlers.has(RPC_METHODS.Abort)).toBe(true));
-
-        const aborted = client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
-        release();
-        await aborted;
-        queue.close();
-        await run;
-
-        expect(backend.prompts).toHaveLength(0);
-    });
-
-    it.each([
-        // Transcript-rendered: agy is in `auto` before the prompt waits to send.
-        ['after agy entered auto is not sent', false, 0, ['auto', 'default']],
-        // Live: the switch comes after that wait, so the stopped message never enters `auto`.
-        ['before the mode switch is sent in default and cancelled', true, 1, ['default']]
-    ])('a message stopped while it waited to send %s', async (_name, live, sent, modes) => {
-        const { session, queue, client } = makeSession();
-        const backend = new FakeAgyBackend();
-        if (live) Object.assign(backend, { getAgentVersion: () => '1.5.21', hasMessageHandler: () => true });
-        backend.preSendDelayMs = 150;
-        let release!: () => void;
-        backend.promptScripts.push(async () => {
-            await new Promise<void>((resolve) => { release = resolve; });
-        });
-        backend.onCancel = () => { if (backend.promptInFlight) release(); };
-        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
-        const { run } = launch(session, [backend]);
-        await vi.waitFor(() => expect(backend.waitingToSend).toBe(true));
-        await vi.waitFor(() => expect(client.rpcHandlerManager.handlers.has(RPC_METHODS.Abort)).toBe(true));
-
-        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
-        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
-        queue.close();
-        await run;
-
-        expect(backend.prompts).toHaveLength(sent);
-        expect(backend.setModeCalls).toEqual(modes);
     });
 
     it('stops a stalled agy when it does not leave auto in time', async () => {
@@ -1521,7 +1441,7 @@ describe('AgyAcpRemoteLauncher Stop', () => {
         });
         queue.push('build it', REVIEW, 'a');
         const { run } = launch(session, [backend]);
-        await vi.waitFor(() => expect(backend.waitingToSend).toBe(true));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['default']));
         expect(backend.prompts).toHaveLength(0);
 
         await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
@@ -1590,7 +1510,7 @@ describe('AgyAcpRemoteLauncher Stop', () => {
         backend.onCancel = () => { if (backend.promptInFlight) release(); };
         queue.push('long task', REVIEW, 'a');
         const { run } = launch(session, [backend]);
-        await vi.waitFor(() => expect(backend.waitingToSend).toBe(true));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['default']));
 
         await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
@@ -2294,7 +2214,7 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         });
         queue.push('build it', { permissionMode: 'request-review', model: 'gemini-3.8-flash', effort: 'low' }, 'a');
         const { run } = launch(session, [backend]);
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['default']));
 
         expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
         openGate();
@@ -2310,7 +2230,7 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         backend.preSendDelayMs = 150;
         queue.push('first', REVIEW, 'a');
         const { run } = launch(session, [backend]);
-        await vi.waitFor(() => expect(backend.waitingToSend).toBe(true));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['default']));
 
         queue.push('early steer', REVIEW, 'early');
         const result = await steerRpc(client)({ localId: 'early' });

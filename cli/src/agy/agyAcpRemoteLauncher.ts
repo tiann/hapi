@@ -1323,7 +1323,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.cancelAutoReset = () => reject(stopped);
                 timer = setTimeout(() => reject(new Error('no answer')), this.autoResetTimeoutMs);
             });
-            const reset = backend.setMode(acpSessionId, 'default', { confirm: true });
+            const reset = backend.setMode(acpSessionId, 'default');
             void reset.catch(() => {});
             try {
                 await Promise.race([reset, interrupted]);
@@ -1346,12 +1346,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    /** Set the batch's mode; false when the turn must not run. */
-    private async applyTurnMode(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode, allowAuto: boolean): Promise<boolean> {
+    /** Apply the batch's mode and model; false when the turn must not run. */
+    private async applyTurnConfig(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
-        const hasAutoMode = allowAuto && (backend.getConfigOptionByCategory(acpSessionId, 'mode')
-            ?.options.some((option) => option.value === 'auto') ?? false);
+        const hasAutoMode = backend.getConfigOptionByCategory(acpSessionId, 'mode')
+            ?.options.some((option) => option.value === 'auto') ?? false;
         const acpMode = agyAcpModeForPermission(mode.permissionMode, hasAutoMode);
         // Set before the request: a failed switch may still have reached agy.
         if (acpMode === 'auto') this.autoBackend = backend;
@@ -1361,11 +1361,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
             return false;
         }
-        return true;
-    }
 
-    /** Apply the batch's model; false when the turn must not run. */
-    private async applyTurnModel(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
         const modelId = resolveAgyAcpModelId(mode.model, mode.effort, this.defaultModelId);
         if (modelId && modelId !== this.currentModelId) {
             try {
@@ -1499,7 +1495,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 restoreIfUserTurn();
                 return;
             }
-            if (!await this.applyTurnModel(backend, acpSessionId, mode) || turn.aborted) {
+            if (!await this.applyTurnConfig(backend, acpSessionId, mode) || turn.aborted) {
                 restoreIfUserTurn();
                 return;
             }
@@ -1510,19 +1506,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // The boundary is taken once the pre-prompt drain is done, right before the
             // handler swap, so a command the wakeup starts during that wait is settled too.
             const live = this.usesLiveWakeupRendering();
-            let modeReady = false;
-            // A Stop during the switch must not send the stopped message. A Stop that
-            // landed earlier (while the prompt waited to send) is still sent and
-            // cancelled, but not in `auto`: agy could start a command before the cancel.
-            const switchMode = async (): Promise<void> => {
-                const stoppedBefore = turn.aborted;
-                modeReady = await this.applyTurnMode(backend, acpSessionId, mode, !stoppedBefore) && (stoppedBefore || !turn.aborted);
-            };
             const beginWindow = async (): Promise<void> => {
-                // After the pre-prompt drain: an earlier wakeup may still be running until then.
-                if (live) await switchMode();
-                // Nothing is sent, so the transcript boundary stays: a parked wakeup remains visible to the watcher.
-                if (live && !modeReady) return;
                 const preSyncStepIndex = this.lastTranscriptStepIndex;
                 this.syncTranscriptCursor();
                 turnStartStepIndex = this.lastTranscriptStepIndex;
@@ -1568,25 +1552,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 restoreIfUserTurn();
                 return;
             }
-            if (!live) {
-                // Before the transcript cursor moves: after a rejected switch a
-                // parked wakeup stays visible to the watcher.
-                await switchMode();
-                if (!modeReady) {
-                    restoreIfUserTurn();
-                    return;
-                }
-                await beginWindow();
-            }
+            if (!live) await beginWindow();
             if (!internalWakeup) {
                 this.messageBuffer.addMessage(message, 'user');
             }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
             try {
-                const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
+                await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     ...(live ? { beforeHandlerSwap: beginWindow } : {}),
-                    // A message stopped after agy entered `auto` is not sent.
-                    shouldSend: () => modeReady && !(turn.aborted && this.autoBackend === backend),
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
@@ -1604,9 +1577,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 });
                 // agy answers a cancel with a normal `cancelled` result; with no
                 // output yet, the prompt goes back to the composer.
-                if (sent === false) {
-                    restoreIfUserTurn();
-                } else if (turn.stopReason === 'cancelled' && !turn.sawActivity && turn.steersTaken === 0) {
+                if (turn.stopReason === 'cancelled' && !turn.sawActivity && turn.steersTaken === 0) {
                     restoreIfUserTurn();
                 } else {
                     turn.acknowledge();

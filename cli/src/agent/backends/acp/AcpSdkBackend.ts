@@ -484,11 +484,7 @@ export class AcpSdkBackend implements AgentBackend {
         this.transport.registerRequestHandler(method, handler);
     }
 
-    /**
-     * `confirm`: without session/set_mode the switch goes through the mode config
-     * option, whose response must then report `modeId` for that option.
-     */
-    async setMode(sessionId: string, modeId: string, opts?: { confirm?: boolean }): Promise<void> {
+    async setMode(sessionId: string, modeId: string): Promise<void> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -516,10 +512,7 @@ export class AcpSdkBackend implements AgentBackend {
             throw new Error('ACP agent does not support session/set_mode and no mode config option is available');
         }
 
-        const reported = await this.sendConfigOption(sessionId, modeOption.id, modeId);
-        if (opts?.confirm && reported !== modeId) {
-            throw new Error(`ACP agent did not confirm mode ${modeId}`);
-        }
+        await this.setConfigOption(sessionId, modeOption.id, modeId);
     }
 
     async newSession(
@@ -724,11 +717,6 @@ export class AcpSdkBackend implements AgentBackend {
         configId: string,
         value: string
     ): Promise<void> {
-        await this.sendConfigOption(sessionId, configId, value);
-    }
-
-    /** Returns the value the response reports for the option, if it reports one. */
-    private async sendConfigOption(sessionId: string, configId: string, value: string): Promise<string | undefined> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -741,9 +729,6 @@ export class AcpSdkBackend implements AgentBackend {
             value
         });
         this.captureSessionMetadata(sessionId, response);
-        const options: unknown[] = isObject(response) && Array.isArray(response.configOptions) ? response.configOptions : [];
-        const option = options.find((entry) => isObject(entry) && entry.id === configId);
-        return isObject(option) ? asString(option.currentValue) ?? undefined : undefined;
     }
 
     /**

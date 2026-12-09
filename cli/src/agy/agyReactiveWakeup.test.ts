@@ -123,9 +123,7 @@ class WakeupTestBackend {
     }
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
-        if (this.setModeError) throw this.setModeError;
     }
-    setModeError: Error | null = null;
     getConfigOptionByCategory(_sessionId: string, category: string) {
         return category === 'mode'
             ? { id: 'mode', category: 'mode', options: ['default', 'accept-edits', 'auto', 'plan'].map((value) => ({ value })) }
@@ -141,15 +139,8 @@ class WakeupTestBackend {
         _sessionId: string,
         content: PromptContent[],
         onUpdate: (message: AgentMessage) => void,
-        timing?: {
-            onSent?: () => void
-            onAnswered?: () => void
-            beforeHandlerSwap?: () => Promise<void>
-            shouldSend?: () => boolean
-        }
-    ): Promise<boolean> {
-        await timing?.beforeHandlerSwap?.();
-        if (timing?.shouldSend && !timing.shouldSend()) return false;
+        timing?: { onSent?: () => void; onAnswered?: () => void }
+    ): Promise<void> {
         this.prompts.push(content);
         this.promptInFlight = true;
         timing?.onSent?.();
@@ -165,7 +156,6 @@ class WakeupTestBackend {
             this.promptInFlight = false;
             timing?.onAnswered?.();
         }
-        return true;
     }
     async cancelPrompt(sessionId: string): Promise<void> {
         this.cancelCalls.push(sessionId);
@@ -1204,66 +1194,6 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
 
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
         expect(backend.setModeCalls).toEqual(['auto', 'default', 'default']);
-
-        queue.close();
-        await runPromise;
-    });
-
-    it.each([
-        ['live', true],
-        ['transcript-rendered', false]
-    ])('keeps a %s parked wakeup visible to the watcher when the mode switch is rejected', async (_name, live) => {
-        const backend = new WakeupTestBackend();
-        if (live) {
-            Object.assign(backend, {
-                getAgentVersion: () => '1.5.21',
-                hasMessageHandler: () => true,
-                flushPendingMessageBuffers: async () => {}
-            });
-        }
-        const { session, queue, client } = makeHarness('request-review');
-        backend.promptScripts.push(async (onUpdate) => {
-            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
-            writeTranscript(tempBrainDir, backend.sessionIdToCreate, [
-                { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'audit' }
-            ]);
-        });
-        const launcher = new AgyAcpRemoteLauncher(session, {
-            createBackend: () => backend as unknown as AcpSdkBackend,
-            brainDir: tempBrainDir,
-            reactivePollMs: 15,
-            reactiveSettleMs: 25,
-            reactiveToolParkMs: 40
-        });
-        const runPromise = launcher.launch();
-        queue.push('audit', { permissionMode: 'request-review' }, 'msg-1');
-        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
-
-        backend.setModeError = new Error('set_mode rejected');
-        const { compactPath } = agyTranscriptPaths(tempBrainDir, backend.sessionIdToCreate)!;
-        appendFileSync(compactPath, JSON.stringify({
-            step_index: 1,
-            source: 'SYSTEM',
-            type: 'SYSTEM_MESSAGE',
-            status: 'DONE',
-            content: '<SYSTEM_MESSAGE>Subagent report ready</SYSTEM_MESSAGE>'
-        }) + '\n' + JSON.stringify({
-            step_index: 2,
-            source: 'MODEL',
-            type: 'PLANNER_RESPONSE',
-            status: 'DONE',
-            tool_calls: [{ name: 'run_command', args: { CommandLine: '"rm -rf build"' } }]
-        }) + '\n', 'utf8');
-
-        // The watcher keeps retrying the rejected switch, so the count only grows.
-        await vi.waitFor(() => expect(backend.setModeCalls.length).toBeGreaterThanOrEqual(2));
-        // The continuation was not sent, so the watcher must still see the wakeup.
-        expect(backend.prompts).toHaveLength(1);
-        expect((launcher as unknown as { lastTranscriptStepIndex: number }).lastTranscriptStepIndex).toBeLessThan(1);
-
-        // The rejection was a one-off: the watcher retries the same wakeup.
-        backend.setModeError = null;
-        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
 
         queue.close();
         await runPromise;
@@ -4483,7 +4413,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         }
     });
 
-    it('flushes live wakeups arriving during the config switches and waitForSessionUpdateQuiet before Turn 2 without duplicate rendering', async () => {
+    it('flushes live wakeups arriving during applyTurnConfig and waitForSessionUpdateQuiet before Turn 2 without duplicate rendering', async () => {
         const acpSessionId = 'conv-live-agy-preprompt-windows';
         const backend = new AcpSdkBackend({
             command: 'agy',
@@ -4625,8 +4555,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                 .map(([msg]) => msg as { type?: string; message?: string })
                 .filter((m) => m.type === 'message')
                 .map((m) => m.message?.trim());
-            // The mode switch now follows the pre-prompt drain, so what arrives during it renders after the drain's.
-            expect(texts).toEqual(['FINISHED:QUIET_WINDOW', 'FINISHED:DURING_CONFIG', 'OK']);
+            expect(texts).toEqual(['FINISHED:DURING_CONFIG\n\nFINISHED:QUIET_WINDOW', 'OK']);
 
             queue.close();
             await runPromise;
