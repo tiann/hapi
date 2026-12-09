@@ -75,6 +75,8 @@ describe('CLI entrypoint', () => {
         expect(selectAgentMock).not.toHaveBeenCalled()
         expect(ensureRuntimeAssetsMock).not.toHaveBeenCalled()
         expect(runMock).not.toHaveBeenCalled()
+        // Must not load hapiSessionEnv (Configuration mkdir) for help/version.
+        expect(clearInheritedCursorOriginMock).not.toHaveBeenCalled()
     })
 
     it.each(['claude', 'codex', 'pi'] as const)('dispatches a selected %s exactly like an explicit command', async (agent) => {

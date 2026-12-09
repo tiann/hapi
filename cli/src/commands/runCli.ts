@@ -1,5 +1,4 @@
 import packageJson from '../../package.json'
-import { clearInheritedCursorOrigin } from '@/agent/hapiSessionEnv'
 import { getCliArgs } from '@/utils/cliArgs'
 import { ensureLoopbackProxyBypass } from '@/utils/proxyEnv'
 import { printCliHelp } from './help'
@@ -66,7 +65,10 @@ export async function runCli(): Promise<void> {
 
     // Once, before this process stamps anything: drop a parent's Cursor origin
     // unless this command is an intentional stamp consumer (mcp / display-links).
+    // Lazy-load: hapiSessionEnv → configuration mkdirSync(HAPI_HOME); keep
+    // --help/--version independent of a writable home (unit-cli EACCES).
     if (!PRESERVE_CURSOR_ORIGIN_COMMANDS.has(command.name)) {
+        const { clearInheritedCursorOrigin } = await import('@/agent/hapiSessionEnv')
         clearInheritedCursorOrigin()
     }
 
