@@ -168,7 +168,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
 
     it('keeps a Cursor origin stamp after the real bootstrap/bridge export path (launcher ordering)', async () => {
         // Decisive regression for tip 1e8ae668c: stamp then buildHapiMcpBridge must
-        // leave ORIGIN set for MCP children. exportSessionEnv:false matches Cursor ACP.
+        // leave ORIGIN set for MCP children under both exportSessionEnv values.
         const chatId = 'cursor-chat-owning-row'
         exportCursorOriginSessionEnv(chatId)
         await buildHapiMcpBridge(createClient({ sessionId: chatId }), {
@@ -178,8 +178,6 @@ describe('buildHapiMcpBridge skill lookup config', () => {
         })
         expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBe(chatId)
 
-        // Default exportSessionEnv:true must also preserve ORIGIN now that
-        // exportHapiSessionEnv no longer deletes it (CLI-entry clear only).
         exportCursorOriginSessionEnv(chatId)
         await buildHapiMcpBridge(createClient({ sessionId: 'worker-or-same-row' }), {
             enableDisplayLinks: true,

@@ -5,23 +5,16 @@ import { ensureLoopbackProxyBypass } from '@/utils/proxyEnv'
 import { printCliHelp } from './help'
 
 /**
- * Commands that start a wrapped hub session process. At their CLI entry the
- * only meaning of HAPI_CURSOR_ORIGIN_SESSION_ID is "inherited from a parent
- * shell" — clear it before bootstrap / Cursor stamp. Do **not** clear for
- * `mcp` / `display-links`: those children intentionally inherit the stamp.
+ * Subcommands that intentionally inherit HAPI_CURSOR_ORIGIN_SESSION_ID from a
+ * Cursor parent (stdio bridge / shell paint). Default is to **clear** at CLI
+ * entry for every other command: forgetting to clear silently paints into a
+ * stranger's chat, while clearing too much only yields a printed refusal that
+ * names the variable. Keep this exemption list tiny (mcp + display-links) —
+ * do not flip it back into an eleven-flavour allowlist of wrappers.
  */
-const WRAPPED_SESSION_COMMANDS = new Set([
-    'agy',
-    'claude',
-    'codex',
-    'copilot',
-    'cursor',
-    'dsh',
-    'grok',
-    'kimi',
-    'opencode',
-    'pi',
-    'resume',
+const PRESERVE_CURSOR_ORIGIN_COMMANDS = new Set([
+    'mcp',
+    'display-links',
 ])
 
 export async function runCli(): Promise<void> {
@@ -71,8 +64,9 @@ export async function runCli(): Promise<void> {
 
     const { command, context } = resolved
 
-    // Once, before this process stamps anything: drop a parent's Cursor origin.
-    if (WRAPPED_SESSION_COMMANDS.has(command.name)) {
+    // Once, before this process stamps anything: drop a parent's Cursor origin
+    // unless this command is an intentional stamp consumer (mcp / display-links).
+    if (!PRESERVE_CURSOR_ORIGIN_COMMANDS.has(command.name)) {
         clearInheritedCursorOrigin()
     }
 
