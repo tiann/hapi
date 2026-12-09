@@ -15,6 +15,7 @@ import {
     extractDisplayLinksPaintBase,
     handleDisplayLinksCommand,
     isDisplayLinksLoopbackRefused,
+    listDisplayLinksPaintBases,
     looksLikeHref,
     MISSING_OWNING_SESSION_STAMP_ERROR,
     parseDisplayLinksArgs,
@@ -389,6 +390,45 @@ describe('resolveDisplayLinksPaintBaseWithRetry', () => {
         })
         expect(result.paintBase).toBe('http://127.0.0.1:4242/')
         expect(probe).toHaveBeenCalledTimes(2)
+    })
+
+    it('uses healthy hapiMcpUrl when dedicated hapiDisplayLinksUrl fails health', async () => {
+        expect(listDisplayLinksPaintBases({
+            hapiDisplayLinksUrl: 'http://127.0.0.1:9/',
+            hapiMcpUrl: 'http://127.0.0.1:4242/',
+        })).toEqual(['http://127.0.0.1:9/', 'http://127.0.0.1:4242/'])
+        expect(listDisplayLinksPaintBases({
+            hapiDisplayLinksUrl: 'http://127.0.0.1:4242/',
+            hapiMcpUrl: 'http://127.0.0.1:4242/',
+        })).toEqual(['http://127.0.0.1:4242/'])
+
+        const fetchDetail = vi.fn()
+        const probe = vi.fn(async (base: string) => {
+            if (base.includes(':9')) {
+                throw new Error('display-links health session mismatch (stale or unrelated listener)')
+            }
+        })
+        const result = await resolveDisplayLinksPaintBaseWithRetry({
+            session: {
+                id: 's1',
+                metadata: {
+                    hapiDisplayLinksUrl: 'http://127.0.0.1:9/',
+                    hapiMcpUrl: 'http://127.0.0.1:4242/',
+                },
+            },
+            hubBase: 'http://hub.test',
+            headers: {},
+            fetchDetail,
+            probe,
+            sleep: async () => {},
+            attempts: 4,
+            delayMs: 1,
+        })
+        expect(result.paintBase).toBe('http://127.0.0.1:4242/')
+        expect(probe).toHaveBeenNthCalledWith(1, 'http://127.0.0.1:9/')
+        expect(probe).toHaveBeenNthCalledWith(2, 'http://127.0.0.1:4242/')
+        expect(probe).toHaveBeenCalledTimes(2)
+        expect(fetchDetail).not.toHaveBeenCalled()
     })
 
     it('throws the restart-session error after exhausted retries', async () => {

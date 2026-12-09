@@ -205,15 +205,24 @@ function looksLikeHref(value) {
     return typeof value === 'string' && /^https?:\/\//i.test(value.trim())
 }
 
+function listDisplayLinksPaintBases(metadata) {
+    if (!metadata || typeof metadata !== 'object') return []
+    const out = []
+    const seen = new Set()
+    for (const key of ['hapiDisplayLinksUrl', 'hapiMcpUrl']) {
+        const raw = metadata[key]
+        if (typeof raw !== 'string') continue
+        const trimmed = raw.trim()
+        if (!trimmed || seen.has(trimmed)) continue
+        seen.add(trimmed)
+        out.push(trimmed)
+    }
+    return out
+}
+
 function extractDisplayLinksPaintBase(metadata) {
-    if (!metadata || typeof metadata !== 'object') return null
-    if (typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()) {
-        return metadata.hapiDisplayLinksUrl.trim()
-    }
-    if (typeof metadata.hapiMcpUrl === 'string' && metadata.hapiMcpUrl.trim()) {
-        return metadata.hapiMcpUrl.trim()
-    }
-    return null
+    const bases = listDisplayLinksPaintBases(metadata)
+    return bases.length > 0 ? bases[0] : null
 }
 
 const PAINT_BASE_RETRY_ATTEMPTS = 5
@@ -448,8 +457,10 @@ async function resolvePaintBaseWithRetry(initialSession) {
     let lastProbeError = null
     const expectedId = typeof initialSession?.id === 'string' ? initialSession.id : ''
     for (let attempt = 0; attempt < PAINT_BASE_RETRY_ATTEMPTS; attempt++) {
-        const found = extractDisplayLinksPaintBase(current?.metadata)
-        if (found) {
+        // Probe dedicated then MCP (distinct) before refresh — stale dedicated
+        // must not skip a live HappyServer URL for the same session.
+        const candidates = listDisplayLinksPaintBases(current?.metadata)
+        for (const found of candidates) {
             try {
                 await probeDisplayLinksPaintBase(found, expectedId)
                 return { paintBase: found, session: current, refused: null }

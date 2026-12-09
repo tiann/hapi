@@ -135,18 +135,32 @@ export function looksLikeHref(value: string): boolean {
     return /^https?:\/\//i.test(value.trim())
 }
 
+/**
+ * Distinct paint bases in preference order: durable dedicated listener first,
+ * then HappyServer / MCP loopback. Same origin listed once.
+ */
+export function listDisplayLinksPaintBases(
+    metadata: Record<string, unknown> | null | undefined,
+): string[] {
+    if (!metadata) return []
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const key of ['hapiDisplayLinksUrl', 'hapiMcpUrl'] as const) {
+        const raw = metadata[key]
+        if (typeof raw !== 'string') continue
+        const trimmed = raw.trim()
+        if (!trimmed || seen.has(trimmed)) continue
+        seen.add(trimmed)
+        out.push(trimmed)
+    }
+    return out
+}
+
 /** Prefer durable listener URL; fall back to hapiMcpUrl. */
 export function extractDisplayLinksPaintBase(
     metadata: Record<string, unknown> | null | undefined,
 ): string | null {
-    if (!metadata) return null
-    if (typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()) {
-        return metadata.hapiDisplayLinksUrl.trim()
-    }
-    if (typeof metadata.hapiMcpUrl === 'string' && metadata.hapiMcpUrl.trim()) {
-        return metadata.hapiMcpUrl.trim()
-    }
-    return null
+    return listDisplayLinksPaintBases(metadata)[0] ?? null
 }
 
 const PAINT_BASE_RETRY_ATTEMPTS = 5
@@ -260,8 +274,11 @@ export async function resolveDisplayLinksPaintBaseWithRetry(options: {
         const metadata = session.metadata && typeof session.metadata === 'object'
             ? session.metadata as Record<string, unknown>
             : {}
-        const paintBase = extractDisplayLinksPaintBase(metadata)
-        if (paintBase) {
+        // Probe each distinct candidate (dedicated, then MCP) before refreshing —
+        // a stale hapiDisplayLinksUrl must not skip a live hapiMcpUrl for the
+        // same session (HappyServer serves the same health/publish routes).
+        const candidates = listDisplayLinksPaintBases(metadata)
+        for (const paintBase of candidates) {
             if (!probe) {
                 return { paintBase, session }
             }
@@ -269,8 +286,8 @@ export async function resolveDisplayLinksPaintBaseWithRetry(options: {
                 await probe(paintBase)
                 return { paintBase, session }
             } catch (error) {
-                // Refused, timeout, wrong HTTP, or session mismatch — refresh
-                // within the same budget (do not grow attempts).
+                // Refused, timeout, wrong HTTP, or session mismatch — try the
+                // next candidate, then refresh within the same budget.
                 lastProbeError = error
             }
         }
