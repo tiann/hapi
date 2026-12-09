@@ -19,8 +19,14 @@ func displayableHttpURL(from href: String) -> URL? {
     return URL(string: trimmed.replacingOccurrences(of: " ", with: "%20"))
 }
 
-/// UIKit-backed stamp so presentation tests can find the id via UIView walk
-/// (SwiftUI Button `.accessibilityIdentifier` often never appears as a UIView).
+/// UIKit-backed stamp so unit-level presentation tests can find the id via a
+/// `UIView` walk. `DisplayLinksOpenPresentationTests` is a plain `XCTestCase`
+/// (no `XCUIApplication` / `XCUIElement`) hosting a `UIHostingController` — the
+/// only available locator is UIView.accessibilityIdentifier. A SwiftUI Button
+/// `.accessibilityIdentifier` often never materialises there; the alternative
+/// would be promoting the assertion to an XCUITest app host, which is
+/// disproportionate to "open affordance mounted". Same pattern as
+/// ScratchlistAccessibilityProbe. Probe only ids that a test asserts.
 private struct DisplayLinksAccessibilityProbe: UIViewRepresentable {
     let identifier: String
 
@@ -93,11 +99,6 @@ struct DisplayLinksBlockView: View {
                         .buttonStyle(.borderless)
                         .accessibilityLabel(String(localized: "Copy Link"))
                         .accessibilityIdentifier("display-links-copy-\(index)")
-                        .background {
-                            DisplayLinksAccessibilityProbe(identifier: "display-links-copy-\(index)")
-                                .frame(width: 1, height: 1)
-                                .allowsHitTesting(false)
-                        }
                     }
                 } else {
                     Text(url.title?.isEmpty == false ? url.title! : url.href)
