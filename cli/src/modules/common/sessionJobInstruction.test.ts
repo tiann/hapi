@@ -10,6 +10,9 @@ describe('sessionJobInstruction', () => {
         expect(SESSION_JOB_INSTRUCTION).toMatch(/never tests or builds/)
         expect(SESSION_JOB_INSTRUCTION).toContain('hapi job run')
         expect(SESSION_JOB_INSTRUCTION).toContain('hapi job --help')
+        expect(SESSION_JOB_INSTRUCTION).toMatch(/--wake-on-terminal/)
+        expect(SESSION_JOB_INSTRUCTION).toMatch(/\bno (operator )?approval\b/i)
+        expect(SESSION_JOB_INSTRUCTION).not.toMatch(/operator asked|asked to be woken|unless the operator/i)
         expect(SESSION_JOB_INSTRUCTION).not.toMatch(/REQUIRED|MUST|FORBIDDEN/)
     })
 

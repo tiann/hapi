@@ -35,7 +35,8 @@ export const SESSION_JOB_GATE =
     'Default is NOT to attach a job. Only for a process that must keep running after this agent goes idle'
     + ' and that the operator would reopen the chat to ask about (hours-long batch, nohup script, daemon you own).'
     + ' Never for anything that finishes within this turn: tests, builds, installs, typechecks, git, short scripts.'
-    + ' If unsure, do not attach. Do not pass --wake-on-terminal unless the operator asked to be woken.'
+    + ' If unsure, do not attach. Keep jobs meter-only by default.'
+    + ' Choose --wake-on-terminal yourself when the terminal state needs your follow-up; no operator approval is needed.'
 
 /** Exact Shell recipe agents should run instead of MCP set or update-before-create. */
 export const SESSION_JOB_RUN_RECIPE =
