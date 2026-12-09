@@ -28,7 +28,7 @@ private final class OpenedURLRecorder: @unchecked Sendable {
 /// not SwiftUI `Link` / system openURL.
 @MainActor
 final class DisplayLinksOpenPresentationTests: XCTestCase {
-    func testHttpCardOpenPathRoutesThroughInjectedHandler() throws {
+    func testHttpCardOpenPathRoutesThroughInjectedHandler() async throws {
         let recorder = OpenedURLRecorder()
         let href = "http://example.com/report"
 
@@ -43,8 +43,8 @@ final class DisplayLinksOpenPresentationTests: XCTestCase {
         XCTAssertEqual(HrefPolicy.classify(href), .confirmFirst)
 
         // Card still mounts the open affordance with the expected identifier.
-        // Host in a real UIWindow — SwiftUI accessibility ids do not surface on a
-        // detached UIHostingController view (same harness as Scratchlist / Permission).
+        // Host in a real UIWindow and settle — SwiftUI AX stamps need a key window
+        // plus a UIKit probe (see DisplayLinksAccessibilityProbe) for UIView walks.
         let block = DisplayLinksBlock(
             id: "links-1",
             localId: nil,
@@ -64,9 +64,21 @@ final class DisplayLinksOpenPresentationTests: XCTestCase {
         window.rootViewController = host
         window.bounds = CGRect(x: 0, y: 0, width: 320, height: 200)
         window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(250))
+        window.layoutIfNeeded()
         host.view.layoutIfNeeded()
+
+        var mounted = hasAccessibilityIdentifier("display-links-open-0", in: window)
+        for _ in 0..<50 {
+            if mounted { break }
+            try await Task.sleep(for: .milliseconds(10))
+            window.layoutIfNeeded()
+            host.view.layoutIfNeeded()
+            mounted = hasAccessibilityIdentifier("display-links-open-0", in: window)
+        }
         XCTAssertTrue(
-            hasAccessibilityIdentifier("display-links-open-0", in: window),
+            mounted,
             "expected display-links open affordance to mount with accessibility id"
         )
     }

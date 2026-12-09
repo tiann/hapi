@@ -1,6 +1,7 @@
 import HapiProtocol
 import HapiUI
 import SwiftUI
+import UIKit
 
 /// Open path shared by the card Button and unit tests (avoids UIControl hunting).
 func openDisplayLinksHref(_ href: String, using open: (URL) -> Void) {
@@ -16,6 +17,23 @@ func displayableHttpURL(from href: String) -> URL? {
         return url
     }
     return URL(string: trimmed.replacingOccurrences(of: " ", with: "%20"))
+}
+
+/// UIKit-backed stamp so presentation tests can find the id via UIView walk
+/// (SwiftUI Button `.accessibilityIdentifier` often never appears as a UIView).
+private struct DisplayLinksAccessibilityProbe: UIViewRepresentable {
+    let identifier: String
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.accessibilityIdentifier = identifier
+        view.isAccessibilityElement = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        view.accessibilityIdentifier = identifier
+    }
 }
 
 /// Port of web `DisplayLinksCard`: tappable http(s) URL rows with Copy.
@@ -57,6 +75,11 @@ struct DisplayLinksBlockView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(url.title?.isEmpty == false ? url.title! : url.href)
                         .accessibilityIdentifier("display-links-open-\(index)")
+                        .background {
+                            DisplayLinksAccessibilityProbe(identifier: "display-links-open-\(index)")
+                                .frame(width: 1, height: 1)
+                                .allowsHitTesting(false)
+                        }
                         Button {
                             let href = url.href
                             let pasteboard = pasteboard
@@ -70,6 +93,11 @@ struct DisplayLinksBlockView: View {
                         .buttonStyle(.borderless)
                         .accessibilityLabel(String(localized: "Copy Link"))
                         .accessibilityIdentifier("display-links-copy-\(index)")
+                        .background {
+                            DisplayLinksAccessibilityProbe(identifier: "display-links-copy-\(index)")
+                                .frame(width: 1, height: 1)
+                                .allowsHitTesting(false)
+                        }
                     }
                 } else {
                     Text(url.title?.isEmpty == false ? url.title! : url.href)
