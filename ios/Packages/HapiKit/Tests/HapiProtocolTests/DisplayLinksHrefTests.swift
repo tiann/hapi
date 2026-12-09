@@ -61,4 +61,11 @@ struct DisplayLinksHrefTests {
         #expect(!isDisplayableHttpHref("https://example.com/path/{id}"))
         #expect(isDisplayableHttpHref("https://example.com/path/%7Bid%7D"))
     }
+
+    @Test func rejectsRawQueryPipesAndDelims() {
+        #expect(!isDisplayableHttpHref("http://example.com/?fields=title|author"))
+        #expect(isDisplayableHttpHref("http://example.com/?fields=title%7Cauthor"))
+        #expect(!isDisplayableHttpHref("http://example.com/?q=a^b"))
+        #expect(isDisplayableHttpHref("http://example.com/?q=a%5Eb"))
+    }
 }

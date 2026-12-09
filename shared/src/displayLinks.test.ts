@@ -112,6 +112,15 @@ describe('isDisplayableHttpHref', () => {
         expect(isDisplayableHttpHref('https://example.com/path/{id}')).toBe(false)
         expect(isDisplayableHttpHref('https://example.com/path/%7Bid%7D')).toBe(true)
     })
+
+    it('rejects raw query pipes and other Foundation-encoded delimiters', () => {
+        expect(isDisplayableHttpHref('http://example.com/?fields=title|author')).toBe(false)
+        expect(isDisplayableHttpHref('http://example.com/?fields=title%7Cauthor')).toBe(true)
+        expect(isDisplayableHttpHref('http://example.com/?q=a^b')).toBe(false)
+        expect(isDisplayableHttpHref('http://example.com/?q=a%5Eb')).toBe(true)
+        expect(isDisplayableHttpHref('http://example.com/?q=<x>')).toBe(false)
+        expect(isDisplayableHttpHref('http://example.com/?q=%3Cx%3E')).toBe(true)
+    })
 })
 
 describe('parseDisplayLinksInput', () => {

@@ -54,10 +54,11 @@ public func isDisplayableHttpHref(_ href: String) -> Bool {
     if authority.split(separator: "@", omittingEmptySubsequences: false).count > 2 {
         return false
     }
-    // Unencoded brackets/braces in path/query/hash diverge web vs Foundation —
-    // require %5B/%5D/%7B/%7D there. IPv6 hosts keep brackets in the authority.
+    // Unencoded brackets/braces/pipes/delims in path/query/hash diverge web vs
+    // Foundation — require percent-encoding there. IPv6 hosts keep brackets in
+    // the authority.
     let afterAuthority = trimmed[authorityRange.upperBound...]
-    if afterAuthority.contains(where: { "[]{}".contains($0) }) {
+    if afterAuthority.contains(where: { #"[]{}"<>|^`"#.contains($0) }) {
         return false
     }
     // Incomplete percent-escapes: WHATWG keeps a stray `%` while Foundation

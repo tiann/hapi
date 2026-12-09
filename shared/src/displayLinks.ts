@@ -106,10 +106,11 @@ export function isDisplayableHttpHref(href: string): boolean {
     // userinfo `@` (`user:pass@host`) remains valid.
     const authority = authorityPrefix[0].replace(/^https?:\/\//i, '')
     if (authority.split('@').length > 2) return false
-    // Unencoded `[` / `]` / `{` / `}` in path/query/hash stay literal on web but
-    // Foundation percent-encodes them. IPv6 hosts require brackets in the
-    // authority; keep those and let URL parsing validate the literal.
-    if (/[[\]{}]/.test(trimmed.slice(authorityPrefix[0].length))) return false
+    // Unencoded `[` / `]` / `{` / `}` / `|` / `"` / `<` / `>` / `^` / `` ` `` in
+    // path/query/hash stay literal on web but Foundation percent-encodes them.
+    // IPv6 hosts require brackets in the authority; keep those and let URL
+    // parsing validate the literal.
+    if (/[[\]{}"<>|^`]/.test(trimmed.slice(authorityPrefix[0].length))) return false
     // Incomplete percent-escapes: WHATWG keeps a stray `%` while Foundation
     // rewrites it to `%25`, so the same published card would open different paths.
     if (/%(?![0-9A-Fa-f]{2})/.test(trimmed)) return false

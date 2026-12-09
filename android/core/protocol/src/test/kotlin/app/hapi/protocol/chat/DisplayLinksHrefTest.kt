@@ -74,4 +74,12 @@ class DisplayLinksHrefTest {
         assertFalse(isDisplayableHttpHref("https://example.com/path/{id}"))
         assertTrue(isDisplayableHttpHref("https://example.com/path/%7Bid%7D"))
     }
+
+    @Test
+    fun rejectsRawQueryPipesAndDelims() {
+        assertFalse(isDisplayableHttpHref("http://example.com/?fields=title|author"))
+        assertTrue(isDisplayableHttpHref("http://example.com/?fields=title%7Cauthor"))
+        assertFalse(isDisplayableHttpHref("http://example.com/?q=a^b"))
+        assertTrue(isDisplayableHttpHref("http://example.com/?q=a%5Eb"))
+    }
 }
