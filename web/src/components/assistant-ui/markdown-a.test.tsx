@@ -251,6 +251,31 @@ describe('markdown <A> component — click handler', () => {
 })
 
 describe('MarkdownRenderer end-to-end local file:/// links', () => {
+    it('routes slash-prefixed Windows artifact paths within the workspace and rejects outside paths', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: 'D:\\3d\\武士刀', host: 'win' } })}>
+                    <MarkdownRenderer
+                        content={'[model](</D:/3d/武士刀/ultra_thin_yellow_dual_tail/model.3mf>) '
+                            + '[image](</D:/3d/武士刀/ultra_thin_yellow_dual_tail/plate_preview.png>) '
+                            + '[outside](</D:/3d/other/model.3mf>)'}
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        for (const [name, path] of [
+            ['model', 'D:/3d/武士刀/ultra_thin_yellow_dual_tail/model.3mf'],
+            ['image', 'D:/3d/武士刀/ultra_thin_yellow_dual_tail/plate_preview.png'],
+        ]) {
+            const link = screen.getByRole('link', { name })
+            const href = new URL(link.getAttribute('href')!, 'https://hapi.example')
+            expect(href.pathname).toBe('/sessions/session-1/file')
+            expect(href.searchParams.get('path')).toBe(encodeBase64(path))
+        }
+        expect(screen.queryByRole('link', { name: 'outside' })).toBeNull()
+    })
+
     it('routes in-workspace file:/// links to FilePathAnchor and keeps out-of-workspace links inert', () => {
         render(
             <I18nProvider>

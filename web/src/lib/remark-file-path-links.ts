@@ -14,7 +14,7 @@ const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?'])
 // and common languages not already covered. TLD-lookalikes (org/com/io/dev/co)
 // are deliberately excluded so URLs like "example.org" don't autolink.
 export const COMMON_FILE_EXTENSIONS = new Set([
-    'adoc', 'astro', 'avif', 'bat', 'bmp', 'c', 'cfg', 'cjs', 'conf', 'cpp', 'css', 'csv',
+    '3mf', 'adoc', 'astro', 'avif', 'bat', 'bmp', 'c', 'cfg', 'cjs', 'conf', 'cpp', 'css', 'csv',
     'env', 'gif', 'go', 'gql', 'gradle', 'graphql', 'h', 'hpp', 'html', 'ico', 'ini', 'java',
     'jpeg', 'jpg', 'js', 'json', 'jsx', 'kt', 'lock', 'md', 'mdx', 'mjs', 'mmd', 'php', 'png',
     'prisma', 'properties', 'proto', 'ps1', 'puml', 'py', 'rb', 'rs', 'rst', 'scss', 'sh',
@@ -252,6 +252,7 @@ function rewriteFileLinkNode(node: MarkdownNode): void {
     const withoutMeta = cut >= 0 ? url.slice(0, cut) : url
 
     const target = stripLineSuffix(withoutMeta)
+    const driveTarget = /^\/[A-Za-z]:[\\/]/.test(target) ? target.slice(1) : target
 
     const fileUriPath = extractLocalFileUriPath(withoutMeta)
     if (fileUriPath) {
@@ -270,10 +271,10 @@ function rewriteFileLinkNode(node: MarkdownNode): void {
     // Absolute paths (POSIX or Windows) need chat workspace metadata for
     // containment — leave POSIX for <A>; encode Windows as candidate so
     // backslashes survive mdast→hast URI normalization.
-    if (isWindowsAbsolutePath(target)) {
+    if (isWindowsAbsolutePath(driveTarget)) {
         let decodedTarget: string
         try {
-            decodedTarget = stripLineSuffix(decodeURIComponent(target))
+            decodedTarget = stripLineSuffix(decodeURIComponent(driveTarget))
         } catch {
             return
         }
