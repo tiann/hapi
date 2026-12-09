@@ -71,6 +71,7 @@ export async function ensureClaudeColdResumeFromApi(
         agentSessionId: string
         workingDirectory: string
         signal?: AbortSignal
+        deadlineAt?: number
     }
 ): Promise<EnsureClaudeColdResumeResult> {
     const hints = await loadColdResumeSessionHints(api, opts.hapiSessionId)
@@ -78,6 +79,7 @@ export async function ensureClaudeColdResumeFromApi(
         agentSessionId: opts.agentSessionId,
         workingDirectory: opts.workingDirectory,
         signal: opts.signal,
+        deadlineAt: opts.deadlineAt,
         promptIdsByLocalId: hints.promptIdsByLocalId,
         keepInheritedPrefix: hints.keepInheritedPrefix,
         fetchMessages: async (afterSeq, limit) => {
@@ -146,6 +148,7 @@ export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
         return { status: 'present' }
     }
     const timeoutMs = opts.timeoutMs ?? COLD_RESUME_LAUNCH_TIMEOUT_MS
+    const deadlineAt = Date.now() + timeoutMs
     const controller = new AbortController()
     const timer = setTimeout(() => {
         controller.abort(new Error(`cold-resume reconstitution timed out after ${timeoutMs}ms`))
@@ -156,7 +159,8 @@ export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
                 hapiSessionId: opts.hapiSessionId,
                 agentSessionId,
                 workingDirectory: opts.workingDirectory,
-                signal: controller.signal
+                signal: controller.signal,
+                deadlineAt
             }),
             controller.signal
         )

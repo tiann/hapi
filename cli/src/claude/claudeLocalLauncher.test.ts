@@ -289,12 +289,14 @@ describe('claudeLocalLauncher message filtering', () => {
         expect(sentMessages).toHaveLength(0)
     })
 
-    it('seeds the scanner from a UUID --resume arg when sessionId is still null', async () => {
+    it('does not seed the scanner from an unmanaged UUID --resume when sessionId is null', async () => {
         const { session } = createSessionStub()
         session.sessionId = null as never
         session.claudeArgs = ['--resume', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa']
         await claudeLocalLauncher(session as never)
-        expect(harness.scannerSessionId).toBe('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+        // Mocked cold resume returns present (existing file) — leave unseeded so
+        // SessionStart can import unmanaged history into a new HAPI row.
+        expect(harness.scannerSessionId).toBeNull()
     })
 })
 

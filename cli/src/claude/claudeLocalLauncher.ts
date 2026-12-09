@@ -37,7 +37,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
         maybeReconstituteClaudeTranscriptBeforeLaunch,
         resolveColdResumeAgentSessionId
     } = await import('./ensureClaudeColdResume');
-    await maybeReconstituteClaudeTranscriptBeforeLaunch({
+    const cold = await maybeReconstituteClaudeTranscriptBeforeLaunch({
         api: session.api,
         hapiSessionId: session.client.sessionId,
         agentSessionId: session.sessionId,
@@ -47,14 +47,17 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
 
     const toolResultImages = new ClaudeToolResultImages();
 
-    // When resume lives only in --resume args, session.sessionId is still null
-    // at scanner start — seed from that UUID so reconstituted history is not
-    // re-uploaded once SessionStart binds the same id. Fork resumes keep null
-    // until the child materializes (source id must not seed the child scanner).
+    // Seed from an argument-only resume UUID only when this HAPI row just
+    // reconstituted that transcript. Unmanaged native resumes must leave the
+    // scanner unseeded so SessionStart can import the existing file into a new
+    // hub row. Fork resumes keep null until the child materializes.
     const forkResume = Boolean(session.claudeArgs?.includes('--fork-session'))
+    const resumeId = resolveColdResumeAgentSessionId(session.sessionId, session.claudeArgs)
     const scannerSessionId = forkResume
         ? session.sessionId
-        : (resolveColdResumeAgentSessionId(session.sessionId, session.claudeArgs) ?? session.sessionId)
+        : (session.sessionId
+            ?? (cold?.status === 'reconstituted' ? resumeId : null)
+            ?? null)
 
     // Create scanner
     const scanner = await createSessionScanner({

@@ -45,6 +45,7 @@ type PendingHubUser = {
 
 type ClassifiedHubRow =
     | { kind: 'hub-user'; text: string; createdAt?: number; invokedAt?: number | null; localId?: string | null }
+    | { kind: 'clear-boundary' }
     | {
         kind: 'raw'
         data: Record<string, unknown> & {
@@ -56,6 +57,7 @@ type ClassifiedHubRow =
             sessionId?: string
         }
         originalSessionId: string | null
+        createdAt?: number
     }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -96,6 +98,8 @@ function classifyHubMessage(
 
     if (role === 'user' && isRecord(body) && body.type === 'text' && typeof body.text === 'string') {
         if (meta?.isTranscriptEcho === true) return null
+        const command = parseSpecialCommand(body.text)
+        if (command.type === 'clear') return { kind: 'clear-boundary' }
         if (isLocalOnlyHubUserText(body.text)) return null
         // localId rows stay uninvoked until the runner consumes them — skip so we
         // do not attach prompts that never reached Claude.
@@ -123,7 +127,8 @@ function classifyHubMessage(
         return {
             kind: 'raw',
             data,
-            originalSessionId: typeof data.sessionId === 'string' ? data.sessionId : null
+            originalSessionId: typeof data.sessionId === 'string' ? data.sessionId : null,
+            createdAt: extras.createdAt
         }
     }
 
@@ -200,26 +205,29 @@ function synthesizeUser(opts: {
 
 /**
  * Drop pre-clear foreign-session rows. Fork sessions pass keepInheritedPrefix
- * (metadata.forkedFrom) so a remote child's first assistant can parent to its
- * own init event without losing the hub-copied prefix. A /clear that rotated
- * the native id before any new turn reached the hub has foreign rows only —
- * drop everything so we do not rewrite cleared context under the new id.
+ * (metadata.forkedFrom) so a remote child with no current-id turns yet keeps
+ * the hub-copied prefix. A later /clear still wins: clear-boundary markers or
+ * current-id turns that do not parent into the inherited set drop the prefix.
  */
 function clearBoundaryStartIndex(
     classified: Array<ClassifiedHubRow | null>,
     resumeSessionId: string,
     keepInheritedPrefix: boolean
 ): number {
-    if (keepInheritedPrefix) return 0
-
     const foreignUuids = new Set<string>()
     let firstCurrent = -1
     let hasForeign = false
     let lastForeignRaw = -1
+    let lastClearBoundary = -1
 
     for (let i = 0; i < classified.length; i++) {
         const row = classified[i]
-        if (!row || row.kind !== 'raw') continue
+        if (!row) continue
+        if (row.kind === 'clear-boundary') {
+            lastClearBoundary = i
+            continue
+        }
+        if (row.kind !== 'raw') continue
         if (row.originalSessionId === resumeSessionId) {
             if (firstCurrent < 0) firstCurrent = i
             continue
@@ -233,8 +241,37 @@ function clearBoundaryStartIndex(
     }
 
     if (!hasForeign) return 0
-    // Clear completed before any post-clear hub/raw rows arrived.
-    if (firstCurrent < 0) return classified.length
+
+    // /clear after a fork (forkedFrom may still be set): drop through the clear,
+    // keeping any hub-users that arrived after the clear marker.
+    if (lastClearBoundary >= 0) {
+        return lastClearBoundary + 1
+    }
+
+    // No current-id turns yet: keep inherited prefix only for an uncleared fork.
+    if (firstCurrent < 0) {
+        return keepInheritedPrefix ? 0 : classified.length
+    }
+
+    if (keepInheritedPrefix) {
+        for (let i = firstCurrent; i < classified.length; i++) {
+            const row = classified[i]
+            if (!row || row.kind !== 'raw') continue
+            if (row.originalSessionId !== resumeSessionId) continue
+            const data = row.data
+            const isMainChainTurn =
+                (data.type === 'user' || data.type === 'assistant')
+                && data.isSidechain !== true
+            if (!isMainChainTurn) continue
+            const parentUuid = typeof data.parentUuid === 'string' ? data.parentUuid : null
+            if (parentUuid && foreignUuids.has(parentUuid)) return 0
+            // Remote fork: first child assistant often parents to a filtered init
+            // uuid. Keep the inherited prefix when forkedFrom said so and there
+            // was no /clear marker.
+            return 0
+        }
+        return 0
+    }
 
     for (let i = firstCurrent; i < classified.length; i++) {
         const row = classified[i]
@@ -401,6 +438,7 @@ export function buildClaudeTranscriptLinesFromHubMessages(
         const row = classified[index]
         if (!row) continue
 
+        if (row.kind === 'clear-boundary') continue
         if (row.kind === 'hub-user') {
             pendingUsers.push({
                 text: row.text,
@@ -427,10 +465,17 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             (data.type === 'user' || data.type === 'assistant')
             && data.isSidechain !== true
         const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
+        const hubCreatedAt = row.createdAt
 
         if (isMainChainTurn && parentUuid && !knownUuids.has(parentUuid)) {
+            // Prefer a recorded native prompt mapping over a filtered SDK init
+            // parent uuid that never reached the hub.
+            const hasMappedPending = Boolean(
+                opts.promptIdsByLocalId
+                && pendingUsers.some((pending) => mappedUuidFor(pending, opts.promptIdsByLocalId))
+            )
             const pending = takePendingUsers(pendingUsers, {
-                promptUuid: parentUuid,
+                promptUuid: hasMappedPending ? null : parentUuid,
                 promptIdsByLocalId: opts.promptIdsByLocalId
             })
             lines.push(synthesizeUser({
@@ -444,30 +489,43 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             }))
             knownUuids.add(pending.uuid)
             lastLeaf = pending.uuid
+            if (pending.uuid !== parentUuid) {
+                data.parentUuid = pending.uuid
+            }
         } else if (
             data.type === 'assistant'
             && data.isSidechain !== true
             && pendingUsers.length > 0
         ) {
-            // Later remote turns: converter parents assistants onto the previous
-            // assistant (parent already known), so dangling-parent recovery never
-            // fires. Bridge each pending hub prompt and reparent this assistant.
-            const pending = takePendingUsers(pendingUsers, {
-                promptUuid: null,
-                promptIdsByLocalId: opts.promptIdsByLocalId
-            })
-            lines.push(synthesizeUser({
-                uuid: pending.uuid,
-                parentUuid: lastLeaf,
-                text: pending.text,
-                sessionId: opts.sessionId,
-                cwd: opts.cwd,
-                createdAt: pending.createdAt,
-                timestampHint
-            }))
-            knownUuids.add(pending.uuid)
-            lastLeaf = pending.uuid
-            data.parentUuid = pending.uuid
+            // Keep prompts queued during this turn out of earlier assistants:
+            // only bridge hub-users already invoked by this row's hub createdAt.
+            const deferred = pendingUsers.filter((pending) =>
+                pending.invokedAt != null
+                && hubCreatedAt != null
+                && pending.invokedAt > hubCreatedAt
+            )
+            const eligible = pendingUsers.filter((pending) => !deferred.includes(pending))
+            if (eligible.length > 0) {
+                pendingUsers.length = 0
+                pendingUsers.push(...eligible)
+                const pending = takePendingUsers(pendingUsers, {
+                    promptUuid: null,
+                    promptIdsByLocalId: opts.promptIdsByLocalId
+                })
+                lines.push(synthesizeUser({
+                    uuid: pending.uuid,
+                    parentUuid: lastLeaf,
+                    text: pending.text,
+                    sessionId: opts.sessionId,
+                    cwd: opts.cwd,
+                    createdAt: pending.createdAt,
+                    timestampHint
+                }))
+                knownUuids.add(pending.uuid)
+                lastLeaf = pending.uuid
+                data.parentUuid = pending.uuid
+                pendingUsers.push(...deferred)
+            }
         }
 
         lines.push(data as RawJSONLines)
@@ -541,11 +599,13 @@ function writeAllSync(fd: number, body: string): void {
 
 /**
  * Publish only after the full body is on disk. Temp file + hardlink (EEXIST =
- * someone else won) avoids a partial wx target. When hardlink is unavailable,
- * open the destination with wx and copy the completed buffer — never rename
- * over a competing file.
+ * someone else won) is the only no-replace publish path — filesystems without
+ * hardlinks return unsupported rather than opening a visible partial target.
  */
-function publishTranscriptAtomically(targetPath: string, body: string): 'wrote' | 'exists' {
+function publishTranscriptAtomically(
+    targetPath: string,
+    body: string
+): 'wrote' | 'exists' | 'unsupported' {
     const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
     let fd: number | undefined
     try {
@@ -559,21 +619,8 @@ function publishTranscriptAtomically(targetPath: string, body: string): 'wrote' 
         } catch (error) {
             const code = (error as NodeJS.ErrnoException)?.code
             if (code === 'EEXIST') return 'exists'
-            // Some platforms reject file hardlinks; publish with O_EXCL only.
             if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'EXDEV') {
-                let targetFd: number | undefined
-                try {
-                    targetFd = openSync(targetPath, 'wx', 0o600)
-                    writeAllSync(targetFd, body)
-                    return 'wrote'
-                } catch (publishError) {
-                    if ((publishError as NodeJS.ErrnoException)?.code === 'EEXIST') return 'exists'
-                    throw publishError
-                } finally {
-                    if (targetFd !== undefined) {
-                        try { closeSync(targetFd) } catch { /* ignore */ }
-                    }
-                }
+                return 'unsupported'
             }
             throw error
         }
@@ -608,9 +655,17 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     workingDirectory: string
     fetchMessages: FetchCliMessagesPage
     signal?: AbortSignal
+    /** Wall-clock deadline for launch-path soft-fail (Date.now() ms). */
+    deadlineAt?: number
     promptIdsByLocalId?: Readonly<Record<string, string>>
     keepInheritedPrefix?: boolean
 }): Promise<EnsureClaudeColdResumeResult> {
+    const throwIfPastDeadline = () => {
+        if (opts.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) {
+            throw new Error('cold-resume reconstitution timed out before publish')
+        }
+        throwIfAborted(opts.signal)
+    }
     if (!isClaudeSessionId(opts.agentSessionId)) {
         return {
             status: 'unavailable',
@@ -622,10 +677,10 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     }
 
     const messages = await fetchAllHubMessagesForColdResume(opts.fetchMessages, 200, opts.signal)
-    throwIfAborted(opts.signal)
+    throwIfPastDeadline()
     // Yield so an expired launch AbortSignal can land before the sync build.
     await new Promise<void>((resolve) => setImmediate(resolve))
-    throwIfAborted(opts.signal)
+    throwIfPastDeadline()
 
     // Another launch attempt may have reconstituted while we were fetching.
     if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
@@ -639,6 +694,7 @@ export async function ensureClaudeTranscriptFromHub(opts: {
         keepInheritedPrefix: opts.keepInheritedPrefix,
         signal: opts.signal
     })
+    throwIfPastDeadline()
 
     if (lines.length === 0) {
         return {
@@ -657,7 +713,7 @@ export async function ensureClaudeTranscriptFromHub(opts: {
         }
     }
 
-    throwIfAborted(opts.signal)
+    throwIfPastDeadline()
     // Final race check immediately before mutating disk.
     if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
         return { status: 'present' }
@@ -673,7 +729,15 @@ export async function ensureClaudeTranscriptFromHub(opts: {
         }
     }
     const body = lines.map((line) => JSON.stringify(line)).join('\n') + '\n'
+    throwIfPastDeadline()
     const published = publishTranscriptAtomically(targetPath, body)
+    if (published === 'unsupported') {
+        return {
+            status: 'unavailable',
+            reason: 'filesystem cannot publish transcript without replace (no hardlink support)',
+            hubMessageCount: messages.length
+        }
+    }
     if (published === 'exists') {
         if (
             claudeCheckSession(opts.agentSessionId, opts.workingDirectory)
