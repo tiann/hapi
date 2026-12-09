@@ -70,16 +70,20 @@ function withPwaBanner(content: ReactNode) {
 }
 
 export function App() {
+    // The toast provider sits above the identity-keyed subtree, so it needs an
+    // explicit signal when the authenticated app is replaced.
+    const [toastEpoch, setToastEpoch] = useState(0)
+    const bumpToastEpoch = useCallback(() => setToastEpoch((epoch) => epoch + 1), [])
     return (
-        <ToastProvider>
+        <ToastProvider identityKey={String(toastEpoch)}>
             <PwaUpdateProvider>
-                <AppInner />
+                <AppInner onToastIdentityChange={bumpToastEpoch} />
             </PwaUpdateProvider>
         </ToastProvider>
     )
 }
 
-function AppInner() {
+function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void }) {
     const { t } = useTranslation()
     const { serverUrl, baseUrl, setServerUrl, clearServerUrl } = useServerUrl()
     const queryClient = useQueryClient()
@@ -121,7 +125,8 @@ function AppInner() {
         // pending sends there are dropped, and the user resends after returning.
         clearUserCaches(nextIdentity)
         setIdentityEpoch((epoch) => epoch + 1)
-    }, [clearUserCaches, resetPushEnrollment])
+        onToastIdentityChange()
+    }, [clearUserCaches, resetPushEnrollment, onToastIdentityChange])
     const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
@@ -317,7 +322,8 @@ function AppInner() {
         }
         baseUrlRef.current = baseUrl
         clearUserCaches()
-    }, [baseUrl, clearUserCaches])
+        onToastIdentityChange()
+    }, [baseUrl, clearUserCaches, onToastIdentityChange])
 
     const clearSignInUrl = useCallback((dropLaunchData = false) => {
         const cleanParams = (value: string, prefix: '?' | '#') => {

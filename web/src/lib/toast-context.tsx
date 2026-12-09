@@ -25,9 +25,24 @@ function createToastId(): string {
     return randomId()
 }
 
-export function ToastProvider({ children }: { children: ReactNode }) {
+export function ToastProvider({ children, identityKey }: { children: ReactNode; identityKey?: string | null }) {
     const [toasts, setToasts] = useState<Toast[]>([])
     const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+    const lastIdentityRef = useRef(identityKey)
+
+    // Toasts are owned by the outer provider, outside the identity-keyed app
+    // subtree. A notification raised just before an account switch must not
+    // stay visible to the new account, so a new identity drops both the list
+    // and the timers that would retire those toasts.
+    useEffect(() => {
+        if (lastIdentityRef.current === identityKey) return
+        lastIdentityRef.current = identityKey
+        for (const timer of timersRef.current.values()) {
+            clearTimeout(timer)
+        }
+        timersRef.current.clear()
+        setToasts([])
+    }, [identityKey])
 
     useEffect(() => {
         return () => {
