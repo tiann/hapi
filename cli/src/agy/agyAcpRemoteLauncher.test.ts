@@ -359,7 +359,7 @@ function launch(
             return backend as unknown as AcpSdkBackend;
         }
     });
-    return { run: launcher.launch(), created };
+    return { run: launcher.launch(), created, launcher };
 }
 
 function steeringStates(client: ReturnType<typeof makeClient>): boolean[] {
@@ -3959,6 +3959,41 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(replacement.prompts).toHaveLength(0);
         expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['next']);
         expect(sessionEvents(client)).not.toContainEqual({ type: 'abort-restore', text: 'next prompt' });
+        queue.close();
+        await run;
+    });
+
+    it('does not preserve an internal wakeup as a user prompt when its approval is aborted', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let releaseSetup!: () => void;
+        backend.setModelGate = new Promise<void>((resolve) => { releaseSetup = resolve; });
+        const { run, launcher } = launch(session, [backend, new FakeAgyBackend()]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        const internal = launcher as unknown as {
+            runTurn: (message: string, mode: AgyMode, hash: string, ids: string[], options: { internalWakeup: boolean }) => Promise<void>;
+            retryTurnAfterWakeupAbort: unknown;
+        };
+        const turn = internal.runTurn('continue wakeup', { permissionMode: 'request-review', model: 'gemini-4-argon-high' }, 'mode', [], { internalWakeup: true });
+        await vi.waitFor(() => expect(backend.setModeCalls).toHaveLength(1));
+        const bridgeOpts = mcpBridgeHarness.calls[0]!.options as {
+            authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<unknown>;
+        };
+        const pending = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer', message: 'hi' }, {});
+        let requestId: string | undefined;
+        await vi.waitFor(() => {
+            let state: { requests?: Record<string, unknown> } = {};
+            for (const [updater] of client.updateAgentState.mock.calls) {
+                state = (updater as (value: typeof state) => typeof state)(state);
+            }
+            requestId = Object.keys(state.requests ?? {}).find((id) => id.startsWith('hapi-mcp-'));
+            expect(requestId).toBeDefined();
+        });
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: requestId, approved: false, decision: 'abort' });
+        await pending;
+        expect(internal.retryTurnAfterWakeupAbort).toBeNull();
+        releaseSetup();
+        await turn;
         queue.close();
         await run;
     });

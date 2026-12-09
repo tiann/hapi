@@ -289,6 +289,7 @@ function promptTextForEcho(prompt: PromptContent[]): string {
 }
 
 type AgyTurn = {
+    internalWakeup: boolean;
     modeHash: string;
     steerConfigKey: string;
     aborted: boolean;
@@ -918,7 +919,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private async cancelPromptForBridgeAbort(owner: AgyTurn | null): Promise<void> {
         if (owner && this.turn !== owner) return;
-        if (!owner && this.turn && this.turn.sentAt === null && !this.turn.aborted) {
+        if (!owner && this.turn && !this.turn.internalWakeup && this.turn.sentAt === null && !this.turn.aborted) {
             this.retryTurnAfterWakeupAbort = this.turn;
         }
         await this.cancelActiveTurn({ fromAutonomousBridgeAbort: !owner });
@@ -1552,6 +1553,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (!internalWakeup && this.retryTurnAfterWakeupAbort !== turn) this.restorePrompt(turn, message);
         };
         const turn: AgyTurn = {
+            internalWakeup,
             modeHash,
             steerConfigKey: agyTurnConfigKey(mode),
             aborted: false,
