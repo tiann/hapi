@@ -43,17 +43,23 @@ export function summarizeColdResumeError(
     return error instanceof Error ? error.message : 'unknown error'
 }
 
-async function loadPromptIdsByLocalId(
+async function loadColdResumeSessionHints(
     api: Pick<ApiClient, 'getSession'>,
     hapiSessionId: string
-): Promise<Readonly<Record<string, string>> | undefined> {
+): Promise<{
+    promptIdsByLocalId?: Readonly<Record<string, string>>
+    keepInheritedPrefix: boolean
+}> {
     try {
         const session = await api.getSession(hapiSessionId)
         const ids = session.metadata?.conversationHistoryEntryIds
-        if (!ids || Object.keys(ids).length === 0) return undefined
-        return ids
+        return {
+            promptIdsByLocalId: ids && Object.keys(ids).length > 0 ? ids : undefined,
+            keepInheritedPrefix: typeof session.metadata?.forkedFrom === 'string'
+                && session.metadata.forkedFrom.length > 0
+        }
     } catch {
-        return undefined
+        return { keepInheritedPrefix: false }
     }
 }
 
@@ -67,12 +73,13 @@ export async function ensureClaudeColdResumeFromApi(
         signal?: AbortSignal
     }
 ): Promise<EnsureClaudeColdResumeResult> {
-    const promptIdsByLocalId = await loadPromptIdsByLocalId(api, opts.hapiSessionId)
+    const hints = await loadColdResumeSessionHints(api, opts.hapiSessionId)
     return ensureClaudeTranscriptFromHub({
         agentSessionId: opts.agentSessionId,
         workingDirectory: opts.workingDirectory,
         signal: opts.signal,
-        promptIdsByLocalId,
+        promptIdsByLocalId: hints.promptIdsByLocalId,
+        keepInheritedPrefix: hints.keepInheritedPrefix,
         fetchMessages: async (afterSeq, limit) => {
             const page = await api.listCliSessionMessages(opts.hapiSessionId, {
                 afterSeq,

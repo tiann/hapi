@@ -6,7 +6,6 @@ import {
     mkdirSync,
     openSync,
     readFileSync,
-    renameSync,
     unlinkSync,
     writeSync
 } from 'node:fs'
@@ -32,12 +31,20 @@ export type ColdResumeBuildOptions = {
     cwd: string
     /** Hub localId → native Claude user uuid (fork/rewind controls). */
     promptIdsByLocalId?: Readonly<Record<string, string>>
+    /** When true (HAPI forkedFrom), keep foreign-session inherited rows. */
+    keepInheritedPrefix?: boolean
+    signal?: AbortSignal
 }
 
-type PendingHubUser = { text: string; createdAt?: number; localId?: string | null }
+type PendingHubUser = {
+    text: string
+    createdAt?: number
+    invokedAt?: number | null
+    localId?: string | null
+}
 
 type ClassifiedHubRow =
-    | { kind: 'hub-user'; text: string; createdAt?: number; localId?: string | null }
+    | { kind: 'hub-user'; text: string; createdAt?: number; invokedAt?: number | null; localId?: string | null }
     | {
         kind: 'raw'
         data: Record<string, unknown> & {
@@ -99,6 +106,7 @@ function classifyHubMessage(
             kind: 'hub-user',
             text,
             createdAt: extras.createdAt,
+            invokedAt: extras.invokedAt,
             localId: extras.localId
         }
     }
@@ -190,35 +198,43 @@ function synthesizeUser(opts: {
     }
 }
 
-function orderKey(message: HubMessageForColdResume): [number, number] {
-    return [message.invokedAt ?? message.createdAt ?? 0, message.seq]
-}
-
-/** Drop pre-clear foreign-session rows; keep fork inheritance when the first
- *  current-session turn still parents into the inherited uuid set. */
+/**
+ * Drop pre-clear foreign-session rows. Fork sessions pass keepInheritedPrefix
+ * (metadata.forkedFrom) so a remote child's first assistant can parent to its
+ * own init event without losing the hub-copied prefix. A /clear that rotated
+ * the native id before any new turn reached the hub has foreign rows only —
+ * drop everything so we do not rewrite cleared context under the new id.
+ */
 function clearBoundaryStartIndex(
     classified: Array<ClassifiedHubRow | null>,
-    resumeSessionId: string
+    resumeSessionId: string,
+    keepInheritedPrefix: boolean
 ): number {
+    if (keepInheritedPrefix) return 0
+
     const foreignUuids = new Set<string>()
     let firstCurrent = -1
     let hasForeign = false
+    let lastForeignRaw = -1
 
     for (let i = 0; i < classified.length; i++) {
         const row = classified[i]
         if (!row || row.kind !== 'raw') continue
         if (row.originalSessionId === resumeSessionId) {
-            firstCurrent = i
-            break
+            if (firstCurrent < 0) firstCurrent = i
+            continue
         }
         if (row.originalSessionId && row.originalSessionId !== resumeSessionId) {
             hasForeign = true
+            lastForeignRaw = i
             const uuid = leafUuid(row.data)
             if (uuid) foreignUuids.add(uuid)
         }
     }
 
-    if (!hasForeign || firstCurrent <= 0) return 0
+    if (!hasForeign) return 0
+    // Clear completed before any post-clear hub/raw rows arrived.
+    if (firstCurrent < 0) return classified.length
 
     for (let i = firstCurrent; i < classified.length; i++) {
         const row = classified[i]
@@ -233,120 +249,114 @@ function clearBoundaryStartIndex(
         if (parentUuid && foreignUuids.has(parentUuid)) {
             return 0
         }
-        // Drop foreign raw rows (and their prompts) but keep hub-users that
-        // arrived after the last foreign raw — those belong to the new id.
-        let lastForeignRaw = -1
-        for (let j = 0; j < firstCurrent; j++) {
-            const prior = classified[j]
-            if (
-                prior?.kind === 'raw'
-                && prior.originalSessionId
-                && prior.originalSessionId !== resumeSessionId
-            ) {
-                lastForeignRaw = j
-            }
-        }
         return lastForeignRaw + 1
     }
 
-    return 0
+    return lastForeignRaw + 1
 }
 
-/** How many pending-consuming slots remain until the next hub-user row. */
-function countPendingSlotsAhead(
-    classified: Array<ClassifiedHubRow | null>,
-    startIndex: number,
-    knownUuids: Set<string>
-): number {
-    let slots = 0
-    const known = new Set(knownUuids)
-    for (let i = startIndex; i < classified.length; i++) {
-        const row = classified[i]
-        if (!row) continue
-        if (row.kind === 'hub-user') break
+function mappedUuidFor(
+    pending: PendingHubUser,
+    promptIdsByLocalId?: Readonly<Record<string, string>>
+): string | undefined {
+    if (!pending.localId || !promptIdsByLocalId) return undefined
+    return promptIdsByLocalId[pending.localId]
+}
 
-        const data = row.data
-        const isMainChainTurn =
-            (data.type === 'user' || data.type === 'assistant')
-            && data.isSidechain !== true
-        if (!isMainChainTurn) {
-            const uuid = leafUuid(data)
-            if (uuid) known.add(uuid)
-            continue
-        }
+function pendingOrderKey(pending: PendingHubUser): number {
+    return pending.invokedAt ?? pending.createdAt ?? Number.POSITIVE_INFINITY
+}
 
-        const parentUuid = typeof data.parentUuid === 'string' ? data.parentUuid : null
-        if (parentUuid && !known.has(parentUuid)) {
-            slots += 1
-            known.add(parentUuid)
-        } else if (data.type === 'assistant') {
-            slots += 1
-        }
-
-        const uuid = leafUuid(data)
-        if (uuid) known.add(uuid)
+function spliceIndexes(pendingUsers: PendingHubUser[], indexes: number[]): PendingHubUser[] {
+    const unique = [...new Set(indexes)].sort((a, b) => a - b)
+    const batch = unique.map((index) => pendingUsers[index]!)
+    for (const index of [...unique].sort((a, b) => b - a)) {
+        pendingUsers.splice(index, 1)
     }
-    return Math.max(1, slots)
+    return batch
 }
 
+/**
+ * Prefer native prompt mappings; expand a mapped head to same-hub-invocation
+ * unmapped siblings (MessageQueue2 records only the first localId). Otherwise
+ * consume the earliest pending by hub invokedAt without cross-clock sorting.
+ */
 function takePendingUsers(
     pendingUsers: PendingHubUser[],
     opts: {
         promptUuid: string | null
-        slotsAhead: number
         promptIdsByLocalId?: Readonly<Record<string, string>>
     }
 ): { text: string; createdAt?: number; uuid: string } {
-    const { promptUuid, slotsAhead, promptIdsByLocalId } = opts
+    const { promptUuid, promptIdsByLocalId } = opts
 
-    if (promptUuid && promptIdsByLocalId) {
-        const batchIndexes: number[] = []
+    const takeMappedBatch = (targetUuid: string): PendingHubUser[] | null => {
+        const mappedIndexes: number[] = []
         for (let i = 0; i < pendingUsers.length; i++) {
-            const localId = pendingUsers[i]?.localId
-            if (localId && promptIdsByLocalId[localId] === promptUuid) {
-                batchIndexes.push(i)
+            if (mappedUuidFor(pendingUsers[i]!, promptIdsByLocalId) === targetUuid) {
+                mappedIndexes.push(i)
             }
         }
-        if (batchIndexes.length > 0) {
-            const batch = batchIndexes.map((index) => pendingUsers[index]!)
-            for (const index of [...batchIndexes].sort((a, b) => b - a)) {
-                pendingUsers.splice(index, 1)
+        if (mappedIndexes.length === 0) return null
+        const stamp = pendingUsers[mappedIndexes[0]!]!.invokedAt
+        const batchIndexes = [...mappedIndexes]
+        if (stamp != null) {
+            for (let i = 0; i < pendingUsers.length; i++) {
+                if (batchIndexes.includes(i)) continue
+                const candidate = pendingUsers[i]!
+                const mapped = mappedUuidFor(candidate, promptIdsByLocalId)
+                if (mapped && mapped !== targetUuid) continue
+                if (candidate.invokedAt === stamp) batchIndexes.push(i)
             }
+        }
+        return spliceIndexes(pendingUsers, batchIndexes)
+    }
+
+    if (promptUuid) {
+        const mapped = takeMappedBatch(promptUuid)
+        if (mapped) {
             return {
-                text: batch.map((item) => item.text).join('\n'),
-                createdAt: batch[0]?.createdAt,
+                text: mapped.map((item) => item.text).join('\n'),
+                createdAt: mapped[0]?.createdAt,
                 uuid: promptUuid
             }
         }
-    }
-
-    if (!promptUuid && promptIdsByLocalId && pendingUsers[0]?.localId) {
-        const mapped = promptIdsByLocalId[pendingUsers[0].localId]
-        if (mapped) {
-            const batch: PendingHubUser[] = []
-            while (
-                pendingUsers.length > 0
-                && pendingUsers[0]?.localId
-                && promptIdsByLocalId[pendingUsers[0].localId] === mapped
-            ) {
-                batch.push(pendingUsers.shift()!)
+    } else if (promptIdsByLocalId) {
+        let earliestMapped: { index: number; uuid: string; order: number } | null = null
+        for (let i = 0; i < pendingUsers.length; i++) {
+            const mapped = mappedUuidFor(pendingUsers[i]!, promptIdsByLocalId)
+            if (!mapped) continue
+            const order = pendingOrderKey(pendingUsers[i]!)
+            if (!earliestMapped || order < earliestMapped.order) {
+                earliestMapped = { index: i, uuid: mapped, order }
             }
-            return {
-                text: batch.map((item) => item.text).join('\n'),
-                createdAt: batch[0]?.createdAt,
-                uuid: mapped
+        }
+        if (earliestMapped) {
+            const mapped = takeMappedBatch(earliestMapped.uuid)
+            if (mapped) {
+                return {
+                    text: mapped.map((item) => item.text).join('\n'),
+                    createdAt: mapped[0]?.createdAt,
+                    uuid: earliestMapped.uuid
+                }
             }
         }
     }
 
-    const take = Math.max(1, Math.min(pendingUsers.length, pendingUsers.length - slotsAhead + 1))
-    const batch = pendingUsers.splice(0, take)
-    if (batch.length === 0) {
+    if (pendingUsers.length === 0) {
         return { text: PLACEHOLDER_TEXT, uuid: promptUuid ?? randomUUID() }
     }
+
+    let earliestIndex = 0
+    for (let i = 1; i < pendingUsers.length; i++) {
+        if (pendingOrderKey(pendingUsers[i]!) < pendingOrderKey(pendingUsers[earliestIndex]!)) {
+            earliestIndex = i
+        }
+    }
+    const chosen = pendingUsers.splice(earliestIndex, 1)[0]!
     return {
-        text: batch.map((item) => item.text).join('\n'),
-        createdAt: batch[0]?.createdAt,
+        text: chosen.text,
+        createdAt: chosen.createdAt,
         uuid: promptUuid ?? randomUUID()
     }
 }
@@ -359,35 +369,35 @@ function takePendingUsers(
  * `{role:'agent', content:{type:'output', data}}`.
  *
  * Queued web prompts can land as several hub-user rows before any assistant
- * raw appears. Bind those texts FIFO to the next unclaimed `parentUuid`s on
- * raw user/assistant entries; only invent a placeholder when the hub never
- * stored matching prompt text. Same-mode MessageQueue2 batches are joined when
- * `conversationHistoryEntryIds` maps them to one native uuid, or when lookahead
- * shows a single consume slot for multiple pending prompts.
+ * raw appears. Bind those texts to unclaimed `parentUuid`s using hub invocation
+ * order and conversationHistoryEntryIds; MessageQueue2 siblings share the first
+ * mapped uuid plus the hub's shared invokedAt stamp.
  */
 export function buildClaudeTranscriptLinesFromHubMessages(
     messages: readonly HubMessageForColdResume[],
     opts: ColdResumeBuildOptions
 ): RawJSONLines[] {
-    const ordered = [...messages].sort((left, right) => {
-        const [leftAt, leftSeq] = orderKey(left)
-        const [rightAt, rightSeq] = orderKey(right)
-        return leftAt - rightAt || leftSeq - rightSeq
-    })
-
-    const classified = ordered.map((message) => classifyHubMessage(message.content, {
+    // Keep hub seq order so runner-stamped agent rows are not sorted against
+    // hub-stamped invokedAt clocks. Prompt ordering uses invokedAt only when
+    // choosing among pending hub-user rows.
+    const classified = messages.map((message) => classifyHubMessage(message.content, {
         createdAt: message.createdAt,
         localId: message.localId,
         invokedAt: message.invokedAt
     }))
 
-    const dropBefore = clearBoundaryStartIndex(classified, opts.sessionId)
+    const dropBefore = clearBoundaryStartIndex(
+        classified,
+        opts.sessionId,
+        opts.keepInheritedPrefix === true
+    )
     const lines: RawJSONLines[] = []
     const knownUuids = new Set<string>()
     let lastLeaf: string | null = null
     const pendingUsers: PendingHubUser[] = []
 
     for (let index = dropBefore; index < classified.length; index++) {
+        throwIfAborted(opts.signal)
         const row = classified[index]
         if (!row) continue
 
@@ -395,6 +405,7 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             pendingUsers.push({
                 text: row.text,
                 createdAt: row.createdAt,
+                invokedAt: row.invokedAt,
                 localId: row.localId
             })
             continue
@@ -416,12 +427,10 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             (data.type === 'user' || data.type === 'assistant')
             && data.isSidechain !== true
         const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
-        const slotsAhead = countPendingSlotsAhead(classified, index, knownUuids)
 
         if (isMainChainTurn && parentUuid && !knownUuids.has(parentUuid)) {
             const pending = takePendingUsers(pendingUsers, {
                 promptUuid: parentUuid,
-                slotsAhead,
                 promptIdsByLocalId: opts.promptIdsByLocalId
             })
             lines.push(synthesizeUser({
@@ -445,7 +454,6 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             // fires. Bridge each pending hub prompt and reparent this assistant.
             const pending = takePendingUsers(pendingUsers, {
                 promptUuid: null,
-                slotsAhead,
                 promptIdsByLocalId: opts.promptIdsByLocalId
             })
             lines.push(synthesizeUser({
@@ -523,17 +531,26 @@ export function isClaudeSessionId(value: string): boolean {
     return CLAUDE_SESSION_ID_RE.test(value)
 }
 
+function writeAllSync(fd: number, body: string): void {
+    const buffer = Buffer.from(body, 'utf8')
+    let offset = 0
+    while (offset < buffer.length) {
+        offset += writeSync(fd, buffer, offset, buffer.length - offset)
+    }
+}
+
 /**
  * Publish only after the full body is on disk. Temp file + hardlink (EEXIST =
- * someone else won) avoids a partial wx target; rename is the Windows fallback
- * when hardlink is unavailable, still refusing to replace an existing target.
+ * someone else won) avoids a partial wx target. When hardlink is unavailable,
+ * open the destination with wx and copy the completed buffer — never rename
+ * over a competing file.
  */
 function publishTranscriptAtomically(targetPath: string, body: string): 'wrote' | 'exists' {
     const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
     let fd: number | undefined
     try {
-        fd = openSync(temporaryPath, 'wx')
-        writeSync(fd, body)
+        fd = openSync(temporaryPath, 'wx', 0o600)
+        writeAllSync(fd, body)
         closeSync(fd)
         fd = undefined
         try {
@@ -542,11 +559,21 @@ function publishTranscriptAtomically(targetPath: string, body: string): 'wrote' 
         } catch (error) {
             const code = (error as NodeJS.ErrnoException)?.code
             if (code === 'EEXIST') return 'exists'
-            // Some platforms reject file hardlinks; publish only if absent.
+            // Some platforms reject file hardlinks; publish with O_EXCL only.
             if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'EXDEV') {
-                if (existsSync(targetPath)) return 'exists'
-                renameSync(temporaryPath, targetPath)
-                return 'wrote'
+                let targetFd: number | undefined
+                try {
+                    targetFd = openSync(targetPath, 'wx', 0o600)
+                    writeAllSync(targetFd, body)
+                    return 'wrote'
+                } catch (publishError) {
+                    if ((publishError as NodeJS.ErrnoException)?.code === 'EEXIST') return 'exists'
+                    throw publishError
+                } finally {
+                    if (targetFd !== undefined) {
+                        try { closeSync(targetFd) } catch { /* ignore */ }
+                    }
+                }
             }
             throw error
         }
@@ -582,6 +609,7 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     fetchMessages: FetchCliMessagesPage
     signal?: AbortSignal
     promptIdsByLocalId?: Readonly<Record<string, string>>
+    keepInheritedPrefix?: boolean
 }): Promise<EnsureClaudeColdResumeResult> {
     if (!isClaudeSessionId(opts.agentSessionId)) {
         return {
@@ -595,6 +623,9 @@ export async function ensureClaudeTranscriptFromHub(opts: {
 
     const messages = await fetchAllHubMessagesForColdResume(opts.fetchMessages, 200, opts.signal)
     throwIfAborted(opts.signal)
+    // Yield so an expired launch AbortSignal can land before the sync build.
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    throwIfAborted(opts.signal)
 
     // Another launch attempt may have reconstituted while we were fetching.
     if (claudeCheckSession(opts.agentSessionId, opts.workingDirectory)) {
@@ -604,7 +635,9 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     const lines = buildClaudeTranscriptLinesFromHubMessages(messages, {
         sessionId: opts.agentSessionId,
         cwd: opts.workingDirectory,
-        promptIdsByLocalId: opts.promptIdsByLocalId
+        promptIdsByLocalId: opts.promptIdsByLocalId,
+        keepInheritedPrefix: opts.keepInheritedPrefix,
+        signal: opts.signal
     })
 
     if (lines.length === 0) {

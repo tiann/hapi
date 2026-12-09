@@ -405,6 +405,7 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         const sourceSession = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
         const oldUser = '11111111-1111-1111-1111-111111111111'
         const oldAsst = '22222222-2222-2222-2222-222222222222'
+        const initUuid = '55555555-5555-5555-5555-555555555555'
         const newAsst = '44444444-4444-4444-4444-444444444444'
         const lines = buildClaudeTranscriptLinesFromHubMessages([
             { ...hubUser('inherited', 1), seq: 1 },
@@ -418,13 +419,14 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
             { ...hubUser('child turn', 3), seq: 3 },
             {
                 ...hubRaw({
-                    // Child continues from the inherited leaf — that is the fork signal.
-                    type: 'assistant', uuid: newAsst, parentUuid: oldAsst, sessionId: SESSION_ID,
+                    // Remote fork: first child assistant parents to its own init
+                    // event, not a copied source UUID — keepInheritedPrefix wins.
+                    type: 'assistant', uuid: newAsst, parentUuid: initUuid, sessionId: SESSION_ID,
                     message: { role: 'assistant', content: [{ type: 'text', text: 'new' }] }
                 }, 4),
                 seq: 4
             }
-        ], { sessionId: SESSION_ID, cwd: CWD })
+        ], { sessionId: SESSION_ID, cwd: CWD, keepInheritedPrefix: true })
 
         expect(lines).toHaveLength(4)
         expect(lines[0]).toMatchObject({ type: 'user', message: { content: 'inherited' }, sessionId: SESSION_ID })
@@ -432,6 +434,24 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         expect(lines[2]).toMatchObject({ type: 'user', message: { content: 'child turn' } })
         const bridgedUser = lines[2] as { uuid: string }
         expect(lines[3]).toMatchObject({ type: 'assistant', uuid: newAsst, parentUuid: bridgedUser.uuid })
+    })
+
+    it('returns no lines when /clear rotated the id before any new turn reached the hub', () => {
+        const oldSession = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        const oldUser = '11111111-1111-1111-1111-111111111111'
+        const oldAsst = '22222222-2222-2222-2222-222222222222'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('before clear', 1), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: oldAsst, parentUuid: oldUser, sessionId: oldSession,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'old' }] }
+                }, 2),
+                seq: 2
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines).toEqual([])
     })
 
     it('drops pre-clear foreign-session context that does not parent into the resume id', () => {
@@ -466,9 +486,10 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
     it('joins MessageQueue2-batched hub prompts onto one native parentUuid', () => {
         const batchedUser = '11111111-1111-1111-1111-111111111111'
         const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        // Production records only the first localId against the native uuid.
         const lines = buildClaudeTranscriptLinesFromHubMessages([
             { ...hubUser('alpha', 1_000, { localId: 'l1', invokedAt: 1_000 }), seq: 1 },
-            { ...hubUser('beta', 1_001, { localId: 'l2', invokedAt: 1_001 }), seq: 2 },
+            { ...hubUser('beta', 1_001, { localId: 'l2', invokedAt: 1_000 }), seq: 2 },
             {
                 ...hubRaw({
                     type: 'assistant', uuid: assistantUuid, parentUuid: batchedUser, sessionId: SESSION_ID,
@@ -479,7 +500,7 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         ], {
             sessionId: SESSION_ID,
             cwd: CWD,
-            promptIdsByLocalId: { l1: batchedUser, l2: batchedUser }
+            promptIdsByLocalId: { l1: batchedUser }
         })
 
         expect(lines).toHaveLength(2)

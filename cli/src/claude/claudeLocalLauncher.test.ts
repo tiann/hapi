@@ -7,6 +7,7 @@ import type { Metadata } from '@/api/types'
 const harness = vi.hoisted(() => ({
     launches: [] as Array<Record<string, unknown>>,
     scannerOnMessage: null as ((message: Record<string, unknown>) => void) | null,
+    scannerSessionId: null as string | null,
     nextLaunchError: null as Error | null
 }))
 
@@ -22,12 +23,26 @@ vi.mock('./claudeLocal', () => ({
 }))
 
 vi.mock('./ensureClaudeColdResume', () => ({
-    maybeReconstituteClaudeTranscriptBeforeLaunch: async () => ({ status: 'present' as const })
+    maybeReconstituteClaudeTranscriptBeforeLaunch: async () => ({ status: 'present' as const }),
+    resolveColdResumeAgentSessionId: (
+        sessionId: string | null | undefined,
+        claudeArgs?: readonly string[] | null
+    ) => {
+        if (typeof sessionId === 'string' && sessionId.length > 0) return sessionId
+        if (!claudeArgs?.length || claudeArgs.includes('--fork-session')) return null
+        const resumeIndex = claudeArgs.indexOf('--resume')
+        const resumeId = resumeIndex >= 0 ? claudeArgs[resumeIndex + 1] : undefined
+        return typeof resumeId === 'string' && /^[0-9a-f-]{36}$/i.test(resumeId) ? resumeId : null
+    }
 }))
 
 vi.mock('./utils/sessionScanner', () => ({
-    createSessionScanner: async (opts: { onMessage: (message: Record<string, unknown>) => void }) => {
+    createSessionScanner: async (opts: {
+        sessionId: string | null
+        onMessage: (message: Record<string, unknown>) => void
+    }) => {
         harness.scannerOnMessage = opts.onMessage
+        harness.scannerSessionId = opts.sessionId
         return {
             cleanup: async () => {},
             onNewSession: () => {}
@@ -105,6 +120,7 @@ function createSessionStub() {
 describe('claudeLocalLauncher message filtering', () => {
     afterEach(() => {
         harness.launches = []
+        harness.scannerSessionId = null
         harness.scannerOnMessage = null
         harness.nextLaunchError = null
     })
@@ -272,11 +288,20 @@ describe('claudeLocalLauncher message filtering', () => {
 
         expect(sentMessages).toHaveLength(0)
     })
+
+    it('seeds the scanner from a UUID --resume arg when sessionId is still null', async () => {
+        const { session } = createSessionStub()
+        session.sessionId = null as never
+        session.claudeArgs = ['--resume', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa']
+        await claudeLocalLauncher(session as never)
+        expect(harness.scannerSessionId).toBe('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+    })
 })
 
 describe('claudeLocalLauncher context window seed (#1858)', () => {
     afterEach(() => {
         harness.launches = []
+        harness.scannerSessionId = null
         harness.scannerOnMessage = null
         harness.nextLaunchError = null
     })

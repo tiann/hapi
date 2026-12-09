@@ -33,7 +33,10 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
     // Restore a missing transcript before the scanner seeds its cursor. Writing
     // after start() would make the next scan forward reconstituted history as
     // brand-new hub messages (no localId / no uuid dedupe on the socket path).
-    const { maybeReconstituteClaudeTranscriptBeforeLaunch } = await import('./ensureClaudeColdResume');
+    const {
+        maybeReconstituteClaudeTranscriptBeforeLaunch,
+        resolveColdResumeAgentSessionId
+    } = await import('./ensureClaudeColdResume');
     await maybeReconstituteClaudeTranscriptBeforeLaunch({
         api: session.api,
         hapiSessionId: session.client.sessionId,
@@ -44,9 +47,18 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
 
     const toolResultImages = new ClaudeToolResultImages();
 
+    // When resume lives only in --resume args, session.sessionId is still null
+    // at scanner start — seed from that UUID so reconstituted history is not
+    // re-uploaded once SessionStart binds the same id. Fork resumes keep null
+    // until the child materializes (source id must not seed the child scanner).
+    const forkResume = Boolean(session.claudeArgs?.includes('--fork-session'))
+    const scannerSessionId = forkResume
+        ? session.sessionId
+        : (resolveColdResumeAgentSessionId(session.sessionId, session.claudeArgs) ?? session.sessionId)
+
     // Create scanner
     const scanner = await createSessionScanner({
-        sessionId: session.sessionId,
+        sessionId: scannerSessionId,
         workingDirectory: session.path,
         onMessage: (message) => {
             session.localPermissionBridge.onTranscript(message);
