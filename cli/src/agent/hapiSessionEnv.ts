@@ -34,12 +34,20 @@ export const HAPI_CURSOR_ORIGIN_SESSION_ID_ENV = 'HAPI_CURSOR_ORIGIN_SESSION_ID'
  * For lazy Codex sessions the id must only be exported after the hub row is
  * materialized — exporting the provisional id early makes GET /api/sessions/:id
  * fail until materialize completes.
+ *
+ * Always clears {@link HAPI_CURSOR_ORIGIN_SESSION_ID_ENV}: a child `hapi`
+ * started from a Cursor shell would otherwise inherit the parent's origin and
+ * paint display-links into the parent transcript. Cursor ACP re-stamps origin
+ * via {@link exportCursorOriginSessionEnv} after bootstrap.
  */
 export function exportHapiSessionEnv(sessionId: string): void {
     if (!sessionId) {
         return;
     }
     process.env[HAPI_SESSION_ID_ENV] = sessionId;
+    // Drop inherited Cursor owning-chat stamp — never keep a parent's origin
+    // on a new wrapped session (Claude/Codex/… from a Cursor shell).
+    delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV];
 }
 
 /**

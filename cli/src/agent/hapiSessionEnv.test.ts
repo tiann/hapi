@@ -25,6 +25,14 @@ describe('exportHapiSessionEnv', () => {
         expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBeUndefined()
     })
 
+    it('clears inherited Cursor origin so a non-Cursor child does not paint into the parent chat', () => {
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = 'parent-cursor-chat'
+        exportHapiSessionEnv('child-claude-session')
+        expect(process.env[HAPI_SESSION_ID_ENV]).toBe('child-claude-session')
+        expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBeUndefined()
+        expect(resolveDisplayLinksOwningSessionId()).toBe('child-claude-session')
+    })
+
     it('ignores empty session ids', () => {
         delete process.env[HAPI_SESSION_ID_ENV]
         exportHapiSessionEnv('')
@@ -58,6 +66,15 @@ describe('resolveDisplayLinksOwningSessionId', () => {
         process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = 'chat-row'
         process.env[HAPI_SESSION_ID_ENV] = 'worker-row'
         expect(resolveDisplayLinksOwningSessionId()).toBe('chat-row')
+    })
+
+    it('after bootstrap clear + Cursor ACP restamp, origin wins over worker-row HAPI_SESSION_ID', () => {
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = 'stale-parent-origin'
+        exportHapiSessionEnv('worker-row')
+        expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBeUndefined()
+        exportCursorOriginSessionEnv('chat-row')
+        expect(resolveDisplayLinksOwningSessionId()).toBe('chat-row')
+        expect(process.env[HAPI_SESSION_ID_ENV]).toBe('worker-row')
     })
 })
 
