@@ -23,6 +23,7 @@ import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
 import { clearAllMessageWindows, clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
 import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
+import { postPushAudience, pushAudienceFromToken } from '@/lib/pushAudience'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useTranslation } from '@/lib/use-translation'
 import { translateInputRequestTitle } from '@/lib/input-request-toast'
@@ -92,6 +93,11 @@ function AppInner() {
     const pushEnrollGenerationRef = useRef(0)
     const hadTokenRef = useRef(false)
     const [identityEpoch, setIdentityEpoch] = useState(0)
+    // The audience the service worker was last told about, as a dedupe key.
+    // Starts as undefined (not null) so the initial state is always posted
+    // once: a page loaded while signed out must clear an audience the worker
+    // still holds in IndexedDB from a previous session.
+    const lastPostedPushAudienceRef = useRef<string | null | undefined>(undefined)
     const resetPushEnrollment = useCallback(() => {
         pushPromptedRef.current = false
         pushEnrollAttemptsRef.current = 0
@@ -130,6 +136,18 @@ function AppInner() {
             hadTokenRef.current = false
             void clearAuthenticatedApiCaches()
         }
+    }, [token])
+
+    // Keep the service worker's stored audience in step with the app's active
+    // identity: set on sign-in, replaced on an identity switch, cleared on
+    // sign-out. A same-identity token refresh keeps the same audience and is
+    // deduped, so the worker is only told when the identity actually moves.
+    useEffect(() => {
+        const audience = pushAudienceFromToken(token)
+        const dedupeKey = audience ? `${audience.ns}\u0000${audience.sub}` : null
+        if (lastPostedPushAudienceRef.current === dedupeKey) return
+        lastPostedPushAudienceRef.current = dedupeKey
+        postPushAudience(audience)
     }, [token])
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null

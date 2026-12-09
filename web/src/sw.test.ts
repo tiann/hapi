@@ -140,10 +140,85 @@ class MockFetchEvent extends MockExtendableEvent {
     }
 }
 
+/**
+ * Minimal in-memory IndexedDB factory covering only the surface the
+ * push-audience store uses (open/upgrade, transaction, get/put/delete).
+ * Data lives outside the SW module graph, so re-importing the worker with
+ * the same factory simulates a worker restart with persisted state.
+ * `control.failPut` makes every put reject its transaction, simulating a
+ * failed audience write against a live IndexedDB.
+ */
+function createFakeIndexedDB(control: { failPut?: boolean } = {}): unknown {
+    const databases = new Map<string, Map<string, unknown>>()
+    return {
+        open(name: string): Record<string, unknown> {
+            const request: Record<string, any> = { result: null }
+            setTimeout(() => {
+                const isNew = !databases.has(name)
+                const records = databases.get(name) ?? new Map<string, unknown>()
+                databases.set(name, records)
+                request.result = {
+                    objectStoreNames: { contains: (storeName: string) => !isNew && storeName === 'audience' },
+                    createObjectStore: () => {},
+                    close: () => {},
+                    transaction: () => {
+                        const transaction: Record<string, any> = {}
+                        let settled = false
+                        const finish = (handler: 'oncomplete' | 'onerror'): void => {
+                            if (settled) return
+                            settled = true
+                            transaction[handler]?.()
+                        }
+                        transaction.objectStore = () => ({
+                            get: (key: string) => {
+                                const getRequest: Record<string, any> = { result: records.get(key) }
+                                setTimeout(() => {
+                                    getRequest.onsuccess?.()
+                                    finish('oncomplete')
+                                }, 0)
+                                return getRequest
+                            },
+                            put: (value: unknown, key: string) => {
+                                const putRequest: Record<string, any> = { result: key }
+                                setTimeout(() => {
+                                    if (control.failPut) {
+                                        transaction.error = new Error('push-audience write failed')
+                                        finish('onerror')
+                                        return
+                                    }
+                                    records.set(key, value)
+                                    putRequest.onsuccess?.()
+                                    finish('oncomplete')
+                                }, 0)
+                                return putRequest
+                            },
+                            delete: (key: string) => {
+                                const deleteRequest: Record<string, any> = { result: undefined }
+                                setTimeout(() => {
+                                    records.delete(key)
+                                    deleteRequest.onsuccess?.()
+                                    finish('oncomplete')
+                                }, 0)
+                                return deleteRequest
+                            }
+                        })
+                        return transaction
+                    }
+                }
+                if (isNew) request.onupgradeneeded?.()
+                request.onsuccess?.()
+            }, 0)
+            return request
+        }
+    }
+}
+
 type SwHarness = {
     caches: MemoryCacheStorage
+    showNotification: ReturnType<typeof vi.fn>
     dispatchFetch: (request: Request) => Promise<Response>
     dispatchMessage: (data: unknown, ports?: Pick<MessagePort, 'postMessage'>[]) => Promise<void>
+    dispatchPush: (payload: unknown) => Promise<void>
 }
 
 async function createSwHarness(): Promise<SwHarness> {
@@ -165,7 +240,8 @@ async function createSwHarness(): Promise<SwHarness> {
     vi.stubGlobal('addEventListener', addEventListener)
     vi.stubGlobal('skipWaiting', vi.fn())
     vi.stubGlobal('clients', { claim: vi.fn(async () => {}) })
-    vi.stubGlobal('registration', { scope: 'http://hub.test/', showNotification: vi.fn(async () => {}) })
+    const showNotification = vi.fn(async () => {})
+    vi.stubGlobal('registration', { scope: 'http://hub.test/', showNotification })
 
     await import('./sw')
 
@@ -195,7 +271,16 @@ async function createSwHarness(): Promise<SwHarness> {
         await event.drain()
     }
 
-    return { caches, dispatchFetch, dispatchMessage }
+    const dispatchPush = async (payload: unknown): Promise<void> => {
+        const event = new MockExtendableEvent('push') as MockExtendableEvent & { data: { json: () => unknown } }
+        event.data = { json: () => payload }
+        for (const listener of listeners.get('push') ?? []) {
+            listener(event)
+        }
+        await event.drain()
+    }
+
+    return { caches, showNotification, dispatchFetch, dispatchMessage, dispatchPush }
 }
 
 describe('Service Worker API cache isolation across Access identity switches', () => {
@@ -470,5 +555,149 @@ describe('Service Worker API cache isolation across Access identity switches', (
             headers: { authorization: `Bearer ${bobJwt}` }
         }))
         expect(await bobOffline.json()).toEqual({ sessions: [{ id: 'bob-work' }] })
+    })
+})
+
+describe('Service Worker push audience gating', () => {
+    beforeEach(() => {
+        vi.stubGlobal('indexedDB', createFakeIndexedDB())
+    })
+
+    afterEach(() => {
+        vi.unstubAllGlobals()
+    })
+
+    const aliceAudience = { ns: 'default', sub: 'alice-sub' }
+    const bobAudience = { ns: 'work', sub: 'bob-sub' }
+
+    async function storeAudience(audience: { ns: string; sub: string } | null): Promise<SwHarness> {
+        const sw = await createSwHarness()
+        await sw.dispatchMessage({ type: 'push-audience', audience })
+        return sw
+    }
+
+    it('shows the original notification when the payload audience matches the stored audience', async () => {
+        const sw = await storeAudience(aliceAudience)
+        await sw.dispatchPush({
+            title: 'Ready for input',
+            body: 'agent is waiting',
+            tag: 'session-1',
+            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' },
+            audience: aliceAudience
+        })
+        expect(sw.showNotification).toHaveBeenCalledWith('Ready for input', {
+            body: 'agent is waiting',
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-64x64.png',
+            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' },
+            tag: 'session-1'
+        })
+    })
+
+    it('shows a generic notification when the payload audience does not match the stored audience', async () => {
+        const sw = await storeAudience(aliceAudience)
+        await sw.dispatchPush({
+            title: 'Ready for input',
+            body: 'agent is waiting',
+            tag: 'session-1',
+            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' },
+            audience: bobAudience
+        })
+        expect(sw.showNotification).toHaveBeenCalledTimes(1)
+        expect(sw.showNotification).toHaveBeenCalledWith('HAPI', expect.objectContaining({
+            body: 'New activity in another account'
+        }))
+        const options = sw.showNotification.mock.calls[0][1] as Record<string, unknown>
+        // A fixed tag collapses repeated mismatched pushes into one instead of
+        // stacking; the payload's own tag must never leak into it.
+        expect(options.tag).toBe('push-audience-mismatch')
+        expect((options.data as { url?: string } | undefined)?.url).toBeUndefined()
+    })
+
+    it('shows a generic notification when the stored audience shares the namespace but differs by subject', async () => {
+        const sw = await storeAudience({ ns: 'default', sub: 'alice-sub' })
+        await sw.dispatchPush({
+            title: 'Ready for input',
+            body: 'agent is waiting',
+            tag: 'session-1',
+            audience: { ns: 'default', sub: 'bob-sub' }
+        })
+        expect(sw.showNotification).toHaveBeenCalledTimes(1)
+        expect(sw.showNotification).toHaveBeenCalledWith('HAPI', expect.objectContaining({
+            body: 'New activity in another account'
+        }))
+    })
+
+    it('shows a generic notification when no audience is stored', async () => {
+        const sw = await createSwHarness()
+        await sw.dispatchPush({
+            title: 'Ready for input',
+            body: 'agent is waiting',
+            tag: 'session-1',
+            audience: aliceAudience
+        })
+        expect(sw.showNotification).toHaveBeenCalledTimes(1)
+        expect(sw.showNotification).toHaveBeenCalledWith('HAPI', expect.objectContaining({
+            body: 'New activity in another account'
+        }))
+        const options = sw.showNotification.mock.calls[0][1] as Record<string, unknown>
+        expect(options.tag).toBe('push-audience-mismatch')
+        expect(options.data).toBeUndefined()
+    })
+
+    it('passes an untagged payload through unchanged even when an audience is stored', async () => {
+        const sw = await storeAudience(aliceAudience)
+        await sw.dispatchPush({
+            title: 'Ready for input',
+            body: 'agent is waiting',
+            tag: 'session-1',
+            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' }
+        })
+        expect(sw.showNotification).toHaveBeenCalledWith('Ready for input', {
+            body: 'agent is waiting',
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-64x64.png',
+            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' },
+            tag: 'session-1'
+        })
+    })
+
+    it('deletes the stored audience when writing the new one fails so the next tagged push stays generic', async () => {
+        const control = { failPut: false }
+        vi.stubGlobal('indexedDB', createFakeIndexedDB(control))
+        const sw = await createSwHarness()
+        await sw.dispatchMessage({ type: 'push-audience', audience: aliceAudience })
+
+        // The identity switch to Bob fails to persist: the stale Alice record
+        // must not survive, or Alice's tagged pushes would still match it.
+        control.failPut = true
+        await sw.dispatchMessage({ type: 'push-audience', audience: bobAudience })
+        control.failPut = false
+
+        await sw.dispatchPush({
+            title: 'Ready for input',
+            body: 'agent is waiting',
+            tag: 'session-1',
+            audience: aliceAudience
+        })
+        expect(sw.showNotification).toHaveBeenCalledTimes(1)
+        expect(sw.showNotification).toHaveBeenCalledWith('HAPI', expect.objectContaining({
+            body: 'New activity in another account'
+        }))
+    })
+
+    it('keeps the stored audience across a simulated worker restart', async () => {
+        await storeAudience(aliceAudience)
+        // Re-importing the worker with the same IndexedDB factory simulates a
+        // restart: module state is gone, persisted state must remain.
+        const sw = await createSwHarness()
+        await sw.dispatchPush({
+            title: 'Ready for input',
+            body: 'agent is waiting',
+            audience: aliceAudience
+        })
+        expect(sw.showNotification).toHaveBeenCalledWith('Ready for input', expect.objectContaining({
+            body: 'agent is waiting'
+        }))
     })
 })

@@ -412,6 +412,97 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(routerMocks.sessionsFailed).toHaveBeenCalledWith(expect.any(TypeError))
     })
 
+    it('posts the push audience to the service worker on sign-in, identity switch, and sign-out', async () => {
+        const exp = Math.floor(Date.now() / 1000) + 3600
+        const aliceJwt = fakeJwt({
+            uid: 1,
+            ns: 'default',
+            authMethod: 'cloudflareAccess',
+            cfAccessSub: 'alice-sub',
+            cfAccessEmail: 'alice@example.com',
+            exp
+        })
+        const bobJwt = fakeJwt({
+            uid: 1,
+            ns: 'work',
+            authMethod: 'cloudflareAccess',
+            cfAccessSub: 'bob-sub',
+            cfAccessEmail: 'bob@example.com',
+            exp: exp + 600
+        })
+
+        const swPostMessage = vi.fn()
+        Object.defineProperty(navigator, 'serviceWorker', {
+            configurable: true,
+            value: {
+                controller: { postMessage: swPostMessage },
+                register: vi.fn(async () => ({
+                    update: vi.fn(async () => {}),
+                    addEventListener: vi.fn(),
+                    removeEventListener: vi.fn()
+                })),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn()
+            }
+        })
+
+        let activeJwt = aliceJwt
+        let rejectNextSessions = false
+        let revoked = false
+        vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
+            // The sessions/machines GETs carry a legacy-cache-bypass query
+            // param while a controller is stubbed, so match on the pathname.
+            const path = new URL(String(url), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                if (revoked) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ token: activeJwt, user: { id: 1, firstName: 'Web User' } })
+            }
+            if (path === '/health') return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            if (path === '/api/sessions') {
+                if (rejectNextSessions) {
+                    rejectNextSessions = false
+                    return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                return jsonResponse({ sessions: [] })
+            }
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', aliceJwt))
+        // The audience post happens in an effect that can land a tick after the
+        // token commits, so each expectation polls instead of asserting once.
+        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({
+            type: 'push-audience',
+            audience: { ns: 'default', sub: 'alice-sub' }
+        }))
+
+        // Identity switch: the new audience replaces the stored one.
+        activeJwt = bobJwt
+        rejectNextSessions = true
+        await act(async () => {
+            screen.getByRole('button', { name: 'Fetch Sessions' }).click()
+        })
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bobJwt))
+        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({
+            type: 'push-audience',
+            audience: { ns: 'work', sub: 'bob-sub' }
+        }))
+
+        // Sign-out: the app holds no identity, so the worker must forget it.
+        revoked = true
+        rejectNextSessions = true
+        await act(async () => {
+            screen.getByRole('button', { name: 'Fetch Sessions' }).click()
+        })
+        await waitFor(() => expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument())
+        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({
+            type: 'push-audience',
+            audience: null
+        }))
+    })
+
     it('clears user caches when Access rejection falls back to token sign-in in another namespace', async () => {
         const exp = Math.floor(Date.now() / 1000) + 3600
         const aliceCfJwt = fakeJwt({

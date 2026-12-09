@@ -9,6 +9,8 @@ import {
     putShareTransfer,
 } from './lib/shareTransfer'
 import { shareTargetPathname } from './lib/sharePath'
+import { PUSH_AUDIENCE_MESSAGE_TYPE, type PushAudience } from './lib/pushAudience'
+import { getStoredPushAudience, setStoredPushAudience } from './lib/pushAudienceStore'
 import {
     API_CACHE_SCOPE_PARAM,
     AUTHENTICATED_API_CACHE_NAMES,
@@ -33,6 +35,8 @@ type PushPayload = {
     icon?: string
     badge?: string
     tag?: string
+    /** Identity the registration was enrolled for; gates content when it does not match the app's audience. */
+    audience?: PushAudience
     data?: {
         type?: string
         sessionId?: string
@@ -191,6 +195,13 @@ registerRoute(
     })
 )
 
+function normalizePushAudience(value: unknown): PushAudience | null {
+    if (!value || typeof value !== 'object') return null
+    const candidate = value as { ns?: unknown; sub?: unknown }
+    if (typeof candidate.ns !== 'string' || typeof candidate.sub !== 'string') return null
+    return { ns: candidate.ns, sub: candidate.sub }
+}
+
 self.addEventListener('message', (event) => {
     if (event.data?.type === 'SKIP_WAITING') {
         self.skipWaiting()
@@ -201,6 +212,11 @@ self.addEventListener('message', (event) => {
             ? event.data.preserveIdentity
             : null
         event.waitUntil?.(clearApiCachesFromServiceWorker(preserveIdentity))
+    } else if (event.data?.type === PUSH_AUDIENCE_MESSAGE_TYPE) {
+        // Persist the app's current identity so tagged pushes can be compared
+        // against it even after this worker is replaced.
+        const audience = normalizePushAudience(event.data.audience)
+        event.waitUntil?.(setStoredPushAudience(audience).catch(() => {}))
     }
 })
 
@@ -214,22 +230,45 @@ self.addEventListener('push', (event) => {
         return
     }
 
-    const title = payload.title || 'HAPI'
-    const body = payload.body ?? ''
-    const icon = payload.icon ?? '/pwa-192x192.png'
-    const badge = payload.badge ?? '/pwa-64x64.png'
-    const data = payload.data
-    const tag = payload.tag
+    event.waitUntil((async () => {
+        // A tagged payload belongs to the Access identity its registration was
+        // enrolled for. When the app now holds a different identity — or none
+        // yet — the payload's session name belongs to another account, so the
+        // browser still gets a visible notification (required to surface any
+        // activity) but with content that names nothing. Untagged payloads
+        // come from registrations that were never bound to Access and keep
+        // their original content.
+        if (payload.audience) {
+            const stored = await getStoredPushAudience().catch(() => null)
+            if (!stored || stored.ns !== payload.audience.ns || stored.sub !== payload.audience.sub) {
+                // The generic notification carries a fixed tag so repeated
+                // mismatched pushes collapse into one instead of stacking. It
+                // never reuses the payload's tag and carries no data.
+                await self.registration.showNotification('HAPI', {
+                    body: 'New activity in another account',
+                    icon: '/pwa-192x192.png',
+                    badge: '/pwa-64x64.png',
+                    tag: 'push-audience-mismatch'
+                })
+                return
+            }
+        }
 
-    event.waitUntil(
-        self.registration.showNotification(title, {
+        const title = payload.title || 'HAPI'
+        const body = payload.body ?? ''
+        const icon = payload.icon ?? '/pwa-192x192.png'
+        const badge = payload.badge ?? '/pwa-64x64.png'
+        const data = payload.data
+        const tag = payload.tag
+
+        await self.registration.showNotification(title, {
             body,
             icon,
             badge,
             data,
             tag
         })
-    )
+    })())
 })
 
 self.addEventListener('notificationclick', (event) => {
