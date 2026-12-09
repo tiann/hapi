@@ -3600,6 +3600,40 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await run;
     });
 
+    it('applies a session permission downgrade to wakeup calls during prompt setup', async () => {
+        const { session, queue, client } = makeSession();
+        let sessionMode: 'always-proceed' | 'request-review' = 'always-proceed';
+        session.getPermissionMode = () => sessionMode;
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        const bridgeOpts = mcpBridgeHarness.calls[0]!.options as {
+            authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<{ approved: boolean; reason?: string }>;
+        };
+        queue.push('first', { permissionMode: 'always-proceed' }, 'first');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        let releaseSetup!: () => void;
+        backend.setModelGate = new Promise<void>((resolve) => { releaseSetup = resolve; });
+        queue.push('next', { permissionMode: 'always-proceed', model: 'gemini-4-argon-high' }, 'next');
+        await vi.waitFor(() => expect(backend.setModeCalls).toHaveLength(2));
+        sessionMode = 'request-review';
+        const pending = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer', message: 'hello' }, {});
+        let requestId: string | undefined;
+        await vi.waitFor(() => {
+            let state: { requests?: Record<string, unknown> } = {};
+            for (const [updater] of client.updateAgentState.mock.calls) {
+                state = (updater as (value: typeof state) => typeof state)(state);
+            }
+            requestId = Object.keys(state.requests ?? {}).find((id) => id.startsWith('hapi-mcp-'));
+            expect(requestId).toBeDefined();
+        });
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: requestId, approved: false, decision: 'denied' });
+        await expect(pending).resolves.toEqual({ approved: false, reason: 'User denied ping_peer' });
+        releaseSetup();
+        queue.close();
+        await run;
+    });
+
     it('retires a previous backend when Stop interrupts the next prompt setup', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();

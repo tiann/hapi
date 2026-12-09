@@ -909,6 +909,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private effectivePermissionMode(): PermissionMode {
+        if (this.turn?.sentAt === null && this.bridgeTurnPermissionMode === 'always-proceed') {
+            const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
+            if (sessionPerm !== 'always-proceed') return sessionPerm ?? 'request-review';
+        }
         return this.bridgeTurnPermissionMode ?? this.currentBridgeWakeupPermissionMode();
     }
 
