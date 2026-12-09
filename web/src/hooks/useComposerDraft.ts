@@ -7,6 +7,8 @@ import {
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
 import { persistInactiveComposerAttachments, composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
+import { composerDraftIdentityScope, getComposerDraftScope, setComposerDraftScope } from '@/lib/composerDraftScope'
+import { useOptionalAppContext } from '@/lib/app-context'
 
 const liveComposers = new Map<string, { getText: () => string; setText: (text: string) => void }>()
 
@@ -49,7 +51,11 @@ export function useComposerDraft(
     canRestoreAttachments: boolean,
     setText: (text: string) => void,
     addAttachment: (file: File) => Promise<void>,
+    /** Test seam; production derives the scope from the authenticated app context. */
+    scopeOverride?: string,
 ): ComposerDraftHydration {
+    const context = useOptionalAppContext()
+    const scope = scopeOverride ?? composerDraftIdentityScope(context?.baseUrl ?? '', context?.token)
     const textRevisionRef = useRef({ sessionId, text: composerText })
     const composerTextRef = useRef(composerText)
     composerTextRef.current = composerText
@@ -82,6 +88,9 @@ export function useComposerDraft(
     }))
 
     useEffect(() => {
+        // Mounting a composer is the point where the app's identity is known:
+        // all draft reads and writes below use that identity's partition.
+        setComposerDraftScope(scope)
         if (!sessionId) {
             setHydration({
                 sessionId: undefined,
@@ -201,23 +210,31 @@ export function useComposerDraft(
 
         // Cross-session resume already moved this draft; do not recreate the
         // obsolete source id after the route change unmounts the composer.
+        // Pin the outgoing identity while saving: a keyed remount for another
+        // account must not turn this final save into the other account's draft.
         const persistNow = () => {
             if (composerDraftWasHandedOff(sessionId)) return
-            if (draftReadyRef.current) {
-                saveDraft(sessionId, composerTextRef.current)
-            }
-            if (canRestoreAttachments && (attachmentsRef.current.length > 0 || attachmentsReadyRef.current)) {
-                saveDraftAttachments(sessionId, [...attachmentsRef.current])
-            } else if (!canRestoreAttachments && attachmentsRef.current.length > 0) {
-                // Merge visible pending picks into IndexedDB; do not replace the
-                // hidden stored list with only the incomplete visible set.
-                void persistInactiveComposerAttachments(
-                    sessionId,
-                    composerTextRef.current,
-                    attachmentsRef.current,
-                ).catch((error) => {
-                    console.warn('[composer-draft] inactive persistence failed', error)
-                })
+            const previousScope = getComposerDraftScope()
+            setComposerDraftScope(scope)
+            try {
+                if (draftReadyRef.current) {
+                    saveDraft(sessionId, composerTextRef.current)
+                }
+                if (canRestoreAttachments && (attachmentsRef.current.length > 0 || attachmentsReadyRef.current)) {
+                    saveDraftAttachments(sessionId, [...attachmentsRef.current])
+                } else if (!canRestoreAttachments && attachmentsRef.current.length > 0) {
+                    // Merge visible pending picks into IndexedDB; do not replace the
+                    // hidden stored list with only the incomplete visible set.
+                    void persistInactiveComposerAttachments(
+                        sessionId,
+                        composerTextRef.current,
+                        attachmentsRef.current,
+                    ).catch((error) => {
+                        console.warn('[composer-draft] inactive persistence failed', error)
+                    })
+                }
+            } finally {
+                setComposerDraftScope(previousScope)
             }
         }
 

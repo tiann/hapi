@@ -34,3 +34,8 @@ export function useAppContext(): AppContextValue {
     }
     return context
 }
+
+/** Like `useAppContext`, but returns null in embedded / test shells. */
+export function useOptionalAppContext(): AppContextValue | null {
+    return useContext(AppContext)
+}

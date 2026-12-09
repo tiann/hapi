@@ -23,6 +23,7 @@ import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
 import { clearAllMessageWindows, clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
 import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
+import { composerDraftIdentityScope, setComposerDraftScope } from '@/lib/composerDraftScope'
 import { postPushAudience, pushAudienceFromToken } from '@/lib/pushAudience'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useTranslation } from '@/lib/use-translation'
@@ -137,6 +138,15 @@ function AppInner() {
             void clearAuthenticatedApiCaches()
         }
     }, [token])
+
+    // Draft helpers without a mounted composer (file/terminal composers,
+    // dictation, send cleanup) use the same partition as the chat composer.
+    // The effect runs after the outgoing composer's cleanup, so that final save
+    // still lands under the identity that wrote it.
+    const composerScope = composerDraftIdentityScope(baseUrl, token)
+    useEffect(() => {
+        setComposerDraftScope(composerScope)
+    }, [composerScope])
 
     // Keep the service worker's stored audience in step with the app's active
     // identity: set on sign-in, replaced on an identity switch, cleared on
