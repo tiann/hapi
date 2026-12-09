@@ -135,7 +135,7 @@ describe('sendClaudeSessionMessage createdAt propagation', () => {
             message: { role: 'user', content: 'hello' }
         } as unknown as RawJSONLines
 
-        client.sendClaudeSessionMessage(body)
+        client.sendClaudeSessionMessage(body, { nativeChainIds: true })
 
         expect(fakeSocket.emit).toHaveBeenCalledTimes(1)
         const [, payload] = fakeSocket.emit.mock.calls[0] as [string, Record<string, unknown>]
@@ -149,7 +149,7 @@ describe('sendClaudeSessionMessage createdAt propagation', () => {
             .not.toBe(true)
     })
 
-    it('projects native uuid/parentUuid onto user meta for cold resume (#2853)', () => {
+    it('projects native uuid/parentUuid onto user meta when nativeChainIds is set (#2853)', () => {
         const { client, fakeSocket } = makeClient()
         const body = {
             type: 'user',
@@ -161,7 +161,7 @@ describe('sendClaudeSessionMessage createdAt propagation', () => {
             message: { role: 'user', content: 'say lol' }
         } as unknown as RawJSONLines
 
-        client.sendClaudeSessionMessage(body)
+        client.sendClaudeSessionMessage(body, { nativeChainIds: true })
 
         const [, payload] = fakeSocket.emit.mock.calls[0] as [string, Record<string, unknown>]
         expect(payload.message).toMatchObject({
@@ -173,6 +173,27 @@ describe('sendClaudeSessionMessage createdAt propagation', () => {
                 parentUuid: '00000000-0000-0000-0000-000000000000'
             }
         })
+    })
+
+    it('omits chain ids for SDK-converted rows without nativeChainIds (#2853)', () => {
+        const { client, fakeSocket } = makeClient()
+        client.sendClaudeSessionMessage({
+            type: 'user',
+            uuid: 'sdk-generated-uuid',
+            parentUuid: 'sdk-generated-parent',
+            userType: 'external',
+            isSidechain: false,
+            timestamp: '2024-03-10T00:00:00.000Z',
+            message: { role: 'user', content: 'from remote sdk' }
+        } as unknown as RawJSONLines)
+
+        const [, payload] = fakeSocket.emit.mock.calls[0] as [string, Record<string, unknown>]
+        expect(payload.message).toMatchObject({
+            role: 'user',
+            meta: { sentFrom: 'cli' }
+        })
+        expect((payload.message as { meta?: Record<string, unknown> }).meta).not.toHaveProperty('uuid')
+        expect((payload.message as { meta?: Record<string, unknown> }).meta).not.toHaveProperty('parentUuid')
     })
 
     it('remote hub prompt: matching Claude transcript row stamps isTranscriptEcho', () => {
@@ -187,7 +208,7 @@ describe('sendClaudeSessionMessage createdAt propagation', () => {
             isSidechain: false,
             timestamp: '2024-03-10T00:00:00.000Z',
             message: { role: 'user', content: 'hello from web' }
-        } as unknown as RawJSONLines)
+        } as unknown as RawJSONLines, { nativeChainIds: true })
 
         const [, payload] = fakeSocket.emit.mock.calls[0] as [string, Record<string, unknown>]
         expect(payload.message).toMatchObject({

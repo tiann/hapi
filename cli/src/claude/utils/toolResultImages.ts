@@ -33,7 +33,8 @@ export class ClaudeToolResultImages {
     /** Forward a transcript line, followed by the images its tool results returned. */
     send(client: Pick<ApiSessionClient, 'sendClaudeSessionMessage' | 'sendAgentMessage'>, message: RawJSONLines): void {
         const processed = this.process(message);
-        client.sendClaudeSessionMessage(processed.message);
+        // Scanner rows are Claude's native JSONL — preserve chain ids (#2853).
+        client.sendClaudeSessionMessage(processed.message, { nativeChainIds: true });
         for (const image of processed.images) {
             client.sendAgentMessage(image);
         }

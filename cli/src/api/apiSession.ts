@@ -1119,7 +1119,14 @@ if (isReconnect) {
         await this.backfillInFlight
     }
 
-    sendClaudeSessionMessage(body: RawJSONLines): void {
+    /**
+     * Project a Claude transcript row to the hub.
+     * @param opts.nativeChainIds When true, copy uuid/parentUuid into message
+     *   meta for cold resume (#2853). Only pass for rows read from Claude's
+     *   native JSONL — SDK-converted rows use generated IDs that must not be
+     *   stored as native chain identity.
+     */
+    sendClaudeSessionMessage(body: RawJSONLines, opts?: { nativeChainIds?: boolean }): void {
         let content: MessageContent
         // Preserve transcript time for agent output and genuine local input.
         // Replaying a historical user row must not promote the session as if
@@ -1142,10 +1149,11 @@ if (isReconnect) {
                 meta: {
                     sentFrom: 'cli',
                     ...(isTranscriptEcho ? { isTranscriptEcho: true } : {}),
-                    // Preserve native chain identity for hub-backed cold resume (#2853).
                     // Declared on MessageMetaSchema — Zod would strip undeclared keys.
-                    ...(typeof body.uuid === 'string' ? { uuid: body.uuid } : {}),
-                    ...('parentUuid' in body
+                    ...(opts?.nativeChainIds === true && typeof body.uuid === 'string'
+                        ? { uuid: body.uuid }
+                        : {}),
+                    ...(opts?.nativeChainIds === true && 'parentUuid' in body
                         ? {
                             parentUuid: typeof body.parentUuid === 'string'
                                 ? body.parentUuid
