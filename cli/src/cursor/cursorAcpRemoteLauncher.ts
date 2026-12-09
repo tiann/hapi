@@ -258,11 +258,14 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
 
         const titleSync = this.titleSync;
         // Stamp origin before MCP children inherit env; bridge refuses display_links
-        // without a matching HAPI_CURSOR_ORIGIN_SESSION_ID.
+        // without a matching HAPI_CURSOR_ORIGIN_SESSION_ID. Session bootstrap already
+        // exported HAPI_SESSION_ID — pass exportSessionEnv: false so bridge setup
+        // cannot re-enter exportHapiSessionEnv after this stamp (and never clear it).
         exportCursorOriginSessionEnv(session.client.sessionId);
         const { server: happyServer, mcpServers } = await buildHapiMcpBridge(session.client, {
             onChangeTitle: () => titleSync.markManualTitle(),
             enableDisplayLinks: true,
+            exportSessionEnv: false,
             skillLookup: { workingDirectory: session.path, flavor: 'cursor' }
         });
         this.happyServer = happyServer;

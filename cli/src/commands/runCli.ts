@@ -1,7 +1,28 @@
 import packageJson from '../../package.json'
+import { clearInheritedCursorOrigin } from '@/agent/hapiSessionEnv'
 import { getCliArgs } from '@/utils/cliArgs'
 import { ensureLoopbackProxyBypass } from '@/utils/proxyEnv'
 import { printCliHelp } from './help'
+
+/**
+ * Commands that start a wrapped hub session process. At their CLI entry the
+ * only meaning of HAPI_CURSOR_ORIGIN_SESSION_ID is "inherited from a parent
+ * shell" — clear it before bootstrap / Cursor stamp. Do **not** clear for
+ * `mcp` / `display-links`: those children intentionally inherit the stamp.
+ */
+const WRAPPED_SESSION_COMMANDS = new Set([
+    'agy',
+    'claude',
+    'codex',
+    'copilot',
+    'cursor',
+    'dsh',
+    'grok',
+    'kimi',
+    'opencode',
+    'pi',
+    'resume',
+])
 
 export async function runCli(): Promise<void> {
     const args = getCliArgs()
@@ -49,6 +70,11 @@ export async function runCli(): Promise<void> {
     }
 
     const { command, context } = resolved
+
+    // Once, before this process stamps anything: drop a parent's Cursor origin.
+    if (WRAPPED_SESSION_COMMANDS.has(command.name)) {
+        clearInheritedCursorOrigin()
+    }
 
     if (command.requiresRuntimeAssets) {
         const { ensureRuntimeAssets } = await import('@/runtime/assets')

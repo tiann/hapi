@@ -35,19 +35,29 @@ export const HAPI_CURSOR_ORIGIN_SESSION_ID_ENV = 'HAPI_CURSOR_ORIGIN_SESSION_ID'
  * materialized — exporting the provisional id early makes GET /api/sessions/:id
  * fail until materialize completes.
  *
- * Always clears {@link HAPI_CURSOR_ORIGIN_SESSION_ID_ENV}: a child `hapi`
- * started from a Cursor shell would otherwise inherit the parent's origin and
- * paint display-links into the parent transcript. Cursor ACP re-stamps origin
- * via {@link exportCursorOriginSessionEnv} after bootstrap.
+ * Does **not** touch {@link HAPI_CURSOR_ORIGIN_SESSION_ID_ENV}. Clearing
+ * inherited origin belongs in {@link clearInheritedCursorOrigin} at wrapped-
+ * session CLI entry — a function that also runs after Cursor stamps origin
+ * cannot tell "parent shell leak" from "this process just stamped".
  */
 export function exportHapiSessionEnv(sessionId: string): void {
     if (!sessionId) {
         return;
     }
     process.env[HAPI_SESSION_ID_ENV] = sessionId;
-    // Drop inherited Cursor owning-chat stamp — never keep a parent's origin
-    // on a new wrapped session (Claude/Codex/… from a Cursor shell).
-    delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV];
+}
+
+/**
+ * Drop a parent Cursor owning-chat stamp once at wrapped-session process
+ * startup (before bootstrap / Cursor ACP stamp). At that moment the env can
+ * only mean "inherited". Do not call from `exportHapiSessionEnv` or mid-loop
+ * bridge setup — those also run after this process stamps origin for MCP
+ * children (`hapi mcp` / display_links refuse when missing).
+ */
+export function clearInheritedCursorOrigin(
+    env: NodeJS.ProcessEnv = process.env,
+): void {
+    delete env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV];
 }
 
 /**
