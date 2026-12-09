@@ -11,6 +11,8 @@ import { claudeCheckSession } from './utils/claudeCheckSession'
 import { getProjectPath } from './utils/path'
 import { logger } from '@/ui/logger'
 import { parseSpecialCommand } from '@/parsers/specialCommands'
+import type { AttachmentMetadata } from '@/api/types'
+import { formatMessageWithAttachments } from '@/utils/attachmentFormatter'
 
 export type HubMessageForColdResume = {
     seq: number
@@ -26,8 +28,13 @@ export type ColdResumeBuildOptions = {
     signal?: AbortSignal
 }
 
+type PendingHubUser = {
+    text: string
+    createdAt?: number
+}
+
 type ClassifiedHubRow =
-    | { kind: 'hub-user' }
+    | { kind: 'hub-user'; text: string; createdAt?: number }
     | { kind: 'clear-boundary' }
     | {
         kind: 'raw'
@@ -46,7 +53,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function classifyHubMessage(content: unknown): ClassifiedHubRow | null {
+function isLocalOnlyHubUserText(text: string): boolean {
+    const command = parseSpecialCommand(text)
+    if (command.type === 'clear') return true
+    return command.type === 'plan' && !command.prompt
+}
+
+function attachmentPaths(body: Record<string, unknown>): AttachmentMetadata[] {
+    if (!Array.isArray(body.attachments)) return []
+    return body.attachments.flatMap((attachment) => {
+        if (!isRecord(attachment) || typeof attachment.path !== 'string' || !attachment.path) {
+            return []
+        }
+        return [{
+            id: typeof attachment.id === 'string' ? attachment.id : attachment.path,
+            filename: typeof attachment.filename === 'string' ? attachment.filename : attachment.path,
+            mimeType: typeof attachment.mimeType === 'string' ? attachment.mimeType : 'application/octet-stream',
+            size: typeof attachment.size === 'number' ? attachment.size : 0,
+            path: attachment.path
+        }]
+    })
+}
+
+/**
+ * Classify a hub message the way production stores it via sendClaudeSessionMessage:
+ * external user prompts → role:user text (uuid/parentUuid discarded); agent rows →
+ * role:agent output with the full raw JSONL in data.
+ */
+function classifyHubMessage(
+    content: unknown,
+    extras: { createdAt?: number; localId?: string | null; invokedAt?: number | null }
+): ClassifiedHubRow | null {
     if (!isRecord(content)) return null
     const role = content.role
     const body = content.content
@@ -54,10 +91,14 @@ function classifyHubMessage(content: unknown): ClassifiedHubRow | null {
 
     if (role === 'user' && isRecord(body) && body.type === 'text' && typeof body.text === 'string') {
         if (meta?.isTranscriptEcho === true) return null
+        // Uninvoked queue rows are not yet part of the native chain.
+        if (extras.localId && extras.invokedAt == null) return null
         const command = parseSpecialCommand(body.text)
         if (command.type === 'clear') return { kind: 'clear-boundary' }
-        // Any other hub-projected user text is web/hub prompt recovery — #2852.
-        return { kind: 'hub-user' }
+        if (isLocalOnlyHubUserText(body.text)) return null
+        const text = formatMessageWithAttachments(body.text, attachmentPaths(body))
+        if (!text) return null
+        return { kind: 'hub-user', text, createdAt: extras.createdAt }
     }
 
     if (role === 'agent' && isRecord(body) && body.type === 'output' && isRecord(body.data)) {
@@ -94,7 +135,6 @@ function isStrippedImageBlock(part: unknown): boolean {
     return typeof source.data !== 'string' || source.data.length === 0
 }
 
-/** Hub-stored tool results keep image shape after stripImageBlock removes bytes. */
 function sanitizeStrippedImagePayloads(data: Record<string, unknown>): Record<string, unknown> {
     const message = data.message
     if (!isRecord(message) || !Array.isArray(message.content)) return data
@@ -121,51 +161,102 @@ function sanitizeStrippedImagePayloads(data: Record<string, unknown>): Record<st
     }
 }
 
+function synthesizeUser(opts: {
+    uuid: string
+    parentUuid: string | null
+    text: string
+    sessionId: string
+    cwd: string
+    createdAt?: number
+    timestampHint?: string
+}): RawJSONLines {
+    const timestamp = opts.createdAt !== undefined
+        ? new Date(opts.createdAt).toISOString()
+        : opts.timestampHint
+    return {
+        type: 'user',
+        uuid: opts.uuid,
+        parentUuid: opts.parentUuid,
+        isSidechain: false,
+        userType: 'external',
+        cwd: opts.cwd,
+        sessionId: opts.sessionId,
+        message: { role: 'user', content: opts.text },
+        ...(timestamp ? { timestamp } : {})
+    }
+}
+
+const DEFER_BATCH = 'prompt batch / multi-pending reconstruction is deferred (see tiann/hapi#2852)'
+const DEFER_AMBIGUOUS = 'ambiguous hub-user bind is deferred (see tiann/hapi#2852)'
+
 /**
- * #2850 scope gate: terminal-only linear raw transcript rebuild.
- * Web/hub prompt reconstruction and any `/clear` in the window are #2852.
+ * Pre-flight declines that apply to the whole window. `/clear` is always out;
+ * hub-user rows alone are OK when each bind is unambiguous (see build).
  */
 export function coldResumeScopeDeclineReason(
     messages: readonly HubMessageForColdResume[]
 ): string | null {
     for (const message of messages) {
-        const row = classifyHubMessage(message.content)
-        if (!row) continue
-        if (row.kind === 'clear-boundary') {
+        const row = classifyHubMessage(message.content, {
+            createdAt: message.createdAt,
+            localId: message.localId,
+            invokedAt: message.invokedAt
+        })
+        if (row?.kind === 'clear-boundary') {
             return 'cold resume with /clear in hub history is deferred (see tiann/hapi#2852)'
-        }
-        if (row.kind === 'hub-user') {
-            return 'web/hub prompt reconstruction is deferred (see tiann/hapi#2852)'
         }
     }
     return null
 }
 
 /**
- * Rebuild from hub-stored **agent raw** JSONL only. Parent links must already
- * resolve within that raw stream (or reconnect from a sidechain uuid onto the
- * main-chain tip). No hub-user synthesis, batches, or `/clear` handling.
+ * Bind at most one pending hub-user onto a dangling parentUuid.
+ * Exactly one pending → unambiguous FIFO. Zero or many → deferred (#2852).
+ */
+function takeUnambiguousPending(pendingUsers: PendingHubUser[]): PendingHubUser {
+    if (pendingUsers.length === 0) {
+        throw new Error(DEFER_AMBIGUOUS)
+    }
+    if (pendingUsers.length > 1) {
+        throw new Error(DEFER_BATCH)
+    }
+    return pendingUsers.shift()!
+}
+
+/**
+ * Rebuild transcript from hub history for #2850:
+ * - Projected user rows (wire shape from sendClaudeSessionMessage) admitted
+ *   only when the bind is unambiguous: parent already known, or exactly one
+ *   pending prompt for a dangling parentUuid / remote bridge leaf.
+ * - No batches, no `/clear`, no fork (fork gated in ensure).
  */
 export function buildClaudeTranscriptLinesFromHubMessages(
     messages: readonly HubMessageForColdResume[],
     opts: ColdResumeBuildOptions
 ): RawJSONLines[] {
     const decline = coldResumeScopeDeclineReason(messages)
-    if (decline) {
-        throw new Error(decline)
-    }
+    if (decline) throw new Error(decline)
 
     const lines: RawJSONLines[] = []
     const knownUuids = new Set<string>()
     const mainChainUuids = new Set<string>()
     let lastLeaf: string | null = null
+    const pendingUsers: PendingHubUser[] = []
 
     for (const message of messages) {
         throwIfAborted(opts.signal)
-        const row = classifyHubMessage(message.content)
-        if (!row || row.kind !== 'raw') continue
+        const row = classifyHubMessage(message.content, {
+            createdAt: message.createdAt,
+            localId: message.localId,
+            invokedAt: message.invokedAt
+        })
+        if (!row) continue
+        if (row.kind === 'clear-boundary') continue
+        if (row.kind === 'hub-user') {
+            pendingUsers.push({ text: row.text, createdAt: row.createdAt })
+            continue
+        }
 
-        // Drop foreign-session raw rows (pre-clear / other native ids).
         if (row.originalSessionId && row.originalSessionId !== opts.sessionId) {
             continue
         }
@@ -181,17 +272,52 @@ export function buildClaudeTranscriptLinesFromHubMessages(
         const isMainChainTurn =
             (data.type === 'user' || data.type === 'assistant')
             && data.isSidechain !== true
+        const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
 
         if (isMainChainTurn && parentUuid && !mainChainUuids.has(parentUuid)) {
             if (knownUuids.has(parentUuid)) {
-                // Parent exists only on a sidechain — reconnect to main tip.
                 data.parentUuid = lastLeaf
             } else {
-                // Dangling parent would need hub-user / placeholder recovery (#2852).
-                throw new Error(
-                    'web/hub prompt reconstruction is deferred (see tiann/hapi#2852)'
-                )
+                const pending = takeUnambiguousPending(pendingUsers)
+                lines.push(synthesizeUser({
+                    uuid: parentUuid,
+                    parentUuid: lastLeaf,
+                    text: pending.text,
+                    sessionId: opts.sessionId,
+                    cwd: opts.cwd,
+                    createdAt: pending.createdAt,
+                    timestampHint
+                }))
+                knownUuids.add(parentUuid)
+                mainChainUuids.add(parentUuid)
+                lastLeaf = parentUuid
             }
+        } else if (
+            data.type === 'assistant'
+            && data.isSidechain !== true
+            && pendingUsers.length > 0
+            && parentUuid === lastLeaf
+        ) {
+            // Remote converter parents the next assistant onto the previous leaf.
+            if (pendingUsers.length > 1) throw new Error(DEFER_BATCH)
+            const pending = pendingUsers.shift()!
+            const uuid = randomUUID()
+            lines.push(synthesizeUser({
+                uuid,
+                parentUuid: lastLeaf,
+                text: pending.text,
+                sessionId: opts.sessionId,
+                cwd: opts.cwd,
+                createdAt: pending.createdAt,
+                timestampHint
+            }))
+            knownUuids.add(uuid)
+            mainChainUuids.add(uuid)
+            lastLeaf = uuid
+            data.parentUuid = uuid
+        } else if (pendingUsers.length > 1) {
+            // Multiple pending without an unambiguous bind site yet.
+            throw new Error(DEFER_BATCH)
         }
 
         lines.push(data as RawJSONLines)
@@ -203,6 +329,11 @@ export function buildClaudeTranscriptLinesFromHubMessages(
                 lastLeaf = uuid
             }
         }
+    }
+
+    if (pendingUsers.length > 0) {
+        // Trailing unanswered prompts cannot attach to Claude's chain.
+        throw new Error(DEFER_AMBIGUOUS)
     }
 
     return lines
@@ -241,11 +372,6 @@ export type EnsureClaudeColdResumeResult =
     | { status: 'reconstituted'; path: string; lineCount: number }
     | { status: 'unavailable'; reason: string; hubMessageCount?: number }
 
-/**
- * Publish only after the full body is on disk. Async temp write + hardlink
- * (EEXIST = someone else won) so the launch AbortSignal can land during I/O.
- * Filesystems without hardlinks return unsupported rather than replacing.
- */
 async function publishTranscriptAtomically(
     targetPath: string,
     body: string,
@@ -301,16 +427,11 @@ export function isClaudeSessionId(value: string): boolean {
     return CLAUDE_SESSION_ID_RE.test(value)
 }
 
-/**
- * When the local Claude transcript is missing, rebuild it from hub **raw**
- * agent rows at the path Claude Code's `--resume <id>` expects.
- */
 export async function ensureClaudeTranscriptFromHub(opts: {
     agentSessionId: string
     workingDirectory: string
     fetchMessages: FetchCliMessagesPage
     signal?: AbortSignal
-    /** Wall-clock deadline for launch-path soft-fail (Date.now() ms). */
     deadlineAt?: number
 }): Promise<EnsureClaudeColdResumeResult> {
     const throwIfPastDeadline = () => {
