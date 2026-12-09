@@ -47,20 +47,18 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
 
     const toolResultImages = new ClaudeToolResultImages();
 
-    // Seed from an argument-only resume UUID when this HAPI row owns the
-    // transcript: either we just reconstituted it, or a prior remote recovery
-    // left it present (switch-to-local before first prompt). Unmanaged native
-    // resumes have no hub history ids yet — leave the scanner unseeded so
-    // SessionStart can import. Fork resumes keep null until the child materializes.
+    // Seed from an argument-only resume UUID when cold resume found or rebuilt
+    // the transcript (including terminal-only history with no web prompt ids,
+    // and remote→local switch after a prior recovery left the file present).
+    // Fork resumes keep null until the child materializes. Unmanaged native
+    // import without a cold-resume hit still leaves the scanner unseeded.
     const forkResume = Boolean(session.claudeArgs?.includes('--fork-session'))
     const resumeId = resolveColdResumeAgentSessionId(session.sessionId, session.claudeArgs)
-    const historyIds = session.client.getMetadata()?.conversationHistoryEntryIds
-    const hapiOwnedResume = Boolean(historyIds && Object.keys(historyIds).length > 0)
+    const coldResumeHit = cold?.status === 'reconstituted' || cold?.status === 'present'
     const scannerSessionId = forkResume
         ? session.sessionId
         : (session.sessionId
-            ?? (cold?.status === 'reconstituted' ? resumeId : null)
-            ?? (cold?.status === 'present' && hapiOwnedResume ? resumeId : null)
+            ?? (coldResumeHit ? resumeId : null)
             ?? null)
 
     // Create scanner

@@ -289,25 +289,13 @@ describe('claudeLocalLauncher message filtering', () => {
         expect(sentMessages).toHaveLength(0)
     })
 
-    it('does not seed the scanner from an unmanaged UUID --resume when sessionId is null', async () => {
+    it('seeds the scanner from a UUID --resume when cold resume finds the transcript present', async () => {
+        // Terminal-only history often has no conversationHistoryEntryIds; seed
+        // whenever cold resume hit present/reconstituted so remote→local switch
+        // and argument-only resume do not re-upload the rebuilt file.
         const { session } = createSessionStub()
         session.sessionId = null as never
         session.claudeArgs = ['--resume', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa']
-        await claudeLocalLauncher(session as never)
-        // Mocked cold resume returns present (existing file) — leave unseeded so
-        // SessionStart can import unmanaged history into a new HAPI row.
-        expect(harness.scannerSessionId).toBeNull()
-    })
-
-    it('seeds the scanner when a prior remote recovery left the transcript present on a HAPI-owned row', async () => {
-        const { session, setMetadata } = createSessionStub()
-        session.sessionId = null as never
-        session.claudeArgs = ['--resume', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa']
-        setMetadata({
-            path: '/tmp/test',
-            host: 'localhost',
-            conversationHistoryEntryIds: { 'local-1': 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' }
-        })
         await claudeLocalLauncher(session as never)
         expect(harness.scannerSessionId).toBe('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
     })

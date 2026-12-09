@@ -6,8 +6,7 @@ import {
 } from './ensureClaudeColdResume'
 
 // No claudeCheckSession mock: tests use working directories with no transcript on
-// disk so the check naturally returns false (avoids leaking a mock into the
-// sibling coldResumeTranscript ensure/publish tests in the same vitest run).
+// disk so the check naturally returns false.
 
 describe('resolveColdResumeAgentSessionId', () => {
     it('prefers the live session id and falls back to a UUID --resume arg', () => {

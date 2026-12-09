@@ -43,24 +43,24 @@ export function summarizeColdResumeError(
     return error instanceof Error ? error.message : 'unknown error'
 }
 
-async function loadColdResumeSessionHints(
+async function assertNotForkedSession(
     api: Pick<ApiClient, 'getSession'>,
     hapiSessionId: string,
     signal?: AbortSignal
-): Promise<{
-    promptIdsByLocalId?: Readonly<Record<string, string>>
-    forkedFrom: boolean
-}> {
-    // Metadata failures must not soft-default to "no fork": a later attempt
-    // would skip recovery after a truncated publish. Propagate so launch soft-
-    // fail / explicit resume can retry. Fork reconstruction is #2852.
+): Promise<EnsureClaudeColdResumeResult | null> {
+    // Metadata failures must not soft-default to "no fork". Propagate so launch
+    // soft-fail / explicit resume can retry. Fork reconstruction is #2852.
     const session = await api.getSession(hapiSessionId, { signal })
-    const ids = session.metadata?.conversationHistoryEntryIds
-    return {
-        promptIdsByLocalId: ids && Object.keys(ids).length > 0 ? ids : undefined,
-        forkedFrom: typeof session.metadata?.forkedFrom === 'string'
-            && session.metadata.forkedFrom.length > 0
+    if (
+        typeof session.metadata?.forkedFrom === 'string'
+        && session.metadata.forkedFrom.length > 0
+    ) {
+        return {
+            status: 'unavailable',
+            reason: 'fork cold-resume reconstruction is deferred (see tiann/hapi#2852)'
+        }
     }
+    return null
 }
 
 /** Reconstitute a missing Claude transcript from hub messages via the CLI API. */
@@ -74,20 +74,13 @@ export async function ensureClaudeColdResumeFromApi(
         deadlineAt?: number
     }
 ): Promise<EnsureClaudeColdResumeResult> {
-    const hints = await loadColdResumeSessionHints(api, opts.hapiSessionId, opts.signal)
-    if (hints.forkedFrom) {
-        // Slim #2850: fork inherited-prefix reconstruction is #2852.
-        return {
-            status: 'unavailable',
-            reason: 'fork cold-resume reconstruction is deferred (see tiann/hapi#2852)'
-        }
-    }
+    const forkDecline = await assertNotForkedSession(api, opts.hapiSessionId, opts.signal)
+    if (forkDecline) return forkDecline
     return ensureClaudeTranscriptFromHub({
         agentSessionId: opts.agentSessionId,
         workingDirectory: opts.workingDirectory,
         signal: opts.signal,
         deadlineAt: opts.deadlineAt,
-        promptIdsByLocalId: hints.promptIdsByLocalId,
         fetchMessages: async (afterSeq, limit) => {
             const page = await api.listCliSessionMessages(opts.hapiSessionId, {
                 afterSeq,
@@ -136,9 +129,6 @@ function rejectWhenAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise
  * Failures are soft: a slow or unreachable hub must never block launch. The
  * explicit `hapi claude --resume` path calls `ensureClaudeColdResumeFromApi`
  * directly and can still hard-fail when reconstitution is required.
- *
- * Timed-out fetches are aborted so a late write cannot overwrite a transcript
- * that a later launch attempt already reconstituted and Claude is appending to.
  */
 export async function maybeReconstituteClaudeTranscriptBeforeLaunch(opts: {
     api: Pick<ApiClient, 'listCliSessionMessages' | 'getSession'>
