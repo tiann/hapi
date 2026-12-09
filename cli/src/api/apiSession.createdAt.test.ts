@@ -128,6 +128,7 @@ describe('sendClaudeSessionMessage createdAt propagation', () => {
         const body = {
             type: 'user',
             uuid: 'user-1',
+            parentUuid: null,
             userType: 'external',
             isSidechain: false,
             timestamp: '2024-03-10T00:00:00.000Z',
@@ -142,10 +143,36 @@ describe('sendClaudeSessionMessage createdAt propagation', () => {
         expect(payload.createdAt).toBe(Date.parse(body.timestamp!))
         expect(payload.message).toMatchObject({
             role: 'user',
-            meta: { sentFrom: 'cli' }
+            meta: { sentFrom: 'cli', uuid: 'user-1', parentUuid: null }
         })
         expect((payload.message as { meta?: { isTranscriptEcho?: boolean } }).meta?.isTranscriptEcho)
             .not.toBe(true)
+    })
+
+    it('projects native uuid/parentUuid onto user meta for cold resume (#2853)', () => {
+        const { client, fakeSocket } = makeClient()
+        const body = {
+            type: 'user',
+            uuid: '11111111-1111-1111-1111-111111111111',
+            parentUuid: '00000000-0000-0000-0000-000000000000',
+            userType: 'external',
+            isSidechain: false,
+            timestamp: '2024-03-10T00:00:00.000Z',
+            message: { role: 'user', content: 'say lol' }
+        } as unknown as RawJSONLines
+
+        client.sendClaudeSessionMessage(body)
+
+        const [, payload] = fakeSocket.emit.mock.calls[0] as [string, Record<string, unknown>]
+        expect(payload.message).toMatchObject({
+            role: 'user',
+            content: { type: 'text', text: 'say lol' },
+            meta: {
+                sentFrom: 'cli',
+                uuid: '11111111-1111-1111-1111-111111111111',
+                parentUuid: '00000000-0000-0000-0000-000000000000'
+            }
+        })
     })
 
     it('remote hub prompt: matching Claude transcript row stamps isTranscriptEcho', () => {
@@ -155,6 +182,7 @@ describe('sendClaudeSessionMessage createdAt propagation', () => {
         client.sendClaudeSessionMessage({
             type: 'user',
             uuid: 'user-echo-1',
+            parentUuid: null,
             userType: 'external',
             isSidechain: false,
             timestamp: '2024-03-10T00:00:00.000Z',
@@ -164,7 +192,12 @@ describe('sendClaudeSessionMessage createdAt propagation', () => {
         const [, payload] = fakeSocket.emit.mock.calls[0] as [string, Record<string, unknown>]
         expect(payload.message).toMatchObject({
             role: 'user',
-            meta: { sentFrom: 'cli', isTranscriptEcho: true }
+            meta: {
+                sentFrom: 'cli',
+                isTranscriptEcho: true,
+                uuid: 'user-echo-1',
+                parentUuid: null
+            }
         })
     })
 

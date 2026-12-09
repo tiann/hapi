@@ -269,21 +269,29 @@ export const CursorChatStoreStatusSchema = z.object({
 
 export type CursorChatStoreStatus = z.infer<typeof CursorChatStoreStatusSchema>
 
+/** CLI-authored import/projection meta. Closed Zod object — declare fields or they strip. */
+export const CliImportedMessageMetaSchema = z.object({
+    sentFrom: z.literal('cli'),
+    // Optional Claude chain ids when a projected/imported user row carries them (#2853).
+    uuid: z.string().optional(),
+    parentUuid: z.string().nullable().optional()
+})
+
 export const CodexImportedMessageSchema = z.union([
     z.object({
         role: z.literal('user'),
         content: z.object({ type: z.literal('text'), text: z.string() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     }),
     z.object({
         role: z.literal('agent'),
         content: z.object({ type: z.literal('codex'), data: z.unknown() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     }),
     z.object({
         role: z.literal('agent'),
         content: z.object({ type: z.literal('event'), data: z.unknown() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     })
 ])
 
@@ -407,12 +415,12 @@ export const ClaudeImportedMessageSchema = z.object({
         z.object({
             role: z.literal('user'),
             content: z.object({ type: z.literal('text'), text: z.string() }),
-            meta: z.object({ sentFrom: z.literal('cli') })
+            meta: CliImportedMessageMetaSchema
         }),
         z.object({
             role: z.literal('agent'),
             content: z.object({ type: z.literal('output'), data: z.unknown() }),
-            meta: z.object({ sentFrom: z.literal('cli') })
+            meta: CliImportedMessageMetaSchema
         })
     ])
 })

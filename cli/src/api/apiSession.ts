@@ -1141,7 +1141,17 @@ if (isReconnect) {
                 },
                 meta: {
                     sentFrom: 'cli',
-                    ...(isTranscriptEcho ? { isTranscriptEcho: true } : {})
+                    ...(isTranscriptEcho ? { isTranscriptEcho: true } : {}),
+                    // Preserve native chain identity for hub-backed cold resume (#2853).
+                    // Declared on MessageMetaSchema — Zod would strip undeclared keys.
+                    ...(typeof body.uuid === 'string' ? { uuid: body.uuid } : {}),
+                    ...('parentUuid' in body
+                        ? {
+                            parentUuid: typeof body.parentUuid === 'string'
+                                ? body.parentUuid
+                                : null
+                        }
+                        : {})
                 }
             }
         } else {
