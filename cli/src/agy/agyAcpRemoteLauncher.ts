@@ -558,7 +558,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.backendLost = true;
                     this.stopMcpBridge();
                     if (!this.shouldExit) this.reportTurnError(`Failed to restart Antigravity after Stop: ${errorMessage(error)}`);
-                    break;
+                    if (this.shouldExit || session.queue.isClosed()) break;
+                    this.stoppedBackendRetirement = Promise.resolve(true);
+                    const retrySignal = this.abortController.signal;
+                    try {
+                        await waitForWake(retrySignal, (wake) => session.queue.setOnMessage(wake));
+                    } finally {
+                        session.queue.setOnMessage(null);
+                    }
+                    if (session.queue.isClosed()) break;
                 }
                 continue;
             }

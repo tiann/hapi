@@ -4056,10 +4056,13 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         const replacement = new FakeAgyBackend();
+        const recovered = new FakeAgyBackend();
         replacement.resumeError = new Error('resume rejected');
         let releaseSetup!: () => void;
         backend.setModelGate = new Promise<void>((resolve) => { releaseSetup = resolve; });
-        const { run } = launch(session, [backend, replacement]);
+        const { run } = launch(session, [backend, replacement, recovered]);
+        let ended = false;
+        void run.then(() => { ended = true; });
         await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
         const bridgeOpts = mcpBridgeHarness.calls[0]!.options as {
             authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<unknown>;
@@ -4079,6 +4082,12 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(replacement.newSessionConfigs).toHaveLength(0);
         expect(replacement.prompts).toHaveLength(0);
         expect(queue.peekByLocalId('next')?.message).toBe('next prompt');
+        expect(ended).toBe(false);
+        expect(queue.cancelByLocalId('next')).toBe(true);
+        queue.push('retry', REVIEW, 'retry');
+        await vi.waitFor(() => expect(recovered.prompts).toHaveLength(1));
+        expect(recovered.resumeCalls).toEqual(['agy-conv-new']);
+        expect(recovered.newSessionConfigs).toHaveLength(0);
         queue.close();
         await run;
     });
