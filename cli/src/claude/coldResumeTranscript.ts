@@ -1,14 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import {
-    closeSync,
     existsSync,
-    linkSync,
     mkdirSync,
-    openSync,
-    readFileSync,
-    unlinkSync,
-    writeSync
+    readFileSync
 } from 'node:fs'
+import { link, open, unlink } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import type { RawJSONLines } from './types'
 import { claudeCheckSession } from './utils/claudeCheckSession'
@@ -31,8 +27,6 @@ export type ColdResumeBuildOptions = {
     cwd: string
     /** Hub localId → native Claude user uuid (fork/rewind controls). */
     promptIdsByLocalId?: Readonly<Record<string, string>>
-    /** When true (HAPI forkedFrom), keep foreign-session inherited rows. */
-    keepInheritedPrefix?: boolean
     signal?: AbortSignal
 }
 
@@ -204,18 +198,43 @@ function synthesizeUser(opts: {
 }
 
 /**
- * Drop pre-clear foreign-session rows. Fork sessions pass keepInheritedPrefix
- * (metadata.forkedFrom) so a remote child with no current-id turns yet keeps
- * the hub-copied prefix. A later /clear still wins: clear-boundary markers or
- * current-id turns that do not parent into the inherited set drop the prefix.
+ * Drop pre-clear foreign-session rows using confirmed native evidence only.
+ *
+ * A hub `/clear` text marker alone is not enough (consumed clear that failed to
+ * rotate can still parent into pre-clear uuids). Keep the prefix only when a
+ * current-session main-chain turn parents into a foreign uuid. Fork inherited
+ * prefixes are out of scope for slim #2850 — see #2852.
  */
 function clearBoundaryStartIndex(
     classified: Array<ClassifiedHubRow | null>,
-    resumeSessionId: string,
-    keepInheritedPrefix: boolean
+    resumeSessionId: string
 ): number {
+    const uuidAt = (index: number): string | null => {
+        const row = classified[index]
+        if (!row || row.kind !== 'raw') return null
+        return leafUuid(row.data)
+    }
+    const mainChainParentAt = (
+        from: number
+    ): { index: number; parentUuid: string | null } | null => {
+        for (let i = from; i < classified.length; i++) {
+            const row = classified[i]
+            if (!row || row.kind !== 'raw') continue
+            if (row.originalSessionId !== resumeSessionId) continue
+            const data = row.data
+            const isMainChainTurn =
+                (data.type === 'user' || data.type === 'assistant')
+                && data.isSidechain !== true
+            if (!isMainChainTurn) continue
+            return {
+                index: i,
+                parentUuid: typeof data.parentUuid === 'string' ? data.parentUuid : null
+            }
+        }
+        return null
+    }
+
     const foreignUuids = new Set<string>()
-    let firstCurrent = -1
     let hasForeign = false
     let lastForeignRaw = -1
     let lastClearBoundary = -1
@@ -228,10 +247,6 @@ function clearBoundaryStartIndex(
             continue
         }
         if (row.kind !== 'raw') continue
-        if (row.originalSessionId === resumeSessionId) {
-            if (firstCurrent < 0) firstCurrent = i
-            continue
-        }
         if (row.originalSessionId && row.originalSessionId !== resumeSessionId) {
             hasForeign = true
             lastForeignRaw = i
@@ -242,53 +257,25 @@ function clearBoundaryStartIndex(
 
     if (!hasForeign) return 0
 
-    // /clear after a fork (forkedFrom may still be set): drop through the clear,
-    // keeping any hub-users that arrived after the clear marker.
     if (lastClearBoundary >= 0) {
-        return lastClearBoundary + 1
-    }
-
-    // No current-id turns yet: keep inherited prefix only for an uncleared fork.
-    if (firstCurrent < 0) {
-        return keepInheritedPrefix ? 0 : classified.length
-    }
-
-    if (keepInheritedPrefix) {
-        for (let i = firstCurrent; i < classified.length; i++) {
-            const row = classified[i]
-            if (!row || row.kind !== 'raw') continue
-            if (row.originalSessionId !== resumeSessionId) continue
-            const data = row.data
-            const isMainChainTurn =
-                (data.type === 'user' || data.type === 'assistant')
-                && data.isSidechain !== true
-            if (!isMainChainTurn) continue
-            const parentUuid = typeof data.parentUuid === 'string' ? data.parentUuid : null
-            if (parentUuid && foreignUuids.has(parentUuid)) return 0
-            // Remote fork: first child assistant often parents to a filtered init
-            // uuid. Keep the inherited prefix when forkedFrom said so and there
-            // was no /clear marker.
-            return 0
+        const preClearUuids = new Set<string>()
+        for (let i = 0; i <= lastClearBoundary; i++) {
+            const uuid = uuidAt(i)
+            if (uuid) preClearUuids.add(uuid)
         }
-        return 0
-    }
-
-    for (let i = firstCurrent; i < classified.length; i++) {
-        const row = classified[i]
-        if (!row || row.kind !== 'raw') continue
-        if (row.originalSessionId !== resumeSessionId) continue
-        const data = row.data
-        const isMainChainTurn =
-            (data.type === 'user' || data.type === 'assistant')
-            && data.isSidechain !== true
-        if (!isMainChainTurn) continue
-        const parentUuid = typeof data.parentUuid === 'string' ? data.parentUuid : null
-        if (parentUuid && foreignUuids.has(parentUuid)) {
-            return 0
+        const after = mainChainParentAt(lastClearBoundary + 1)
+        // Clear failed to rotate when the next current turn still parents into
+        // pre-clear history — ignore the text marker.
+        if (after?.parentUuid && preClearUuids.has(after.parentUuid)) {
+            // fall through to foreign-link check
+        } else {
+            return lastClearBoundary + 1
         }
-        return lastForeignRaw + 1
     }
 
+    const first = mainChainParentAt(0)
+    if (!first) return classified.length
+    if (first.parentUuid && foreignUuids.has(first.parentUuid)) return 0
     return lastForeignRaw + 1
 }
 
@@ -324,7 +311,7 @@ function takePendingUsers(
         promptUuid: string | null
         promptIdsByLocalId?: Readonly<Record<string, string>>
     }
-): { text: string; createdAt?: number; uuid: string } {
+): { text: string; createdAt?: number; invokedAt?: number | null; uuid: string } {
     const { promptUuid, promptIdsByLocalId } = opts
 
     const takeMappedBatch = (targetUuid: string): PendingHubUser[] | null => {
@@ -355,6 +342,7 @@ function takePendingUsers(
             return {
                 text: mapped.map((item) => item.text).join('\n'),
                 createdAt: mapped[0]?.createdAt,
+                invokedAt: mapped[0]?.invokedAt,
                 uuid: promptUuid
             }
         }
@@ -374,6 +362,7 @@ function takePendingUsers(
                 return {
                     text: mapped.map((item) => item.text).join('\n'),
                     createdAt: mapped[0]?.createdAt,
+                    invokedAt: mapped[0]?.invokedAt,
                     uuid: earliestMapped.uuid
                 }
             }
@@ -394,6 +383,7 @@ function takePendingUsers(
     return {
         text: chosen.text,
         createdAt: chosen.createdAt,
+        invokedAt: chosen.invokedAt,
         uuid: promptUuid ?? randomUUID()
     }
 }
@@ -423,14 +413,13 @@ export function buildClaudeTranscriptLinesFromHubMessages(
         invokedAt: message.invokedAt
     }))
 
-    const dropBefore = clearBoundaryStartIndex(
-        classified,
-        opts.sessionId,
-        opts.keepInheritedPrefix === true
-    )
+    const dropBefore = clearBoundaryStartIndex(classified, opts.sessionId)
     const lines: RawJSONLines[] = []
     const knownUuids = new Set<string>()
+    const mainChainUuids = new Set<string>()
     let lastLeaf: string | null = null
+    /** Hub invokedAt of the user turn currently open — never runner createdAt. */
+    let turnInvokedAt: number | null = null
     const pendingUsers: PendingHubUser[] = []
 
     for (let index = dropBefore; index < classified.length; index++) {
@@ -450,10 +439,8 @@ export function buildClaudeTranscriptLinesFromHubMessages(
         }
 
         let data = { ...row.data }
-        // Forked HAPI sessions copy the parent's raw transcript rows into the
-        // child hub history, still carrying the source Claude sessionId. Keep
-        // those inherited turns (when clearBoundaryStartIndex retained them)
-        // and rewrite them onto the resume id.
+        // Foreign-session rows retained by clearBoundaryStartIndex (linked into
+        // the current conversation) are rewritten onto the resume id.
         if (typeof data.sessionId !== 'string' || data.sessionId !== opts.sessionId) {
             data.sessionId = opts.sessionId
         }
@@ -465,51 +452,67 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             (data.type === 'user' || data.type === 'assistant')
             && data.isSidechain !== true
         const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
-        const hubCreatedAt = row.createdAt
 
-        if (isMainChainTurn && parentUuid && !knownUuids.has(parentUuid)) {
-            // Exact mapped parentUuid wins. A filtered SDK init parent (no exact
-            // mapping) may still own a mapped batch when every pending row is
-            // mapped — then reparent. Never steal a later mapped prompt over an
-            // earlier unmapped one.
-            const hasExactMapped = pendingUsers.some(
-                (pending) => mappedUuidFor(pending, opts.promptIdsByLocalId) === parentUuid
-            )
-            const unmappedPending = pendingUsers.filter(
-                (pending) => !mappedUuidFor(pending, opts.promptIdsByLocalId)
-            )
-            const mappedOnlyInitParent = !hasExactMapped
-                && unmappedPending.length === 0
-                && pendingUsers.some((pending) => mappedUuidFor(pending, opts.promptIdsByLocalId))
-            const pending = takePendingUsers(pendingUsers, {
-                promptUuid: mappedOnlyInitParent ? null : parentUuid,
-                promptIdsByLocalId: opts.promptIdsByLocalId
-            })
-            lines.push(synthesizeUser({
-                uuid: pending.uuid,
-                parentUuid: lastLeaf,
-                text: pending.text,
-                sessionId: opts.sessionId,
-                cwd: opts.cwd,
-                createdAt: pending.createdAt,
-                timestampHint
-            }))
-            knownUuids.add(pending.uuid)
-            lastLeaf = pending.uuid
-            if (mappedOnlyInitParent && pending.uuid !== parentUuid) {
-                data.parentUuid = pending.uuid
+        if (isMainChainTurn && parentUuid && !mainChainUuids.has(parentUuid)) {
+            if (knownUuids.has(parentUuid)) {
+                // Parent exists only on a sidechain — reconnect to main tip.
+                data.parentUuid = lastLeaf
+            } else {
+                const hasExactMapped = pendingUsers.some(
+                    (pending) => mappedUuidFor(pending, opts.promptIdsByLocalId) === parentUuid
+                )
+                const unmappedPending = pendingUsers.filter(
+                    (pending) => !mappedUuidFor(pending, opts.promptIdsByLocalId)
+                )
+                if (!hasExactMapped && unmappedPending.length === 0) {
+                    // Filtered/missing parent with only later mapped prompts
+                    // pending: placeholder for this uuid — do not steal them.
+                    lines.push(synthesizeUser({
+                        uuid: parentUuid,
+                        parentUuid: lastLeaf,
+                        text: PLACEHOLDER_TEXT,
+                        sessionId: opts.sessionId,
+                        cwd: opts.cwd,
+                        timestampHint
+                    }))
+                    knownUuids.add(parentUuid)
+                    mainChainUuids.add(parentUuid)
+                    lastLeaf = parentUuid
+                    turnInvokedAt = null
+                } else {
+                    // Bind pending text to the dangling parentUuid (exact map or FIFO).
+                    const pending = takePendingUsers(pendingUsers, {
+                        promptUuid: parentUuid,
+                        promptIdsByLocalId: opts.promptIdsByLocalId
+                    })
+                    lines.push(synthesizeUser({
+                        uuid: pending.uuid,
+                        parentUuid: lastLeaf,
+                        text: pending.text,
+                        sessionId: opts.sessionId,
+                        cwd: opts.cwd,
+                        createdAt: pending.createdAt,
+                        timestampHint
+                    }))
+                    knownUuids.add(pending.uuid)
+                    mainChainUuids.add(pending.uuid)
+                    lastLeaf = pending.uuid
+                    turnInvokedAt = pending.invokedAt ?? null
+                }
             }
         } else if (
             data.type === 'assistant'
             && data.isSidechain !== true
             && pendingUsers.length > 0
+            && parentUuid === lastLeaf
         ) {
-            // Keep prompts queued during this turn out of earlier assistants:
-            // only bridge hub-users already invoked by this row's hub createdAt.
+            // Remote converter parents the next assistant onto the previous
+            // leaf. Bridge using hub invokedAt vs this turn only — never the
+            // runner-stamped agent createdAt (#2852 owns deeper clock work).
             const deferred = pendingUsers.filter((pending) =>
                 pending.invokedAt != null
-                && hubCreatedAt != null
-                && pending.invokedAt > hubCreatedAt
+                && turnInvokedAt != null
+                && pending.invokedAt > turnInvokedAt
             )
             const eligible = pendingUsers.filter((pending) => !deferred.includes(pending))
             if (eligible.length > 0) {
@@ -529,7 +532,9 @@ export function buildClaudeTranscriptLinesFromHubMessages(
                     timestampHint
                 }))
                 knownUuids.add(pending.uuid)
+                mainChainUuids.add(pending.uuid)
                 lastLeaf = pending.uuid
+                turnInvokedAt = pending.invokedAt ?? turnInvokedAt
                 data.parentUuid = pending.uuid
                 pendingUsers.push(...deferred)
             }
@@ -540,6 +545,7 @@ export function buildClaudeTranscriptLinesFromHubMessages(
         if (uuid) {
             knownUuids.add(uuid)
             if (isMainChainTurn) {
+                mainChainUuids.add(uuid)
                 lastLeaf = uuid
             }
         }
@@ -596,35 +602,28 @@ export function isClaudeSessionId(value: string): boolean {
     return CLAUDE_SESSION_ID_RE.test(value)
 }
 
-function writeAllSync(fd: number, body: string, onChunk?: () => void): void {
-    const buffer = Buffer.from(body, 'utf8')
-    let offset = 0
-    while (offset < buffer.length) {
-        onChunk?.()
-        offset += writeSync(fd, buffer, offset, buffer.length - offset)
-    }
-}
-
 /**
- * Publish only after the full body is on disk. Temp file + hardlink (EEXIST =
- * someone else won) is the only no-replace publish path — filesystems without
- * hardlinks return unsupported rather than opening a visible partial target.
+ * Publish only after the full body is on disk. Async temp write + hardlink
+ * (EEXIST = someone else won) so the launch AbortSignal can land during I/O.
+ * Filesystems without hardlinks return unsupported rather than replacing.
  */
-function publishTranscriptAtomically(
+async function publishTranscriptAtomically(
     targetPath: string,
     body: string,
-    onChunk?: () => void
-): 'wrote' | 'exists' | 'unsupported' {
+    onProgress?: () => void
+): Promise<'wrote' | 'exists' | 'unsupported'> {
     const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
-    let fd: number | undefined
     try {
-        fd = openSync(temporaryPath, 'wx', 0o600)
-        writeAllSync(fd, body, onChunk)
-        closeSync(fd)
-        fd = undefined
-        onChunk?.()
+        onProgress?.()
+        const handle = await open(temporaryPath, 'wx', 0o600)
         try {
-            linkSync(temporaryPath, targetPath)
+            await handle.writeFile(body, 'utf8')
+        } finally {
+            await handle.close()
+        }
+        onProgress?.()
+        try {
+            await link(temporaryPath, targetPath)
             return 'wrote'
         } catch (error) {
             const code = (error as NodeJS.ErrnoException)?.code
@@ -638,10 +637,7 @@ function publishTranscriptAtomically(
         if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return 'exists'
         throw error
     } finally {
-        if (fd !== undefined) {
-            try { closeSync(fd) } catch { /* ignore */ }
-        }
-        try { unlinkSync(temporaryPath) } catch { /* ignore */ }
+        try { await unlink(temporaryPath) } catch { /* ignore */ }
     }
 }
 
@@ -668,7 +664,6 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     /** Wall-clock deadline for launch-path soft-fail (Date.now() ms). */
     deadlineAt?: number
     promptIdsByLocalId?: Readonly<Record<string, string>>
-    keepInheritedPrefix?: boolean
 }): Promise<EnsureClaudeColdResumeResult> {
     const throwIfPastDeadline = () => {
         if (opts.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) {
@@ -701,9 +696,10 @@ export async function ensureClaudeTranscriptFromHub(opts: {
         sessionId: opts.agentSessionId,
         cwd: opts.workingDirectory,
         promptIdsByLocalId: opts.promptIdsByLocalId,
-        keepInheritedPrefix: opts.keepInheritedPrefix,
         signal: opts.signal
     })
+    throwIfPastDeadline()
+    await new Promise<void>((resolve) => setImmediate(resolve))
     throwIfPastDeadline()
 
     if (lines.length === 0) {
@@ -740,7 +736,7 @@ export async function ensureClaudeTranscriptFromHub(opts: {
     }
     const body = lines.map((line) => JSON.stringify(line)).join('\n') + '\n'
     throwIfPastDeadline()
-    const published = publishTranscriptAtomically(targetPath, body, throwIfPastDeadline)
+    const published = await publishTranscriptAtomically(targetPath, body, throwIfPastDeadline)
     if (published === 'unsupported') {
         return {
             status: 'unavailable',

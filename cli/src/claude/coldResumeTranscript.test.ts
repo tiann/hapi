@@ -295,6 +295,40 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         expect(next).toMatchObject({ type: 'user', parentUuid: mainAsst, message: { content: 'after-sidechain' } })
     })
 
+    it('reconnects a main-chain continuation that parents into a sidechain uuid', () => {
+        const mainUser = '11111111-1111-1111-1111-111111111111'
+        const mainAsst = '22222222-2222-2222-2222-222222222222'
+        const sideAsst = '44444444-4444-4444-4444-444444444444'
+        const toolResult = '55555555-5555-5555-5555-555555555555'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('main', 1), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: mainAsst, parentUuid: mainUser, isSidechain: false,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'main' }] }
+                }, 2),
+                seq: 2
+            },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: sideAsst, parentUuid: mainAsst, isSidechain: true,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'sub' }] }
+                }, 3),
+                seq: 3
+            },
+            {
+                ...hubRaw({
+                    type: 'user', uuid: toolResult, parentUuid: sideAsst, isSidechain: false,
+                    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] }
+                }, 4),
+                seq: 4
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        const repaired = lines.find((line) => 'uuid' in line && line.uuid === toolResult)
+        expect(repaired).toMatchObject({ type: 'user', parentUuid: mainAsst })
+    })
+
     it('skips local-only /plan mode switches from pending hub users', () => {
         const userUuid = '11111111-1111-1111-1111-111111111111'
         const assistantUuid = '22222222-2222-2222-2222-222222222222'
@@ -401,7 +435,7 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         expect(lines[3]).toMatchObject({ type: 'assistant', uuid: a2, parentUuid: bridgedUser.uuid })
     })
 
-    it('keeps fork-inherited turns whose raw sessionId is the source conversation', () => {
+    it('drops unlinked foreign-session rows (fork inherited prefix is #2852)', () => {
         const sourceSession = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
         const oldUser = '11111111-1111-1111-1111-111111111111'
         const oldAsst = '22222222-2222-2222-2222-222222222222'
@@ -419,21 +453,20 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
             { ...hubUser('child turn', 3), seq: 3 },
             {
                 ...hubRaw({
-                    // Remote fork: first child assistant parents to its own init
-                    // event, not a copied source UUID — keepInheritedPrefix wins.
                     type: 'assistant', uuid: newAsst, parentUuid: initUuid, sessionId: SESSION_ID,
                     message: { role: 'assistant', content: [{ type: 'text', text: 'new' }] }
                 }, 4),
                 seq: 4
             }
-        ], { sessionId: SESSION_ID, cwd: CWD, keepInheritedPrefix: true })
+        ], { sessionId: SESSION_ID, cwd: CWD })
 
-        expect(lines).toHaveLength(4)
-        expect(lines[0]).toMatchObject({ type: 'user', message: { content: 'inherited' }, sessionId: SESSION_ID })
-        expect(lines[1]).toMatchObject({ type: 'assistant', uuid: oldAsst, sessionId: SESSION_ID })
-        expect(lines[2]).toMatchObject({ type: 'user', message: { content: 'child turn' } })
-        const bridgedUser = lines[2] as { uuid: string }
-        expect(lines[3]).toMatchObject({ type: 'assistant', uuid: newAsst, parentUuid: bridgedUser.uuid })
+        // Foreign prefix dropped; child hub prompt binds onto the dangling init parentUuid.
+        expect(lines.map((line) => ('uuid' in line ? line.uuid : null))).toEqual([initUuid, newAsst])
+        expect(lines[0]).toMatchObject({
+            type: 'user',
+            uuid: initUuid,
+            message: { content: 'child turn' }
+        })
     })
 
     it('returns no lines when /clear rotated the id before any new turn reached the hub', () => {
@@ -454,7 +487,7 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         expect(lines).toEqual([])
     })
 
-    it('honors /clear after a fork even when forkedFrom keepInheritedPrefix is set', () => {
+    it('honors a confirmed /clear boundary after foreign-session rows', () => {
         const sourceSession = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
         const oldUser = '11111111-1111-1111-1111-111111111111'
         const oldAsst = '22222222-2222-2222-2222-222222222222'
@@ -478,7 +511,7 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
                 }, 5),
                 seq: 5
             }
-        ], { sessionId: SESSION_ID, cwd: CWD, keepInheritedPrefix: true })
+        ], { sessionId: SESSION_ID, cwd: CWD })
 
         expect(lines.map((line) => ('uuid' in line ? line.uuid : null))).toEqual([newUser, newAsst])
         expect(lines[0]).toMatchObject({ message: { content: 'after clear' } })

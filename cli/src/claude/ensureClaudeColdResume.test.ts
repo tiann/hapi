@@ -5,9 +5,9 @@ import {
     resolveColdResumeAgentSessionId
 } from './ensureClaudeColdResume'
 
-vi.mock('./utils/claudeCheckSession', () => ({
-    claudeCheckSession: () => false
-}))
+// No claudeCheckSession mock: tests use working directories with no transcript on
+// disk so the check naturally returns false (avoids leaking a mock into the
+// sibling coldResumeTranscript ensure/publish tests in the same vitest run).
 
 describe('resolveColdResumeAgentSessionId', () => {
     it('prefers the live session id and falls back to a UUID --resume arg', () => {
@@ -85,5 +85,47 @@ describe('maybeReconstituteClaudeTranscriptBeforeLaunch', () => {
             reason: 'hub down'
         })
         expect(api.listCliSessionMessages).toHaveBeenCalled()
+    })
+
+    it('soft-fails fork sessions instead of rebuilding inherited prefixes (#2852)', async () => {
+        const api = {
+            getSession: vi.fn(async () => ({
+                metadata: { forkedFrom: 'cccccccc-cccc-cccc-cccc-cccccccccccc' }
+            })),
+            listCliSessionMessages: vi.fn(async () => {
+                throw new Error('should not fetch messages for forks in slim path')
+            })
+        }
+        await expect(maybeReconstituteClaudeTranscriptBeforeLaunch({
+            api: api as never,
+            hapiSessionId: 'hapi-1',
+            agentSessionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            workingDirectory: '/tmp/project',
+            timeoutMs: 1_000
+        })).resolves.toMatchObject({
+            status: 'unavailable',
+            reason: expect.stringContaining('#2852')
+        })
+        expect(api.listCliSessionMessages).not.toHaveBeenCalled()
+    })
+
+    it('soft-fails when session metadata cannot be read so a later attempt can retry', async () => {
+        const api = {
+            getSession: vi.fn(async () => {
+                throw new Error('metadata unavailable')
+            }),
+            listCliSessionMessages: vi.fn(async () => [])
+        }
+        await expect(maybeReconstituteClaudeTranscriptBeforeLaunch({
+            api: api as never,
+            hapiSessionId: 'hapi-1',
+            agentSessionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            workingDirectory: '/tmp/project',
+            timeoutMs: 1_000
+        })).resolves.toMatchObject({
+            status: 'unavailable',
+            reason: 'metadata unavailable'
+        })
+        expect(api.listCliSessionMessages).not.toHaveBeenCalled()
     })
 })

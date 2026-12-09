@@ -165,12 +165,13 @@ export class ApiClient {
         }
     }
 
-    async getSession(sessionId: string): Promise<Session> {
+    async getSession(sessionId: string, opts?: { signal?: AbortSignal }): Promise<Session> {
         const response = await axios.get(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}`,
             {
                 headers: this.authHeaders(),
-                timeout: 60_000
+                timeout: 60_000,
+                signal: opts?.signal
             }
         )
 

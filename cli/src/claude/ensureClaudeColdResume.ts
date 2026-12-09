@@ -45,21 +45,21 @@ export function summarizeColdResumeError(
 
 async function loadColdResumeSessionHints(
     api: Pick<ApiClient, 'getSession'>,
-    hapiSessionId: string
+    hapiSessionId: string,
+    signal?: AbortSignal
 ): Promise<{
     promptIdsByLocalId?: Readonly<Record<string, string>>
-    keepInheritedPrefix: boolean
+    forkedFrom: boolean
 }> {
-    try {
-        const session = await api.getSession(hapiSessionId)
-        const ids = session.metadata?.conversationHistoryEntryIds
-        return {
-            promptIdsByLocalId: ids && Object.keys(ids).length > 0 ? ids : undefined,
-            keepInheritedPrefix: typeof session.metadata?.forkedFrom === 'string'
-                && session.metadata.forkedFrom.length > 0
-        }
-    } catch {
-        return { keepInheritedPrefix: false }
+    // Metadata failures must not soft-default to "no fork": a later attempt
+    // would skip recovery after a truncated publish. Propagate so launch soft-
+    // fail / explicit resume can retry. Fork reconstruction is #2852.
+    const session = await api.getSession(hapiSessionId, { signal })
+    const ids = session.metadata?.conversationHistoryEntryIds
+    return {
+        promptIdsByLocalId: ids && Object.keys(ids).length > 0 ? ids : undefined,
+        forkedFrom: typeof session.metadata?.forkedFrom === 'string'
+            && session.metadata.forkedFrom.length > 0
     }
 }
 
@@ -74,14 +74,20 @@ export async function ensureClaudeColdResumeFromApi(
         deadlineAt?: number
     }
 ): Promise<EnsureClaudeColdResumeResult> {
-    const hints = await loadColdResumeSessionHints(api, opts.hapiSessionId)
+    const hints = await loadColdResumeSessionHints(api, opts.hapiSessionId, opts.signal)
+    if (hints.forkedFrom) {
+        // Slim #2850: fork inherited-prefix reconstruction is #2852.
+        return {
+            status: 'unavailable',
+            reason: 'fork cold-resume reconstruction is deferred (see tiann/hapi#2852)'
+        }
+    }
     return ensureClaudeTranscriptFromHub({
         agentSessionId: opts.agentSessionId,
         workingDirectory: opts.workingDirectory,
         signal: opts.signal,
         deadlineAt: opts.deadlineAt,
         promptIdsByLocalId: hints.promptIdsByLocalId,
-        keepInheritedPrefix: hints.keepInheritedPrefix,
         fetchMessages: async (afterSeq, limit) => {
             const page = await api.listCliSessionMessages(opts.hapiSessionId, {
                 afterSeq,
