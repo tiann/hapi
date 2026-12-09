@@ -36,6 +36,21 @@ export function assertLocalDisplayLinksTarget(
     throw new Error(LOCAL_SESSION_ONLY_ERROR)
 }
 
+/**
+ * Match standalone helper: a present-but-blank HAPI_API_URL is not unset.
+ * `initializeApiUrl` treats `""` as absent (falsy) and falls through to settings —
+ * which would POST CLI_API_TOKEN to the wrong hub. Refuse before auth.
+ */
+export function assertNonBlankHapiApiUrlOverride(
+    env: NodeJS.ProcessEnv = process.env,
+): void {
+    if (typeof env.HAPI_API_URL === 'string' && !env.HAPI_API_URL.trim()) {
+        throw new Error(
+            'HAPI_API_URL is set but empty/whitespace; refusing to fall back to settings hub',
+        )
+    }
+}
+
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
 function isLoopbackHostname(hostname: string): boolean {
@@ -261,6 +276,7 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     })
 
     assertLocalDisplayLinksTarget(parsed.sessionArg)
+    assertNonBlankHapiApiUrlOverride()
 
     await initializeToken()
     const headers = await authHeaders()

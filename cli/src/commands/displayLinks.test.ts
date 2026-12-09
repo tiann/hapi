@@ -1,15 +1,18 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
     HAPI_CURSOR_ORIGIN_SESSION_ID_ENV,
     HAPI_SESSION_ID_ENV,
     resolveDisplayLinksOwningSessionId,
 } from '@/agent/hapiSessionEnv'
 import { configuration } from '@/configuration'
+import * as tokenInit from '@/ui/tokenInit'
 import {
     assertDisplayLinksPaintBase,
     assertLocalDisplayLinksTarget,
+    assertNonBlankHapiApiUrlOverride,
     displayLinksAuthRequestHeaders,
     displayLinksSessionRequestHeaders,
+    handleDisplayLinksCommand,
     parseDisplayLinksArgs,
 } from './displayLinks'
 
@@ -164,5 +167,38 @@ describe('display-links hub extra headers', () => {
             Cookie: 'CF_Authorization=from-settings',
             Authorization: 'Bearer jwt-token',
         })
+    })
+})
+
+describe('assertNonBlankHapiApiUrlOverride', () => {
+    it('allows absent and nonempty overrides', () => {
+        expect(() => assertNonBlankHapiApiUrlOverride({})).not.toThrow()
+        expect(() => assertNonBlankHapiApiUrlOverride({
+            HAPI_API_URL: 'http://127.0.0.1:3006',
+        })).not.toThrow()
+    })
+
+    it('rejects empty and whitespace-only overrides', () => {
+        expect(() => assertNonBlankHapiApiUrlOverride({ HAPI_API_URL: '' })).toThrow(/empty\/whitespace/)
+        expect(() => assertNonBlankHapiApiUrlOverride({ HAPI_API_URL: '   ' })).toThrow(/empty\/whitespace/)
+    })
+})
+
+describe('handleDisplayLinksCommand blank hub override', () => {
+    const previousApiUrl = process.env.HAPI_API_URL
+
+    afterEach(() => {
+        vi.restoreAllMocks()
+        if (previousApiUrl === undefined) delete process.env.HAPI_API_URL
+        else process.env.HAPI_API_URL = previousApiUrl
+    })
+
+    it('does not initializeToken or fetch the hub when HAPI_API_URL is blank', async () => {
+        process.env.HAPI_API_URL = '   '
+        const initSpy = vi.spyOn(tokenInit, 'initializeToken').mockResolvedValue(undefined as never)
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
+        await expect(handleDisplayLinksCommand(['https://example.com/report'])).rejects.toThrow(/empty\/whitespace/)
+        expect(initSpy).not.toHaveBeenCalled()
+        expect(fetchSpy).not.toHaveBeenCalled()
     })
 })
