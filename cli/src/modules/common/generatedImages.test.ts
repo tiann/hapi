@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { configuration } from '@/configuration'
-import { setGeneratedMediaSession } from './generatedImages'
+import { setGeneratedMediaSession, resetGeneratedMediaSessionForTesting } from './generatedImages'
 import { clearGeneratedImages, decodeGeneratedImageBase64, detectAudioMimeType, detectDisplayMediaMimeType, detectImageMimeType, detectVideoMimeType, flushGeneratedImageDiskWritesForTesting, getGeneratedImage, MAX_GENERATED_IMAGE_BASE64_CHARS, MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile, registerGeneratedImage, registerGeneratedImageFromAcpBlock, registerGeneratedImageFromPath, resetGeneratedImageMemoryCacheForTesting, resolveGeneratedImage, safeAcpFileName } from './generatedImages'
 
 const execFileAsync = promisify(execFile)
@@ -24,6 +24,7 @@ describe('generatedImages', () => {
         process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = suiteCacheDir
         previousToken = configuration.cliApiToken
         configuration._setCliApiToken('generated-images-test-namespace')
+        resetGeneratedMediaSessionForTesting()
         setGeneratedMediaSession('generated-images-test-session')
     })
 
@@ -37,6 +38,24 @@ describe('generatedImages', () => {
             process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevCacheDirOverride
         }
         await rm(suiteCacheDir, { recursive: true, force: true })
+    })
+    it('keeps media owned by the publishing session after another session starts', async () => {
+        const path = join(suiteCacheDir, 'shared-session-test.png')
+        await writeFile(path, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+        setGeneratedMediaSession('second-session')
+        const media = await registerGeneratedImageFromPath({
+            id: 'first-session-media',
+            path,
+            sessionId: 'generated-images-test-session'
+        })
+        expect(media).not.toBeNull()
+        expect(await resolveGeneratedImage('first-session-media', 'generated-images-test-session')).not.toBeNull()
+        expect(await resolveGeneratedImage('first-session-media', 'second-session')).toBeNull()
+        registerGeneratedImage({ id: 'unscoped-media', path, mimeType: 'image/png', bytes: Buffer.from('unscoped') })
+        expect(await resolveGeneratedImage('unscoped-media', 'generated-images-test-session')).toBeNull()
+        expect(await resolveGeneratedImage('unscoped-media', 'second-session')).toBeNull()
+        resetGeneratedMediaSessionForTesting()
+        setGeneratedMediaSession('generated-images-test-session')
     })
     it('recovers only the owning hub, namespace and session in a fresh process', async () => {
         registerGeneratedImage({

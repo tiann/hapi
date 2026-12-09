@@ -95,13 +95,22 @@ let generatedImageBytes = 0
 let pendingDiskWriteCount = 0
 let pendingDiskWriteBytes = 0
 let generatedMediaSessionId: string | undefined
+let hasMultipleMediaSessions = false
 const unscopedMediaKey = randomUUID()
 
 export function setGeneratedMediaSession(sessionId: string): void {
-    generatedMediaSessionId = sessionId
+    if (generatedMediaSessionId && generatedMediaSessionId !== sessionId) {
+        hasMultipleMediaSessions = true
+    }
+    if (!hasMultipleMediaSessions) generatedMediaSessionId = sessionId
 }
 
-function scopedMediaKey(id: string, sessionId = generatedMediaSessionId): string {
+export function resetGeneratedMediaSessionForTesting(): void {
+    generatedMediaSessionId = undefined
+    hasMultipleMediaSessions = false
+}
+
+function scopedMediaKey(id: string, sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId): string {
     return createHash('sha256')
         .update(JSON.stringify([configuration.apiUrl, configuration.cliApiToken || unscopedMediaKey, sessionId || unscopedMediaKey, id]))
         .digest('hex')
@@ -167,8 +176,8 @@ async function pruneDiskCache(cacheDir: string, generation: number): Promise<voi
     }
 }
 
-function scheduleSnapshotWrite(metadata: GeneratedImageMetadata, key: string): void {
-    if (!generatedMediaSessionId || !configuration.cliApiToken) return
+function scheduleSnapshotWrite(metadata: GeneratedImageMetadata, key: string, sessionId?: string): void {
+    if (!sessionId || !configuration.cliApiToken) return
     const byteLength = metadata.content.byteLength
     if (
         pendingDiskWriteCount >= MAX_PENDING_SNAPSHOT_COUNT
@@ -475,7 +484,7 @@ function ascii(bytes: Uint8Array, start: number, end: number): string {
     return String.fromCharCode(...bytes.subarray(start, end))
 }
 
-export function registerGeneratedImage(args: { id: string; path: string; mimeType: string; bytes: Uint8Array; fileName?: string | null }): GeneratedImageMetadata {
+export function registerGeneratedImage(args: { id: string; path: string; mimeType: string; bytes: Uint8Array; fileName?: string | null; sessionId?: string }): GeneratedImageMetadata {
     const content = Buffer.from(args.bytes)
     if (content.byteLength > MAX_GENERATED_IMAGE_BYTES) {
         throw new Error('File is too large to display inline')
@@ -493,9 +502,10 @@ export function registerGeneratedImage(args: { id: string; path: string; mimeTyp
         mimeType: args.mimeType,
         createdAt: Date.now()
     }
-    const key = scopedMediaKey(metadata.id)
+    const sessionId = args.sessionId ?? (hasMultipleMediaSessions ? undefined : generatedMediaSessionId)
+    const key = scopedMediaKey(metadata.id, sessionId)
     storeInMemoryGeneratedImage(metadata, key)
-    scheduleSnapshotWrite(metadata, key)
+    scheduleSnapshotWrite(metadata, key, sessionId)
 
     return metadata
 }
@@ -512,7 +522,7 @@ function evictOldGeneratedImages(): void {
     }
 }
 
-export function getGeneratedImage(id: string, sessionId = generatedMediaSessionId): GeneratedImageMetadata | null {
+export function getGeneratedImage(id: string, sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId): GeneratedImageMetadata | null {
     const key = scopedMediaKey(id, sessionId)
     const existing = generatedImages.get(key) ?? null
     if (!existing) {
@@ -523,7 +533,7 @@ export function getGeneratedImage(id: string, sessionId = generatedMediaSessionI
     return existing
 }
 
-export async function resolveGeneratedImage(id: string, sessionId = generatedMediaSessionId): Promise<GeneratedImageMetadata | null> {
+export async function resolveGeneratedImage(id: string, sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId): Promise<GeneratedImageMetadata | null> {
     const key = scopedMediaKey(id, sessionId)
     const cached = getGeneratedImage(id, sessionId)
     if (cached) {
@@ -601,6 +611,7 @@ export async function registerGeneratedImageFromPath(args: {
     id?: string
     path: string
     fileName?: string | null
+    sessionId?: string
 }): Promise<GeneratedImageMetadata | null> {
     try {
         const bytes = await readBoundedRegularFile(args.path, MAX_GENERATED_IMAGE_BYTES)
@@ -612,6 +623,7 @@ export async function registerGeneratedImageFromPath(args: {
             id: args.id ?? randomUUID(),
             path: args.path,
             fileName: args.fileName,
+            sessionId: args.sessionId,
             mimeType,
             bytes
         })
