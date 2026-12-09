@@ -2,7 +2,7 @@ import { basename, extname, join, posix } from 'node:path'
 import { constants, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { mkdir, open, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, open, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { asString, isObject } from '@hapi/protocol'
 import { configuration } from '@/configuration'
@@ -119,7 +119,7 @@ function scopedMediaKey(id: string, sessionId = hasMultipleMediaSessions ? undef
 function resolveGeneratedMediaCacheDir(): string {
     const overrideDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR?.trim()
     if (overrideDir) {
-        return overrideDir.replace(/^~/, homedir())
+        return join(overrideDir.replace(/^~/, homedir()), 'generated-media')
     }
     const home = process.env.HAPI_HOME
         ? process.env.HAPI_HOME.replace(/^~/, homedir())
@@ -127,11 +127,16 @@ function resolveGeneratedMediaCacheDir(): string {
     return join(home, 'cache', 'generated-media')
 }
 
+async function ensurePrivateCacheDir(cacheDir: string): Promise<void> {
+    await mkdir(cacheDir, { recursive: true, mode: 0o700 })
+    if (process.platform !== 'win32') await chmod(cacheDir, 0o700)
+}
+
 async function writeFileAtomic(targetPath: string, data: string | Uint8Array): Promise<void> {
     tmpWriteSequence += 1
     const tmpPath = `${targetPath}.${process.pid}.${tmpWriteSequence}.tmp`
     try {
-        await writeFile(tmpPath, data)
+        await writeFile(tmpPath, data, { mode: 0o600 })
         await rename(tmpPath, targetPath)
     } catch (error) {
         await rm(tmpPath, { force: true }).catch(() => undefined)
@@ -146,7 +151,19 @@ async function pruneDiskCache(cacheDir: string, generation: number): Promise<voi
     let totalBytes = 0
 
     for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.bin')) continue
+        if (!entry.isFile()) continue
+        const temporary = /^[a-f0-9]{64}\.(?:bin|json)\.(\d+)\.\d+\.tmp$/.exec(entry.name)
+        if (temporary) {
+            let active = true
+            try {
+                process.kill(Number(temporary[1]), 0)
+            } catch (error) {
+                active = (error as NodeJS.ErrnoException).code !== 'ESRCH'
+            }
+            if (!active) await rm(join(cacheDir, entry.name), { force: true }).catch(() => undefined)
+            continue
+        }
+        if (!/^[a-f0-9]{64}\.bin$/.test(entry.name)) continue
         const key = entry.name.slice(0, -4)
         const binPath = join(cacheDir, entry.name)
         const metaPath = join(cacheDir, `${key}.json`)
@@ -202,7 +219,7 @@ function scheduleSnapshotWrite(metadata: GeneratedImageMetadata, key: string, se
 
     const task = diskWriteQueue.then(async () => {
         if (generation !== cacheGeneration) return
-        await mkdir(cacheDir, { recursive: true })
+        await ensurePrivateCacheDir(cacheDir)
         if (generation !== cacheGeneration) return
         writtenDiskFilePaths.add(binPath)
         writtenDiskFilePaths.add(metaPath)
@@ -554,6 +571,7 @@ export async function resolveGeneratedImage(id: string, sessionId = hasMultipleM
     const metaPath = join(cacheDir, `${key}.json`)
 
     try {
+        await ensurePrivateCacheDir(cacheDir)
         const metaBytes = await readBoundedRegularFile(metaPath, MAX_GENERATED_IMAGE_META_BYTES)
         const parsed = JSON.parse(metaBytes.toString('utf8')) as Partial<PersistedGeneratedImageMeta>
         if (
@@ -612,15 +630,22 @@ export async function registerGeneratedImageFromPath(args: {
     path: string
     fileName?: string | null
     sessionId?: string
+    contentAddressed?: boolean
 }): Promise<GeneratedImageMetadata | null> {
     try {
+        if (args.contentAddressed && args.id) {
+            const legacy = await resolveGeneratedImage(args.id, args.sessionId)
+            if (legacy) return legacy
+        }
         const bytes = await readBoundedRegularFile(args.path, MAX_GENERATED_IMAGE_BYTES)
         const mimeType = detectImageMimeType(bytes) ?? detectVideoMimeType(bytes)
         if (!mimeType) {
             throw new Error('Unsupported inline media content')
         }
         return registerGeneratedImage({
-            id: args.id ?? randomUUID(),
+            id: args.contentAddressed && args.id
+                ? createHash('sha256').update(args.id).update(bytes).digest('hex')
+                : args.id ?? randomUUID(),
             path: args.path,
             fileName: args.fileName,
             sessionId: args.sessionId,

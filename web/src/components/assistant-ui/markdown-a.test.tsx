@@ -251,6 +251,19 @@ describe('markdown <A> component — click handler', () => {
 })
 
 describe('MarkdownRenderer end-to-end local file:/// links', () => {
+    it('treats POSIX file URIs matching session routes as workspace files', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: '/sessions', host: 'linux' } })}>
+                    <MarkdownRenderer content={'[inside](file:///sessions/part.3mf) [outside](file:///settings/part.3mf)'} />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+        const href = new URL(screen.getByRole('link', { name: 'inside' }).getAttribute('href')!, 'http://localhost')
+        expect(href.pathname).toBe('/sessions/session-1/file')
+        expect(href.searchParams.get('path')).toBe(encodeBase64('/sessions/part.3mf'))
+        expect(screen.queryByRole('link', { name: 'outside' })).toBeNull()
+    })
     it('routes slash-prefixed Windows artifact paths within the workspace and rejects outside paths', () => {
         render(
             <I18nProvider>

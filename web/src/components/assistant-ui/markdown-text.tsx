@@ -752,12 +752,8 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
 
     const { onClick, href, ...rest } = props
 
-    // Windows candidate (or raw / %5C-normalized drive path): classify with workspace
-    // before painting FilePathAnchor or treating `C:` as a custom URI scheme.
-    // Candidates are Windows-only; reject empty / non-drive payloads fail-closed
-    // (do not fall through to custom-scheme confirmation for this scheme).
     const isCandidateHref = href ? normalizedScheme(href) === 'hapi-file-candidate' : false
-    if (isCandidateHref && (!candidatePath || !/^[A-Za-z]:[\\/]/.test(candidatePath))) {
+    if (isCandidateHref && (!candidatePath || (!/^[A-Za-z]:[\\/]/.test(candidatePath) && (!candidatePath.startsWith('/') || candidatePath.startsWith('//'))))) {
         return (
             <InertMarkdownHref href={href ?? ''} className={props.className}>
                 {props.children}

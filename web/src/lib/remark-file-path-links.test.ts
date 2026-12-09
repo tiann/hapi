@@ -228,11 +228,11 @@ describe('remarkFilePathLinks — explicit markdown links', () => {
         expect(decodeFilePathCandidateHref('hapi-file-candidate:D:/3d/%ZZbad.md')).toBeNull()
     })
 
-    it('unwraps local POSIX file:/// URI to scheme-less path for <A> workspace check', () => {
+    it('marks local POSIX file URIs as candidates for workspace checks', () => {
         const nodes = transformNodes([linkNode('file:///home/ada/coding/hapi/docs/a.md#section')])
         const link = nodes.find((node) => node.type === 'link')!
         expect(decodeFilePathHref(link.url as string)).toBeNull()
-        expect(link.url).toBe('/home/ada/coding/hapi/docs/a.md')
+        expect(decodeFilePathCandidateHref(link.url as string)).toBe('/home/ada/coding/hapi/docs/a.md')
     })
 
     it.each([
@@ -244,7 +244,7 @@ describe('remarkFilePathLinks — explicit markdown links', () => {
         const nodes = transformNodes([linkNode(url)])
         const link = nodes.find((node) => node.type === 'link')!
         expect(decodeFilePathHref(link.url as string)).toBeNull()
-        expect(link.url).toBe(expectedHref)
+        expect(decodeFilePathCandidateHref(link.url as string)).toBe(decodeURIComponent(expectedHref))
     })
 
     it.each([

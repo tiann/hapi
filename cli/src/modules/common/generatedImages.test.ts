@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { configuration } from '@/configuration'
 import { setGeneratedMediaSession, resetGeneratedMediaSessionForTesting } from './generatedImages'
@@ -427,6 +427,78 @@ describe('generatedImages', () => {
             clearGeneratedImages()
             await rm(dir, { recursive: true, force: true })
         }
+    })
+
+    it('does not rebind a replayed image ID after its source changes', async () => {
+        const path = join(suiteCacheDir, 'replay.png')
+        const original = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1])
+        const changed = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 2])
+        await writeFile(path, original)
+        const first = await registerGeneratedImageFromPath({ id: 'replay-item', path, contentAddressed: true })
+        await flushGeneratedImageDiskWritesForTesting()
+        resetGeneratedImageMemoryCacheForTesting()
+        await writeFile(path, changed)
+        const script = `
+            import { registerGeneratedImageFromPath, flushGeneratedImageDiskWritesForTesting } from './src/modules/common/generatedImages.ts'
+            const replay = await registerGeneratedImageFromPath({ id: 'replay-item', path: process.env.TEST_MEDIA_PATH, sessionId: 'generated-images-test-session', contentAddressed: true })
+            await flushGeneratedImageDiskWritesForTesting()
+            console.log(replay?.id)
+        `
+        const replay = await execFileAsync('bun', ['--eval', script], {
+            cwd: process.cwd(),
+            env: { ...process.env, CLI_API_TOKEN: 'generated-images-test-namespace', HAPI_API_URL: configuration.apiUrl, TEST_MEDIA_PATH: path }
+        })
+        expect(replay.stdout.trim()).not.toBe(first?.id)
+        expect(replay.stdout.trim()).toMatch(/^[a-f0-9]{64}$/)
+        await flushGeneratedImageDiskWritesForTesting()
+        resetGeneratedImageMemoryCacheForTesting()
+        expect((await resolveGeneratedImage(first!.id))?.content).toEqual(original)
+    })
+
+    it('keeps unrelated files outside the configured cache and during pruning', async () => {
+        const foreign = join(suiteCacheDir, 'foreign.bin')
+        const cache = join(suiteCacheDir, 'generated-media')
+        mkdirSync(cache, { recursive: true })
+        await writeFile(foreign, 'outside')
+        await writeFile(join(cache, 'unrelated.bin'), 'inside')
+        for (let index = 0; index < 201; index++) {
+            await writeFile(join(cache, `${index.toString(16).padStart(64, '0')}.bin`), 'x')
+        }
+        registerGeneratedImage({ id: 'prune-check', path: 'image.png', mimeType: 'image/png', bytes: Buffer.from('data') })
+        await flushGeneratedImageDiskWritesForTesting()
+        expect(await readdir(suiteCacheDir)).toContain('foreign.bin')
+        expect(await readdir(cache)).toContain('unrelated.bin')
+    })
+
+    it('removes abandoned temporary files while preserving active writers', async () => {
+        const cache = join(suiteCacheDir, 'generated-media')
+        mkdirSync(cache, { recursive: true })
+        const child = spawn(process.execPath, ['-e', ''])
+        const exitedPid = child.pid!
+        await once(child, 'exit')
+        const abandoned = `${'a'.repeat(64)}.bin.${exitedPid}.1.tmp`
+        const active = `${'b'.repeat(64)}.bin.${process.pid}.1.tmp`
+        await writeFile(join(cache, abandoned), 'old')
+        await writeFile(join(cache, active), 'active')
+        registerGeneratedImage({ id: 'temporary-check', path: 'image.png', mimeType: 'image/png', bytes: Buffer.from('data') })
+        await flushGeneratedImageDiskWritesForTesting()
+        const entries = await readdir(cache)
+        expect(entries).not.toContain(abandoned)
+        expect(entries).toContain(active)
+        await rm(join(cache, active))
+    })
+
+    it.skipIf(process.platform === 'win32')('protects an existing cache directory and new snapshots on POSIX', async () => {
+        const cache = join(suiteCacheDir, 'generated-media')
+        mkdirSync(cache, { recursive: true })
+        await chmod(cache, 0o755)
+        const before = new Set(await readdir(cache))
+        registerGeneratedImage({ id: 'permissions-check', path: 'image.png', mimeType: 'image/png', bytes: Buffer.from('data') })
+        await flushGeneratedImageDiskWritesForTesting()
+        expect((await stat(cache)).mode & 0o777).toBe(0o700)
+        const bins = (await readdir(cache)).filter((name) => /^[a-f0-9]{64}\.bin$/.test(name) && !before.has(name))
+        expect(bins.length).toBeGreaterThan(0)
+        for (const name of bins) expect((await stat(join(cache, name))).mode & 0o077).toBe(0)
     })
 
     it('never reads untrusted ACP URI paths after memory eviction', async () => {
