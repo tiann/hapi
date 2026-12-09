@@ -290,6 +290,7 @@ function promptTextForEcho(prompt: PromptContent[]): string {
 
 type AgyTurn = {
     internalWakeup: boolean;
+    deliveryIndeterminate: boolean;
     modeHash: string;
     steerConfigKey: string;
     aborted: boolean;
@@ -582,7 +583,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.retryTurnAfterWakeupAbort) {
                 const retryTurn = this.retryTurnAfterWakeupAbort;
                 this.retryTurnAfterWakeupAbort = null;
-                if (retryTurn.sentAt === null) {
+                if (retryTurn.sentAt === null && !retryTurn.deliveryIndeterminate) {
                     this.pendingWakeupRetry = batch;
                 } else {
                     retryTurn.acknowledge();
@@ -910,7 +911,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private effectivePermissionMode(): PermissionMode {
-        if (this.turn?.sentAt === null && this.bridgeTurnPermissionMode === 'always-proceed') {
+        if (this.turn && (this.turn.sentAt === null || this.turn.internalWakeup) && this.bridgeTurnPermissionMode === 'always-proceed') {
             const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
             if (sessionPerm !== 'always-proceed') return sessionPerm ?? 'request-review';
         }
@@ -1554,6 +1555,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         };
         const turn: AgyTurn = {
             internalWakeup,
+            deliveryIndeterminate: false,
             modeHash,
             steerConfigKey: agyTurnConfigKey(mode),
             aborted: false,
@@ -1704,10 +1706,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
             try {
-                await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
+                const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     ...(live ? { beforeHandlerSwap: beginWindow } : {}),
+                    shouldSend: () => !turn.aborted && !this.shouldExit && !this.backendLost,
                     timing: {
                         onSent: () => {
+                            const dispatchBridgeMode = internalWakeup ? this.effectivePermissionMode() : mode.permissionMode;
                             turn.sentAt = Date.now();
                             // agy 1.5.11 suppresses `user_message_chunk` for
                             // the client's own `session/prompt`, so waiting for
@@ -1717,7 +1721,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                                 this.lastDispatchedTurn = turn;
                                 this.bridgeActivity = {};
                                 this.permissionHandler?.cancelBridgeApprovals('Prompt preempted wakeup');
-                                this.bridgeTurnPermissionMode = mode.permissionMode;
+                                this.bridgeTurnPermissionMode = dispatchBridgeMode;
                                 if (!internalWakeup) {
                                     this.lastDispatchedBridgeMode = {
                                         permissionMode: mode.permissionMode,
@@ -1733,6 +1737,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         }
                     }
                 });
+                if (sent === false) {
+                    restoreIfUserTurn();
+                    return;
+                }
                 // agy answers a cancel with a normal `cancelled` result; with no
                 // output yet, the prompt goes back to the composer.
                 if (turn.stopReason === 'cancelled' && !turn.sawActivity && turn.steersTaken === 0) {
@@ -1742,7 +1750,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
             } catch (error) {
                 logger.warn('[agy-acp] prompt failed', error);
-                if (isAcpIndeterminateError(error)) this.backendLost = true;
+                if (isAcpIndeterminateError(error)) {
+                    turn.deliveryIndeterminate = true;
+                    this.backendLost = true;
+                }
                 if (!turn.aborted) {
                     this.reportTurnError(`Antigravity prompt failed: ${errorMessage(error)}`);
                 }
@@ -2621,9 +2632,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const hadPendingBridge = this.permissionHandler?.hasPendingBridgeApprovals() === true;
         // A foreground turn that has not yet dispatched to ACP (`sentAt === null`)
         // can still have an earlier autonomous wakeup running underneath it.
-        const autonomousStop = !turn
+        const autonomousStop = turn?.internalWakeup === true || (!turn
             ? (Boolean(wakeupAbort) || hadPendingBridge || opts.fromAutonomousBridgeAbort === true)
-            : turn.sentAt === null && (Boolean(wakeupAbort) || hadPendingBridge || opts.fromAutonomousBridgeAbort === true || this.lastDispatchedBridgeMode !== null);
+            : turn.sentAt === null && (Boolean(wakeupAbort) || hadPendingBridge || opts.fromAutonomousBridgeAbort === true || this.lastDispatchedBridgeMode !== null));
         if (wakeupAbort) {
             this.reactiveWakeupAbort = null;
             wakeupAbort.abort();
@@ -2651,9 +2662,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     await backend.cancelPrompt(acpSessionId);
                     // prompt() waits for the previous turn's output to settle before it
                     // sends; a cancel in that window reaches agy before the prompt.
-                    if (!backend.isPromptRequestInFlight()) this.cancelOnceSent(backend, acpSessionId, turn);
+                    if (!autonomousStop && !backend.isPromptRequestInFlight()) this.cancelOnceSent(backend, acpSessionId, turn);
                     if (turn.steers.length > 0) this.dropUnansweredSteers(backend, turn);
-                    this.restartIfCancelIgnored(backend, turn);
+                    if (!autonomousStop) this.restartIfCancelIgnored(backend, turn);
                 } else if (autonomousStop) {
                     await backend.cancelPrompt(acpSessionId);
                 }
