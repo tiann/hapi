@@ -359,7 +359,11 @@ export function getOrCreateSession(
     }
 
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
-    const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
+    // Entries supplied with the row are new to it, so they compact under the
+    // flavor written in this same statement, like any other write.
+    const agentStateJson = agentState === null || agentState === undefined
+        ? null
+        : JSON.stringify(compactAnsweredRequestInputs(agentState, storedSessionFlavor(metadataJson)))
 
     prepareCached(db, `
         INSERT INTO sessions (
@@ -500,7 +504,13 @@ export function adoptPreallocatedSession(
 
         const now = Date.now()
         const metadataJson = JSON.stringify(preserveSessionTitle(existing.metadata, mergeSessionMetadata(existing.metadata, metadata)))
-        const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
+        // The preallocated stub carries no agent state (the syncEngine
+        // preallocation paths create it with null), so every supplied entry
+        // is new to the row: compact it under the flavor written in this
+        // same statement, like any other write.
+        const agentStateJson = agentState === null || agentState === undefined
+            ? null
+            : JSON.stringify(compactAnsweredRequestInputs(agentState, storedSessionFlavor(metadataJson)))
         const stubTag = machineSpawnPreallocTag(id)
 
         // CAS on the stub tag — concurrent adopt / metadata release cannot win a race.
@@ -811,9 +821,12 @@ function compactAnsweredEntry(entry: unknown, flavor: string | null): unknown {
  * is decided per the session's flavor: see `inputSurvivesCompaction`. Pending
  * requests always keep their input: clients build the answer form from it.
  *
- * This compacts every entry it can, and is for rows that were written
- * without compaction: the write path uses `mergeStoredCompletedRequests`,
- * which leaves the entries a stored row already has alone.
+ * This compacts every answered entry it is given, under the flavor passed
+ * in. Each caller relies on that: the write paths call it only on entries
+ * new to the row — the initial state at create/adopt, and new keys through
+ * `mergeStoredCompletedRequests` — while the session cache applies it to
+ * what it serves, including entries the stored row already has, leaving
+ * the stored row unchanged.
  */
 export function compactAnsweredRequestInputs(agentState: unknown, flavor: string | null): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState

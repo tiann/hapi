@@ -1959,6 +1959,76 @@ describe('updateSessionAgentState: answered inputs the stored row already has', 
     })
 })
 
+describe('session creation and adopt: answered inputs supplied as initial agent state', () => {
+    const bashEntry = { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+    const initialState = { requests: {}, completedRequests: { 'call-bash': bashEntry } }
+
+    it('compacts a Claude-flavor answered entry supplied at session creation', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'created-compacts-initial-state',
+            { path: '/tmp/p', host: 'h', flavor: 'claude' },
+            initialState,
+            'default'
+        )
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        store.close()
+    })
+
+    it('compacts a Claude-flavor answered entry supplied at adopt', () => {
+        const store = makeStore()
+        const allocatedId = randomUUID()
+        store.sessions.getOrCreateSession(
+            `machine-spawn:${allocatedId}`,
+            { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', startedBy: 'runner', startedFromRunner: true },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            allocatedId
+        )
+        const adopted = store.sessions.adoptPreallocatedSession(
+            allocatedId,
+            randomUUID(),
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude', machineId: 'machine-1' },
+            initialState,
+            'default'
+        )
+        expect(adopted.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        store.close()
+    })
+
+    it('keeps every answered entry supplied at creation when the flavor is missing or unknown', () => {
+        const store = makeStore()
+        const unknown = store.sessions.getOrCreateSession(
+            'created-keeps-unknown-flavor',
+            { path: '/tmp/p', host: 'h', flavor: 'mystery' },
+            initialState,
+            'default'
+        )
+        expect(store.sessions.getSession(unknown.id)?.agentState).toEqual(initialState)
+        const missing = store.sessions.getOrCreateSession(
+            'created-keeps-missing-flavor',
+            { path: '/tmp/p', host: 'h' },
+            initialState,
+            'default'
+        )
+        expect(store.sessions.getSession(missing.id)?.agentState).toEqual(initialState)
+        store.close()
+    })
+})
+
 describe('updateSessionAgentState: updated_at (#1855)', () => {
     it('only advances updated_at when a new permission request arrives', () => {
         const store = makeStore()
