@@ -46,7 +46,7 @@ async function resolveReadablePath(path: string, workingDirectory: string): Prom
     return realPath
 }
 
-export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
+export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string, sessionId?: string): void {
     rpcHandlerManager.registerHandler<ReadFileRequest, ReadFileResponse>(RPC_METHODS.ReadFile, async (data) => {
         logger.debug('Read file request:', data.path)
 
@@ -81,7 +81,7 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
     rpcHandlerManager.registerHandler<ReadGeneratedImageRequest, ReadGeneratedImageResponse>(RPC_METHODS.ReadGeneratedImage, async (data) => {
         logger.debug('Read generated image request:', data.id)
 
-        const image = await resolveGeneratedImage(data.id)
+        const image = sessionId ? await resolveGeneratedImage(data.id, sessionId) : null
         if (!image) {
             return rpcError('Generated image not found')
         }

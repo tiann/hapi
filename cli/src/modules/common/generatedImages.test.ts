@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { configuration } from '@/configuration'
+import { setGeneratedMediaSession } from './generatedImages'
 import { clearGeneratedImages, decodeGeneratedImageBase64, detectAudioMimeType, detectDisplayMediaMimeType, detectImageMimeType, detectVideoMimeType, flushGeneratedImageDiskWritesForTesting, getGeneratedImage, MAX_GENERATED_IMAGE_BASE64_CHARS, MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile, registerGeneratedImage, registerGeneratedImageFromAcpBlock, registerGeneratedImageFromPath, resetGeneratedImageMemoryCacheForTesting, resolveGeneratedImage, safeAcpFileName } from './generatedImages'
 
 const execFileAsync = promisify(execFile)
@@ -14,16 +16,21 @@ const execFileAsync = promisify(execFile)
 describe('generatedImages', () => {
     let prevCacheDirOverride: string | undefined
     let suiteCacheDir: string
+    let previousToken: string
 
     beforeAll(async () => {
         prevCacheDirOverride = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
         suiteCacheDir = await mkdtemp(join(tmpdir(), 'hapi-genimg-suite-'))
         process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = suiteCacheDir
+        previousToken = configuration.cliApiToken
+        configuration._setCliApiToken('generated-images-test-namespace')
+        setGeneratedMediaSession('generated-images-test-session')
     })
 
     afterAll(async () => {
         clearGeneratedImages()
         await flushGeneratedImageDiskWritesForTesting()
+        configuration._setCliApiToken(previousToken)
         if (prevCacheDirOverride === undefined) {
             delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
         } else {
@@ -31,6 +38,41 @@ describe('generatedImages', () => {
         }
         await rm(suiteCacheDir, { recursive: true, force: true })
     })
+    it('recovers only the owning hub, namespace and session in a fresh process', async () => {
+        registerGeneratedImage({
+            id: 'restart-scope-test',
+            path: 'snapshot.png',
+            mimeType: 'image/png',
+            bytes: Buffer.from('original bytes')
+        })
+        await flushGeneratedImageDiskWritesForTesting()
+        const script = `
+            import { setGeneratedMediaSession, resolveGeneratedImage } from './src/modules/common/generatedImages.ts'
+            setGeneratedMediaSession(process.env.TEST_MEDIA_SESSION)
+            const media = await resolveGeneratedImage('restart-scope-test')
+            console.log(media ? media.content.toString('base64') : 'missing')
+        `
+        const read = async (token: string, session: string, apiUrl: string) => {
+            const result = await execFileAsync('bun', ['--eval', script], {
+                cwd: process.cwd(),
+                env: {
+                    ...process.env,
+                    CLI_API_TOKEN: token,
+                    TEST_MEDIA_SESSION: session,
+                    HAPI_API_URL: apiUrl
+                }
+            })
+            return result.stdout.trim()
+        }
+        const token = 'generated-images-test-namespace'
+        const session = 'generated-images-test-session'
+        const hub = configuration.apiUrl
+        expect(await read(token, session, hub)).toBe(Buffer.from('original bytes').toString('base64'))
+        expect(await read('another-namespace', session, hub)).toBe('missing')
+        expect(await read(token, 'another-session', hub)).toBe('missing')
+        expect(await read(token, session, 'https://another-hub.example')).toBe('missing')
+    })
+
     it('detects supported image MIME types from file bytes', () => {
         expect(detectImageMimeType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe('image/png')
         expect(detectImageMimeType(Buffer.from([0xff, 0xd8, 0xff, 0xdb]))).toBe('image/jpeg')

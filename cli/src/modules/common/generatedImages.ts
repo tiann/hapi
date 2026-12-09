@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { mkdir, open, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { asString, isObject } from '@hapi/protocol'
+import { configuration } from '@/configuration'
 
 /**
  * Read a regular file through one open descriptor: size is taken from the fd
@@ -93,6 +94,18 @@ let tmpWriteSequence = 0
 let generatedImageBytes = 0
 let pendingDiskWriteCount = 0
 let pendingDiskWriteBytes = 0
+let generatedMediaSessionId: string | undefined
+const unscopedMediaKey = randomUUID()
+
+export function setGeneratedMediaSession(sessionId: string): void {
+    generatedMediaSessionId = sessionId
+}
+
+function scopedMediaKey(id: string, sessionId = generatedMediaSessionId): string {
+    return createHash('sha256')
+        .update(JSON.stringify([configuration.apiUrl, configuration.cliApiToken || unscopedMediaKey, sessionId || unscopedMediaKey, id]))
+        .digest('hex')
+}
 
 function resolveGeneratedMediaCacheDir(): string {
     const overrideDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR?.trim()
@@ -103,10 +116,6 @@ function resolveGeneratedMediaCacheDir(): string {
         ? process.env.HAPI_HOME.replace(/^~/, homedir())
         : join(homedir(), '.hapi')
     return join(home, 'cache', 'generated-media')
-}
-
-function diskCacheKey(id: string): string {
-    return createHash('sha256').update(id).digest('hex')
 }
 
 async function writeFileAtomic(targetPath: string, data: string | Uint8Array): Promise<void> {
@@ -158,7 +167,8 @@ async function pruneDiskCache(cacheDir: string, generation: number): Promise<voi
     }
 }
 
-function scheduleSnapshotWrite(metadata: GeneratedImageMetadata): void {
+function scheduleSnapshotWrite(metadata: GeneratedImageMetadata, key: string): void {
+    if (!generatedMediaSessionId || !configuration.cliApiToken) return
     const byteLength = metadata.content.byteLength
     if (
         pendingDiskWriteCount >= MAX_PENDING_SNAPSHOT_COUNT
@@ -169,7 +179,6 @@ function scheduleSnapshotWrite(metadata: GeneratedImageMetadata): void {
 
     const generation = cacheGeneration
     const cacheDir = resolveGeneratedMediaCacheDir()
-    const key = diskCacheKey(metadata.id)
     const binPath = join(cacheDir, `${key}.bin`)
     const metaPath = join(cacheDir, `${key}.json`)
     const payload: PersistedGeneratedImageMeta = {
@@ -206,23 +215,23 @@ function scheduleSnapshotWrite(metadata: GeneratedImageMetadata): void {
     }).catch(() => undefined)
 
     diskWriteQueue = task
-    pendingDiskWrites.set(metadata.id, task)
+    pendingDiskWrites.set(key, task)
     void task.finally(() => {
         pendingDiskWriteCount = Math.max(0, pendingDiskWriteCount - 1)
         pendingDiskWriteBytes = Math.max(0, pendingDiskWriteBytes - byteLength)
-        if (pendingDiskWrites.get(metadata.id) === task) {
-            pendingDiskWrites.delete(metadata.id)
+        if (pendingDiskWrites.get(key) === task) {
+            pendingDiskWrites.delete(key)
         }
     })
 }
 
-function storeInMemoryGeneratedImage(metadata: GeneratedImageMetadata): void {
-    const previous = generatedImages.get(metadata.id)
+function storeInMemoryGeneratedImage(metadata: GeneratedImageMetadata, key: string): void {
+    const previous = generatedImages.get(key)
     if (previous) {
         generatedImageBytes -= previous.content.byteLength
-        generatedImages.delete(metadata.id)
+        generatedImages.delete(key)
     }
-    generatedImages.set(metadata.id, metadata)
+    generatedImages.set(key, metadata)
     generatedImageBytes += metadata.content.byteLength
     evictOldGeneratedImages()
 }
@@ -484,8 +493,9 @@ export function registerGeneratedImage(args: { id: string; path: string; mimeTyp
         mimeType: args.mimeType,
         createdAt: Date.now()
     }
-    storeInMemoryGeneratedImage(metadata)
-    scheduleSnapshotWrite(metadata)
+    const key = scopedMediaKey(metadata.id)
+    storeInMemoryGeneratedImage(metadata, key)
+    scheduleSnapshotWrite(metadata, key)
 
     return metadata
 }
@@ -502,32 +512,34 @@ function evictOldGeneratedImages(): void {
     }
 }
 
-export function getGeneratedImage(id: string): GeneratedImageMetadata | null {
-    const existing = generatedImages.get(id) ?? null
+export function getGeneratedImage(id: string, sessionId = generatedMediaSessionId): GeneratedImageMetadata | null {
+    const key = scopedMediaKey(id, sessionId)
+    const existing = generatedImages.get(key) ?? null
     if (!existing) {
         return null
     }
-    generatedImages.delete(id)
-    generatedImages.set(id, existing)
+    generatedImages.delete(key)
+    generatedImages.set(key, existing)
     return existing
 }
 
-export async function resolveGeneratedImage(id: string): Promise<GeneratedImageMetadata | null> {
-    const cached = getGeneratedImage(id)
+export async function resolveGeneratedImage(id: string, sessionId = generatedMediaSessionId): Promise<GeneratedImageMetadata | null> {
+    const key = scopedMediaKey(id, sessionId)
+    const cached = getGeneratedImage(id, sessionId)
     if (cached) {
         return cached
     }
-    const pendingWrite = pendingDiskWrites.get(id)
+    const pendingWrite = pendingDiskWrites.get(key)
     if (pendingWrite) {
         await pendingWrite
-        const afterWrite = getGeneratedImage(id)
+        const afterWrite = getGeneratedImage(id, sessionId)
         if (afterWrite) {
             return afterWrite
         }
     }
 
+    if (!sessionId || !configuration.cliApiToken) return null
     const cacheDir = resolveGeneratedMediaCacheDir()
-    const key = diskCacheKey(id)
     const binPath = join(cacheDir, `${key}.bin`)
     const metaPath = join(cacheDir, `${key}.json`)
 
@@ -552,7 +564,7 @@ export async function resolveGeneratedImage(id: string): Promise<GeneratedImageM
             mimeType: parsed.mimeType,
             createdAt: parsed.createdAt
         }
-        storeInMemoryGeneratedImage(metadata)
+        storeInMemoryGeneratedImage(metadata, key)
         const now = new Date()
         await utimes(binPath, now, now).catch(() => undefined)
         return metadata

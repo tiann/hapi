@@ -36,6 +36,7 @@ import type {
 import { AgentStateSchema, CliMessagesResponseSchema, MetadataSchema, UserMessageSchema } from './types'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
 import { registerCommonHandlers } from '../modules/common/registerCommonHandlers'
+import { setGeneratedMediaSession } from '../modules/common/generatedImages'
 import { cleanupUploadDir, preserveUploadDirOnExit } from '../modules/common/handlers/uploads'
 import { TerminalManager } from '@/terminal/TerminalManager'
 import { applyVersionedAck } from './versionedUpdate'
@@ -251,6 +252,7 @@ export class ApiSessionClient extends EventEmitter {
         super()
         this.token = token
         this.sessionId = session.id
+        setGeneratedMediaSession(this.sessionId)
         this.metadata = session.metadata
         this.reconcileCommittedRewindCursor(this.metadata)
         this.metadataVersion = session.metadataVersion
@@ -266,7 +268,7 @@ export class ApiSessionClient extends EventEmitter {
         })
 
         if (this.metadata?.path) {
-            registerCommonHandlers(this.rpcHandlerManager, this.metadata.path)
+            registerCommonHandlers(this.rpcHandlerManager, this.metadata.path, this.sessionId)
         }
 
         this.socket = io(`${configuration.apiUrl}/cli`, {
