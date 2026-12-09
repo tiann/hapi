@@ -22,6 +22,8 @@ import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
 import { clearAllMessageWindows, clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
+import { clearAllAskUserQuestionDrafts } from '@/lib/ask-user-question-drafts'
+import { clearAllQueuedEditRecoveries } from '@/lib/queued-edit-recovery'
 import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
 import { composerDraftIdentityScope, setComposerDraftScope } from '@/lib/composerDraftScope'
 import { postPushAudience, pushAudienceFromToken } from '@/lib/pushAudience'
@@ -117,6 +119,10 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         syncTokenRef.current = 0
         queryClient.clear()
         clearAllMessageWindows()
+        // In-flight UI recovery is dropped with the identity that started it;
+        // the user starts fresh after switching accounts.
+        clearAllAskUserQuestionDrafts()
+        clearAllQueuedEditRecoveries()
         void clearAuthenticatedApiCaches(preserveIdentity)
     }, [queryClient])
     const handleIdentityChange = useCallback((nextIdentity?: string | null) => {
