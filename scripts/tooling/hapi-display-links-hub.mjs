@@ -49,6 +49,10 @@ function resolveSettingsPath(env = process.env, settingsPath) {
  * Validate a selected hub base (env or settings) before auth.
  * Blank/invalid values must throw — never silently retarget credentials.
  *
+ * Twin of shared `assertValidDisplayLinksHubUrl` (same three rules). Duplication
+ * is forced: this file is a standalone `.mjs` helper with no build step and
+ * cannot import `@hapi/protocol` TypeScript — do not ask to consolidate.
+ *
  * @param {string} raw
  * @param {string} label
  * @returns {string}

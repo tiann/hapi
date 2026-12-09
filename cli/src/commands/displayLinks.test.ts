@@ -171,16 +171,18 @@ describe('display-links hub extra headers', () => {
 })
 
 describe('assertNonBlankHapiApiUrlOverride', () => {
-    it('allows absent and nonempty overrides', () => {
+    it('allows absent and nonempty http(s) overrides', () => {
         expect(() => assertNonBlankHapiApiUrlOverride({})).not.toThrow()
         expect(() => assertNonBlankHapiApiUrlOverride({
             HAPI_API_URL: 'http://127.0.0.1:3006',
         })).not.toThrow()
     })
 
-    it('rejects empty and whitespace-only overrides', () => {
+    it('rejects empty, whitespace-only, and non-http(s) overrides', () => {
         expect(() => assertNonBlankHapiApiUrlOverride({ HAPI_API_URL: '' })).toThrow(/empty\/whitespace/)
         expect(() => assertNonBlankHapiApiUrlOverride({ HAPI_API_URL: '   ' })).toThrow(/empty\/whitespace/)
+        expect(() => assertNonBlankHapiApiUrlOverride({ HAPI_API_URL: 'ftp://x' })).toThrow(/must be http\(s\)/)
+        expect(() => assertNonBlankHapiApiUrlOverride({ HAPI_API_URL: 'not-a-url' })).toThrow(/not a valid URL/)
     })
 })
 
@@ -199,6 +201,23 @@ describe('handleDisplayLinksCommand blank hub override', () => {
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
         await expect(handleDisplayLinksCommand(['https://example.com/report'])).rejects.toThrow(/empty\/whitespace/)
         expect(initSpy).not.toHaveBeenCalled()
+        expect(fetchSpy).not.toHaveBeenCalled()
+    })
+})
+
+describe('handleDisplayLinksCommand resolved hub base', () => {
+    const previousConfigUrl = configuration.apiUrl
+
+    afterEach(() => {
+        vi.restoreAllMocks()
+        configuration._setApiUrl(previousConfigUrl)
+    })
+
+    it('does not POST the CLI token when configuration.apiUrl is blank', async () => {
+        vi.spyOn(tokenInit, 'initializeToken').mockResolvedValue(undefined as never)
+        configuration._setApiUrl('   ')
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
+        await expect(handleDisplayLinksCommand(['https://example.com/report'])).rejects.toThrow(/empty\/whitespace/)
         expect(fetchSpy).not.toHaveBeenCalled()
     })
 })

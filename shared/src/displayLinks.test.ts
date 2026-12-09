@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import {
+    assertValidDisplayLinksHubUrl,
     buildDisplayLinksPayload,
     buildDisplayLinksToolName,
     isDisplayableHttpHref,
@@ -18,6 +19,25 @@ import {
     parseDisplayLink,
     truncateDisplayLinkTitle,
 } from './displayLinks'
+
+describe('assertValidDisplayLinksHubUrl', () => {
+    it('returns trimmed http(s) bases', () => {
+        expect(assertValidDisplayLinksHubUrl('  http://127.0.0.1:3006  ', 'hub')).toBe(
+            'http://127.0.0.1:3006',
+        )
+        expect(assertValidDisplayLinksHubUrl('https://hub.example', 'hub')).toBe(
+            'https://hub.example',
+        )
+    })
+
+    it('rejects blank, unparseable, and non-http(s)', () => {
+        expect(() => assertValidDisplayLinksHubUrl('', 'HAPI_API_URL')).toThrow(/empty\/whitespace/)
+        expect(() => assertValidDisplayLinksHubUrl('   ', 'HAPI_API_URL')).toThrow(/empty\/whitespace/)
+        expect(() => assertValidDisplayLinksHubUrl('not a url', 'hub')).toThrow(/not a valid URL/)
+        expect(() => assertValidDisplayLinksHubUrl('ftp://files.example', 'hub')).toThrow(/must be http\(s\)/)
+        expect(() => assertValidDisplayLinksHubUrl(null, 'hub')).toThrow(/empty\/whitespace/)
+    })
+})
 
 describe('isDisplayableHttpHref', () => {
     it('accepts a landmine URL built by concatenation without rewriting bytes', () => {

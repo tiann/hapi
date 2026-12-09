@@ -5,6 +5,32 @@
  * via `new URL().href` (that can add trailing slashes / lowercase hosts).
  */
 
+/**
+ * Validate a hub base before posting CLI credentials (display-links publishers).
+ * Mirror `scripts/tooling/hapi-display-links-hub.mjs` `assertValidHubUrl`: blank
+ * throws, unparseable throws, non-http(s) throws. Two copies are forced — the
+ * `.mjs` helpers are standalone scripts with no build step, so they cannot
+ * import this TypeScript module. Do not "consolidate" them into one runtime.
+ */
+export function assertValidDisplayLinksHubUrl(raw: unknown, label: string): string {
+    const trimmed = typeof raw === 'string' ? raw.trim() : ''
+    if (!trimmed) {
+        throw new Error(
+            `${label} is set but empty/whitespace; refusing to fall back to another hub`,
+        )
+    }
+    let parsed: URL
+    try {
+        parsed = new URL(trimmed)
+    } catch {
+        throw new Error(`${label} is not a valid URL: ${trimmed}`)
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(`${label} must be http(s): ${trimmed}`)
+    }
+    return trimmed
+}
+
 export const DISPLAY_LINKS_PAYLOAD_TYPE = 'display-links' as const
 
 /** Loopback path on the session HappyServer for shell fallback (all flavors). */

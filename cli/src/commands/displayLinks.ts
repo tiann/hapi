@@ -1,5 +1,9 @@
 import chalk from 'chalk'
-import { DISPLAY_LINKS_LOCAL_PATH, parseDisplayLinksToolInput } from '@hapi/protocol'
+import {
+    assertValidDisplayLinksHubUrl,
+    DISPLAY_LINKS_LOCAL_PATH,
+    parseDisplayLinksToolInput,
+} from '@hapi/protocol'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import {
@@ -37,17 +41,18 @@ export function assertLocalDisplayLinksTarget(
 }
 
 /**
- * Match standalone helper: a present-but-blank HAPI_API_URL is not unset.
- * `initializeApiUrl` treats `""` as absent (falsy) and falls through to settings —
- * which would POST CLI_API_TOKEN to the wrong hub. Refuse before auth.
+ * Match standalone helper: a present HAPI_API_URL (including blank/invalid) is
+ * not unset. `initializeApiUrl` treats `""` as absent (falsy) and falls through
+ * to settings — which would POST CLI_API_TOKEN to the wrong hub. Refuse before
+ * auth. Does not harden `configuration.apiUrl` / `initializeApiUrl` itself
+ * (core CLI fall-through is a separate follow-up, same class as the
+ * configuration singleton mkdir note).
  */
 export function assertNonBlankHapiApiUrlOverride(
     env: NodeJS.ProcessEnv = process.env,
 ): void {
-    if (typeof env.HAPI_API_URL === 'string' && !env.HAPI_API_URL.trim()) {
-        throw new Error(
-            'HAPI_API_URL is set but empty/whitespace; refusing to fall back to settings hub',
-        )
+    if (typeof env.HAPI_API_URL === 'string') {
+        assertValidDisplayLinksHubUrl(env.HAPI_API_URL, 'HAPI_API_URL')
     }
 }
 
@@ -182,8 +187,12 @@ function hubFetch(url: string, init: RequestInit = {}): Promise<Response> {
 }
 
 async function authHeaders(): Promise<Record<string, string>> {
+    // Fail closed on the resolved hub base before the CLI token POST — do not
+    // trust configuration.apiUrl alone (initializeApiUrl fall-through is
+    // unhardened on purpose; see assertNonBlankHapiApiUrlOverride).
+    const hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
     const accessToken = getAuthToken()
-    const authRes = await hubFetch(`${configuration.apiUrl}/api/auth`, {
+    const authRes = await hubFetch(`${hubBase}/api/auth`, {
         method: 'POST',
         headers: displayLinksAuthRequestHeaders(),
         body: JSON.stringify({ accessToken }),

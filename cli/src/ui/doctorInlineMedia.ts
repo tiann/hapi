@@ -10,7 +10,7 @@ import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
 import { isBunCompiled, projectPath } from '@/projectPath'
 import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
-import { buildDisplayLinksToolName } from '@hapi/protocol'
+import { assertValidDisplayLinksHubUrl, buildDisplayLinksToolName } from '@hapi/protocol'
 
 export type InlineMediaDoctorCheck = {
     ok: boolean
@@ -73,7 +73,15 @@ async function hubJwt(): Promise<string | null> {
     if (!token) {
         return null
     }
-    const res = await fetch(`${configuration.apiUrl}/api/auth`, {
+    // Same class as display-links CLI: validate the resolved hub before the
+    // access-token POST (shared assertValidDisplayLinksHubUrl).
+    let hubBase: string
+    try {
+        hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
+    } catch {
+        return null
+    }
+    const res = await fetch(`${hubBase}/api/auth`, {
         method: 'POST',
         headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ accessToken: token }),
