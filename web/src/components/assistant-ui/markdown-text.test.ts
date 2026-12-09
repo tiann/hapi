@@ -40,6 +40,12 @@ describe('MARKDOWN_PLUGINS integration', () => {
         expect(idxRepair).toBeGreaterThan(0) // not first (remarkGfm slot is first)
         expect(idxCjk).toBeGreaterThan(idxRepair)
     })
+
+    it('renders bare filenames in prose and inline code without links', () => {
+        expect(render('See report.py and `report.py`.')).toBe(
+            '<p>See report.py and <code>report.py</code>.</p>'
+        )
+    })
 })
 
 describe('MARKDOWN_PLUGINS — CJK emphasis flanking', () => {
