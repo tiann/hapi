@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { AgentStateSchema } from '@hapi/protocol/schemas'
 import { Store } from './index'
 import { randomUUID } from 'node:crypto'
 import { mergeSessionMetadata, SessionIdentityConflictError } from './sessions'
@@ -1955,6 +1956,102 @@ describe('updateSessionAgentState: answered inputs the stored row already has', 
                 'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
             }
         })
+        store.close()
+    })
+
+    it('adopts an update to an existing entry from the incoming state, keeping only the stored arguments', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'existing-entry-update',
+            { path: '/tmp/p', host: 'h', flavor: 'codex' },
+            null,
+            'default'
+        )
+        // A dismissed optional Codex question is stored canceled.
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-q': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'canceled', decision: 'abort' } }
+        }, session.agentStateVersion, 'default')
+
+        // The CLI later resolves the same question with answers, resending
+        // its arguments: the update must reach the row, and the stored
+        // arguments (whatever they are) stay.
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-q': { tool: 'request_user_input', arguments: { ...question, isBlocking: true }, createdAt: 1, completedAt: 3, status: 'resolved', answers: { q1: { answers: ['A'] } } }
+            }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-q': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 3, status: 'resolved', answers: { q1: { answers: ['A'] } } }
+            }
+        })
+        store.close()
+    })
+
+    it('keeps compacted stored arguments when an existing entry is updated', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'existing-entry-keeps-compacted',
+            { path: '/tmp/p', host: 'h', flavor: 'claude' },
+            null,
+            'default'
+        )
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'canceled', decision: 'abort' } }
+        }, session.agentStateVersion, 'default')
+
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 3, status: 'approved', decision: 'approved_for_session' }
+            }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 3, status: 'approved', decision: 'approved_for_session' }
+            }
+        })
+        store.close()
+    })
+
+    it('keeps the stored entry whole when the incoming entry for an existing key is incomplete', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'incomplete-incoming-entry',
+            { path: '/tmp/p', host: 'h', flavor: 'codex' },
+            null,
+            'default'
+        )
+        const storedEntry = { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'canceled', decision: 'abort' }
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-q': storedEntry }
+        }, session.agentStateVersion, 'default')
+
+        // A lagging or malformed write carries an incomplete entry for the
+        // same key: the stored entry must survive whole, and the served
+        // state must still parse under the shared schema.
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-q': { arguments: null } }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        const stored = store.sessions.getSession(session.id)?.agentState
+        expect(stored).toEqual({ requests: {}, completedRequests: { 'call-q': storedEntry } })
+        expect(AgentStateSchema.safeParse(stored).success).toBe(true)
         store.close()
     })
 })

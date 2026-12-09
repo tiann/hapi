@@ -268,10 +268,13 @@ session.agentState = {
 The hub compacts answered entries on write, and rows written before
 compaction when serving them, keyed by the session's flavor (stored
 metadata). Only the entries that are new to `completedRequests` are
-compacted: an entry the stored row already has keeps exactly the stored
-value, so a session reopened under another flavor keeps the answers it
-already stored, and a client that resends an answered entry with its
-`arguments` does not bring them back. The `arguments` of a new entry
+compacted: for an entry the stored row already has, the row keeps only
+the stored `arguments` — the incoming entry decides the other fields, a
+resumed CLI resends the answers it was served — so a session reopened
+under another flavor keeps the inputs already stored for its answers, a
+question dismissed and stored `canceled` can still be resolved with
+answers, and a client that resends an answered entry with its `arguments`
+does not bring them back. The `arguments` of a new entry
 survive unless the session's flavor
 is one whose writer is verified against the transcript: Claude correlates
 every permission request with its transcript tool_use by deep-equal input,

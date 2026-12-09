@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite'
+import { AgentStateCompletedRequestSchema } from '@hapi/protocol/schemas'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
@@ -698,8 +699,9 @@ export function updateSessionAgentState(
     })
     // On a version mismatch the value is the stored row's state as another
     // writer left it. That writer compacted the entries it added, and an
-    // entry the row already had keeps its stored value, so the stored state
-    // is already the shape a successful write keeps: hand it back unchanged.
+    // entry the row already had kept its stored arguments, so the stored
+    // state is already consistent with the write rules: hand it back
+    // unchanged; the caller re-applies its own update against it.
     return result
 }
 
@@ -810,6 +812,21 @@ function compactAnsweredEntry(entry: unknown, flavor: string | null): unknown {
 }
 
 /**
+ * An entry the row already stored: the incoming entry decides what the
+ * answer holds now — a dismissed Codex question can later be resolved with
+ * answers — but the stored `arguments` are kept whatever they are,
+ * compacted `null` or full, so a resend cannot bring a cleared input back.
+ * The merged entry must be a valid completed request under the shared
+ * schema; an incomplete incoming entry keeps the stored entry whole, so a
+ * lagging or malformed write cannot turn the served state into null.
+ */
+function mergeExistingCompletedEntry(incoming: unknown, stored: unknown): unknown {
+    if (!isPlainObject(incoming) || !isPlainObject(stored)) return stored
+    const merged = { ...incoming, arguments: stored.arguments }
+    return AgentStateCompletedRequestSchema.safeParse(merged).success ? merged : stored
+}
+
+/**
  * Compact the tool inputs copied into answered requests.
  *
  * Every answered permission or question stays in `completedRequests` for the
@@ -843,12 +860,15 @@ export function compactAnsweredRequestInputs(agentState: unknown, flavor: string
  * Merge an incoming agent state with the answered requests the stored row
  * already has.
  *
- * An entry the row already stored keeps exactly the stored value, compacted
- * or not, whatever the incoming state carries: the stored row is the record
- * of what the answer was, and a later write must not decide again what an
- * answer holds. A flavor rewrite (a session reopened with another flavor)
- * would otherwise apply the new flavor's rule to the older entries and clear
- * an input only the stored row still has.
+ * An entry the row already stored takes the incoming entry — its status,
+ * decision, answers and every other field — but keeps the stored
+ * `arguments` whatever they are, compacted `null` or full: a dismissed
+ * Codex question can later be resolved with answers, and that update must
+ * reach the row, while a resend must not decide again what input an answer
+ * holds (a flavor rewrite would otherwise apply the new flavor's rule to
+ * the older entries and clear an input only the stored row still has).
+ * An incoming entry that is not a valid completed request under the shared
+ * schema keeps the stored entry whole.
  *
  * Only the entries that are new to `completedRequests` are compacted, under
  * the session's current flavor: see `inputSurvivesCompaction`.
@@ -868,7 +888,7 @@ function mergeStoredCompletedRequests(
     const merged = Object.fromEntries(entries.map(([id, entry]) => [
         id,
         storedCompleted !== null && Object.hasOwn(storedCompleted, id)
-            ? storedCompleted[id]
+            ? mergeExistingCompletedEntry(entry, storedCompleted[id])
             : compactAnsweredEntry(entry, flavor)
     ]))
     return { ...agentState, completedRequests: merged }
