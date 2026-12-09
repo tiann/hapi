@@ -505,7 +505,8 @@ class SessionExportMarkdownTest {
         val spaced = "https://example.com/report Q3.pdf"
         val encoded = "https://example.com/report%20Q3.pdf"
         val ipv6 = "http://[2001:db8::1]:3000/report"
-        val angled = "https://example.com/report<draft>.pdf"
+        // Raw `<`/`>` rejected by isDisplayableHttpHref — publish already escaped.
+        val angled = "https://example.com/report%3Cdraft%3E.pdf"
         val export = export(
             metadataJson = """{ "path": "/p", "host": "h" }""",
             messagesJson = """
@@ -536,7 +537,8 @@ class SessionExportMarkdownTest {
         assertFalse("%2520" in markdown)
         assertTrue("- Link: [IPv6](<$ipv6>)" in markdown)
         assertFalse("%5B" in markdown)
-        assertTrue("- Link: [Angled](<https://example.com/report%3Cdraft%3E.pdf>)" in markdown)
+        assertTrue("- Link: [Angled](<$angled>)" in markdown)
+        assertFalse("%253C" in markdown)
         assertFalse("reportdraft.pdf" in markdown)
     }
 

@@ -215,7 +215,9 @@ describe('serializeSessionMarkdown', () => {
     it('preserves existing percent-escapes and IPv6 brackets in display-links export', () => {
         const encoded = 'https://example.com/report%20Q3.pdf'
         const ipv6 = 'http://[2001:db8::1]:3000/report'
-        const angled = 'https://example.com/report<draft>.pdf'
+        // Raw `<`/`>` are rejected by isDisplayableHttpHref; publish must already
+        // use percent-escapes so export can preserve them without rewriting.
+        const angled = 'https://example.com/report%3Cdraft%3E.pdf'
         const markdown = serializeSessionMarkdown(makeExport([
             {
                 id: 'links-esc',
@@ -245,7 +247,8 @@ describe('serializeSessionMarkdown', () => {
         expect(markdown).not.toContain('%2520')
         expect(markdown).toContain(`[IPv6](<${ipv6}>)`)
         expect(markdown).not.toContain('%5B')
-        expect(markdown).toContain('[Angled](<https://example.com/report%3Cdraft%3E.pdf>)')
+        expect(markdown).toContain(`[Angled](<${angled}>)`)
+        expect(markdown).not.toContain('%253C')
         expect(markdown).not.toContain('reportdraft.pdf')
     })
 
