@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger'
 import { readFile, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
-import { isAbsolute, relative, resolve, sep } from 'path'
+import { delimiter, isAbsolute, resolve } from 'path'
 import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
@@ -34,29 +34,59 @@ interface WriteFileResponse {
     error?: string
 }
 
-async function resolveReadablePath(path: string, workingDirectory: string): Promise<string> {
-    const [realWorkingDirectory, realPath] = await Promise.all([
-        realpath(workingDirectory),
-        realpath(path),
-    ])
-    const relativePath = relative(realWorkingDirectory, realPath)
-    if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
-        throw new Error('Access denied: resolved path is outside the working directory')
+async function resolveReadablePath(path: string, workingDirectory: string, extraRoots: string[]): Promise<string> {
+    const cwd = resolve(workingDirectory)
+    // The working directory is required. Only successfully resolved extra roots
+    // may contribute candidates or authorize a read.
+    const roots = [{ path: cwd, realPath: await realpath(workingDirectory) }]
+    for (const root of new Set(extraRoots.map(root => resolve(cwd, root)))) {
+        if (root === cwd) continue
+        try {
+            roots.push({ path: root, realPath: await realpath(root) })
+        } catch {
+            // Ignore unavailable optional roots.
+        }
     }
-    return realPath
+
+    const candidates = isAbsolute(path) ? [resolve(cwd, path)] : [...new Set(roots.map(root => resolve(root.path, path)))]
+    const attempted: string[] = []
+    const fail = (reason: string): Error => new Error(`${reason}. Tried: ${attempted.map(p => JSON.stringify(p)).join(', ')}`)
+    let permissionError: string | undefined
+
+    for (const candidate of candidates) {
+        attempted.push(candidate)
+        if (!roots.some(root => validatePath(candidate, root.path).valid)) {
+            throw fail('Access denied: path is outside the allowed read roots')
+        }
+        let realPath: string
+        try {
+            realPath = await realpath(candidate)
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code
+            if (code === 'ENOENT' || code === 'ENOTDIR') continue
+            if (code === 'EACCES' || code === 'EPERM') {
+                permissionError ??= getErrorMessage(error, 'Failed to resolve file')
+                continue
+            }
+            throw fail(getErrorMessage(error, 'Failed to resolve file'))
+        }
+        // A canonical target must be inside a canonical root, not merely
+        // inside a configured root's original spelling.
+        if (!roots.some(root => validatePath(realPath, root.realPath).valid)) {
+            throw fail('Access denied: resolved path is outside the allowed read roots')
+        }
+        return realPath
+    }
+    throw fail(permissionError ?? 'File not found (ENOENT)')
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
     rpcHandlerManager.registerHandler<ReadFileRequest, ReadFileResponse>(RPC_METHODS.ReadFile, async (data) => {
         logger.debug('Read file request:', data.path)
 
-        const validation = validatePath(data.path, workingDirectory)
-        if (!validation.valid) {
-            return rpcError(validation.error ?? 'Invalid file path')
-        }
-
         try {
-            const resolvedPath = await resolveReadablePath(resolve(workingDirectory, data.path), workingDirectory)
+            const extraRoots = (process.env.HAPI_READ_ROOTS ?? '').split(delimiter).filter(root => root.trim() !== '')
+            const resolvedPath = await resolveReadablePath(data.path, workingDirectory, extraRoots)
             const maxBytes = typeof data.maxBytes === 'number' && Number.isFinite(data.maxBytes) && data.maxBytes > 0
                 ? Math.min(Math.floor(data.maxBytes), 10 * 1024 * 1024)
                 : undefined

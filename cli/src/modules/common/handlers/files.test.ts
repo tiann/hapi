@@ -1,9 +1,27 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
-import { join } from 'path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdir, realpath, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
+import { delimiter, join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
 import { registerFileHandlers } from './files'
+import type { FileReadResponse } from '@hapi/protocol/apiTypes'
+
+vi.mock('fs/promises', async importOriginal => {
+    const fs = await importOriginal<typeof import('fs/promises')>()
+    return { ...fs, realpath: vi.fn(fs.realpath) }
+})
+
+// Simulate permission failures independently of the filesystem's mode bits
+// and the user account running the tests.
+async function denyRealpath(...paths: string[]): Promise<void> {
+    const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+    vi.mocked(realpath).mockImplementation((path, options) => {
+        if (paths.includes(String(path))) {
+            return Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
+        }
+        return fs.realpath(path, options)
+    })
+}
 
 async function createTempDir(prefix: string): Promise<string> {
     const path = join(tmpdir(), `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
@@ -13,16 +31,176 @@ async function createTempDir(prefix: string): Promise<string> {
 
 describe('file RPC handlers', () => {
     let rootDir: string
+    let fixtureDir: string
+    let readRoot: string
     let rpc: RpcHandlerManager
 
     beforeEach(async () => {
-        rootDir = await createTempDir('hapi-file-handler')
+        vi.stubEnv('HAPI_READ_ROOTS', '')
+        fixtureDir = await createTempDir('hapi-file-handler')
+        rootDir = join(fixtureDir, 'workspace')
+        readRoot = join(fixtureDir, 'read-root')
+        await mkdir(rootDir)
+        await mkdir(readRoot)
         rpc = new RpcHandlerManager({ scopePrefix: 'session-test' })
         registerFileHandlers(rpc, rootDir)
     })
 
     afterEach(async () => {
-        await rm(rootDir, { recursive: true, force: true })
+        vi.mocked(realpath).mockReset()
+        vi.unstubAllEnvs()
+        await rm(fixtureDir, { recursive: true, force: true })
+    })
+
+    async function read(path: string): Promise<FileReadResponse> {
+        return JSON.parse(await rpc.handleRequest({
+            method: 'session-test:readFile',
+            params: JSON.stringify({ path })
+        })) as FileReadResponse
+    }
+
+    it('reads absolute and relative files from an explicit read root', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', `${delimiter}${readRoot}${delimiter}`)
+        await writeFile(join(readRoot, 'notes.md'), 'allowed')
+        for (const path of [join(readRoot, 'notes.md'), 'notes.md']) {
+            expect(await read(path)).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+        }
+    })
+
+    it('prefers cwd over ordered environment roots', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', [readRoot, fixtureDir].join(delimiter))
+        await writeFile(join(fixtureDir, 'notes.md'), 'env')
+        await writeFile(join(readRoot, 'notes.md'), 'first root')
+        await writeFile(join(rootDir, 'notes.md'), 'cwd')
+        expect(await read('notes.md')).toMatchObject({ success: true, content: Buffer.from('cwd').toString('base64') })
+        await rm(join(rootDir, 'notes.md'))
+        expect(await read('notes.md')).toMatchObject({ success: true, content: Buffer.from('first root').toString('base64') })
+    })
+
+    it('tries environment roots in order and tolerates a missing root', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', [join(fixtureDir, 'missing'), readRoot, fixtureDir].join(delimiter))
+        await writeFile(join(readRoot, 'notes.md'), 'first')
+        await writeFile(join(fixtureDir, 'notes.md'), 'second')
+        expect(await read('notes.md')).toMatchObject({ success: true, content: Buffer.from('first').toString('base64') })
+    })
+
+    it('fails closed when cwd is unavailable even with a healthy extra root', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        const filePath = join(readRoot, 'notes.md')
+        await writeFile(filePath, 'allowed')
+        await rm(rootDir, { recursive: true })
+        for (const path of ['notes.md', filePath]) {
+            expect(await read(path)).toMatchObject({ success: false, error: expect.stringContaining('ENOENT') })
+        }
+    })
+
+    it('skips an unavailable extra root and keeps later roots readable', async () => {
+        const unavailableRoot = join(fixtureDir, 'unavailable')
+        await mkdir(unavailableRoot)
+        vi.stubEnv('HAPI_READ_ROOTS', [unavailableRoot, readRoot].join(delimiter))
+        await writeFile(join(readRoot, 'notes.md'), 'allowed')
+        const unavailableCandidate = join(unavailableRoot, 'notes.md')
+        await denyRealpath(unavailableRoot, unavailableCandidate)
+
+        expect(await read('notes.md')).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+        expect(realpath).not.toHaveBeenCalledWith(unavailableCandidate)
+    })
+
+    it('does not authorize reads through an unresolved extra root', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        const filePath = join(readRoot, 'notes.md')
+        await writeFile(filePath, 'fixture')
+        await denyRealpath(readRoot)
+
+        expect(await read(filePath)).toMatchObject({ success: false, error: expect.stringContaining('Access denied') })
+        expect(realpath).not.toHaveBeenCalledWith(filePath)
+
+        await symlink(filePath, join(rootDir, 'link.md'), 'file')
+        expect(await read('link.md')).toMatchObject({ success: false, error: expect.stringContaining('resolved path is outside') })
+    })
+
+    it('continues past candidate permission errors and reports them if no candidate succeeds', async () => {
+        const laterRoot = join(fixtureDir, 'later-root')
+        await mkdir(laterRoot)
+        await writeFile(join(laterRoot, 'notes.md'), 'allowed')
+        const deniedCandidate = join(readRoot, 'notes.md')
+        await denyRealpath(deniedCandidate)
+
+        vi.stubEnv('HAPI_READ_ROOTS', [readRoot, laterRoot].join(delimiter))
+        expect(await read('notes.md')).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        const response = await read('notes.md')
+        expect(response.success).toBe(false)
+        expect(response.error).toContain('EACCES')
+        expect(response.error).toContain(`Tried: ${JSON.stringify(join(rootDir, 'notes.md'))}, ${JSON.stringify(deniedCandidate)}`)
+    })
+
+    it('resolves relative extra roots against the working directory', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', join('..', 'read-root'))
+        await writeFile(join(readRoot, 'notes.md'), 'allowed')
+        expect(await read('notes.md')).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+    })
+
+    it('does not expand WriteFile scope when a read root is configured', async () => {
+        await writeFile(join(readRoot, 'notes.md'), 'allowed')
+        expect((await read(join(readRoot, 'notes.md'))).success).toBe(false)
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        expect((await read(join(readRoot, 'notes.md'))).success).toBe(true)
+        const response = JSON.parse(await rpc.handleRequest({
+            method: 'session-test:writeFile',
+            params: JSON.stringify({ path: join(readRoot, 'new.md'), content: Buffer.from('write').toString('base64') })
+        })) as { success: boolean; error?: string }
+        expect(response.success).toBe(false)
+        expect(response.error).toContain('outside the working directory')
+    })
+
+    it('rejects traversal and sibling directories with a matching root prefix', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        const sibling = `${readRoot}-private`
+        await mkdir(sibling)
+        await writeFile(join(sibling, 'notes.md'), 'private')
+        for (const path of ['../read-root-private/notes.md', join(sibling, 'notes.md')]) {
+            const response = await read(path)
+            expect(response.success).toBe(false)
+            expect(response.error).toContain('Access denied')
+        }
+    })
+
+    it('lists only paths actually tried and does not recursively guess filenames', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        await mkdir(join(readRoot, 'nested'))
+        await writeFile(join(readRoot, 'nested', 'notes.md'), 'nested')
+        const response = await read('notes.md')
+        expect(response.success).toBe(false)
+        expect(response.error).toContain(`Tried: ${JSON.stringify(join(rootDir, 'notes.md'))}, ${JSON.stringify(join(readRoot, 'notes.md'))}`)
+        expect(response.error).not.toContain(join(readRoot, 'nested'))
+    })
+
+    it('rejects symlink escape from a read root for ordinary and bounded reads', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        await writeFile(join(fixtureDir, 'private.md'), 'private')
+        await symlink(join(fixtureDir, 'private.md'), join(readRoot, 'link.md'), 'file')
+        for (const maxBytes of [undefined, 1024]) {
+            const response = JSON.parse(await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'link.md', maxBytes })
+            })) as FileReadResponse
+            expect(response.success).toBe(false)
+            expect(response.error).toContain('resolved path is outside')
+            expect(response.error).toContain(join(readRoot, 'link.md'))
+        }
+    })
+
+    it('realpaths symlinked roots and permits symlinks to files inside allowed roots', async () => {
+        const alias = join(fixtureDir, 'alias')
+        await symlink(readRoot, alias, process.platform === 'win32' ? 'junction' : 'dir')
+        vi.stubEnv('HAPI_READ_ROOTS', alias)
+        await writeFile(join(readRoot, 'notes.md'), 'allowed')
+        await symlink(join(readRoot, 'notes.md'), join(rootDir, 'link.md'), 'file')
+        for (const path of ['notes.md', 'link.md', join(alias, 'notes.md')]) {
+            expect((await read(path)).success).toBe(true)
+        }
     })
 
     it('returns file metadata alongside content', async () => {
@@ -45,6 +223,27 @@ describe('file RPC handlers', () => {
         expect(parsed.content).toBe(Buffer.from('# test').toString('base64'))
         expect(parsed.size).toBe(expectedStats.size)
         expect(parsed.modified).toBe(expectedStats.mtime.getTime())
+    })
+
+    it('reports the cwd-relative path that does not exist', async () => {
+        const response = await rpc.handleRequest({
+            method: 'session-test:readFile',
+            params: JSON.stringify({ path: 'nested/missing.txt' })
+        })
+        const parsed = JSON.parse(response) as { success: boolean; error?: string }
+        expect(parsed.success).toBe(false)
+        expect(parsed.error).toContain('ENOENT')
+        expect(parsed.error).toContain(join(rootDir, 'nested', 'missing.txt'))
+    })
+
+    it('denies absolute files outside the cwd without explicit read roots', async () => {
+        const response = await rpc.handleRequest({
+            method: 'session-test:readFile',
+            params: JSON.stringify({ path: join(rootDir, '..', 'outside.txt') })
+        })
+        const parsed = JSON.parse(response) as { success: boolean; error?: string }
+        expect(parsed.success).toBe(false)
+        expect(parsed.error).toContain('Access denied')
     })
 
     it('rejects bounded reads before loading an oversized file', async () => {
