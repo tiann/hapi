@@ -589,6 +589,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     wakeRecovery?.();
                 });
                 try {
+                    if (this.discardingStoppedStarts) await this.discardStoppedWakeup();
                     this.acpSessionId ??= session.sessionId;
                     this.syncTranscriptCursor();
                     await this.startMcpBridge(titleSync);
@@ -683,7 +684,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
         });
         if (identity !== this.bridgeIdentity || this.shouldExit) {
-            happyServer.stop();
+            this.closeMcpBridge(happyServer);
             return;
         }
         this.happyServer = happyServer;
@@ -1281,7 +1282,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.reactiveWakeupAbort = null;
             }
             // A Stop that landed while the wakeup was already settling ends with it.
-            if (abortController.signal.aborted) this.discardingStoppedStarts = false;
+            if (abortController.signal.aborted && !this.stoppedBackendRetirement) this.discardingStoppedStarts = false;
         }
     }
 
@@ -2760,7 +2761,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.abortController.abort();
             this.abortController = new AbortController();
         }
-        if ((turn || wakeupAbort) && this.usesLiveWakeupRendering()) this.discardingStoppedStarts = true;
+        if ((turn || wakeupAbort || autonomousStop) && this.usesLiveWakeupRendering()) this.discardingStoppedStarts = true;
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
         try {
@@ -2892,6 +2893,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const server = this.happyServer;
         if (!server) return;
         this.happyServer = null;
+        this.closeMcpBridge(server);
+    }
+
+    private closeMcpBridge(server: HapiMcpBridge['server']): void {
         try {
             server.stop();
         } finally {
@@ -2910,7 +2915,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             await this.handleAbort();
             await this.cancelPendingStart();
         });
-        await this.disconnectBackend();
+        try {
+            await this.disconnectBackend();
+        } catch (error) {
+            logger.warn('[agy-acp] failed to confirm process exit during shutdown', error);
+        }
         // The runner ends the session and closes the client as soon as kill
         // returns, so the turn must put its prompt back or confirm it first;
         // a stuck agy only delays that by the bound.

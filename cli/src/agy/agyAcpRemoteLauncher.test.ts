@@ -352,6 +352,7 @@ function launch(
         reactivePollMs?: number;
         reactiveSettleMs?: number;
         reactiveToolParkMs?: number;
+        buildMcpBridge?: NonNullable<ConstructorParameters<typeof AgyAcpRemoteLauncher>[1]>['buildMcpBridge'];
     } = {}
 ) {
     const created: FakeAgyBackend[] = [];
@@ -363,6 +364,7 @@ function launch(
         reactivePollMs: opts.reactivePollMs,
         reactiveSettleMs: opts.reactiveSettleMs,
         reactiveToolParkMs: opts.reactiveToolParkMs,
+        buildMcpBridge: opts.buildMcpBridge,
         createBackend: () => {
             const backend = backends.shift() ?? new FakeAgyBackend();
             created.push(backend);
@@ -2848,6 +2850,20 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
         expect(backend.disconnected).toBe(true);
     });
 
+    it('settles the prompt before kill returns when process exit cannot be confirmed', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.disconnectError = new Error('process scan failed');
+        backend.promptScripts.push(() => new Promise<void>((resolve) => { backend.onDisconnect = resolve; }));
+        queue.push('build it', REVIEW, 'first');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        await expect(session.kill()).resolves.toBeUndefined();
+        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']);
+        queue.close();
+        await run;
+    });
+
     it('holds an open steer when the session is killed mid-turn', async () => {
         const backend = new FakeAgyBackend();
         const { session, queue, client, run, release } = await heldTurn(backend);
@@ -3191,6 +3207,55 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
     beforeEach(() => {
         mcpBridgeHarness.calls.length = 0;
         mcpBridgeHarness.stop.mockClear();
+    });
+
+    it('clears metadata when a bridge finishes starting after session exit', async () => {
+        const { session, queue, client } = makeSession();
+        let finishStart!: () => void;
+        const gate = new Promise<void>((resolve) => { finishStart = resolve; });
+        const stop = vi.fn();
+        const buildMcpBridge = vi.fn(async () => {
+            await gate;
+            client.updateMetadata((metadata: object) => ({ ...metadata, hapiMcpUrl: 'http://127.0.0.1:42/' }));
+            return { server: { url: 'http://127.0.0.1:42/', stop }, mcpServers: mcpBridgeHarness.mcpServers };
+        });
+        const { run } = launch(session, [new FakeAgyBackend()], { buildMcpBridge });
+        await vi.waitFor(() => expect(buildMcpBridge).toHaveBeenCalledOnce());
+        await session.kill();
+        finishStart();
+        queue.close();
+        await run;
+        expect(stop).toHaveBeenCalledOnce();
+        expect(metadataOf(client).hapiMcpUrl).toBeUndefined();
+    });
+
+    it('drops an idle wakeup command arriving while an approval abort retires the backend', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.getAgentVersion = () => '1.5.13';
+        backend.hasMessageHandler = () => true;
+        let emitUpdate!: (message: AgentMessage) => void;
+        backend.promptScripts.push(async (onUpdate) => { emitUpdate = onUpdate; });
+        const { run } = launch(session, [backend, new FakeAgyBackend()]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        queue.push('first', REVIEW, 'first');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        const bridgeOpts = mcpBridgeHarness.calls[0]!.options as {
+            authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<unknown>;
+        };
+        const pending = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer', message: 'hi' }, {});
+        await vi.waitFor(() => expect(Object.keys(agentState(client).requests ?? {}).some((id) => id.startsWith('hapi-mcp-'))).toBe(true));
+        const requestId = Object.keys(agentState(client).requests ?? {}).find((id) => id.startsWith('hapi-mcp-'));
+        backend.onDisconnect = () => emitUpdate({
+            type: 'tool_call', id: 'late-command', name: 'late', input: {}, status: 'in_progress',
+            kind: 'execute', nativeName: 'run_command', nativeArgs: { CommandLine: 'late' }
+        });
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: requestId, approved: false, decision: 'abort' });
+        await pending;
+        await vi.waitFor(() => expect(backend.disconnected).toBe(true));
+        expect(client.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'tool-call', callId: 'late-command' }));
+        queue.close();
+        await run;
     });
 
     it('wires buildHapiMcpBridge with agy skillLookup, passes mcpServers across new/resume/relaunch, protects manual titles, and stops bridge on cleanup', async () => {
