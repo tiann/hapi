@@ -3781,7 +3781,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await run;
     });
 
-    it('keeps the backend alive when an autonomous wakeup cleanly honors bridge Abort', async () => {
+    it('keeps the backend alive through a quiet window after bridge Abort but blocks and retires on a late sensitive call', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         const { run } = launch(session, [backend], { cancelHardStopMs: 30 });
@@ -3814,12 +3814,12 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await new Promise((resolve) => setTimeout(resolve, 70));
         expect(backend.disconnected).toBe(false);
 
-        // Subsequent background notification can still open a fresh approval card on the healthy backend.
-        const laterCall = bridgeOpts.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-ok' }, {});
-        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
-        const [laterId] = latestPendingBridgeIds()[0]!;
-        await permissionRpc()({ id: laterId, approved: true, decision: 'approved' });
-        await expect(laterCall).resolves.toEqual({ approved: true });
+        // A quiet stopped wakeup is not confirmed stopped: the guard stays armed, so a late
+        // sensitive call from it is blocked (and the unresponsive backend is retired).
+        await expect(bridgeOpts.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-late' }, {}))
+            .resolves.toEqual({ approved: false, reason: 'Turn aborted' });
+        expect(latestPendingBridgeIds()).toHaveLength(0);
+        await vi.waitFor(() => expect(backend.disconnected).toBe(true));
 
         queue.close();
         await run;

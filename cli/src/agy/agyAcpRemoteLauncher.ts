@@ -393,6 +393,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     // Scoped to the originating activity epoch and permission mode so unused
     // grants expire when that activity ends or is preempted.
     private bridgeActivityEpoch = 0;
+    private readonly pendingAcpMcpRequestContext = new Map<string, {
+        mode: PermissionMode;
+        epoch: number;
+    }>();
     private readonly acpApprovedMcpGrants: Array<{
         toolName: string;
         argsHash: string;
@@ -875,27 +879,42 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private invalidateAcpApprovedMcpGrants(): void {
         this.bridgeActivityEpoch += 1;
+        this.pendingAcpMcpRequestContext.clear();
         this.acpApprovedMcpGrants.length = 0;
+    }
+
+    private recordAcpPendingMcpRequest(request: PermissionRequest): void {
+        const verified = extractVerifiedAgyHapiMcpCall(request, this.nativeToolNames.get(request.toolCallId));
+        if (!verified || isSafeAgyHapiMcpTool(verified.toolName)) return;
+        this.pendingAcpMcpRequestContext.set(request.id, {
+            mode: this.effectivePermissionMode(),
+            epoch: this.bridgeActivityEpoch
+        });
     }
 
     private recordAcpApprovedMcpGrant(
         request: PermissionRequest,
         decision: 'approved' | 'approved_for_session' | 'denied' | 'abort'
     ): void {
+        const origin = this.pendingAcpMcpRequestContext.get(request.id);
+        this.pendingAcpMcpRequestContext.delete(request.id);
         if (decision !== 'approved' && decision !== 'approved_for_session') return;
+        // Discard responses for requests queued in an expired activity or different mode.
+        if (!origin || origin.epoch !== this.bridgeActivityEpoch || origin.mode !== this.effectivePermissionMode()) {
+            return;
+        }
         const verified = extractVerifiedAgyHapiMcpCall(request, this.nativeToolNames.get(request.toolCallId));
         if (!verified || isSafeAgyHapiMcpTool(verified.toolName)) return;
-        const mode = this.effectivePermissionMode();
         if (verified.args !== null) {
             this.acpApprovedMcpGrants.push({
                 toolName: verified.toolName,
                 argsHash: hashHapiMcpArgs(verified.toolName, verified.args),
-                mode,
-                epoch: this.bridgeActivityEpoch
+                mode: origin.mode,
+                epoch: origin.epoch
             });
         }
         if (decision === 'approved_for_session') {
-            this.sessionApprovedBridgeTools.add(`${mode}:${verified.toolName}`);
+            this.sessionApprovedBridgeTools.add(`${origin.mode}:${verified.toolName}`);
         }
     }
 
@@ -962,10 +981,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 logger.warn('[agy-acp] agy did not stop after autonomous bridge abort; retiring it');
                 this.backendLost = true;
                 void this.retireBackend(backend);
-                return;
             }
-            // Wakeup cleanly honored session/cancel; keep the healthy backend alive.
-            this.clearAutonomousBridgeAbort();
+            // If agy stayed quiet, keep the healthy backend alive but leave
+            // `autonomousBridgeAborted` armed until a confirmed new prompt dispatches
+            // (or backend retires) so a delayed call from the stopped wakeup stays blocked.
         }, this.cancelHardStopMs);
         this.autonomousAbortRetireTimer.unref?.();
     }
@@ -990,6 +1009,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
         if (this.autonomousBridgeAborted) {
             this.autonomousAbortSawActivity = true;
+            // If the grace timer already expired quietly and the stopped wakeup
+            // is still making tool calls, retire the unresponsive backend now.
+            if (!this.autonomousAbortRetireTimer && this.backend) {
+                const staleBackend = this.backend;
+                this.backendLost = true;
+                // Deferred so this call still fails closed with the abort reason below.
+                queueMicrotask(() => { void this.retireBackend(staleBackend); });
+            }
         }
         if (isSafeAgyHapiMcpTool(toolName)) {
             return { approved: true };
@@ -1231,7 +1258,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         this.reactiveWakeupAbort = null;
                     }
                     const replayAfterStepIndex = this.lastTranscriptStepIndex;
-                    const mode = this.currentWakeupMode();
+                    const mode: AgyMode = {
+                        ...this.currentWakeupMode(),
+                        permissionMode: this.currentBridgeWakeupPermissionMode()
+                    };
                     const modeHash = session.queue.modeHasher(mode);
                     await this.runTurn(AGY_WAKEUP_CONTINUE_PROMPT, mode, modeHash, [], {
                         internalWakeup: true,
@@ -1441,6 +1471,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     requiresUser: isAgyQuestionRequest,
                     resolveAutoApproval: (request, mode) =>
                         resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId)),
+                    onBackendPermissionRequested: (request) =>
+                        this.recordAcpPendingMcpRequest(request),
                     onBackendPermissionApproved: (request, decision) =>
                         this.recordAcpApprovedMcpGrant(request, decision),
                     onUserWait: () => {
@@ -2666,7 +2698,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const turn = this.turn;
         const wakeupAbort = this.reactiveWakeupAbort;
         const hadPendingBridge = this.permissionHandler?.hasPendingBridgeApprovals() === true;
-        const autonomousStop = !turn && (Boolean(wakeupAbort) || hadPendingBridge || opts.fromAutonomousBridgeAbort === true);
+        // A foreground turn that has not yet dispatched to ACP (`sentAt === null`)
+        // can still have an earlier autonomous wakeup running underneath it.
+        const autonomousStop = !turn
+            ? (Boolean(wakeupAbort) || hadPendingBridge || opts.fromAutonomousBridgeAbort === true)
+            : turn.sentAt === null;
         if (wakeupAbort) {
             this.reactiveWakeupAbort = null;
             wakeupAbort.abort();
@@ -2674,7 +2710,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (turn) {
             turn.aborted = true;
             this.session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
-        } else if (autonomousStop) {
+        }
+        if (autonomousStop) {
             this.autonomousBridgeAborted = true;
             this.autonomousAbortSawActivity = false;
         }
@@ -2691,6 +2728,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (!backend.isPromptRequestInFlight()) this.cancelOnceSent(backend, acpSessionId, turn);
                 if (turn.steers.length > 0) this.dropUnansweredSteers(backend, turn);
                 this.restartIfCancelIgnored(backend, turn);
+                if (autonomousStop) this.armAutonomousAbortRetire(backend);
             } else if (autonomousStop) {
                 await backend.cancelPrompt(acpSessionId);
                 this.armAutonomousAbortRetire(backend);

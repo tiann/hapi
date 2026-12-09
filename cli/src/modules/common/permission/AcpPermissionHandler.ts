@@ -97,6 +97,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
                 request: PermissionRequest,
                 mode: PermissionMode | undefined
             ) => AutoApprovalDecision | null
+            // Called when a backend ACP permission request is queued for user approval.
+            onBackendPermissionRequested?: (request: PermissionRequest) => void
             // Called after a user approves a backend ACP permission request.
             onBackendPermissionApproved?: (
                 request: PermissionRequest,
@@ -138,6 +140,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
 
         this.pendingBackendRequests.set(request.id, request)
         this.usedIds.add(request.id)
+        this.options.onBackendPermissionRequested?.(request)
         this.startUserWait(request.id)
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
