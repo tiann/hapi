@@ -156,44 +156,75 @@ function sleepMs(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** True when fetch failed because nothing is listening on the paint loopback. */
+/**
+ * True when fetch failed because nothing is listening on the paint loopback.
+ * Covers Node (`cause.code=ECONNREFUSED`) and Bun (`code=ConnectionRefused` /
+ * top-level `ECONNREFUSED` — oven-sh/bun#44282 / #34397).
+ */
 export function isDisplayLinksLoopbackRefused(error: unknown): boolean {
-    const codes = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH'])
+    const codes = new Set([
+        'ECONNREFUSED',
+        'ECONNRESET',
+        'EHOSTUNREACH',
+        'ConnectionRefused',
+    ])
     let current: unknown = error
     for (let depth = 0; depth < 4 && current; depth++) {
         if (typeof current === 'object' && current !== null) {
             const record = current as { code?: unknown, cause?: unknown, message?: unknown }
             if (typeof record.code === 'string' && codes.has(record.code)) return true
             const message = typeof record.message === 'string' ? record.message : ''
-            if (/ECONNREFUSED|ECONNRESET/i.test(message)) return true
+            if (/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ConnectionRefused/i.test(message)) {
+                return true
+            }
             current = record.cause
             continue
         }
-        if (typeof current === 'string' && /ECONNREFUSED|ECONNRESET/i.test(current)) return true
+        if (
+            typeof current === 'string'
+            && /ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ConnectionRefused/i.test(current)
+        ) {
+            return true
+        }
         break
     }
     return false
 }
 
 /**
- * Prove the paint listener accepts a TCP connection without publishing a card.
- * GET returns 404 from a live handler; connection refused means a stale URL.
+ * Prove the paint listener is *this* session's display-links endpoint — not an
+ * unrelated HTTP service that reused the closed port. Requires GET health JSON
+ * `{ ok: true, sessionId }` matching the expected session. Timeout and refused
+ * both fail (refresh metadata); do not treat them as success.
  */
 export async function probeDisplayLinksPaintBase(
     paintBase: string,
+    expectedSessionId: string,
     fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
+    const expected = expectedSessionId.trim()
+    if (!expected) {
+        throw new Error('display-links health probe requires a session id')
+    }
     const origin = assertDisplayLinksPaintBase(paintBase)
     const url = new URL(DISPLAY_LINKS_LOCAL_PATH, origin).toString()
+    const response = await fetchImpl(url, {
+        method: 'GET',
+        redirect: 'error',
+        signal: AbortSignal.timeout(750),
+    })
+    if (!response.ok) {
+        throw new Error(`display-links health HTTP ${response.status}`)
+    }
+    let body: unknown
     try {
-        await fetchImpl(url, {
-            method: 'GET',
-            redirect: 'error',
-            signal: AbortSignal.timeout(750),
-        })
-    } catch (error) {
-        if (isDisplayLinksLoopbackRefused(error)) throw error
-        // HTTP response / non-refused network noise still means a listener answered.
+        body = await response.json()
+    } catch {
+        throw new Error('display-links health response is not JSON')
+    }
+    const record = body && typeof body === 'object' ? body as Record<string, unknown> : null
+    if (!record || record.ok !== true || record.sessionId !== expected) {
+        throw new Error('display-links health session mismatch (stale or unrelated listener)')
     }
 }
 
@@ -223,7 +254,7 @@ export async function resolveDisplayLinksPaintBaseWithRetry(options: {
     const fetchDetail = options.fetchDetail ?? fetchSessionDetail
     const probe = options.probe
     let session = options.session
-    let lastRefused: unknown = null
+    let lastProbeError: unknown = null
 
     for (let attempt = 0; attempt < attempts; attempt++) {
         const metadata = session.metadata && typeof session.metadata === 'object'
@@ -238,9 +269,9 @@ export async function resolveDisplayLinksPaintBaseWithRetry(options: {
                 await probe(paintBase)
                 return { paintBase, session }
             } catch (error) {
-                if (!isDisplayLinksLoopbackRefused(error)) throw error
-                lastRefused = error
-                // Stale closed listener — refresh within the same budget.
+                // Refused, timeout, wrong HTTP, or session mismatch — refresh
+                // within the same budget (do not grow attempts).
+                lastProbeError = error
             }
         }
         if (attempt >= attempts - 1) break
@@ -251,10 +282,10 @@ export async function resolveDisplayLinksPaintBaseWithRetry(options: {
         if (refreshed) session = refreshed
     }
 
-    if (lastRefused) {
+    if (lastProbeError) {
         throw new Error(
             'session display-links listener URL is unreachable (stale loopback after reopen; restart session CLI)',
-            { cause: lastRefused },
+            { cause: lastProbeError },
         )
     }
     throw new Error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
@@ -427,17 +458,21 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     const hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
     const headers = await authHeaders(hubBase)
     const initialSession = await resolveSession(hubBase, parsed.sessionArg, headers)
+    const owningId = typeof initialSession.id === 'string' ? initialSession.id : null
+    if (!owningId) {
+        throw new Error('resolved session is missing id')
+    }
     // Prefer durable listener; hapiMcpUrl can go stale after handoff. Retry when
-    // the listener has queued metadata but the first GET raced ahead of ack.
+    // metadata is pending, or when the probe rejects a closed / unrelated port.
     const { paintBase, session } = await resolveDisplayLinksPaintBaseWithRetry({
         session: initialSession,
         hubBase,
         headers,
-        probe: probeDisplayLinksPaintBase,
+        probe: (base) => probeDisplayLinksPaintBase(base, owningId),
     })
     const paintOrigin = assertDisplayLinksPaintBase(paintBase)
 
-    const sessionId = typeof session.id === 'string' ? session.id : 'unknown'
+    const sessionId = typeof session.id === 'string' ? session.id : owningId
     let localToken: string
     try {
         localToken = ensureDisplayLinksToken(sessionId)

@@ -391,34 +391,52 @@ if (wantsSelf) {
 }
 
 function isDisplayLinksLoopbackRefused(error) {
-    const codes = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH'])
+    // Node: cause.code=ECONNREFUSED. Bun: top-level ConnectionRefused / ECONNREFUSED.
+    const codes = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ConnectionRefused'])
     let current = error
     for (let depth = 0; depth < 4 && current; depth++) {
         if (current && typeof current === 'object') {
             if (typeof current.code === 'string' && codes.has(current.code)) return true
-            if (typeof current.message === 'string' && /ECONNREFUSED|ECONNRESET/i.test(current.message)) {
+            if (
+                typeof current.message === 'string'
+                && /ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ConnectionRefused/i.test(current.message)
+            ) {
                 return true
             }
             current = current.cause
             continue
         }
-        if (typeof current === 'string' && /ECONNREFUSED|ECONNRESET/i.test(current)) return true
+        if (
+            typeof current === 'string'
+            && /ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ConnectionRefused/i.test(current)
+        ) {
+            return true
+        }
         break
     }
     return false
 }
 
-async function probeDisplayLinksPaintBase(paintBase) {
+async function probeDisplayLinksPaintBase(paintBase, expectedSessionId) {
+    const expected = typeof expectedSessionId === 'string' ? expectedSessionId.trim() : ''
+    if (!expected) throw new Error('display-links health probe requires a session id')
     const origin = assertDisplayLinksPaintBase(paintBase)
     const url = new URL(DISPLAY_LINKS_LOCAL_PATH, origin).toString()
+    const response = await hubFetch(url, {
+        method: 'GET',
+        signal: AbortSignal.timeout(750),
+    })
+    if (!response.ok) {
+        throw new Error(`display-links health HTTP ${response.status}`)
+    }
+    let body
     try {
-        await hubFetch(url, {
-            method: 'GET',
-            signal: AbortSignal.timeout(750),
-        })
-    } catch (error) {
-        if (isDisplayLinksLoopbackRefused(error)) throw error
-        // Live listener answered with a non-refused error/HTTP response.
+        body = await response.json()
+    } catch {
+        throw new Error('display-links health response is not JSON')
+    }
+    if (!body || body.ok !== true || body.sessionId !== expected) {
+        throw new Error('display-links health session mismatch (stale or unrelated listener)')
     }
 }
 
@@ -427,16 +445,16 @@ async function probeDisplayLinksPaintBase(paintBase) {
 // reopen left a closed listener URL in hub metadata (CLI twin).
 async function resolvePaintBaseWithRetry(initialSession) {
     let current = initialSession
-    let lastRefused = null
+    let lastProbeError = null
+    const expectedId = typeof initialSession?.id === 'string' ? initialSession.id : ''
     for (let attempt = 0; attempt < PAINT_BASE_RETRY_ATTEMPTS; attempt++) {
         const found = extractDisplayLinksPaintBase(current?.metadata)
         if (found) {
             try {
-                await probeDisplayLinksPaintBase(found)
+                await probeDisplayLinksPaintBase(found, expectedId)
                 return { paintBase: found, session: current, refused: null }
             } catch (error) {
-                if (!isDisplayLinksLoopbackRefused(error)) throw error
-                lastRefused = error
+                lastProbeError = error
             }
         }
         if (attempt >= PAINT_BASE_RETRY_ATTEMPTS - 1) break
@@ -446,7 +464,7 @@ async function resolvePaintBaseWithRetry(initialSession) {
         const refreshed = await fetchSessionDetail(sessionId)
         if (refreshed) current = refreshed
     }
-    return { paintBase: null, session: current, refused: lastRefused }
+    return { paintBase: null, session: current, refused: lastProbeError }
 }
 
 const paintResolved = await resolvePaintBaseWithRetry(session)

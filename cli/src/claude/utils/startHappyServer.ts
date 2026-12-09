@@ -229,6 +229,13 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
     const server = createServer(async (req, res) => {
         try {
             const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+            // Health GET before anything else — shell probes must not publish a card
+            // and must identify this session so a reused port cannot pass.
+            if (req.method === 'GET' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, sessionId: client.sessionId }));
+                return;
+            }
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
                 try {
                     displayLinksCredentials.authorizeRequest(req);
@@ -1234,6 +1241,13 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const server = createServer(async (req, res) => {
         try {
             const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+            // Shell probe health — must run before MCP dispatch so GET does not
+            // create a transport / link_pr visibility callback (unused state).
+            if (req.method === 'GET' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, sessionId: client.sessionId }));
+                return;
+            }
             // Shell fallback (all flavors): session-bound local handler, not MCP.
             // MCP discovery for display_links stays Cursor-only via enableDisplayLinks.
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {

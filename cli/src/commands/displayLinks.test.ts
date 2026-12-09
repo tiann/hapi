@@ -18,6 +18,7 @@ import {
     looksLikeHref,
     MISSING_OWNING_SESSION_STAMP_ERROR,
     parseDisplayLinksArgs,
+    probeDisplayLinksPaintBase,
     resolveDisplayLinksPaintBaseWithRetry,
 } from './displayLinks'
 
@@ -271,11 +272,15 @@ describe('handleDisplayLinksCommand resolved hub base', () => {
             return new Response('{}', { status: 500 })
         })
 
-        await expect(handleDisplayLinksCommand(['https://example.com/report'])).rejects.toThrow(/loopback/)
-        expect(urls).toEqual([
-            'http://hub.test:3006/api/auth',
-            `http://hub.test:3006/api/sessions/${owningId}`,
-        ])
+        // Non-loopback paint URL fails the health probe → bounded session refresh.
+        // Hub base must stay the single trimmed form across auth + every retry GET.
+        await expect(handleDisplayLinksCommand(['https://example.com/report'])).rejects.toThrow(
+            /unreachable|loopback|session mismatch/,
+        )
+        expect(urls[0]).toBe('http://hub.test:3006/api/auth')
+        expect(urls.slice(1).length).toBeGreaterThanOrEqual(1)
+        expect(urls.slice(1).every((u) => u === `http://hub.test:3006/api/sessions/${owningId}`)).toBe(true)
+        expect(new Set(urls).size).toBe(2)
     })
 })
 
@@ -327,6 +332,9 @@ describe('resolveDisplayLinksPaintBaseWithRetry', () => {
             cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9'), { code: 'ECONNREFUSED' }),
         })
         expect(isDisplayLinksLoopbackRefused(refused)).toBe(true)
+        expect(isDisplayLinksLoopbackRefused(
+            Object.assign(new Error('Unable to connect'), { code: 'ConnectionRefused' }),
+        )).toBe(true)
 
         const fetchDetail = vi.fn().mockResolvedValue({
             id: 's1',
@@ -356,6 +364,33 @@ describe('resolveDisplayLinksPaintBaseWithRetry', () => {
         expect(fetchDetail).toHaveBeenCalledTimes(1)
     })
 
+    it('refreshes when an unrelated HTTP service answers on the old port', async () => {
+        const fetchDetail = vi.fn().mockResolvedValue({
+            id: 's1',
+            metadata: { hapiDisplayLinksUrl: 'http://127.0.0.1:4242/' },
+        })
+        const probe = vi.fn(async (base: string) => {
+            if (base.includes(':9')) {
+                throw new Error('display-links health session mismatch (stale or unrelated listener)')
+            }
+        })
+        const result = await resolveDisplayLinksPaintBaseWithRetry({
+            session: {
+                id: 's1',
+                metadata: { hapiDisplayLinksUrl: 'http://127.0.0.1:9/' },
+            },
+            hubBase: 'http://hub.test',
+            headers: {},
+            fetchDetail,
+            probe,
+            sleep: async () => {},
+            attempts: 4,
+            delayMs: 1,
+        })
+        expect(result.paintBase).toBe('http://127.0.0.1:4242/')
+        expect(probe).toHaveBeenCalledTimes(2)
+    })
+
     it('throws the restart-session error after exhausted retries', async () => {
         const fetchDetail = vi.fn().mockResolvedValue({ id: 's1', metadata: {} })
         await expect(resolveDisplayLinksPaintBaseWithRetry({
@@ -369,6 +404,40 @@ describe('resolveDisplayLinksPaintBaseWithRetry', () => {
         })).rejects.toThrow(/hapiDisplayLinksUrl\/hapiMcpUrl/)
         expect(fetchDetail).toHaveBeenCalledTimes(2)
         expect(extractDisplayLinksPaintBase({})).toBeNull()
+    })
+})
+
+describe('probeDisplayLinksPaintBase', () => {
+    it('requires health JSON identifying the expected session', async () => {
+        const fetchImpl = vi.fn().mockResolvedValue(new Response(
+            JSON.stringify({ ok: true, sessionId: 's1' }),
+            { status: 200 },
+        ))
+        await probeDisplayLinksPaintBase('http://127.0.0.1:4242/', 's1', fetchImpl as typeof fetch)
+        expect(fetchImpl).toHaveBeenCalledWith(
+            'http://127.0.0.1:4242/display-links',
+            expect.objectContaining({ method: 'GET' }),
+        )
+    })
+
+    it('rejects unrelated HTTP (ok without matching sessionId)', async () => {
+        const fetchImpl = vi.fn().mockResolvedValue(new Response(
+            JSON.stringify({ ok: true }),
+            { status: 200 },
+        ))
+        await expect(
+            probeDisplayLinksPaintBase('http://127.0.0.1:9/', 's1', fetchImpl as typeof fetch),
+        ).rejects.toThrow(/session mismatch/)
+    })
+
+    it('rejects probe timeouts instead of treating them as success', async () => {
+        const timeout = Object.assign(new Error('The operation was aborted due to timeout'), {
+            name: 'TimeoutError',
+        })
+        const fetchImpl = vi.fn().mockRejectedValue(timeout)
+        await expect(
+            probeDisplayLinksPaintBase('http://127.0.0.1:9/', 's1', fetchImpl as typeof fetch),
+        ).rejects.toBe(timeout)
     })
 })
 

@@ -1425,6 +1425,28 @@ describe('startHappyServer display_links', () => {
         expect(sendAgentMessage).not.toHaveBeenCalled()
     })
 
+    it('answers GET /display-links health before MCP dispatch (no paint, session id)', async () => {
+        const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
+        sendAgentMessage = vi.fn()
+        const sessionClient = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Links', path: '/tmp', flavor: 'cursor' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage,
+            sendClaudeSessionMessage: vi.fn(),
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableChangeTitle: false,
+            enableLinkPr: false,
+            enableDisplayLinks: true,
+        })
+        stopServer = server.stop
+        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), { method: 'GET' })
+        expect(res.ok).toBe(true)
+        expect(await res.json()).toEqual({ ok: true, sessionId: TEST_SESSION_ID })
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+
     it('paints via POST /display-links local handler even when MCP discovery is off', async () => {
         const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
         sendAgentMessage = vi.fn()
@@ -1536,6 +1558,10 @@ describe('startHappyServer display_links', () => {
         expect(server).not.toBeNull()
         stopServer = server!.stop
         expect(updateMetadata).toHaveBeenCalled()
+        const health = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server!.url), { method: 'GET' })
+        expect(health.ok).toBe(true)
+        expect(await health.json()).toEqual({ ok: true, sessionId: TEST_SESSION_ID })
+        expect(sendAgentMessage).not.toHaveBeenCalled()
         const token = readDisplayLinksToken(TEST_SESSION_ID)
         expect(token).toBeTruthy()
         const href = 'https://example.com/local'
