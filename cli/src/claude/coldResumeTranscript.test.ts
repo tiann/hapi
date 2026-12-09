@@ -59,6 +59,12 @@ describe('coldResumeScopeDeclineReason', () => {
         ])).toMatch(/\/clear/)
     })
 
+    it('declines an uninvoked queued /clear before the queue filter', () => {
+        expect(coldResumeScopeDeclineReason([
+            { ...hubUser('/clear', 1, { localId: 'clear-1', invokedAt: null }), seq: 1 }
+        ])).toMatch(/\/clear/)
+    })
+
     it('allows raw-only terminal history', () => {
         expect(coldResumeScopeDeclineReason([
             {
@@ -154,6 +160,7 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
                 }, 2),
                 seq: 2
             },
+            // No localId: leaf bridge would invent a uuid; allowed only when unmapped.
             { ...hubUser('second', 3), seq: 3 },
             {
                 ...hubRaw({
@@ -172,6 +179,105 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
             uuid: assistant2,
             parentUuid: (lines[2] as { uuid: string }).uuid
         })
+    })
+
+    it('declines a leaf bridge when the hub-user arrived during an open tool turn', () => {
+        const userUuid = '11111111-1111-1111-1111-111111111111'
+        const asstTool = '22222222-2222-2222-2222-222222222222'
+        const toolResult = '33333333-3333-3333-3333-333333333333'
+        const asstFinal = '44444444-4444-4444-4444-444444444444'
+        expect(() => buildClaudeTranscriptLinesFromHubMessages([
+            {
+                ...hubRaw({
+                    type: 'user', uuid: userUuid, parentUuid: null, sessionId: SESSION_ID,
+                    message: { role: 'user', content: 'first' }
+                }, 1),
+                seq: 1
+            },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: asstTool, parentUuid: userUuid, sessionId: SESSION_ID,
+                    message: {
+                        role: 'assistant',
+                        content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }]
+                    }
+                }, 2),
+                seq: 2
+            },
+            { ...hubUser('queued mid-tool', 3), seq: 3 },
+            {
+                ...hubRaw({
+                    type: 'user', uuid: toolResult, parentUuid: asstTool, sessionId: SESSION_ID,
+                    message: {
+                        role: 'user',
+                        content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }]
+                    }
+                }, 4),
+                seq: 4
+            },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: asstFinal, parentUuid: toolResult, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] }
+                }, 5),
+                seq: 5
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })).toThrow(/open tool turn/)
+    })
+
+    it('declines when an SDK init row would absorb the dangling parent of a pending hub-user', () => {
+        const initUuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        expect(() => buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('web prompt', 1), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'system', subtype: 'init', uuid: initUuid, parentUuid: null,
+                    sessionId: SESSION_ID
+                }, 2),
+                seq: 2
+            },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: assistantUuid, parentUuid: initUuid, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] }
+                }, 3),
+                seq: 3
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })).toThrow(/SDK\/system parent/)
+    })
+
+    it('declines a leaf bridge that would fabricate a native uuid for a mapped localId', () => {
+        const userUuid = '11111111-1111-1111-1111-111111111111'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        const assistant2 = '33333333-3333-3333-3333-333333333333'
+        expect(() => buildClaudeTranscriptLinesFromHubMessages([
+            {
+                ...hubRaw({
+                    type: 'user', uuid: userUuid, parentUuid: null, sessionId: SESSION_ID,
+                    message: { role: 'user', content: 'first' }
+                }, 1),
+                seq: 1
+            },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: assistantUuid, parentUuid: userUuid, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
+                }, 2),
+                seq: 2
+            },
+            {
+                ...hubUser('second', 3, { localId: 'web-1', invokedAt: 3 }),
+                seq: 3
+            },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: assistant2, parentUuid: assistantUuid, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'ok2' }] }
+                }, 4),
+                seq: 4
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })).toThrow(/recorded native prompt uuid/)
     })
 
     it('throws on a prompt batch (more than one pending hub-user at bind)', () => {

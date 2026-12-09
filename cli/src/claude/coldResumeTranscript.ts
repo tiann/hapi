@@ -31,10 +31,13 @@ export type ColdResumeBuildOptions = {
 type PendingHubUser = {
     text: string
     createdAt?: number
+    localId?: string | null
+    /** Hub seq placed this prompt while a main-chain tool turn was still open. */
+    queuedDuringOpenTool: boolean
 }
 
 type ClassifiedHubRow =
-    | { kind: 'hub-user'; text: string; createdAt?: number }
+    | { kind: 'hub-user'; text: string; createdAt?: number; localId?: string | null }
     | { kind: 'clear-boundary' }
     | {
         kind: 'raw'
@@ -42,6 +45,7 @@ type ClassifiedHubRow =
             uuid?: string
             parentUuid?: string | null
             type?: string
+            subtype?: string
             timestamp?: string
             isSidechain?: boolean
             sessionId?: string
@@ -57,6 +61,34 @@ function isLocalOnlyHubUserText(text: string): boolean {
     const command = parseSpecialCommand(text)
     if (command.type === 'clear') return true
     return command.type === 'plan' && !command.prompt
+}
+
+function hubUserText(content: unknown): string | null {
+    if (!isRecord(content)) return null
+    if (content.role !== 'user') return null
+    const body = content.content
+    if (!isRecord(body) || body.type !== 'text' || typeof body.text !== 'string') return null
+    return body.text
+}
+
+function assistantHasToolUse(data: Record<string, unknown>): boolean {
+    const message = data.message
+    if (!isRecord(message) || !Array.isArray(message.content)) return false
+    return message.content.some((part) => isRecord(part) && part.type === 'tool_use')
+}
+
+function isToolResultUserRow(data: Record<string, unknown>): boolean {
+    if (data.type !== 'user') return false
+    const message = data.message
+    if (!isRecord(message) || !Array.isArray(message.content)) return false
+    return message.content.some((part) => isRecord(part) && part.type === 'tool_result')
+}
+
+/** SDK / harness rows that can sit as parentUuid without being a chat turn. */
+function isSdkStartupParentRow(data: Record<string, unknown>): boolean {
+    if (data.type !== 'system') return false
+    const subtype = data.subtype
+    return subtype === 'init' || subtype === undefined || subtype === null
 }
 
 function attachmentPaths(body: Record<string, unknown>): AttachmentMetadata[] {
@@ -91,14 +123,20 @@ function classifyHubMessage(
 
     if (role === 'user' && isRecord(body) && body.type === 'text' && typeof body.text === 'string') {
         if (meta?.isTranscriptEcho === true) return null
-        // Uninvoked queue rows are not yet part of the native chain.
-        if (extras.localId && extras.invokedAt == null) return null
+        // Detect /clear before dropping uninvoked queue rows (#2850 minor).
         const command = parseSpecialCommand(body.text)
         if (command.type === 'clear') return { kind: 'clear-boundary' }
+        // Uninvoked queue rows are not yet part of the native chain.
+        if (extras.localId && extras.invokedAt == null) return null
         if (isLocalOnlyHubUserText(body.text)) return null
         const text = formatMessageWithAttachments(body.text, attachmentPaths(body))
         if (!text) return null
-        return { kind: 'hub-user', text, createdAt: extras.createdAt }
+        return {
+            kind: 'hub-user',
+            text,
+            createdAt: extras.createdAt,
+            localId: extras.localId
+        }
     }
 
     if (role === 'agent' && isRecord(body) && body.type === 'output' && isRecord(body.data)) {
@@ -106,6 +144,7 @@ function classifyHubMessage(
             uuid?: string
             parentUuid?: string | null
             type?: string
+            subtype?: string
             timestamp?: string
             isSidechain?: boolean
             sessionId?: string
@@ -188,15 +227,26 @@ function synthesizeUser(opts: {
 
 const DEFER_BATCH = 'prompt batch / multi-pending reconstruction is deferred (see tiann/hapi#2852)'
 const DEFER_AMBIGUOUS = 'ambiguous hub-user bind is deferred (see tiann/hapi#2852)'
+const DEFER_TOOL_GAP =
+    'hub-user bind across an open tool turn is ambiguous (see tiann/hapi#2852)'
+const DEFER_SDK_PARENT =
+    'SDK/system parent would absorb a dangling bind while a hub prompt is pending (see tiann/hapi#2852)'
+const DEFER_FABRICATED_ID =
+    'leaf-bridge without a recorded native prompt uuid is deferred (see tiann/hapi#2852)'
 
 /**
- * Pre-flight declines that apply to the whole window. `/clear` is always out;
- * hub-user rows alone are OK when each bind is unambiguous (see build).
+ * Pre-flight declines that apply to the whole window. `/clear` is always out
+ * (including uninvoked queued clears); hub-user rows alone are OK when each
+ * bind is unambiguous (see build).
  */
 export function coldResumeScopeDeclineReason(
     messages: readonly HubMessageForColdResume[]
 ): string | null {
     for (const message of messages) {
+        const text = hubUserText(message.content)
+        if (text !== null && parseSpecialCommand(text).type === 'clear') {
+            return 'cold resume with /clear in hub history is deferred (see tiann/hapi#2852)'
+        }
         const row = classifyHubMessage(message.content, {
             createdAt: message.createdAt,
             localId: message.localId,
@@ -225,9 +275,10 @@ function takeUnambiguousPending(pendingUsers: PendingHubUser[]): PendingHubUser 
 
 /**
  * Rebuild transcript from hub history for #2850:
- * - Projected user rows (wire shape from sendClaudeSessionMessage) admitted
- *   only when the bind is unambiguous: parent already known, or exactly one
- *   pending prompt for a dangling parentUuid / remote bridge leaf.
+ * - Projected user rows admitted only when the bind is *provably* unambiguous:
+ *   dangling parentUuid with exactly one pending, and no open-tool / SDK-parent
+ *   alternate explanation. Leaf bridge only when the prior turn is closed and
+ *   no fabricated native uuid is required.
  * - No batches, no `/clear`, no fork (fork gated in ensure).
  */
 export function buildClaudeTranscriptLinesFromHubMessages(
@@ -241,6 +292,7 @@ export function buildClaudeTranscriptLinesFromHubMessages(
     const knownUuids = new Set<string>()
     const mainChainUuids = new Set<string>()
     let lastLeaf: string | null = null
+    let openToolTurn = false
     const pendingUsers: PendingHubUser[] = []
 
     for (const message of messages) {
@@ -253,7 +305,12 @@ export function buildClaudeTranscriptLinesFromHubMessages(
         if (!row) continue
         if (row.kind === 'clear-boundary') continue
         if (row.kind === 'hub-user') {
-            pendingUsers.push({ text: row.text, createdAt: row.createdAt })
+            pendingUsers.push({
+                text: row.text,
+                createdAt: row.createdAt,
+                localId: row.localId,
+                queuedDuringOpenTool: openToolTurn
+            })
             continue
         }
 
@@ -274,8 +331,23 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             && data.isSidechain !== true
         const timestampHint = typeof data.timestamp === 'string' ? data.timestamp : undefined
 
+        // SDK init (and similar) can own a parentUuid without being a chat turn.
+        // Track them so a later assistant parented here is not a clean dangling bind.
+        if (isSdkStartupParentRow(data)) {
+            const uuid = leafUuid(data)
+            if (uuid) knownUuids.add(uuid)
+            lines.push(data as RawJSONLines)
+            continue
+        }
+
         if (isMainChainTurn && parentUuid && !mainChainUuids.has(parentUuid)) {
             if (knownUuids.has(parentUuid)) {
+                // Known but off main chain (sidechain uuid or SDK startup). With a
+                // waiting hub prompt this is not an unambiguous bind — decline
+                // rather than reparent and silently skip the prompt.
+                if (pendingUsers.length > 0) {
+                    throw new Error(DEFER_SDK_PARENT)
+                }
                 data.parentUuid = lastLeaf
             } else {
                 const pending = takeUnambiguousPending(pendingUsers)
@@ -291,6 +363,7 @@ export function buildClaudeTranscriptLinesFromHubMessages(
                 knownUuids.add(parentUuid)
                 mainChainUuids.add(parentUuid)
                 lastLeaf = parentUuid
+                openToolTurn = false
             }
         } else if (
             data.type === 'assistant'
@@ -299,8 +372,18 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             && parentUuid === lastLeaf
         ) {
             // Remote converter parents the next assistant onto the previous leaf.
+            // Only admit when that leaf cannot also be the previous turn's
+            // continuation (open tool / mid-turn queue) and we are not inventing
+            // a native prompt uuid for a mapped web localId.
             if (pendingUsers.length > 1) throw new Error(DEFER_BATCH)
-            const pending = pendingUsers.shift()!
+            if (openToolTurn || pendingUsers.some((p) => p.queuedDuringOpenTool)) {
+                throw new Error(DEFER_TOOL_GAP)
+            }
+            const pending = pendingUsers[0]!
+            if (pending.localId) {
+                throw new Error(DEFER_FABRICATED_ID)
+            }
+            pendingUsers.shift()
             const uuid = randomUUID()
             lines.push(synthesizeUser({
                 uuid,
@@ -315,8 +398,8 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             mainChainUuids.add(uuid)
             lastLeaf = uuid
             data.parentUuid = uuid
+            openToolTurn = false
         } else if (pendingUsers.length > 1) {
-            // Multiple pending without an unambiguous bind site yet.
             throw new Error(DEFER_BATCH)
         }
 
@@ -327,12 +410,22 @@ export function buildClaudeTranscriptLinesFromHubMessages(
             if (isMainChainTurn) {
                 mainChainUuids.add(uuid)
                 lastLeaf = uuid
+                if (data.type === 'assistant' && assistantHasToolUse(data)) {
+                    openToolTurn = true
+                } else if (isToolResultUserRow(data)) {
+                    // Tool results continue the open turn; keep openToolTurn true
+                    // until a non-tool user or a dangling/leaf bind closes it.
+                    openToolTurn = true
+                } else if (data.type === 'assistant') {
+                    openToolTurn = false
+                } else if (data.type === 'user' && !isToolResultUserRow(data)) {
+                    openToolTurn = false
+                }
             }
         }
     }
 
     if (pendingUsers.length > 0) {
-        // Trailing unanswered prompts cannot attach to Claude's chain.
         throw new Error(DEFER_AMBIGUOUS)
     }
 
