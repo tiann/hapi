@@ -413,7 +413,7 @@ describe('probeDisplayLinksPaintBase', () => {
             JSON.stringify({ ok: true, sessionId: 's1' }),
             { status: 200 },
         ))
-        await probeDisplayLinksPaintBase('http://127.0.0.1:4242/', 's1', fetchImpl as typeof fetch)
+        await probeDisplayLinksPaintBase('http://127.0.0.1:4242/', 's1', fetchImpl as unknown as typeof fetch)
         expect(fetchImpl).toHaveBeenCalledWith(
             'http://127.0.0.1:4242/display-links',
             expect.objectContaining({ method: 'GET' }),
@@ -426,7 +426,7 @@ describe('probeDisplayLinksPaintBase', () => {
             { status: 200 },
         ))
         await expect(
-            probeDisplayLinksPaintBase('http://127.0.0.1:9/', 's1', fetchImpl as typeof fetch),
+            probeDisplayLinksPaintBase('http://127.0.0.1:9/', 's1', fetchImpl as unknown as typeof fetch),
         ).rejects.toThrow(/session mismatch/)
     })
 
@@ -436,7 +436,7 @@ describe('probeDisplayLinksPaintBase', () => {
         })
         const fetchImpl = vi.fn().mockRejectedValue(timeout)
         await expect(
-            probeDisplayLinksPaintBase('http://127.0.0.1:9/', 's1', fetchImpl as typeof fetch),
+            probeDisplayLinksPaintBase('http://127.0.0.1:9/', 's1', fetchImpl as unknown as typeof fetch),
         ).rejects.toBe(timeout)
     })
 })
