@@ -3,6 +3,13 @@ import { applySessionDisplayRename, normalizeSessionDisplayTitle } from './sessi
 import type { Metadata } from '@/api/types'
 
 describe('sessionDisplayRename', () => {
+    it('passes cancellation to the deferred metadata write', () => {
+        const controller = new AbortController()
+        const updateMetadata = vi.fn()
+        applySessionDisplayRename({ updateMetadata }, 'title', { signal: controller.signal })
+        expect(updateMetadata).toHaveBeenCalledWith(expect.any(Function), { signal: controller.signal })
+    })
+
     it('normalizes whitespace and rejects empty titles', () => {
         expect(normalizeSessionDisplayTitle('  Fix login   bug  ')).toBe('Fix login bug')
         expect(normalizeSessionDisplayTitle('')).toBeNull()

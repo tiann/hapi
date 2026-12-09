@@ -350,6 +350,45 @@ type AgyTurn = {
     steerWaitReleased: Promise<void>;
 };
 
+function createIdleWakeupTurn(turnStartStepIndex: number, priorBackgroundCallIds: string[]): AgyTurn {
+    return {
+        internalWakeup: true,
+        deliveryIndeterminate: false,
+        modeHash: '',
+        steerConfigKey: '',
+        aborted: false,
+        stopReason: null,
+        sentAt: null,
+        answeredAt: null,
+        generation: new GenerationClock(),
+        openCommands: new Set(),
+        bgTaskDescriptions: new Map(),
+        commandCallIds: [],
+        commandArrivalOrder: [],
+        priorBackgroundCallIds: new Set(priorBackgroundCallIds),
+        deferredLiveCommandCalls: new Map(),
+        corroboratedSyntheticMatches: 0,
+        turnStartStepIndex,
+        streamedTextCounts: new Map(),
+        numTurns: undefined,
+        transcriptNumTurns: undefined,
+        usage: null,
+        sawActivity: false,
+        acknowledge: () => {},
+        steers: [],
+        steersTaken: 0,
+        mainAnswered: Promise.resolve(),
+        answerMain: () => {},
+        steerAnswers: [],
+        promptEcho: { text: '', echo: '', done: true },
+        unechoedSteers: [],
+        answeredSteers: [],
+        abandonSteers: [],
+        releaseSteerWait: () => {},
+        steerWaitReleased: Promise.resolve()
+    };
+}
+
 /**
  * Antigravity over `agy acp`. The agy conversation id is the ACP session id,
  * so a stored `agySessionId` resumes through `session/resume` without replay.
@@ -553,7 +592,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.acpSessionId ??= session.sessionId;
                     this.syncTranscriptCursor();
                     await this.startMcpBridge(titleSync);
-                    this.restoringIdleTurn = this.lastDispatchedTurn;
+                    this.restoringIdleTurn = this.lastDispatchedTurn
+                        ?? createIdleWakeupTurn(this.lastTranscriptStepIndex, this.backgroundCommands.map((entry) => entry.callId));
                     this.recoveringStoppedBackend = true;
                     try {
                         await this.relaunchBackend();
@@ -2757,7 +2797,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.backendLost = true;
             for (const abandon of turn.abandonSteers) abandon();
             turn.releaseSteerWait();
-            void this.retireBackend(backend);
+            this.retireStoppedForegroundBackend(backend);
         }, this.cancelHardStopMs);
         timer.unref?.();
     }
@@ -2778,9 +2818,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             for (const abandon of turn.abandonSteers) abandon();
             this.backendLost = true;
             turn.releaseSteerWait();
-            void this.retireBackend(backend);
+            this.retireStoppedForegroundBackend(backend);
         }, this.steerCancelGraceMs);
         timer.unref?.();
+    }
+
+    private retireStoppedForegroundBackend(backend: AcpSdkBackend): void {
+        if (this.stoppedBackendRetirement) return;
+        this.stopMcpBridge();
+        this.stoppedBackendRetirement = this.retireBackend(backend, true).then(
+            () => true,
+            (error) => {
+                logger.warn('[agy-acp] failed to retire stopped backend', error);
+                return false;
+            }
+        );
     }
 
     private async handleAbort(): Promise<void> {

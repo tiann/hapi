@@ -322,7 +322,7 @@ function createHapiMcpServer(
                 return { success: true };
             }
             signal?.throwIfAborted();
-            if (!applySessionDisplayRename(client, title)) {
+            if (!applySessionDisplayRename(client, title, { signal })) {
                 return { success: false, error: 'Title must not be empty' };
             }
             if (!await client.flushMetadata()) {
@@ -340,6 +340,7 @@ function createHapiMcpServer(
                 return { success: false, error: 'Title update could not be confirmed by the Hub.' };
             }
             if (onChangeTitle) {
+                signal?.throwIfAborted();
                 onChangeTitle(normalized);
                 if (!await client.flushMetadata()) {
                     return { success: false, error: 'Title update could not be confirmed by the Hub.' };
@@ -768,7 +769,7 @@ function createHapiMcpServer(
                     wake: args.wake === true,
                     signal: extra?.signal,
                 });
-                const replyNote = await settleReply(args, result);
+                const replyNote = extra?.signal?.aborted ? '' : await settleReply(args, result);
                 return {
                     content: [
                         {
@@ -847,7 +848,7 @@ function createHapiMcpServer(
                     content: [
                         {
                             type: 'text' as const,
-                            text: `Spawned ${result.sessionId} (${result.name})${await settleReply(args, result)}`,
+                            text: `Spawned ${result.sessionId} (${result.name})${extra?.signal?.aborted ? '' : await settleReply(args, result)}`,
                         },
                     ],
                     isError: false,

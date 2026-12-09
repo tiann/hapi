@@ -97,6 +97,13 @@ class FakeAgyBackend {
     getAgentVersion(): string | null {
         return null;
     }
+    idleMessageHandler: ((message: AgentMessage) => void) | null = null;
+    installIdleMessageHandler(handler: (message: AgentMessage) => void): void {
+        this.idleMessageHandler = handler;
+    }
+    hasMessageHandler(): boolean {
+        return this.idleMessageHandler !== null;
+    }
     async flushPendingMessageBuffers(): Promise<void> {}
     supportsSessionResume(): boolean {
         return true;
@@ -1433,6 +1440,32 @@ describe('AgyAcpRemoteLauncher Stop', () => {
         await run;
         expect(created).toHaveLength(2);
         expect(second.resumeCalls).toEqual(['agy-conv-new']);
+    });
+
+    it('does not reopen the bridge when forced foreground retirement fails', async () => {
+        const { session, queue, client } = makeSession();
+        const first = new FakeAgyBackend();
+        first.disconnectError = new Error('process still running');
+        first.promptScripts.push(() => new Promise<void>((_resolve, reject) => {
+            first.onDisconnect = () => reject(new Error('connection closed'));
+        }));
+        const second = new FakeAgyBackend();
+        queue.push('stuck', REVIEW, 'a');
+        const { run, created } = launch(session, [first, second], { cancelHardStopMs: 50 });
+        await vi.waitFor(() => expect(first.prompts).toHaveLength(1));
+        const bridgeOpts = mcpBridgeHarness.calls.at(-1)!.options as {
+            authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<unknown>;
+        };
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
+        queue.push('next', REVIEW, 'b');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual(expect.objectContaining({
+            type: 'error', message: expect.stringContaining('could not be stopped safely')
+        })));
+        await run;
+        expect(created).toHaveLength(1);
+        await expect(bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer', message: 'hi' }, {}))
+            .resolves.toMatchObject({ approved: false });
+        expect(queue.peekByLocalId('b')?.message).toBe('next');
     });
 });
 
@@ -4214,6 +4247,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         const { session, queue, client } = makeSession('original');
         const backend = new FakeAgyBackend();
         const replacement = new FakeAgyBackend();
+        replacement.getAgentVersion = () => '1.5.13';
         let releaseResume!: () => void;
         const resumeGate = new Promise<void>((resolve) => { releaseResume = resolve; });
         replacement.resumeSessionGate = () => resumeGate;
@@ -4231,6 +4265,9 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: requestId, approved: false, decision: 'abort' });
         await pending;
         await vi.waitFor(() => expect(replacement.resumeCalls).toEqual(['original']));
+        expect(replacement.idleMessageHandler).not.toBeNull();
+        replacement.idleMessageHandler?.({ type: 'text', text: 'live during resume' });
+        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'message', message: 'live during resume' }));
         expect((launcher as unknown as { lastTranscriptStepIndex: number }).lastTranscriptStepIndex).toBe(5);
         expect(replacement.newSessionConfigs).toHaveLength(0);
         expect(mcpBridgeHarness.calls).toHaveLength(2);

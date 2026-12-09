@@ -1582,6 +1582,48 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         expect(updateMetadata.mock.calls.map(([update]) => (update as (meta: object) => { name?: string })({}).name)).not.toContain('late rename')
     })
 
+    it.each(['ping_peer', 'spawn_peer'] as const)('does not start reply forwarding for cancelled %s', async (tool) => {
+        let entered!: () => void
+        let release!: () => void
+        const pending = new Promise<void>((resolve) => { entered = resolve })
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const peerResult = { sessionId: 'peer-id', name: 'peer', localId: 'msg-id', flavor: 'codex' as const }
+        if (tool === 'ping_peer') {
+            vi.spyOn(peerMessages, 'pingPeer').mockImplementation(async () => {
+                entered(); await gate
+                return { ...peerResult, resumed: false, delivery: 'accepted' }
+            })
+        } else {
+            vi.spyOn(peerSpawn, 'spawnPeer').mockImplementation(async () => {
+                entered(); await gate
+                return peerResult
+            })
+        }
+        const forward = vi.spyOn(peerMessages, 'forwardPeerReply').mockResolvedValue()
+        const sessionClient = {
+            sessionId: 'agy-session', getMetadata: () => ({ path: '/repo' }), updateMetadata: vi.fn(),
+            sendAgentMessage: vi.fn(), sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableLinkPr: false, authorizeToolCall: async () => ({ approved: true })
+        })
+        stopServer = server.stop
+        client = new Client({ name: 'reply-abort-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        const args = tool === 'ping_peer'
+            ? { sessionIdPrefix: 'peer', message: 'work', replyVia: 'caller' }
+            : { directory: '/repo', message: 'work', replyVia: 'caller' }
+        const call = client.callTool({ name: tool, arguments: args }).catch(() => undefined)
+        await pending
+        server.stop()
+        stopServer = null
+        release()
+        await client.close()
+        client = null
+        await call
+        expect(forward).not.toHaveBeenCalled()
+    })
+
     it('aborts pending approval and skips tool execution when the HTTP caller disconnects mid-approval', async () => {
         const inspectSpy = vi.spyOn(peerMessages, 'inspectPeer').mockResolvedValue({
             session: {
