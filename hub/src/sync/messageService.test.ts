@@ -473,6 +473,35 @@ describe('MessageService message pagination', () => {
         expect(context?.targetMessageId).toBe(target.id)
         expect(context?.messages.map(message => message.id)).toContain(target.id)
     })
+
+    it('resolves a Codex child-trace tool-call anchor to its stored message', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'codex-child-trace-context')
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'before' } }, 'before')
+        // A child thread's blocking question arrives wrapped in an
+        // agent-run-trace event: the call lives in the event's `message`.
+        const target = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'agent-run-trace',
+                    agentId: 'child-thread',
+                    cardId: 'codex-agent:child-thread',
+                    message: { type: 'tool-call', name: 'request_user_input', callId: 'child-question', input: { questions: [{ id: 'choice', question: 'Pick one' }] }, id: 'child-question-event' },
+                    id: 'child-question-event',
+                    scope: { role: 'child', threadId: 'child-thread', parentThreadId: 'root-thread' },
+                    scope_role: 'child'
+                }
+            }
+        }, 'target')
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'after' } }, 'after')
+
+        const context = makeService(store).getMessageContext(session.id, 'tool-call:child-question')
+
+        expect(context?.targetMessageId).toBe(target.id)
+        expect(context?.messages.map(message => message.id)).toContain(target.id)
+    })
     it('includes pending local messages without changing the context pagination cursor', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-context-pending')
@@ -683,6 +712,47 @@ describe('MessageService message pagination', () => {
         const result = store.messages.addMessage(session.id, {
             role: 'agent',
             content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call-result', callId: 'acp-call', output: 'ok' } }
+        })
+        const newer = store.messages.addMessage(session.id, agentText('newer'))
+
+        const older = makeService(store).getMessagesPage(session.id, {
+            limit: 1,
+            before: { at: newer.invokedAt ?? newer.createdAt, seq: newer.seq }
+        })
+
+        expect(older.messages.map((message) => message.id)).toEqual([call.id, result.id])
+        expect(older.page.nextBeforeSeq).toBe(call.seq)
+        expect(older.page.hasMore).toBe(false)
+    })
+
+    it('extends an older page back to the Codex child-trace tool call behind a result', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-paired-child-trace')
+        // A child thread's call and its result arrive wrapped in
+        // agent-run-trace events: the blocks live in the events' `message`.
+        const call = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'agent-run-trace', agentId: 'child', cardId: 'codex-agent:child',
+                    message: { type: 'tool-call', name: 'request_user_input', callId: 'child-call', input: { questions: [] }, id: 'child-call-event' },
+                    id: 'child-call-event',
+                    scope: { role: 'child', threadId: 'child', parentThreadId: 'root' }, scope_role: 'child'
+                }
+            }
+        })
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'agent-run-trace', agentId: 'child', cardId: 'codex-agent:child',
+                    message: { type: 'tool-call-result', callId: 'child-call', output: { status: 'resolved' }, id: 'child-call-result-event' },
+                    id: 'child-call-result-event',
+                    scope: { role: 'child', threadId: 'child', parentThreadId: 'root' }, scope_role: 'child'
+                }
+            }
         })
         const newer = store.messages.addMessage(session.id, agentText('newer'))
 

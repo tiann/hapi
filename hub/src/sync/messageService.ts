@@ -66,8 +66,10 @@ const TOOL_RESULT_CALL_FIELDS = ['callId', 'tool_use_id', 'toolCallId'] as const
 
 /**
  * The blocks a stored row's own content carries, where a tool call and its
- * result live: the Claude message content blocks (`data.message.content`)
- * and the typed agent payload (`data.type` `tool-call` / `tool-call-result`).
+ * result live: the Claude message content blocks (`data.message.content`),
+ * the typed agent payload (`data.type` `tool-call` / `tool-call-result`),
+ * and the call/result a Codex `agent-run-trace` event carries in its
+ * `message` (a child thread's blocking question arrives wrapped in one).
  *
  * Only these are read. The rest of a row's content is output, and an output
  * that embeds a record shaped like a tool call (`data.toolUseResult`) is
@@ -84,7 +86,16 @@ function toolLinkBlocks(content: unknown): unknown[] {
         return message && Array.isArray(message.content) ? message.content : []
     }
     if (payload.type === AGENT_MESSAGE_PAYLOAD_TYPE) {
-        return isObject(payload.data) ? [payload.data] : []
+        const data = isObject(payload.data) ? payload.data : null
+        if (!data) return []
+        if (data.type === 'agent-run-trace') {
+            // The event's own `message` is the child's call or result block;
+            // its input and output stay opaque.
+            const message = data.message
+            if (Array.isArray(message)) return message
+            return isObject(message) ? [message] : []
+        }
+        return [data]
     }
     return []
 }
