@@ -3288,6 +3288,32 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             .resolves.toMatchObject({ approved: false });
     });
 
+    it('hands an ordinary relaunch interrupted by Stop to recovery without leaking a bridge', async () => {
+        const { session, queue, client } = makeSession();
+        const first = new FakeAgyBackend();
+        let finishDisconnect!: () => void;
+        first.disconnectGate = new Promise<void>((resolve) => { finishDisconnect = resolve; });
+        first.promptScripts.push(async () => {
+            first.alive = false;
+            throw new Error('acp crashed');
+        });
+        const second = new FakeAgyBackend();
+        const { run, created } = launch(session, [first, second]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        queue.push('crash', REVIEW, 'first');
+        await vi.waitFor(() => expect(first.alive).toBe(false));
+        queue.push('next', REVIEW, 'next');
+        await vi.waitFor(() => expect(first.disconnected).toBe(true));
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
+        finishDisconnect();
+        await vi.waitFor(() => expect(second.resumeCalls).toEqual(['agy-conv-new']));
+        expect(mcpBridgeHarness.calls).toHaveLength(2);
+        expect(created).toHaveLength(2);
+        queue.close();
+        await run;
+        expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(2);
+    });
+
     it('omits _meta when supportsAntigravitySystemPromptAppend is false and stops happyServer if startBackend fails', async () => {
         const { session, queue } = makeSession();
         const broken = new FakeAgyBackend();
@@ -3383,6 +3409,8 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
 
     it('gates sensitive HAPI MCP tools at the bridge independently of ACP approvals', async () => {
         const { session, queue, client } = makeSession();
+        let sessionMode: 'request-review' | 'always-proceed' = 'request-review';
+        session.getPermissionMode = () => sessionMode;
         const backend = new FakeAgyBackend();
         let releaseTurn!: () => void;
         backend.promptScripts.push(async () => {
@@ -3486,6 +3514,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         releasePlanTurn();
 
         // Turn 3: always-proceed auto-approves sensitive bridge tools immediately.
+        sessionMode = 'always-proceed';
         queue.push('always proceed check', { permissionMode: 'always-proceed' }, 'turn-3');
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(3));
         await expect(bridgeOpts.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-3' }, {})).resolves.toEqual({ approved: true });
@@ -3642,6 +3671,8 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         const { session, queue, client } = makeSession();
         session.getPermissionMode = () => 'request-review';
         const backend = new FakeAgyBackend();
+        let finishPrompt!: () => void;
+        backend.promptScripts.push(() => new Promise<void>((resolve) => { finishPrompt = resolve; }));
         const { run } = launch(session, [backend]);
         await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
         const bridgeOpts = mcpBridgeHarness.calls[0]!.options as {
@@ -3649,7 +3680,6 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         };
         queue.push('queued earlier', { permissionMode: 'always-proceed' }, 'queued');
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
-        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
         const pending = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer', message: 'hello' }, {});
         let requestId: string | undefined;
         await vi.waitFor(() => {
@@ -3662,6 +3692,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         });
         await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: requestId, approved: false, decision: 'denied' });
         await expect(pending).resolves.toEqual({ approved: false, reason: 'User denied ping_peer' });
+        finishPrompt();
         queue.close();
         await run;
     });
@@ -3813,6 +3844,8 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
 
     it('keeps the prior wakeup permission mode during pre-prompt drain until the next prompt dispatches', async () => {
         const { session, queue, client } = makeSession();
+        let sessionMode: 'request-review' | 'always-proceed' = 'request-review';
+        session.getPermissionMode = () => sessionMode;
         const backend = new FakeAgyBackend();
         backend.promptScripts.push(async () => {});
         let releaseTurn2!: () => void;
@@ -3856,6 +3889,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         const [drainReqId] = latestPendingBridgeIds()[0]!;
 
         // Once pre-prompt drain finishes and Turn 2 dispatches (onSent), always-proceed activates for the bridge.
+        sessionMode = 'always-proceed';
         releaseDrain();
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
         await expect(drainCall).resolves.toEqual({ approved: false, reason: 'Prompt preempted wakeup' });

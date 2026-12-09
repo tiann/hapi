@@ -985,10 +985,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private effectivePermissionMode(): PermissionMode {
+        const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
+        if (this.bridgeTurnPermissionMode === 'always-proceed' && sessionPerm !== 'always-proceed') {
+            return sessionPerm ?? 'request-review';
+        }
         if (this.turn && (this.turn.sentAt === null || this.turn.internalWakeup)) {
-            const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
-            if (sessionPerm !== this.bridgeSessionPermissionAtSetup
-                || (this.bridgeTurnPermissionMode === 'always-proceed' && sessionPerm !== 'always-proceed')) {
+            if (sessionPerm !== this.bridgeSessionPermissionAtSetup) {
                 return sessionPerm ?? 'request-review';
             }
         }
@@ -1546,6 +1548,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private async relaunchBackend(): Promise<void> {
         const previous = this.backend;
+        const turn = this.turn;
+        const superseded = () => !this.recoveringStoppedBackend
+            && (this.shouldExit || turn?.aborted || this.stoppedBackendRetirement !== null);
         if (!this.recoveringStoppedBackend) this.stopMcpBridge();
         this.backend = null;
         this.handlerOwnerTurn = null;
@@ -1558,7 +1563,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 throw new AgyAcpRetirementError(`Could not confirm Antigravity process exit: ${errorMessage(error)}`);
             }
         }
+        if (superseded()) throw new Error('Antigravity restart cancelled');
         if (!this.recoveringStoppedBackend && this.titleSync) await this.startMcpBridge(this.titleSync);
+        if (superseded()) {
+            this.stopMcpBridge();
+            throw new Error('Antigravity restart cancelled');
+        }
         await this.startBackend(this.acpSessionId ?? this.session.sessionId);
     }
 
@@ -1803,7 +1813,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     shouldSend: () => !turn.aborted && !this.shouldExit && !this.backendLost,
                     timing: {
                         onSent: () => {
-                            const dispatchBridgeMode = internalWakeup ? this.effectivePermissionMode() : mode.permissionMode;
+                            const sessionPermissionAtDispatch = session.getPermissionMode() as PermissionMode | undefined;
+                            const dispatchBridgeMode = internalWakeup
+                                ? this.effectivePermissionMode()
+                                : sessionPermissionAtDispatch !== sessionPermissionAtSetup
+                                    || (mode.permissionMode === 'always-proceed' && sessionPermissionAtDispatch !== 'always-proceed')
+                                    ? sessionPermissionAtDispatch ?? 'request-review'
+                                    : mode.permissionMode;
                             turn.sentAt = Date.now();
                             // agy 1.5.11 suppresses `user_message_chunk` for
                             // the client's own `session/prompt`, so waiting for
