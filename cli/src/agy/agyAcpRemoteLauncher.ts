@@ -437,8 +437,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private handlerOwnerTurn: AgyTurn | null = null;
     private lastDispatchedTurn: AgyTurn | null = null;
     private restoringIdleTurn: AgyTurn | null = null;
+    private recoveringStoppedBackend = false;
     private retryTurnAfterWakeupAbort: AgyTurn | null = null;
-    private pendingWakeupRetry: NonNullable<Awaited<ReturnType<AgySession['queue']['waitForMessagesAndGetAsString']>>> | null = null;
+    private bridgeSessionPermissionAtSetup: PermissionMode | undefined = undefined;
     // Stop discards the activity that owns the handler: its later command starts are dropped
     // until that activity ends (the aborted turn or wakeup settles before it reports ready).
     private discardingStoppedStarts = false;
@@ -543,25 +544,27 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 try {
                     await this.startMcpBridge(titleSync);
                     this.restoringIdleTurn = this.lastDispatchedTurn;
+                    this.recoveringStoppedBackend = true;
                     try {
                         await this.relaunchBackend();
                     } finally {
                         this.restoringIdleTurn = null;
+                        this.recoveringStoppedBackend = false;
                     }
-                    if (this.session.queue.size() === 0 && !this.shouldExit && !this.pendingWakeupRetry) {
+                    if (this.session.queue.size() === 0 && !this.shouldExit) {
                         this.session.sendSessionEvent({ type: 'ready' });
                     }
                 } catch (error) {
                     this.backendLost = true;
+                    this.stopMcpBridge();
                     if (!this.shouldExit) this.reportTurnError(`Failed to restart Antigravity after Stop: ${errorMessage(error)}`);
+                    break;
                 }
                 continue;
             }
             // Stop replaces the controller, so check the signal this wait used.
             const signal = this.abortController.signal;
-            const nextWork = this.pendingWakeupRetry
-                ? { kind: 'batch' as const, batch: this.pendingWakeupRetry }
-                : await this.waitForNextBatchOrWakeup(signal);
+            const nextWork = await this.waitForNextBatchOrWakeup(signal);
             if (nextWork.kind === 'wakeup') {
                 const wakeupRun = this.runReactiveWakeup();
                 this.turnSettled = wakeupRun.then(() => {}, () => {});
@@ -573,7 +576,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (signal.aborted && !this.shouldExit) continue;
                 break;
             }
-            if (this.pendingWakeupRetry === batch) this.pendingWakeupRetry = null;
             const localIds = batch.items
                 .map((item) => item.localId)
                 .filter((localId): localId is string => Boolean(localId));
@@ -584,7 +586,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const retryTurn = this.retryTurnAfterWakeupAbort;
                 this.retryTurnAfterWakeupAbort = null;
                 if (retryTurn.sentAt === null && !retryTurn.deliveryIndeterminate) {
-                    this.pendingWakeupRetry = batch;
+                    if (session.queue.isClosed()) {
+                        retryTurn.acknowledge();
+                        session.sendSessionEvent({ type: 'abort-restore', text: batch.message });
+                    } else {
+                        session.queue.unshiftBatch(batch);
+                    }
                 } else {
                     retryTurn.acknowledge();
                     this.reportTurnError('The prompt may have started while the previous wakeup stopped; it was not retried.');
@@ -911,9 +918,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private effectivePermissionMode(): PermissionMode {
-        if (this.turn && (this.turn.sentAt === null || this.turn.internalWakeup) && this.bridgeTurnPermissionMode === 'always-proceed') {
+        if (this.turn && (this.turn.sentAt === null || this.turn.internalWakeup)) {
             const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
-            if (sessionPerm !== 'always-proceed') return sessionPerm ?? 'request-review';
+            if (sessionPerm !== this.bridgeSessionPermissionAtSetup
+                || (this.bridgeTurnPermissionMode === 'always-proceed' && sessionPerm !== 'always-proceed')) {
+                return sessionPerm ?? 'request-review';
+            }
         }
         return this.bridgeTurnPermissionMode ?? this.currentBridgeWakeupPermissionMode();
     }
@@ -1332,6 +1342,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 } catch (error) {
                     if (supportsResume) await this.checkStartSignIn(error, signal, freshRetry);
                     if (this.shouldExit || signal.aborted) throw error;
+                    if (this.recoveringStoppedBackend) throw error;
                     logger.warn('[agy-acp] resume failed, starting a new conversation', error);
                     session.sendSessionEvent({
                         type: 'message',
@@ -1341,6 +1352,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             if (this.shouldExit || signal.aborted) {
                 throw new Error('ACP start aborted');
+            }
+            if (this.recoveringStoppedBackend && acpSessionId !== resumeSessionId) {
+                throw new Error('Antigravity did not resume the original conversation');
             }
             if (!acpSessionId) {
                 acpSessionId = await backend.newSession({
@@ -1368,7 +1382,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (reportedCommands.length > 0) {
                 this.recordAvailableCommands(reportedCommands);
             }
-            this.syncTranscriptCursor();
+            if (!this.recoveringStoppedBackend) this.syncTranscriptCursor();
             session.onSessionFound(acpSessionId);
             session.client.emitSessionReady();
             if (resumeSessionId === acpSessionId) {
@@ -1530,6 +1544,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const swarmBoardCommand = !internalWakeup ? parseAgySwarmBoardCommand(message) : null;
         const session = this.session;
         const sessionPermissionAtSetup = session.getPermissionMode() as PermissionMode | undefined;
+        this.bridgeSessionPermissionAtSetup = sessionPermissionAtSetup;
         const preDispatchBridgeMode = this.currentBridgeWakeupPermissionMode();
         if (!internalWakeup) {
             if (!swarmBoardCommand) {
@@ -1789,6 +1804,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
             this.turnPermissionMode = undefined;
             this.bridgeTurnPermissionMode = undefined;
+            this.bridgeSessionPermissionAtSetup = undefined;
             // agy's usage adds up every model call of a request, so it is not a
             // context size: it goes to the response footer, not the context
             // indicator (no token_count).
@@ -2740,13 +2756,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private async handleAbort(): Promise<void> {
         this.retryTurnAfterWakeupAbort = null;
-        const pendingRetry = this.pendingWakeupRetry;
-        this.pendingWakeupRetry = null;
-        if (pendingRetry) {
-            const localIds = pendingRetry.items.map((item) => item.localId).filter((id): id is string => Boolean(id));
-            if (localIds.length > 0) this.session.client.emitMessagesConsumed(localIds);
-            this.session.sendSessionEvent({ type: 'abort-restore', text: pendingRetry.message });
-        }
         const hadTurn = this.turn !== null
             || this.reactiveWakeupAbort !== null
             || this.permissionHandler?.hasPendingBridgeApprovals() === true;

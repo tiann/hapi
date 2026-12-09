@@ -5368,6 +5368,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                 if (method === 'session/set_model') return gate;
                 if (method === 'session/resume') {
                     h.notify(bgCall('call-during-resume', 'sleep 9'));
+                    h.append(bgRows(2, 'sleep 9', `${acp}/task-9`));
                 }
                 return undefined;
             });
@@ -5379,10 +5380,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             await h.client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
             release();
             await h.ready();
-            h.client.sendSessionEvent.mockClear();
-            h.append(bgRows(2, 'sleep 9', `${acp}/task-9`));
-            await h.ready();
-            expect(h.bgEntries().some((entry) => entry.callId.startsWith('call-during-resume#'))).toBe(true);
+            await vi.waitFor(() => expect(h.bgEntries().some((entry) => entry.callId.startsWith('call-during-resume#'))).toBe(true));
             await h.finish();
         });
 
