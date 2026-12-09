@@ -60,6 +60,11 @@ public func isDisplayableHttpHref(_ href: String) -> Bool {
     if afterAuthority.contains("[") || afterAuthority.contains("]") {
         return false
     }
+    // Incomplete percent-escapes: WHATWG keeps a stray `%` while Foundation
+    // rewrites it to `%25` — reject so published cards open the same path.
+    if trimmed.range(of: #"%(?![0-9A-Fa-f]{2})"#, options: .regularExpression) != nil {
+        return false
+    }
     // Validation copy only — keep original href bytes on DisplayLinkItem.
     // Foundation `URL(string:)` rejects unescaped spaces that `new URL()` (web) accepts.
     let validation = trimmed.replacingOccurrences(of: " ", with: "%20")

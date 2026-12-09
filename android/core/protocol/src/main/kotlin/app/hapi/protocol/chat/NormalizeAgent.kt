@@ -58,6 +58,9 @@ fun isDisplayableHttpHref(href: String): Boolean {
     // %5B/%5D there. IPv6 hosts keep brackets in the authority; URL parsing
     // validates the literal (shared parity).
     if (trimmed.substring(authorityPrefix.range.last + 1).any { it == '[' || it == ']' }) return false
+    // Incomplete percent-escapes: WHATWG keeps a stray `%` while Foundation
+    // rewrites it to `%25` — reject so published cards open the same path.
+    if (Regex("%(?![0-9A-Fa-f]{2})").containsMatchIn(trimmed)) return false
     return try {
         // Validation copy only — keep original href bytes on DisplayLinkItem.
         // java.net.URI rejects unescaped spaces and path brackets that WHATWG

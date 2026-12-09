@@ -46,4 +46,12 @@ struct DisplayLinksHrefTests {
     @Test func rejectsRawBackslashInPath() {
         #expect(!isDisplayableHttpHref("https://example.com/reports\\q3.pdf"))
     }
+
+    @Test func rejectsIncompletePercentEscapes() {
+        #expect(!isDisplayableHttpHref("https://example.com/reports/100% done"))
+        #expect(!isDisplayableHttpHref("https://example.com/reports/100%"))
+        #expect(!isDisplayableHttpHref("https://example.com/reports/%2"))
+        #expect(!isDisplayableHttpHref("https://example.com/reports/%zz"))
+        #expect(isDisplayableHttpHref("https://example.com/reports/%5Bdraft%5D.pdf"))
+    }
 }

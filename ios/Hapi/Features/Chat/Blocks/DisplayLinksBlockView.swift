@@ -28,7 +28,7 @@ struct DisplayLinksBlockView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Links")
+            Text(String(localized: "Links"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ForEach(Array(block.urls.enumerated()), id: \.offset) { index, url in
@@ -64,11 +64,11 @@ struct DisplayLinksBlockView: View {
                                 pasteboard.copy(href)
                             }
                         } label: {
-                            Text("Copy Link")
+                            Text(String(localized: "Copy Link"))
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.borderless)
-                        .accessibilityLabel("Copy Link")
+                        .accessibilityLabel(String(localized: "Copy Link"))
                         .accessibilityIdentifier("display-links-copy-\(index)")
                     }
                 } else {

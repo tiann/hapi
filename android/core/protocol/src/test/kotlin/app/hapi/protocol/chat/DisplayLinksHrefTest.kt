@@ -57,4 +57,13 @@ class DisplayLinksHrefTest {
     fun rejectsRawBackslashInPath() {
         assertFalse(isDisplayableHttpHref("https://example.com/reports\\q3.pdf"))
     }
+
+    @Test
+    fun rejectsIncompletePercentEscapes() {
+        assertFalse(isDisplayableHttpHref("https://example.com/reports/100% done"))
+        assertFalse(isDisplayableHttpHref("https://example.com/reports/100%"))
+        assertFalse(isDisplayableHttpHref("https://example.com/reports/%2"))
+        assertFalse(isDisplayableHttpHref("https://example.com/reports/%zz"))
+        assertTrue(isDisplayableHttpHref("https://example.com/reports/%5Bdraft%5D.pdf"))
+    }
 }

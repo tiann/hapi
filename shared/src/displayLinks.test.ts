@@ -97,6 +97,14 @@ describe('isDisplayableHttpHref', () => {
         // Explicitly encoded backslash is intentional and must still publish.
         expect(isDisplayableHttpHref('https://example.com/reports%5Cq3.pdf')).toBe(true)
     })
+
+    it('rejects incomplete percent-escapes that Foundation would rewrite', () => {
+        expect(isDisplayableHttpHref('https://example.com/reports/100% done')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/reports/100%')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/reports/%2')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/reports/%zz')).toBe(false)
+        expect(isDisplayableHttpHref('https://example.com/reports/%5Bdraft%5D.pdf')).toBe(true)
+    })
 })
 
 describe('parseDisplayLinksInput', () => {

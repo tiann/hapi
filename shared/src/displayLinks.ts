@@ -110,6 +110,9 @@ export function isDisplayableHttpHref(href: string): boolean {
     // percent-encodes them. IPv6 hosts require brackets in the authority; keep
     // those and let URL parsing validate the literal.
     if (/[[\]]/.test(trimmed.slice(authorityPrefix[0].length))) return false
+    // Incomplete percent-escapes: WHATWG keeps a stray `%` while Foundation
+    // rewrites it to `%25`, so the same published card would open different paths.
+    if (/%(?![0-9A-Fa-f]{2})/.test(trimmed)) return false
     const scheme = displayLinkScheme(trimmed)
     if (scheme === null) return false
     if (DENY_SCHEMES.has(scheme)) return false

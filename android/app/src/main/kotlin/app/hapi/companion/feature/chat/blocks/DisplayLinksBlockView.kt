@@ -49,7 +49,7 @@ fun DisplayLinksBlockView(block: DisplayLinksBlock, modifier: Modifier = Modifie
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Links",
+                text = stringResource(R.string.display_links_heading),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.hapi.hint,
             )
