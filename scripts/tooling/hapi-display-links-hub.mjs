@@ -4,6 +4,15 @@
  * Do not honor HAPI_HOST — a stale helper env must not send the current CLI
  * access token to another hub when the wrapper left HAPI_API_URL unset.
  * Do not honor HAPI_SETTINGS — CLI reads settings under HAPI_HOME only.
+ *
+ * Empty-env asymmetry (deliberate — do not "align" these):
+ * - Absent/blank CLI_API_TOKEN may fall through to settings: that only changes
+ *   *which* credential is used, not *where* it is sent.
+ * - Present-but-blank HAPI_API_URL must refuse (not fall through to settings):
+ *   blank is not unset — a wrapper tried and produced nothing; silently
+ *   retargeting the credential to another hub is the failure to refuse.
+ * - HAPI_HOME must not `.trim()`: trailing whitespace is a real path component
+ *   the CLI preserves (see resolveDisplayLinksHapiHome).
  */
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
