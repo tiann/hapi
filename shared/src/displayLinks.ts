@@ -96,15 +96,18 @@ export function isDisplayableHttpHref(href: string): boolean {
     // Preserve exact href bytes — unpaired surrogates must not reach hub/iOS JSON.
     if (!isWellFormedDisplayText(trimmed)) return false
     // Require a non-empty authority in the *original* href (`https://host/...`).
-    // `https:///example.com` passes a bare `https://` prefix and WHATWG recovers
-    // a host, but java.net.URL sees an empty host and Android drops the card.
-    // Same-scheme relatives like `https:example.com/report` also fail here.
-    const authorityPrefix = trimmed.match(/^https?:\/\/[^/\s?#]+/i)
+    // Capture through `/` `?` `#` — do not stop at spaces, or
+    // `https://user name@realm@example.com/…` would miss the multi-@ reject
+    // while Android's java.net.URL still cannot extract a host.
+    // `https:///example.com` and same-scheme relatives like `https:example.com`
+    // fail the non-empty authority requirement here.
+    const authorityPrefix = trimmed.match(/^https?:\/\/[^/?#]+/i)
     if (!authorityPrefix) return false
     // Multiple raw `@` in the authority: WHATWG picks the last as host while
     // java.net.URL leaves host empty — Android then drops the card. Single
     // userinfo `@` (`user:pass@host`) remains valid.
     const authority = authorityPrefix[0].replace(/^https?:\/\//i, '')
+    if (!authority.trim()) return false
     if (authority.split('@').length > 2) return false
     // Unencoded `[` / `]` / `{` / `}` / `|` / `"` / `<` / `>` / `^` / `` ` `` in
     // path/query/hash stay literal on web but Foundation percent-encodes them.

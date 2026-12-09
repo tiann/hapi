@@ -84,8 +84,12 @@ describe('isDisplayableHttpHref', () => {
 
     it('rejects multi-@ authorities that Android cannot host-parse', () => {
         expect(isDisplayableHttpHref('https://alex@example.net@example.com/report')).toBe(false)
+        // Space inside authority must not truncate the multi-@ check.
+        expect(isDisplayableHttpHref('https://user name@realm@example.com/report')).toBe(false)
         // Single userinfo @ remains valid.
         expect(isDisplayableHttpHref('https://user:pass@example.com/report')).toBe(true)
+        // Path spaces still publish (card / export keep original bytes).
+        expect(isDisplayableHttpHref('https://example.com/report Q3.pdf')).toBe(true)
     })
 
     it('rejects unpaired UTF-16 surrogates in hrefs', () => {

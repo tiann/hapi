@@ -49,8 +49,11 @@ class DisplayLinksHrefTest {
     @Test
     fun rejectsMultiAtAuthoritiesThatAndroidCannotHostParse() {
         assertFalse(isDisplayableHttpHref("https://alex@example.net@example.com/report"))
+        // Space inside authority must not truncate the multi-@ check.
+        assertFalse(isDisplayableHttpHref("https://user name@realm@example.com/report"))
         // Single userinfo @ remains valid.
         assertTrue(isDisplayableHttpHref("https://user:pass@example.com/report"))
+        assertTrue(isDisplayableHttpHref("https://example.com/report Q3.pdf"))
     }
 
     @Test

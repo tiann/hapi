@@ -40,7 +40,9 @@ struct DisplayLinksHrefTests {
 
     @Test func rejectsMultiAtAuthoritiesThatAndroidCannotHostParse() {
         #expect(!isDisplayableHttpHref("https://alex@example.net@example.com/report"))
+        #expect(!isDisplayableHttpHref("https://user name@realm@example.com/report"))
         #expect(isDisplayableHttpHref("https://user:pass@example.com/report"))
+        #expect(isDisplayableHttpHref("https://example.com/report Q3.pdf"))
     }
 
     @Test func rejectsRawBackslashInPath() {

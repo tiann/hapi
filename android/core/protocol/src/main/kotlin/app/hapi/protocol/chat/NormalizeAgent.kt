@@ -46,13 +46,15 @@ fun isDisplayableHttpHref(href: String): Boolean {
     // Raw `\` diverges web vs iOS navigation — reject (shared parity).
     if (trimmed.contains('\\')) return false
     // Require a non-empty authority in the original href (`https://host/...`).
-    // `https:///example.com` must not recover a host the way WHATWG does.
-    val authorityPrefix = Regex("^https?://[^/\\s?#]+", RegexOption.IGNORE_CASE).find(trimmed)
+    // Capture through `/` `?` `#` (not spaces) so multi-@ checks see the full
+    // authority — shared parity; java.net.URL cannot host-parse spaced multi-@.
+    val authorityPrefix = Regex("^https?://[^/?#]+", RegexOption.IGNORE_CASE).find(trimmed)
         ?: return false
     // Multiple raw `@` in the authority: WHATWG picks the last as host while
     // java.net.URL leaves host empty — reject at publish/accept (shared parity).
     // Single userinfo `@` (`user:pass@host`) remains valid.
     val authority = authorityPrefix.value.replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+    if (authority.trim().isEmpty()) return false
     if (authority.split('@').size > 2) return false
     // Unencoded brackets/braces/pipes/delims in path/query/hash diverge web vs
     // Foundation — require percent-encoding there. IPv6 hosts keep brackets in

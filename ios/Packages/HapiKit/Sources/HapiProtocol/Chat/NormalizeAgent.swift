@@ -35,10 +35,10 @@ public func isDisplayableHttpHref(_ href: String) -> Bool {
     // Raw `\` diverges web vs Foundation navigation — reject (shared parity).
     if trimmed.contains("\\") { return false }
     // Require a non-empty authority in the original href (`https://host/...`).
-    // Same-scheme relatives like `https:example.com/report` and empty-authority
-    // `https:///example.com` must not become tappable cards (shared + Android).
+    // Capture through `/` `?` `#` (not spaces) so multi-@ checks see the full
+    // authority — shared parity with Android java.net.URL host extraction.
     guard let authorityRange = trimmed.range(
-        of: #"^https?://[^/\s?#]+"#,
+        of: #"^https?://[^/?#]+"#,
         options: [.regularExpression, .caseInsensitive]
     ) else {
         return false
@@ -49,6 +49,7 @@ public func isDisplayableHttpHref(_ href: String) -> Bool {
         with: "",
         options: .regularExpression
     )
+    if authority.jsTrimmed.isEmpty { return false }
     // Multiple raw `@` in the authority: WHATWG picks the last as host while
     // java.net.URL leaves host empty — reject so platforms agree.
     if authority.split(separator: "@", omittingEmptySubsequences: false).count > 2 {
