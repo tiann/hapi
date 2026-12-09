@@ -75,6 +75,33 @@ describe('pingPeer', () => {
         sleepCalls = []
     })
 
+    it('does not send a message when cancelled during peer lookup', async () => {
+        const controller = new AbortController()
+        let releaseLookup!: () => void
+        let enteredLookup!: () => void
+        const gate = new Promise<void>((resolve) => { releaseLookup = resolve })
+        const entered = new Promise<void>((resolve) => { enteredLookup = resolve })
+        const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: async () => {
+                enteredLookup()
+                await gate
+                return { status: 200, data: { session: { id: sessionId, active: true, metadata: {} } } }
+            }
+        })
+        const run = pingPeer({ sessionId, message: 'work', accessToken: 'tok', apiUrl: 'http://hub.test', http: http as never, signal: controller.signal })
+        const result = run.catch((error: unknown) => error)
+        await entered
+        controller.abort()
+        releaseLookup()
+        expect(await result).toBeInstanceOf(Error)
+        expect(http.post.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false)
+    })
+
     it('sends to an already-active session without resume', async () => {
         const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
         const http = createHttpMock({

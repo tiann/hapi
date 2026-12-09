@@ -83,6 +83,7 @@ export type PingPeerSessionSummary = {
 }
 
 export type PingPeerOptions = {
+    signal?: AbortSignal
     sessionIdPrefix?: string
     /** When set, skip list+prefix resolve and load this session directly. */
     sessionId?: string
@@ -767,6 +768,7 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
             )
         }
         onProgress?.(progressMessage)
+        options.signal?.throwIfAborted()
         await resumeSession(apiUrl, jwt, matched.id, http)
         resumed = true
         await waitUntilActive(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
@@ -811,6 +813,7 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
 
     onProgress?.(`sending message (${message.length} chars, ${deliveryMode}${requestedDeliveryMode === 'auto' ? ' via auto' : ''})...`)
     const localId = createPeerMessageLocalId()
+    options.signal?.throwIfAborted()
     const sent = await sendMessage(apiUrl, jwt, matched.id, message, localId, http, deliveryMode, requestedDeliveryMode === 'auto', onProgress)
     // Auto queued without trying: say why, so a caller can tell it from a steer that failed.
     const steerNote = sent.steerNote ?? (requestedDeliveryMode === 'auto' && deliveryMode === 'queue'

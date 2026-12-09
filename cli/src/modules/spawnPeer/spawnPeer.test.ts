@@ -124,6 +124,38 @@ describe('resolveSpawnPeerDirectory', () => {
     })
 })
 
+describe('spawn cancellation', () => {
+    it('does not dispatch spawn when cancelled during hub defaults lookup', async () => {
+        const controller = new AbortController()
+        let releaseDefaults!: () => void
+        let enteredDefaults!: () => void
+        const defaultsGate = new Promise<void>((resolve) => { releaseDefaults = resolve })
+        const defaultsEntered = new Promise<void>((resolve) => { enteredDefaults = resolve })
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: async () => {
+                enteredDefaults()
+                await defaultsGate
+                return { status: 200, data: { peerSpawnDefaults: STOCK_RESOLVED_HUB_DEFAULTS } }
+            }
+        })
+        const run = spawnPeer({
+            directory: '/tmp/project', message: 'work', machineId: MACHINE_ID,
+            localMachineId: 'another-machine', accessToken: 'tok', apiUrl: 'http://hub.test',
+            http: http as never, signal: controller.signal
+        })
+        const result = run.catch((error: unknown) => error)
+        await defaultsEntered
+        controller.abort()
+        releaseDefaults()
+        expect(await result).toBeInstanceOf(Error)
+        expect(http.post.mock.calls.some(([url]) => url.includes('/spawn'))).toBe(false)
+    })
+})
+
 describe('spawnPeer', () => {
     let nowMs: number
 

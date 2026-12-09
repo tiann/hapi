@@ -542,6 +542,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.reportTurnError('Antigravity could not be stopped safely; the session has ended.');
                     break;
                 }
+                let recoveryArrivals = 0;
+                let wakeRecovery: (() => void) | null = null;
+                session.queue.setOnMessage(() => {
+                    recoveryArrivals += 1;
+                    wakeRecovery?.();
+                });
                 try {
                     this.syncTranscriptCursor();
                     await this.startMcpBridge(titleSync);
@@ -564,12 +570,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     if (this.shouldExit || session.queue.isClosed()) break;
                     this.stoppedBackendRetirement = Promise.resolve(true);
                     const retrySignal = this.abortController.signal;
-                    try {
-                        await waitForWake(retrySignal, (wake) => session.queue.setOnMessage(wake));
-                    } finally {
-                        session.queue.setOnMessage(null);
+                    if (recoveryArrivals === 0) {
+                        await waitForWake(retrySignal, (wake) => { wakeRecovery = wake; });
                     }
                     if (session.queue.isClosed()) break;
+                } finally {
+                    session.queue.setOnMessage(null);
                 }
                 continue;
             }
@@ -667,6 +673,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 } catch (error) {
                     // A kill or terminal exit during start-up or retry is not a start failure.
                     if (this.shouldExit) return false;
+                    if (this.stoppedBackendRetirement) return true;
                     if (!(error instanceof AgyAcpSignInError)) {
                         // The stream-json fallback handles non-sign-in failures
                         // with the queued messages preserved.
@@ -1284,6 +1291,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         try {
             await this.startBackendOnce(resumeSessionId, false);
         } catch (error) {
+            if (this.stoppedBackendRetirement) throw error;
             if (!(error instanceof AgyAcpSignedInAfterStartError)) throw error;
             // The user may have signed in while the failed start was still
             // running, so a fresh agy process gets one try before any fallback.
@@ -1373,6 +1381,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         ...(sessionMeta ? { meta: sessionMeta } : {})
                     }, { signal });
                 } catch (error) {
+                    if (this.stoppedBackendRetirement) throw error;
                     if (supportsResume) await this.checkStartSignIn(error, signal, freshRetry);
                     if (this.shouldExit || signal.aborted) throw error;
                     if (this.recoveringStoppedBackend) throw error;
@@ -1446,7 +1455,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
                 logger.debug('[agy-acp] Failed to retire backend after startup error', retireError);
             }
-            if (!(error instanceof AgyAcpSignInError) && !(error instanceof AgyAcpSignedInAfterStartError)) {
+            if (!this.stoppedBackendRetirement && !(error instanceof AgyAcpSignInError) && !(error instanceof AgyAcpSignedInAfterStartError)) {
                 await this.checkStartSignIn(error, signal, freshRetry);
             }
             throw error;
@@ -1497,7 +1506,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.handlerOwnerTurn = null;
         this.discardingStoppedStarts = false;
         if (previous) await this.retireBackend(previous);
-        await this.startBackend(this.acpSessionId);
+        await this.startBackend(this.acpSessionId ?? this.session.sessionId);
     }
 
     /** Stops a backend for good: late permission requests are cancelled, not approved. */

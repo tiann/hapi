@@ -259,58 +259,43 @@ function createHapiMcpServer(
                 requestAbortStorage?.getStore()
             );
             try {
-                if (linked.signal.aborted) {
-                    return {
-                        content: [
-                            {
-                                type: 'text' as const,
-                                text: `Request cancelled before executing ${name}`,
-                            },
-                        ],
-                        isError: true,
-                    };
-                }
-                const decision = await authorizeToolCall(name, args ?? {}, { signal: linked.signal });
-                if (linked.signal.aborted) {
-                    return {
-                        content: [
-                            {
+                try {
+                    if (linked.signal.aborted) {
+                        return {
+                            content: [{ type: 'text' as const, text: `Request cancelled before executing ${name}` }],
+                            isError: true,
+                        };
+                    }
+                    const decision = await authorizeToolCall(name, args ?? {}, { signal: linked.signal });
+                    if (linked.signal.aborted) {
+                        return {
+                            content: [{
                                 type: 'text' as const,
                                 text: decision.approved
                                     ? `Request cancelled before executing ${name}`
                                     : (decision.reason?.trim() || `Request cancelled before executing ${name}`),
-                            },
-                        ],
-                        isError: true,
-                    };
-                }
-                if (!decision.approved) {
+                            }],
+                            isError: true,
+                        };
+                    }
+                    if (!decision.approved) {
+                        return {
+                            content: [{ type: 'text' as const, text: decision.reason?.trim() || `Permission denied for ${name}` }],
+                            isError: true,
+                        };
+                    }
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    logger.debug(`[hapiMCP] Authorization failed for ${name}:`, message);
                     return {
-                        content: [
-                            {
-                                type: 'text' as const,
-                                text: decision.reason?.trim() || `Permission denied for ${name}`,
-                            },
-                        ],
+                        content: [{ type: 'text' as const, text: `Permission check failed for ${name}: ${message}` }],
                         isError: true,
                     };
                 }
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                logger.debug(`[hapiMCP] Authorization failed for ${name}:`, message);
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Permission check failed for ${name}: ${message}`,
-                        },
-                    ],
-                    isError: true,
-                };
+                return await toolHandler(args, { ...extra, signal: linked.signal });
             } finally {
                 linked.cleanup();
             }
-            return await toolHandler(args, extra);
         };
     };
 
@@ -769,7 +754,7 @@ function createHapiMcpServer(
             description: PING_PEER_TOOL_DESCRIPTION,
             title: 'Ping Peer Session',
             inputSchema: pingPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }) => {
+        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }, extra?: { signal?: AbortSignal }) => {
             logger.debug('[hapiMCP] ping_peer:', args.sessionIdPrefix);
             try {
                 const result = await pingPeer({
@@ -777,6 +762,7 @@ function createHapiMcpServer(
                     message: args.message,
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
+                    signal: extra?.signal,
                 });
                 const replyNote = await settleReply(args, result);
                 return {
@@ -825,7 +811,7 @@ function createHapiMcpServer(
             permissionMode?: string
             waitForReply?: boolean
             replyVia?: PeerReplyVia
-        }) => {
+        }, extra?: { signal?: AbortSignal }) => {
             logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
             try {
                 const metadata = client.getMetadata()
@@ -851,6 +837,7 @@ function createHapiMcpServer(
                         agentSessionId: summaryMeta?.agentSessionId ?? null,
                     },
                     requireParent: true,
+                    signal: extra?.signal,
                 });
                 return {
                     content: [

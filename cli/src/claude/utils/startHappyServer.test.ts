@@ -276,7 +276,7 @@ describe('startHappyServer skill_lookup', () => {
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
             }) as ToolResult
             expect(result.isError).toBe(false)
-            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false })
+            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false, signal: expect.any(AbortSignal) })
             expect(result.content?.[0]?.text).toBe(delivery === 'accepted'
                 ? 'Accepted for peer-id (Peer) localId=ping-peer-test — delivery shows in the recipient chat when its runtime consumes it'
                 : `${delivery} to peer-id (Peer) localId=ping-peer-test`)
@@ -325,7 +325,7 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(ping).toHaveBeenCalledWith({
-                sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true
+                sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true, signal: expect.any(AbortSignal)
             })
             expect(result.content?.[0]?.text).toContain('(resumed)')
         } finally {
@@ -1439,6 +1439,42 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         await client.close()
         client = null
         await pendingCall
+    })
+
+    it('keeps cancellation connected to an approved spawn during preflight', async () => {
+        let observedSignal: AbortSignal | undefined
+        let entered!: () => void
+        const enteredPreflight = new Promise<void>((resolve) => { entered = resolve })
+        const spawn = vi.spyOn(peerSpawn, 'spawnPeer').mockImplementation(async (options) => {
+            observedSignal = options.signal
+            entered()
+            await new Promise<void>((resolve) => options.signal?.addEventListener('abort', () => resolve(), { once: true }))
+            throw new Error('cancelled before spawn')
+        })
+        const sessionClient = {
+            sessionId: 'agy-session',
+            getMetadata: () => ({ path: '/repo', name: 'Agy' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage: vi.fn(),
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableLinkPr: false,
+            authorizeToolCall: async () => ({ approved: true })
+        })
+        stopServer = server.stop
+        client = new Client({ name: 'hapi-spawn-abort-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        const call = client.callTool({ name: 'spawn_peer', arguments: { directory: '/repo', message: 'work' } }).catch(() => undefined)
+        await enteredPreflight
+        expect(spawn).toHaveBeenCalledOnce()
+        expect(observedSignal?.aborted).toBe(false)
+        server.stop()
+        stopServer = null
+        expect(observedSignal?.aborted).toBe(true)
+        await client.close()
+        client = null
+        await call
     })
 
     it('aborts pending approval and skips tool execution when the HTTP caller disconnects mid-approval', async () => {

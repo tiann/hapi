@@ -77,6 +77,7 @@ export class SpawnPeerError extends Error {
 export type SpawnPeerOptions = {
     directory: string
     message: string
+    signal?: AbortSignal
     name?: string
     agent?: AgentFlavor
     model?: string
@@ -633,6 +634,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     }
 
     onProgress?.(`spawning agent=${resolved.agent} permission=${resolved.permissionMode} type=${sessionType} dir=${directory}`)
+    options.signal?.throwIfAborted()
     const spawnResponse = await http.post(
         `${apiUrl}/api/machines/${encodeURIComponent(machineId)}/spawn`,
         spawnBody,
