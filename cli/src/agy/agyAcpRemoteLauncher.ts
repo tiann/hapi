@@ -1493,12 +1493,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.backendLost = true;
             if (this.backend === backend) this.backend = null;
             try {
-                await this.retireBackend(backend, this.recoveringStoppedBackend);
+                await this.retireBackend(backend, true);
             } catch (retireError) {
-                if (this.recoveringStoppedBackend) {
-                    throw new AgyAcpRetirementError(`Could not confirm Antigravity process exit: ${errorMessage(retireError)}`);
-                }
-                logger.debug('[agy-acp] Failed to retire backend after startup error', retireError);
+                this.stopMcpBridge();
+                this.stoppedBackendRetirement = Promise.resolve(false);
+                throw new AgyAcpRetirementError(`Could not confirm Antigravity process exit: ${errorMessage(retireError)}`);
             }
             if (!this.stoppedBackendRetirement && !(error instanceof AgyAcpSignInError) && !(error instanceof AgyAcpSignedInAfterStartError)) {
                 await this.checkStartSignIn(error, signal, freshRetry);
@@ -1547,10 +1546,19 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private async relaunchBackend(): Promise<void> {
         const previous = this.backend;
+        if (!this.recoveringStoppedBackend) this.stopMcpBridge();
         this.backend = null;
         this.handlerOwnerTurn = null;
         this.discardingStoppedStarts = false;
-        if (previous) await this.retireBackend(previous);
+        if (previous) {
+            try {
+                await this.retireBackend(previous, true);
+            } catch (error) {
+                this.stoppedBackendRetirement = Promise.resolve(false);
+                throw new AgyAcpRetirementError(`Could not confirm Antigravity process exit: ${errorMessage(error)}`);
+            }
+        }
+        if (!this.recoveringStoppedBackend && this.titleSync) await this.startMcpBridge(this.titleSync);
         await this.startBackend(this.acpSessionId ?? this.session.sessionId);
     }
 
@@ -1887,7 +1895,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
             }
             session.onThinkingChange(false);
-            await this.permissionHandler?.cancelAll('Prompt finished');
+            await this.permissionHandler?.cancelAll('Prompt finished', { preserveBridgeApprovals: turn.sentAt === null });
             if (session.queue.size() === 0 && !this.shouldExit && !this.stoppedBackendRetirement) {
                 session.sendSessionEvent({ type: 'ready' });
             }

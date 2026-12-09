@@ -3243,9 +3243,10 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await vi.waitFor(() => expect(backend1.prompts).toHaveLength(1));
         await vi.waitFor(() => expect(backend1.alive).toBe(false));
 
-        // Relaunch reuses the same bridge and forwards mcpServers + meta on resumeSession.
         queue.push('after crash', REVIEW, 'msg-2');
         await vi.waitFor(() => expect(backend2.resumeSessionConfigs).toHaveLength(1));
+        expect(mcpBridgeHarness.calls).toHaveLength(2);
+        expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(1);
         expect(backend2.resumeSessionConfigs[0]).toMatchObject({
             sessionId: 'agy-conv-new',
             cwd: '/tmp/agy-project',
@@ -3257,7 +3258,34 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
 
         queue.close();
         await run;
-        expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(1);
+        expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not start a replacement if ordinary retirement cannot confirm process exit', async () => {
+        const { session, queue, client } = makeSession();
+        const first = new FakeAgyBackend();
+        first.disconnectError = new Error('process still running');
+        first.promptScripts.push(async () => {
+            first.alive = false;
+            throw new Error('acp crashed');
+        });
+        const second = new FakeAgyBackend();
+        const { run, created } = launch(session, [first, second]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        const bridgeOpts = mcpBridgeHarness.calls[0]!.options as {
+            authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<unknown>;
+        };
+        queue.push('crash', REVIEW, 'first');
+        await vi.waitFor(() => expect(first.alive).toBe(false));
+        queue.push('next', REVIEW, 'next');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual(expect.objectContaining({
+            type: 'error', message: expect.stringContaining('could not be stopped safely')
+        })));
+        await run;
+        expect(created).toHaveLength(1);
+        expect(mcpBridgeHarness.calls).toHaveLength(1);
+        await expect(bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer', message: 'hi' }, {}))
+            .resolves.toMatchObject({ approved: false });
     });
 
     it('omits _meta when supportsAntigravitySystemPromptAppend is false and stops happyServer if startBackend fails', async () => {
@@ -4544,6 +4572,13 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
 
+        const existingWakeupCall = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer-existing', message: 'pending' }, {});
+        await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
+        const [existingWakeupId] = latestPendingBridgeIds()[0]!;
+        queue.push('/swarm board', REVIEW, 'local-board-pending');
+        await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-board-pending']));
+        expect(latestPendingBridgeIds().map(([id]) => id)).toContain(existingWakeupId);
+
         // Turn 2 was queued under always-proceed, operator switched back to request-review,
         // and Turn 2 fails during setModel BEFORE ACP dispatch.
         currentSessionMode = 'request-review';
@@ -4553,6 +4588,9 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             expect.objectContaining({ type: 'error', message: expect.stringContaining('model switch failed') })
         ));
         backend.setModelError = null;
+        expect(latestPendingBridgeIds().map(([id]) => id)).toContain(existingWakeupId);
+        await permissionRpc()({ id: existingWakeupId, approved: false, decision: 'denied' });
+        await expect(existingWakeupCall).resolves.toEqual({ approved: false, reason: 'User denied ping_peer' });
 
         // A still-running wakeup must NOT inherit the undispatched always-proceed mode.
         const wakeupCall = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer-1', message: 'still review' }, {});

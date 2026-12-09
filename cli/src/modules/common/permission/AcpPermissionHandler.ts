@@ -344,7 +344,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             || this.bridgeApprovals.size > 0
     }
 
-    async cancelAll(reason: string): Promise<void> {
+    async cancelAll(reason: string, options?: { preserveBridgeApprovals?: boolean }): Promise<void> {
         // Questions and bridge approvals first: answering them cannot fail,
         // while a permission reply can throw once the agent process is gone.
         const questions = Array.from(this.userQuestions.entries())
@@ -353,12 +353,14 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             this.endUserWait(id)
             answer({ decision: 'abort' })
         }
-        const bridgeApprovals = Array.from(this.bridgeApprovals.entries())
-        this.bridgeApprovals.clear()
-        for (const [id, entry] of bridgeApprovals) {
-            entry.cleanupSignal?.()
-            this.endUserWait(id)
-            entry.resolve({ approved: false, decision: 'abort', reason })
+        if (!options?.preserveBridgeApprovals) {
+            const bridgeApprovals = Array.from(this.bridgeApprovals.entries())
+            this.bridgeApprovals.clear()
+            for (const [id, entry] of bridgeApprovals) {
+                entry.cleanupSignal?.()
+                this.endUserWait(id)
+                entry.resolve({ approved: false, decision: 'abort', reason })
+            }
         }
         const pending = Array.from(this.pendingBackendRequests.values())
         this.pendingBackendRequests.clear()
@@ -366,10 +368,12 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             await this.backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' })
             this.endUserWait(request.id)
         }
+        const preservedBridgeIds = options?.preserveBridgeApprovals ? new Set(this.bridgeApprovals.keys()) : null
         this.cancelPendingRequests({
             completedReason: reason,
             rejectMessage: reason,
-            decision: 'abort'
+            decision: 'abort',
+            filter: preservedBridgeIds ? (_toolName, id) => !preservedBridgeIds.has(id) : undefined
         })
     }
 }

@@ -398,13 +398,15 @@ function createHapiMcpServer(
      */
     const settleReply = async (
         args: { waitForReply?: boolean; replyVia?: PeerReplyVia },
-        task: { sessionId: string; localId?: string; flavor?: string | null }
+        task: { sessionId: string; localId?: string; flavor?: string | null },
+        signal?: AbortSignal
     ): Promise<string> => {
         const via = resolveReplyVia({ replyVia: args.replyVia, waitForReply: args.waitForReply });
         if (!via) return '';
         const settled = await settlePeerReply({
             via,
             task,
+            signal,
             callerSessionId: client.sessionId,
             onHubRefusal: 'forward',
             flavorSupported: supportsPeerReply(task.flavor),
@@ -745,9 +747,9 @@ function createHapiMcpServer(
         description: SESSION_WAITING_TOOL_DESCRIPTION,
         title: 'Session Waiting (External Block)',
         inputSchema: sessionWaitingInputSchema,
-    }, async (args: SessionWaitingToolArgs) => {
+    }, async (args: SessionWaitingToolArgs, extra?: { signal?: AbortSignal }) => {
         logger.debug('[hapiMCP] session_waiting:', args.action, args.reason);
-        const result = await handleSessionWaitingTool(args, client);
+        const result = await handleSessionWaitingTool(args, client, extra?.signal);
         return {
             content: [{ type: 'text' as const, text: result.text }],
             isError: result.isError,
@@ -769,7 +771,7 @@ function createHapiMcpServer(
                     wake: args.wake === true,
                     signal: extra?.signal,
                 });
-                const replyNote = extra?.signal?.aborted ? '' : await settleReply(args, result);
+                const replyNote = await settleReply(args, result, extra?.signal);
                 return {
                     content: [
                         {
@@ -848,7 +850,7 @@ function createHapiMcpServer(
                     content: [
                         {
                             type: 'text' as const,
-                            text: `Spawned ${result.sessionId} (${result.name})${extra?.signal?.aborted ? '' : await settleReply(args, result)}`,
+                            text: `Spawned ${result.sessionId} (${result.name})${await settleReply(args, result, extra?.signal)}`,
                         },
                     ],
                     isError: false,

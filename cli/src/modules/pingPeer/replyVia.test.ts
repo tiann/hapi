@@ -53,6 +53,19 @@ describe('settlePeerReply', () => {
     }
     const hubNote = { mode: 'hub', forwarded: false, note: '; the hub will post its reply here when its turn ends' }
 
+    it.each([false, true])('does not retry or forward after cancellation during receipt registration (refused=%s)', async (isRefused) => {
+        const controller = new AbortController()
+        const registerReceipt = vi.fn(async () => {
+            controller.abort()
+            throw isRefused ? refused(404) : unknownOutcome()
+        })
+        const h = harness({ signal: controller.signal, flavorSupported: true, registerReceipt })
+        const result = await settlePeerReply(h.base)
+        expect(registerReceipt).toHaveBeenCalledTimes(1)
+        expect(h.forward).not.toHaveBeenCalled()
+        expect(result.note).toContain(isRefused ? 'cancelled' : 'unknown')
+    })
+
     it("replyVia 'hub' registers a receipt and does not forward in-process, for any flavor", async () => {
         const h = harness()
         const result = await settlePeerReply(h.base)
