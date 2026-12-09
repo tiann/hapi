@@ -1,12 +1,24 @@
 import { describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
     resolveDisplayLinksCliToken,
+    resolveDisplayLinksHapiHome,
     resolveDisplayLinksHubBase,
     resolveDisplayLinksOwningSessionId,
 } from './hapi-display-links-hub.mjs'
+
+describe('resolveDisplayLinksHapiHome', () => {
+    it('preserves trailing whitespace in HAPI_HOME like the CLI (no trim)', () => {
+        const home = '/tmp/hapi-home-with-trailing-space '
+        expect(resolveDisplayLinksHapiHome({ HAPI_HOME: home })).toBe(home)
+    })
+
+    it('expands a leading ~ without trimming the rest of the path', () => {
+        expect(resolveDisplayLinksHapiHome({ HAPI_HOME: '~/nested' })).toBe(join(homedir(), 'nested'))
+    })
+})
 
 describe('resolveDisplayLinksHubBase', () => {
     it('uses HAPI_API_URL when set', () => {

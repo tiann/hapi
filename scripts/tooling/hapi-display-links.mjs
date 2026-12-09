@@ -24,9 +24,9 @@ import {
     writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { homedir } from 'node:os'
 import {
     resolveDisplayLinksCliToken,
+    resolveDisplayLinksHapiHome,
     resolveDisplayLinksHubBase,
     resolveDisplayLinksOwningSessionId,
 } from './hapi-display-links-hub.mjs'
@@ -51,12 +51,7 @@ function ensureLoopbackProxyBypass(env = process.env) {
 }
 ensureLoopbackProxyBypass()
 
-function resolveHapiHome() {
-    const override = process.env.HAPI_HOME?.trim()
-    if (override) return override.replace(/^~/, homedir())
-    return join(homedir(), '.hapi')
-}
-const HAPI_HOME = resolveHapiHome()
+const HAPI_HOME = resolveDisplayLinksHapiHome()
 // Match CLI: settings live under HAPI_HOME — ignore inherited HAPI_SETTINGS so a
 // stale helper-only path cannot send CLI_API_TOKEN to another hub.
 const SETTINGS = join(HAPI_HOME, 'settings.json')
@@ -284,6 +279,9 @@ function withHubHeaders(base) {
 
 const authRes = await fetch(`${HAPI_HOST}/api/auth`, {
     method: 'POST',
+    // Never follow redirects: Fetch would re-POST the CLI access token body to a
+    // cross-origin 307/308 target. Same policy as cli display-links.
+    redirect: 'error',
     headers: withHubHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ accessToken: token }),
 })

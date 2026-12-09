@@ -159,8 +159,11 @@ export function displayLinksSessionRequestHeaders(jwt: string): Record<string, s
 
 async function authHeaders(): Promise<Record<string, string>> {
     const accessToken = getAuthToken()
+    // Never follow redirects: Fetch would re-POST the CLI access token body to a
+    // cross-origin 307/308 target. Same policy as the standalone helper.
     const authRes = await fetch(`${configuration.apiUrl}/api/auth`, {
         method: 'POST',
+        redirect: 'error',
         headers: displayLinksAuthRequestHeaders(),
         body: JSON.stringify({ accessToken }),
     })

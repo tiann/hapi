@@ -7,18 +7,33 @@
  */
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+
+/**
+ * Match CLI `resolveHapiHomeDir`: preserve whitespace in HAPI_HOME, expand a
+ * leading `~`, and always return an absolute path. Do not `.trim()` — a wrapped
+ * session whose home ends in a space must hit the same directory as the CLI.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string}
+ */
+export function resolveDisplayLinksHapiHome(env = process.env) {
+    if (env.HAPI_HOME) {
+        const absolute = resolve(env.HAPI_HOME.replace(/^~(?=[\\/]|$)/, homedir()))
+        if (env === process.env && env.HAPI_HOME !== absolute) {
+            env.HAPI_HOME = absolute
+        }
+        return absolute
+    }
+    return join(homedir(), '.hapi')
+}
 
 function resolveSettingsPath(env = process.env, settingsPath) {
     // Explicit path is for tests / callers that already resolved HAPI_HOME.
     if (typeof settingsPath === 'string' && settingsPath.trim()) {
         return settingsPath.trim()
     }
-    const homeOverride = env.HAPI_HOME?.trim()
-    const home = homeOverride
-        ? homeOverride.replace(/^~(?=$|[\\/])/, homedir())
-        : join(homedir(), '.hapi')
-    return join(home, 'settings.json')
+    return join(resolveDisplayLinksHapiHome(env), 'settings.json')
 }
 
 function readHubFromSettings(settingsPath) {
