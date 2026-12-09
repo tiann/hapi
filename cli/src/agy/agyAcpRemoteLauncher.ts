@@ -1301,12 +1301,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * idle agy waits in `default`, where HAPI answers its requests in the
      * session's current mode. If agy cannot confirm it left `auto`, it is
      * stopped; the next message starts it again.
-     *
-     * Invariant: agy is in `auto` only while the turn's permission mode is
-     * always-proceed. HAPI answers every request with `turnPermissionMode ??
-     * session mode`, so the turn end calls this before clearing
-     * `turnPermissionMode`: until agy has left `auto`, its requests are still
-     * answered as always-proceed, and afterwards agy no longer runs in `auto`.
      */
     private async leaveAutoMode(): Promise<void> {
         const backend = this.autoBackend;
@@ -1325,16 +1319,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.cancelAutoReset = () => reject(stopped);
                 timer = setTimeout(() => reject(new Error('no answer')), this.autoResetTimeoutMs);
             });
-            const reset = backend.setMode(acpSessionId, 'default');
+            const reset = backend.setMode(acpSessionId, 'default', { confirm: true });
             void reset.catch(() => {});
             try {
                 await Promise.race([reset, interrupted]);
-                // Without session/set_mode the reset goes through the mode config
-                // option, which can resolve while agy still reports `auto`.
-                if (backend.setModeUsesConfigOption()
-                    && backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue === 'auto') {
-                    throw new Error('agy still reports auto mode');
-                }
             } finally {
                 clearTimeout(timer);
                 this.cancelAutoReset = null;
@@ -1354,11 +1342,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    /**
-     * Set the batch's mode; false when the turn must not run. Called right
-     * before the prompt is sent, after the pre-prompt drain: an earlier
-     * wakeup may still be running until then and must not inherit `auto`.
-     */
+    /** Set the batch's mode; false when the turn must not run. */
     private async applyTurnMode(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
@@ -1579,15 +1563,23 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 restoreIfUserTurn();
                 return;
             }
-            if (!live) await beginWindow();
+            if (!live) {
+                // Before the transcript cursor moves: after a rejected switch a
+                // parked wakeup stays visible to the watcher.
+                await switchMode();
+                if (!modeReady) {
+                    restoreIfUserTurn();
+                    return;
+                }
+                await beginWindow();
+            }
             if (!internalWakeup) {
                 this.messageBuffer.addMessage(message, 'user');
             }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
             try {
                 const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
-                    // After the pre-prompt drain: an earlier wakeup may still be running until then.
-                    beforeHandlerSwap: live ? beginWindow : switchMode,
+                    ...(live ? { beforeHandlerSwap: beginWindow } : {}),
                     shouldSend: () => modeReady,
                     timing: {
                         onSent: () => {
@@ -1649,8 +1641,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             turn.answerMain();
             if (this.turn === turn) this.turn = null;
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
-            // Leave `auto` while the turn's mode still answers agy's requests.
-            await this.leaveAutoMode();
             this.turnPermissionMode = undefined;
             // agy's usage adds up every model call of a request, so it is not a
             // context size: it goes to the response footer, not the context
@@ -1665,6 +1655,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
             }
             await this.permissionHandler?.cancelAll('Prompt finished');
+            // After the turn's requests are closed: a wakeup that asks during the
+            // reset is answered in the session's current mode and stays open.
+            await this.leaveAutoMode();
             session.onThinkingChange(false);
             if (session.queue.size() === 0 && !this.shouldExit) {
                 session.sendSessionEvent({ type: 'ready' });

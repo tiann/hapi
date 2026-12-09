@@ -1851,6 +1851,36 @@ describe('AcpSdkBackend', () => {
         ]);
     });
 
+    it.each([
+        ['reports the requested mode', { configOptions: [{ id: 'mode-opt', currentValue: 'default' }] }, true],
+        ['still reports the old mode', { configOptions: [{ id: 'mode-opt', currentValue: 'auto' }] }, false],
+        ['reports other options only', { configOptions: [{ id: 'model', category: 'mode', currentValue: 'default' }] }, false],
+        ['reports no options', {}, false]
+    ])('setMode with confirm accepts a fallback response only when it %s', async (_name, response, confirmed) => {
+        const backend = new AcpSdkBackend({ command: 'agent' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string) => Promise<unknown>; registerRequestHandler: () => void; close: () => Promise<void> } | null;
+            sessionConfigOptions: Map<string, Array<{ id: string; category?: string; currentValue?: string; options: Array<{ value: string }> }>>;
+        };
+        backendInternal.transport = {
+            sendRequest: async (method) => {
+                if (method === 'session/set_mode') throw new Error('method not found');
+                return response;
+            },
+            registerRequestHandler: () => {},
+            close: async () => {}
+        };
+        // The cached value already reads `default`: only the fresh response counts.
+        backendInternal.sessionConfigOptions.set('session-1', [
+            { id: 'mode-opt', category: 'mode', currentValue: 'default', options: [{ value: 'default' }, { value: 'auto' }] }
+        ]);
+
+        const reset = backend.setMode('session-1', 'default', { confirm: true });
+
+        if (confirmed) await expect(reset).resolves.toBeUndefined();
+        else await expect(reset).rejects.toThrow('ACP agent did not confirm mode default');
+    });
+
     it('registerExtensionRequestHandler wires transport handlers', () => {
         const registered = new Map<string, unknown>();
         const backend = new AcpSdkBackend({ command: 'agent' });

@@ -140,23 +140,20 @@ class FakeAgyBackend {
     setModeFailures: string[] = [];
     setModeGate: Promise<void> | null = null;
     resetGate: Promise<void> | null = null;
-    async setMode(_sessionId: string, modeId: string): Promise<void> {
+    readonly confirmedModes: string[] = [];
+    async setMode(_sessionId: string, modeId: string, opts?: { confirm?: boolean }): Promise<void> {
         this.setModeCalls.push(modeId);
+        if (opts?.confirm) this.confirmedModes.push(modeId);
         if (this.resetGate && modeId === 'default' && this.setModeCalls.includes('auto')) await this.resetGate;
         if (this.setModeGate && modeId === 'auto') await this.setModeGate;
         if (this.setModeHangs.includes(modeId)) await new Promise<never>(() => {});
         if (this.setModeFailures.includes(modeId)) throw new Error('set_mode timed out');
     }
     modeValues = ['default', 'accept-edits', 'auto', 'plan'];
-    modeOptionValue: string | undefined = undefined;
-    modeViaConfigOption = false;
-    setModeUsesConfigOption(): boolean {
-        return this.modeViaConfigOption;
-    }
     getConfigOptionByCategory(_sessionId: string, category: string) {
         return category === 'mode'
             ? {
-                id: 'mode', category: 'mode', currentValue: this.modeOptionValue,
+                id: 'mode', category: 'mode',
                 options: this.modeValues.map((value) => ({ value }))
             }
             : undefined;
@@ -1091,6 +1088,8 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(backend.prompts).toHaveLength(5);
         // The always-proceed turn runs in `auto` and leaves it when it ends.
         expect(backend.setModeCalls).toEqual(['default', 'auto', 'default', 'default', 'plan', 'accept-edits']);
+        // Only the reset out of `auto` needs agy's confirmation.
+        expect(backend.confirmedModes).toEqual(['default']);
         expect(backend.setModelCalls).toEqual(['gemini-3.8-flash-low', 'gemini-3.8-flash-high']);
     });
 
@@ -1117,7 +1116,7 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(second.setModeCalls).toEqual(['default']);
     });
 
-    it('answers as always-proceed until agy has left auto, then in the session mode', async () => {
+    it('answers in the session mode once the turn has ended, while agy is still leaving auto', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         let release!: () => void;
@@ -1131,42 +1130,21 @@ describe('AgyAcpRemoteLauncher', () => {
         const { run } = launch(session, [backend]);
         await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
 
-        // agy may still be in `auto` here: a request is answered as always-proceed.
+        // The session is in request-review: a wakeup's request during the reset
+        // waits for the user, and the finished turn's cleanup does not close it.
         push('during');
-        await vi.waitFor(() => expect(backend.permissionResponses).toEqual([{ outcome: 'selected', optionId: 'once' }]));
-
         release();
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
-        push('after');
         await new Promise((resolve) => setTimeout(resolve, 20));
-        // The session is in request-review: the request waits for the user.
-        expect(backend.permissionResponses).toEqual([{ outcome: 'selected', optionId: 'once' }]);
+        expect(backend.permissionResponses).toEqual([]);
         queue.close();
         await run;
     });
 
-    it('stops agy when the config-option fallback leaves it reporting auto', async () => {
-        const { session, queue, client } = makeSession();
-        const first = new FakeAgyBackend();
-        first.modeViaConfigOption = true;
-        first.modeOptionValue = 'auto';
-        const second = new FakeAgyBackend();
-        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
-        const { run } = launch(session, [first, second]);
-        await vi.waitFor(() => expect(first.disconnected).toBe(true));
-        expect(sessionEvents(client)).toContainEqual({
-            type: 'error',
-            message: 'Failed to take Antigravity out of auto mode; stopping it: agy still reports auto mode'
-        });
-        queue.push('two', REVIEW, 'b');
-        await vi.waitFor(() => expect(second.prompts).toHaveLength(1));
-        queue.close();
-        await run;
-    });
-
-    it('enables auto only after the pre-prompt drain, so a separate wakeup does not run in it', async () => {
+    it('enables auto only after the pre-prompt drain on live agy, so a separate wakeup does not run in it', async () => {
         const { session, queue } = makeSession();
         const backend = new FakeAgyBackend();
+        Object.assign(backend, { getAgentVersion: () => '1.5.21', hasMessageHandler: () => true });
         backend.preSendDelayMs = 20;
         queue.push('one', { permissionMode: 'always-proceed' }, 'a');
         queue.close();

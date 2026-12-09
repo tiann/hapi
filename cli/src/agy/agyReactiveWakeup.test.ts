@@ -126,9 +126,6 @@ class WakeupTestBackend {
         if (this.setModeError) throw this.setModeError;
     }
     setModeError: Error | null = null;
-    setModeUsesConfigOption(): boolean {
-        return false;
-    }
     getConfigOptionByCategory(_sessionId: string, category: string) {
         return category === 'mode'
             ? { id: 'mode', category: 'mode', options: ['default', 'accept-edits', 'auto', 'plan'].map((value) => ({ value })) }
@@ -1212,13 +1209,18 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         await runPromise;
     });
 
-    it('keeps a parked wakeup visible to the watcher when the mode switch is rejected', async () => {
+    it.each([
+        ['live', true],
+        ['transcript-rendered', false]
+    ])('keeps a %s parked wakeup visible to the watcher when the mode switch is rejected', async (_name, live) => {
         const backend = new WakeupTestBackend();
-        Object.assign(backend, {
-            getAgentVersion: () => '1.5.21',
-            hasMessageHandler: () => true,
-            flushPendingMessageBuffers: async () => {}
-        });
+        if (live) {
+            Object.assign(backend, {
+                getAgentVersion: () => '1.5.21',
+                hasMessageHandler: () => true,
+                flushPendingMessageBuffers: async () => {}
+            });
+        }
         const { session, queue, client } = makeHarness('request-review');
         backend.promptScripts.push(async (onUpdate) => {
             onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
@@ -1257,6 +1259,10 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         // The continuation was not sent, so the watcher must still see the wakeup.
         expect(backend.prompts).toHaveLength(1);
         expect((launcher as unknown as { lastTranscriptStepIndex: number }).lastTranscriptStepIndex).toBeLessThan(1);
+
+        // The rejection was a one-off: the watcher retries the same wakeup.
+        backend.setModeError = null;
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
 
         queue.close();
         await runPromise;
