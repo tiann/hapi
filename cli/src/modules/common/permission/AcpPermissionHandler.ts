@@ -97,13 +97,6 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
                 request: PermissionRequest,
                 mode: PermissionMode | undefined
             ) => AutoApprovalDecision | null
-            // Called when a backend ACP permission request is queued for user approval.
-            onBackendPermissionRequested?: (request: PermissionRequest) => void
-            // Called after a user approves a backend ACP permission request.
-            onBackendPermissionApproved?: (
-                request: PermissionRequest,
-                decision: NonNullable<PermissionResponseMessage['decision']>
-            ) => void
         } = {}
     ) {
         super(session)
@@ -140,7 +133,6 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
 
         this.pendingBackendRequests.set(request.id, request)
         this.usedIds.add(request.id)
-        this.options.onBackendPermissionRequested?.(request)
         this.startUserWait(request.id)
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
@@ -244,6 +236,18 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         })
     }
 
+    cancelBridgeApprovals(reason: string): void {
+        const approvals = Array.from(this.bridgeApprovals.entries())
+        this.bridgeApprovals.clear()
+        for (const [id, entry] of approvals) {
+            entry.cleanupSignal?.()
+            this.pendingRequests.delete(id)
+            this.endUserWait(id)
+            this.finalizeRequest(id, { status: 'canceled', decision: 'abort', reason })
+            entry.resolve({ approved: false, decision: 'abort', reason })
+        }
+    }
+
     protected async handlePermissionResponse(
         response: PermissionResponseMessage,
         pending: PendingPermissionRequest<void>
@@ -298,9 +302,6 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             await this.backend.cancelPrompt(request.sessionId)
         }
         if (request) {
-            if (decision === 'approved' || decision === 'approved_for_session') {
-                this.options.onBackendPermissionApproved?.(request, decision)
-            }
             await this.backend.respondToPermission(request.sessionId, request, mapDecisionToOutcome(request, decision))
         }
         this.endUserWait(response.id)

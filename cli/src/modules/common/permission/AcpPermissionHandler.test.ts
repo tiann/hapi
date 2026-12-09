@@ -324,20 +324,4 @@ describe('AcpPermissionHandler bridge tool approvals', () => {
         expect(handler.isUsed('bridge-pre')).toBe(false)
     })
 
-    it('notifies onBackendPermissionApproved only when the user approves a backend permission request', async () => {
-        const approvedCalls: Array<{ id: string; decision: string }> = []
-        const { client, request } = setupWithHandler('request-review', {
-            autoApprovalRules: { alwaysToolNameHints: [], alwaysToolIdHints: [] },
-            onBackendPermissionApproved: (req, decision) => {
-                approvedCalls.push({ id: req.id, decision })
-            }
-        })
-
-        request({ ...commandRequest, id: 'p-1' })
-        await answerPermission(client, { id: 'p-1', approved: true, decision: 'approved' })
-        request({ ...commandRequest, id: 'p-2' })
-        await answerPermission(client, { id: 'p-2', approved: false, decision: 'denied' })
-
-        expect(approvedCalls).toEqual([{ id: 'p-1', decision: 'approved' }])
-    })
 })

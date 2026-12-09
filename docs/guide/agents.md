@@ -473,13 +473,15 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   bridge (self-session tools `change_title`, `session_job`, `session_waiting`,
   `skill_lookup`, peer tools `list_peers` / `inspect_peer` / `ping_peer` /
   `spawn_peer` unless `HAPI_DISABLE_PEER_TOOLS=1`, `link_pr` (when GitHub PR
-  awareness is enabled in **Settings → Features**), and inline media
+  awareness is enabled in **Settings → General**), and inline media
   tools `display_image` / `display_video` / `display_media`). Unlike agy's own
   tools — which follow agy's `toolPermission` setting — sensitive HAPI MCP tools
   (`inspect_peer`, `ping_peer`, `spawn_peer`, `link_pr`, `display_*`) are gated
   at the HAPI bridge itself using the session's HAPI permission mode, prompting
   in `request-review`, `acceptEdits`, and `plan`, and auto-approving only in
-  `always-proceed`. System prompt instructions (`_meta.antigravity.systemPrompt.append`),
+  `always-proceed`. If agy also requests ACP approval for the same sensitive
+  call, both approvals may be shown. Stopping an autonomous wakeup retires its
+  agy process; it restarts when the next prompt arrives. System prompt instructions (`_meta.antigravity.systemPrompt.append`),
   inline image prompts (`promptCapabilities.image` with `@path` fallback), and
   Antigravity manifest/plugin skill discovery are applied automatically when supported.
   [Google Antigravity](https://antigravity.google)
