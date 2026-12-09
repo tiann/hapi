@@ -269,7 +269,22 @@ function clearBoundaryStartIndex(
         if (after?.parentUuid && preClearUuids.has(after.parentUuid)) {
             // fall through to foreign-link check
         } else {
-            return lastClearBoundary + 1
+            // Skip old-session raw rows queued before /clear but stored after it
+            // (launcher flushes the prior answer before dequeuing clear).
+            let start = lastClearBoundary + 1
+            while (start < classified.length) {
+                const row = classified[start]
+                if (
+                    row?.kind === 'raw'
+                    && row.originalSessionId
+                    && row.originalSessionId !== resumeSessionId
+                ) {
+                    start += 1
+                    continue
+                }
+                break
+            }
+            return start
         }
     }
 
@@ -465,20 +480,51 @@ export function buildClaudeTranscriptLinesFromHubMessages(
                     (pending) => !mappedUuidFor(pending, opts.promptIdsByLocalId)
                 )
                 if (!hasExactMapped && unmappedPending.length === 0) {
-                    // Filtered/missing parent with only later mapped prompts
-                    // pending: placeholder for this uuid — do not steal them.
-                    lines.push(synthesizeUser({
-                        uuid: parentUuid,
-                        parentUuid: lastLeaf,
-                        text: PLACEHOLDER_TEXT,
-                        sessionId: opts.sessionId,
-                        cwd: opts.cwd,
-                        timestampHint
-                    }))
-                    knownUuids.add(parentUuid)
-                    mainChainUuids.add(parentUuid)
-                    lastLeaf = parentUuid
-                    turnInvokedAt = null
+                    // Filtered SDK init parent: restore the earliest mapped prompt
+                    // for this turn and reparent. Later mapped prompts (queued
+                    // mid-turn) stay deferred via turnInvokedAt.
+                    const turnEligible = pendingUsers.filter((pending) => {
+                        if (!mappedUuidFor(pending, opts.promptIdsByLocalId)) return false
+                        if (lastLeaf == null || turnInvokedAt == null) return true
+                        return pending.invokedAt == null || pending.invokedAt <= turnInvokedAt
+                    })
+                    if (turnEligible.length === 0) {
+                        lines.push(synthesizeUser({
+                            uuid: parentUuid,
+                            parentUuid: lastLeaf,
+                            text: PLACEHOLDER_TEXT,
+                            sessionId: opts.sessionId,
+                            cwd: opts.cwd,
+                            timestampHint
+                        }))
+                        knownUuids.add(parentUuid)
+                        mainChainUuids.add(parentUuid)
+                        lastLeaf = parentUuid
+                        turnInvokedAt = null
+                    } else {
+                        const held = pendingUsers.filter((pending) => !turnEligible.includes(pending))
+                        pendingUsers.length = 0
+                        pendingUsers.push(...turnEligible)
+                        const pending = takePendingUsers(pendingUsers, {
+                            promptUuid: null,
+                            promptIdsByLocalId: opts.promptIdsByLocalId
+                        })
+                        pendingUsers.push(...held)
+                        lines.push(synthesizeUser({
+                            uuid: pending.uuid,
+                            parentUuid: lastLeaf,
+                            text: pending.text,
+                            sessionId: opts.sessionId,
+                            cwd: opts.cwd,
+                            createdAt: pending.createdAt,
+                            timestampHint
+                        }))
+                        knownUuids.add(pending.uuid)
+                        mainChainUuids.add(pending.uuid)
+                        lastLeaf = pending.uuid
+                        turnInvokedAt = pending.invokedAt ?? turnInvokedAt
+                        data.parentUuid = pending.uuid
+                    }
                 } else {
                     // Bind pending text to the dangling parentUuid (exact map or FIFO).
                     const pending = takePendingUsers(pendingUsers, {

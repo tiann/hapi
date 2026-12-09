@@ -298,6 +298,19 @@ describe('claudeLocalLauncher message filtering', () => {
         // SessionStart can import unmanaged history into a new HAPI row.
         expect(harness.scannerSessionId).toBeNull()
     })
+
+    it('seeds the scanner when a prior remote recovery left the transcript present on a HAPI-owned row', async () => {
+        const { session, setMetadata } = createSessionStub()
+        session.sessionId = null as never
+        session.claudeArgs = ['--resume', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa']
+        setMetadata({
+            path: '/tmp/test',
+            host: 'localhost',
+            conversationHistoryEntryIds: { 'local-1': 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' }
+        })
+        await claudeLocalLauncher(session as never)
+        expect(harness.scannerSessionId).toBe('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+    })
 })
 
 describe('claudeLocalLauncher context window seed (#1858)', () => {

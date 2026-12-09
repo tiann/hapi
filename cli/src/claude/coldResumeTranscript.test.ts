@@ -546,6 +546,72 @@ describe('buildClaudeTranscriptLinesFromHubMessages', () => {
         expect(lines[0]).toMatchObject({ type: 'user', message: { content: 'after clear' } })
     })
 
+    it('restores a mapped web prompt when the first assistant parents to a filtered init uuid', () => {
+        const initUuid = '99999999-9999-9999-9999-999999999999'
+        const mappedUser = '11111111-1111-1111-1111-111111111111'
+        const assistantUuid = '22222222-2222-2222-2222-222222222222'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('web prompt', 1_000, { localId: 'l1', invokedAt: 1_000 }), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: assistantUuid, parentUuid: initUuid, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
+                }, 1_001),
+                seq: 2
+            }
+        ], {
+            sessionId: SESSION_ID,
+            cwd: CWD,
+            promptIdsByLocalId: { l1: mappedUser }
+        })
+
+        expect(lines).toHaveLength(2)
+        expect(lines[0]).toMatchObject({
+            type: 'user',
+            uuid: mappedUser,
+            message: { content: 'web prompt' }
+        })
+        expect(lines[1]).toMatchObject({ type: 'assistant', uuid: assistantUuid, parentUuid: mappedUser })
+    })
+
+    it('skips old-session answers stored after a queued /clear marker', () => {
+        const oldSession = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        const oldUser = '11111111-1111-1111-1111-111111111111'
+        const oldAsst = '22222222-2222-2222-2222-222222222222'
+        const newUser = '33333333-3333-3333-3333-333333333333'
+        const newAsst = '44444444-4444-4444-4444-444444444444'
+        const lines = buildClaudeTranscriptLinesFromHubMessages([
+            { ...hubUser('before', 1), seq: 1 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: oldUser, parentUuid: null, sessionId: oldSession,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'thinking' }] }
+                }, 2),
+                seq: 2
+            },
+            { ...hubUser('/clear', 3), seq: 3 },
+            // Flushed after clear was enqueued, still the old session id.
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: oldAsst, parentUuid: oldUser, sessionId: oldSession,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'late old answer' }] }
+                }, 4),
+                seq: 4
+            },
+            { ...hubUser('after clear', 5), seq: 5 },
+            {
+                ...hubRaw({
+                    type: 'assistant', uuid: newAsst, parentUuid: newUser, sessionId: SESSION_ID,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'new' }] }
+                }, 6),
+                seq: 6
+            }
+        ], { sessionId: SESSION_ID, cwd: CWD })
+
+        expect(lines.map((line) => ('uuid' in line ? line.uuid : null))).toEqual([newUser, newAsst])
+        expect(lines[0]).toMatchObject({ message: { content: 'after clear' } })
+    })
+
     it('joins MessageQueue2-batched hub prompts onto one native parentUuid', () => {
         const batchedUser = '11111111-1111-1111-1111-111111111111'
         const assistantUuid = '22222222-2222-2222-2222-222222222222'
