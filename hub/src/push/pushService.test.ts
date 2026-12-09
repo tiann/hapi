@@ -107,6 +107,142 @@ describe('PushService.sendToNamespace with Access-bound subscriptions', () => {
         store.close()
     })
 
+    it('tags an Access-bound subscription payload with the namespace and subject it enrolled for', async () => {
+        const store = new Store(':memory:')
+        enroll(store, 'default', { email: 'alice@example.com', subject: 'subject-1' })
+
+        sendSpy = spyOn(webPush, 'sendNotification').mockImplementation(async () => undefined as never)
+        const service = makeService(store, { 'alice@example.com': 'default' })
+        await service.sendToNamespace('default', PAYLOAD)
+
+        expect(sendSpy).toHaveBeenCalledTimes(1)
+        const sentBody = JSON.parse(sendSpy.mock.calls[0][1] as string)
+        expect(sentBody).toEqual({
+            title: 'Ready for input',
+            body: 'agent is waiting',
+            audience: { ns: 'default', sub: 'subject-1' }
+        })
+        store.close()
+    })
+
+    it('sends an unbound subscription in the same namespace the payload without audience', async () => {
+        const store = new Store(':memory:')
+        enroll(store, 'default')
+
+        sendSpy = spyOn(webPush, 'sendNotification').mockImplementation(async () => undefined as never)
+        const service = makeService(store, {})
+        await service.sendToNamespace('default', PAYLOAD)
+
+        expect(sendSpy).toHaveBeenCalledTimes(1)
+        const sentBody = JSON.parse(sendSpy.mock.calls[0][1] as string)
+        expect(sentBody).toEqual(PAYLOAD)
+        expect(sentBody).not.toHaveProperty('audience')
+        store.close()
+    })
+
+    it('strips a caller-supplied audience from an unbound delivery and replaces it with the stored identity on a bound one', async () => {
+        const store = new Store(':memory:')
+        store.push.addPushSubscription('default', {
+            endpoint: 'https://push.example/bound',
+            p256dh: 'p256dh-bound',
+            auth: 'auth-bound',
+            cfAccessEmail: 'alice@example.com',
+            cfAccessSub: 'subject-1'
+        })
+        store.push.addPushSubscription('default', {
+            endpoint: 'https://push.example/unbound',
+            p256dh: 'p256dh-unbound',
+            auth: 'auth-unbound',
+            cfAccessEmail: null,
+            cfAccessSub: null
+        })
+
+        sendSpy = spyOn(webPush, 'sendNotification').mockImplementation(async () => undefined as never)
+        const service = makeService(store, { 'alice@example.com': 'default' })
+        const payload = {
+            ...PAYLOAD,
+            audience: { ns: 'caller-ns', sub: 'caller-sub' }
+        } as PushPayload
+        const result = await service.sendToNamespace('default', payload)
+
+        expect(result).toEqual({ sent: 2, failed: 0, subscriptions: 2 })
+        expect(sendSpy).toHaveBeenCalledTimes(2)
+        const deliveries: Array<{ endpoint: string; body: Record<string, unknown> }> =
+            sendSpy.mock.calls.map((call: Parameters<typeof webPush.sendNotification>) => ({
+                endpoint: (call[0] as { endpoint: string }).endpoint,
+                body: JSON.parse(call[1] as string) as Record<string, unknown>
+            }))
+        expect(deliveries.find((entry) => entry.endpoint === 'https://push.example/unbound')?.body).toEqual(PAYLOAD)
+        expect(deliveries.find((entry) => entry.endpoint === 'https://push.example/bound')?.body).toEqual({
+            ...payload,
+            audience: { ns: 'default', sub: 'subject-1' }
+        })
+        store.close()
+    })
+
+    it('tags only the Access-bound subscription when a namespace holds mixed registrations', async () => {
+        const store = new Store(':memory:')
+        store.push.addPushSubscription('default', {
+            endpoint: 'https://push.example/bound',
+            p256dh: 'p256dh-bound',
+            auth: 'auth-bound',
+            cfAccessEmail: 'alice@example.com',
+            cfAccessSub: 'subject-1'
+        })
+        store.push.addPushSubscription('default', {
+            endpoint: 'https://push.example/unbound',
+            p256dh: 'p256dh-unbound',
+            auth: 'auth-unbound',
+            cfAccessEmail: null,
+            cfAccessSub: null
+        })
+
+        sendSpy = spyOn(webPush, 'sendNotification').mockImplementation(async () => undefined as never)
+        const service = makeService(store, { 'alice@example.com': 'default' })
+        const result = await service.sendToNamespace('default', PAYLOAD)
+
+        expect(result).toEqual({ sent: 2, failed: 0, subscriptions: 2 })
+        expect(sendSpy).toHaveBeenCalledTimes(2)
+        const deliveries: Array<{ endpoint: string; body: Record<string, unknown> }> =
+            sendSpy.mock.calls.map((call: Parameters<typeof webPush.sendNotification>) => ({
+                endpoint: (call[0] as { endpoint: string }).endpoint,
+                body: JSON.parse(call[1] as string) as Record<string, unknown>
+            }))
+        expect(deliveries.find((entry) => entry.endpoint === 'https://push.example/bound')?.body).toEqual({
+            title: 'Ready for input',
+            body: 'agent is waiting',
+            audience: { ns: 'default', sub: 'subject-1' }
+        })
+        const unboundBody = deliveries.find((entry) => entry.endpoint === 'https://push.example/unbound')?.body
+        expect(unboundBody).toEqual(PAYLOAD)
+        expect(unboundBody).not.toHaveProperty('audience')
+        store.close()
+    })
+
+    it('keeps tag, data, icon and badge in the audience-tagged body', async () => {
+        const store = new Store(':memory:')
+        enroll(store, 'default', { email: 'alice@example.com', subject: 'subject-1' })
+
+        sendSpy = spyOn(webPush, 'sendNotification').mockImplementation(async () => undefined as never)
+        const service = makeService(store, { 'alice@example.com': 'default' })
+        const payload = {
+            ...PAYLOAD,
+            tag: 'session-1',
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-64x64.png',
+            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' }
+        } as PushPayload
+        await service.sendToNamespace('default', payload)
+
+        expect(sendSpy).toHaveBeenCalledTimes(1)
+        const sentBody = JSON.parse(sendSpy.mock.calls[0][1] as string)
+        expect(sentBody).toEqual({
+            ...payload,
+            audience: { ns: 'default', sub: 'subject-1' }
+        })
+        store.close()
+    })
+
     it.each([
         { auth: 'auth-key', sent: 1 },
         { auth: 'rotated-key', sent: 0 }

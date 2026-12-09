@@ -13,6 +13,14 @@ export type PushPayload = {
     title: string
     body: string
     tag?: string
+    /**
+     * Identity a push registration was enrolled for. The service worker withholds
+     * notification content when the payload's audience does not match the
+     * identity the app currently holds, so a stale registration cannot surface
+     * another account's session names. Set by the hub for Access-bound
+     * subscriptions only; absent for token-bound ones.
+     */
+    audience?: { ns: string; sub: string }
     data?: {
         type: string
         sessionId: string
@@ -55,8 +63,18 @@ export class PushService {
             return { sent: 0, failed: 0, subscriptions: 0 }
         }
 
-        const body = JSON.stringify(payload)
+        // The audience tag is derived from the stored subscription, never from
+        // the caller's payload: an Access-bound registration is tagged with the
+        // identity it was enrolled for so the service worker can withhold its
+        // content once the app switches to a different Access account, and an
+        // unbound registration receives the payload with any caller-supplied
+        // audience stripped.
+        const { audience: _callerAudience, ...payloadWithoutAudience } = payload
+        const plainBody = JSON.stringify(payloadWithoutAudience)
         const results = await Promise.all(subscriptions.map((subscription) => {
+            const body = subscription.cfAccessSub
+                ? JSON.stringify({ ...payloadWithoutAudience, audience: { ns: namespace, sub: subscription.cfAccessSub } })
+                : plainBody
             return this.sendToSubscription(namespace, subscription, body)
         }))
         let sent = 0
