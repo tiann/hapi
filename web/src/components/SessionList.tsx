@@ -2811,6 +2811,7 @@ export function SessionList(props: {
     )
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
+    const pinnedSectionOpen = !pinnedSectionCollapsed || (listView.unreadOnly && !isSearchFiltering)
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
     const previousSelection = useRef(selectedSessionId)
     const groupOverrides = ephemeralFilter ? filterCollapseOverrides : collapseOverrides
@@ -4025,7 +4026,7 @@ export function SessionList(props: {
                             className="group/pinned flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--app-secondary-bg)]"
                             role="button"
                             tabIndex={0}
-                            aria-expanded={!pinnedSectionCollapsed}
+                            aria-expanded={pinnedSectionOpen}
                             onClick={() => setPinnedSectionCollapsed((value) => !value)}
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter' || event.key === ' ') {
@@ -4035,7 +4036,7 @@ export function SessionList(props: {
                             }}
                             title={t('sessions.pinnedSection')}
                         >
-                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsed} />
+                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={!pinnedSectionOpen} />
                             <PinnedSectionIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
                             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--app-fg)]">
                                 {t('sessions.pinnedSection')}
@@ -4044,7 +4045,7 @@ export function SessionList(props: {
                                 {globalPinnedSessions.length}
                             </span>
                         </div>
-                        <CollapsiblePanel open={!pinnedSectionCollapsed}>
+                        <CollapsiblePanel open={pinnedSectionOpen}>
                                 <div className="flex flex-col gap-0.5 py-1">
                                     {globalPinnedSessions.map((s) => (
                                         <Fragment key={s.id}>
