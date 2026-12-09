@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
+import { windowsSystemTool } from '@/utils/windowsSystemTools';
 
 const execFileAsync = promisify(execFile);
 
@@ -94,7 +95,7 @@ async function readWindowsProcessParents(): Promise<Map<number, number>> {
     const parents = new Map<number, number>();
     try {
         const { stdout } = await execFileAsync(
-            'powershell.exe',
+            windowsSystemTool('powershell'),
             [
                 '-NoProfile',
                 '-NonInteractive',
