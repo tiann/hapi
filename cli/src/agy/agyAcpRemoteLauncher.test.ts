@@ -2798,6 +2798,40 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
         expect(backend.disconnected).toBe(true);
     });
 
+    it('starts the turn settlement grace period after the transport disconnects', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        const disconnect = Promise.withResolvers<void>();
+        const prompt = Promise.withResolvers<void>();
+        backend.disconnectGate = disconnect.promise;
+        backend.promptScripts.push(() => prompt.promise);
+        queue.push('build it', REVIEW, 'first');
+        const { run } = launch(session, [backend], { killSettleMs: 50 });
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+        vi.useFakeTimers();
+        try {
+            const settled = vi.fn();
+            const killing = session.kill().then(settled);
+            await vi.advanceTimersByTimeAsync(100);
+            expect(backend.disconnected).toBe(true);
+            expect(settled).not.toHaveBeenCalled();
+
+            disconnect.resolve();
+            await vi.advanceTimersByTimeAsync(49);
+            expect(settled).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            await killing;
+            expect(settled).toHaveBeenCalledOnce();
+        } finally {
+            disconnect.resolve();
+            prompt.resolve();
+            queue.close();
+            vi.useRealTimers();
+            await run;
+        }
+    });
+
     it('holds an open steer when the session is killed mid-turn', async () => {
         const backend = new FakeAgyBackend();
         const { session, queue, client, run, release } = await heldTurn(backend);

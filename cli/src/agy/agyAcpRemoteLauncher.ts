@@ -27,6 +27,7 @@ import {
     type RemoteLauncherDisplayContext,
     type RemoteLauncherExitReason
 } from '@/modules/common/remote/RemoteLauncherBase';
+import { waitForAcpShutdownSettlement } from '@/modules/common/remote/settleAcpLauncherShutdown';
 import type { SessionEffort, SessionModel } from '@/api/types';
 import type { AgySession } from './session';
 import { parseToolCallLifetimeId } from '@/agent/backends/acp/toolCallLifetimes';
@@ -71,8 +72,6 @@ type UsageMessage = Extract<AgentMessage, { type: 'usage' }>;
 
 const STEER_CANCEL_GRACE_MS = 3_000;
 const CANCEL_HARD_STOP_MS = 10_000;
-// Bound on how long a kill waits for the running turn to settle.
-const KILL_SETTLE_MS = 5_000;
 const PROMPT_SEND_POLL_MS = 50;
 const ECHO_BUFFER_LIMIT = 64 * 1024;
 const REACTIVE_POLL_MS = 350;
@@ -338,7 +337,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly buildMcpBridge: typeof buildHapiMcpBridge;
     private readonly steerCancelGraceMs: number;
     private readonly cancelHardStopMs: number;
-    private readonly killSettleMs: number;
+    private readonly killSettleMs?: number;
     private readonly brainDir: string;
     private readonly reactivePollMs: number;
     private readonly reactiveTimings: AgyReactiveTimingConfig;
@@ -432,7 +431,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.buildMcpBridge = opts.buildMcpBridge ?? buildHapiMcpBridge;
         this.steerCancelGraceMs = opts.steerCancelGraceMs ?? STEER_CANCEL_GRACE_MS;
         this.cancelHardStopMs = opts.cancelHardStopMs ?? CANCEL_HARD_STOP_MS;
-        this.killSettleMs = opts.killSettleMs ?? KILL_SETTLE_MS;
+        this.killSettleMs = opts.killSettleMs;
         this.brainDir = opts.brainDir ?? defaultAgyBrainDir();
         this.reactivePollMs = opts.reactivePollMs ?? REACTIVE_POLL_MS;
         this.reactiveTimings = {
@@ -2528,12 +2527,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // returns, so the turn must put its prompt back or confirm it first;
         // a stuck agy only delays that by the bound.
         if (turnSettled) {
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            await Promise.race([
-                turnSettled,
-                new Promise<void>((resolve) => { timer = setTimeout(resolve, this.killSettleMs); })
-            ]);
-            clearTimeout(timer);
+            await waitForAcpShutdownSettlement(turnSettled, { timeoutMs: this.killSettleMs });
         }
     }
 
