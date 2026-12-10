@@ -45,10 +45,11 @@ describe('PeerDefaultModels', () => {
         fireEvent.change(agy, { target: { value: '' } })
         expect(onChange).toHaveBeenLastCalledWith('agy', '')
 
-        // The hub refills claude's stock model, so claude offers no clearing option.
+        // Claude can be reset even when its catalog omits the stock model.
         const claude = screen.getByRole('combobox', { name: 'Default models: claude' })
         expect(claude).toHaveValue('opus')
-        expect(within(claude).queryByRole('option', { name: 'Default' })).not.toBeInTheDocument()
+        fireEvent.change(claude, { target: { value: '' } })
+        expect(onChange).toHaveBeenLastCalledWith('claude', '')
 
         // No catalog (this api cannot list codex models): free text.
         const codex = screen.getByRole('textbox', { name: 'Default models: codex' })
@@ -56,6 +57,32 @@ describe('PeerDefaultModels', () => {
         fireEvent.change(codex, { target: { value: ' gpt-y ' } })
         fireEvent.blur(codex)
         expect(onChange).toHaveBeenLastCalledWith('codex', 'gpt-y')
+    })
+
+    it('keeps a draft when an earlier save lands while typing', async () => {
+        const rows = (model: string) => (
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <PeerDefaultModels api={api} models={{ codex: model }} onChange={onChange} />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        const onChange = vi.fn()
+        const view = render(rows('gpt-a'))
+        const input = screen.getByRole('textbox', { name: 'Default models: codex' })
+        fireEvent.focus(input)
+        fireEvent.change(input, { target: { value: 'gpt-c' } })
+        view.rerender(rows('gpt-b'))
+        expect(input).toHaveValue('gpt-c')
+        fireEvent.blur(input)
+        expect(onChange).toHaveBeenCalledExactlyOnceWith('codex', 'gpt-c')
+
+        // Merely focusing a row must not write a stale value back.
+        fireEvent.focus(input)
+        view.rerender(rows('gpt-d'))
+        fireEvent.blur(input)
+        expect(onChange).toHaveBeenCalledOnce()
     })
 
     it('keeps free text for claude when discovery lists nothing', async () => {

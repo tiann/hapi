@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { CREATABLE_AGENT_FLAVORS, type AgentFlavor } from '@hapi/protocol'
-import { STOCK_PEER_SPAWN_DEFAULTS, type PeerSpawnModels } from '@hapi/protocol/peerSpawnDefaults'
+import type { PeerSpawnModels } from '@hapi/protocol/peerSpawnDefaults'
 import type { ApiClient } from '@/api/client'
 import { getClaudeLaunchModelOptions } from '@/components/AssistantChat/modelOptions'
 import { groupModelsByProvider } from '@/components/AssistantChat/piModelGroups'
@@ -41,8 +41,9 @@ export function PeerDefaultModels(props: {
 }) {
     const { t } = useTranslation()
     const { api } = props
-    // A catalog arriving mid-typing must not swap the input out and drop the draft.
-    const [editing, setEditing] = useState<AgentFlavor | null>(null)
+    // Neither a late catalog nor an earlier save's response may replace the
+    // focused input or what was typed into it. `text` is unset until typed.
+    const [editing, setEditing] = useState<{ flavor: AgentFlavor; text?: string } | null>(null)
     const { machines } = useMachines(api, true)
     const lastMachineId = useRecentPaths().getLastUsedMachineId()
     // Hub defaults are machine-independent but catalogs are not: list the models
@@ -101,33 +102,34 @@ export function PeerDefaultModels(props: {
         const value = props.models[flavor] ?? ''
         const catalog = catalogs[flavor] ?? []
         const label = `${t('settings.general.peerSpawn.model')}: ${flavor}`
+        const draft = editing?.flavor === flavor ? editing.text : undefined
         return (
             <SettingsRow
                 key={flavor}
                 label={flavor}
-                trailing={catalog.length > 0 && editing !== flavor ? (
+                trailing={catalog.length > 0 && editing?.flavor !== flavor ? (
                     <ModelSelect
                         label={label}
                         value={value}
                         options={catalog}
-                        // A flavor with a stock model cannot be cleared: the hub fills it back in.
-                        defaultLabel={STOCK_PEER_SPAWN_DEFAULTS.models[flavor] ? null : t('newSession.model.default')}
+                        // Clearing claude makes the hub fill its stock model back in.
+                        defaultLabel={t('newSession.model.default')}
                         notListed={t('newSession.claudeModel.notListed')}
                         onChange={(model) => props.onChange(flavor, model)}
                     />
                 ) : (
                     <input
-                        key={value}
                         type="text"
                         aria-label={label}
                         placeholder={t('newSession.model.default')}
-                        defaultValue={value}
-                        onFocus={() => setEditing(flavor)}
-                        onBlur={(event) => {
+                        value={draft ?? value}
+                        onFocus={() => setEditing({ flavor })}
+                        onChange={(event) => setEditing({ flavor, text: event.target.value })}
+                        onBlur={() => {
                             setEditing(null)
-                            const model = event.target.value.trim()
+                            const model = draft?.trim()
                             // Empty string is the clear sentinel for this flavor override.
-                            if (model !== value) props.onChange(flavor, model)
+                            if (model !== undefined && model !== value) props.onChange(flavor, model)
                         }}
                         className={`w-52 sm:w-72 ${CONTROL_CLASS}`}
                     />
@@ -141,7 +143,7 @@ function ModelSelect(props: {
     label: string
     value: string
     options: Option[]
-    defaultLabel: string | null
+    defaultLabel: string
     notListed: string
     onChange: (value: string) => void
 }) {
@@ -164,7 +166,7 @@ function ModelSelect(props: {
             containerClassName="w-52 sm:w-72"
             className={CONTROL_CLASS}
         >
-            {props.defaultLabel !== null ? <option value="">{props.defaultLabel}</option> : null}
+            <option value="">{props.defaultLabel}</option>
             {groups.map((group) => {
                 const grouped = options.filter((option) => option.group === group)
                 return group
