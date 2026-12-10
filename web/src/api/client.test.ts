@@ -48,6 +48,15 @@ describe('ApiClient error mapping', () => {
         }
     })
 
+    it.each([
+        ['archiveSession', 500],
+        ['reopenSession', 403],
+    ] as const)('retains the HTTP error for %s when the %i body is interrupted', async (method, status) => {
+        const body = new ReadableStream({ start(stream) { stream.error(new TypeError('Connection lost')) } })
+        fetchMock.mockResolvedValueOnce(new Response(body, { status }))
+        await expect(new ApiClient('token')[method]('session-1')).rejects.toMatchObject({ name: 'ApiError', status })
+    })
+
     it('apiErrorMessage unwraps the hub error string and falls back cleanly', () => {
         const body = '{"success":false,"error":"No online machine available for Pi history import"}'
         const error = new ApiError(`HTTP 503 Service Unavailable: ${body}`, 503, 'No online machine available for Pi history import', body)

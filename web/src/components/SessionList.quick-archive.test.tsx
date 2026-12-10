@@ -389,6 +389,22 @@ describe('reopen from the session list', () => {
         }
     })
 
+    it('clears notifications linking to the replacement when its archive is confirmed', async () => {
+        const target = makeSession({ id: 'reopened-chat-to-archive' })
+        const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: target.id, resumed: true }))
+        const archiveSession = vi.fn(async () => {})
+        const { container } = renderList([other, archived, target], { reopenSession, archiveSession }, other.id)
+        startReopen()
+        await waitFor(() => expect(toasts).toMatchObject([{
+            id: `reopen:${archived.id}`, sessionId: target.id, title: 'Session reopened',
+        }]))
+        const targetRow = container.querySelector<HTMLElement>(`[data-session-row-id="${target.id}"]`)!
+        fireEvent.click(within(targetRow).getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(toasts.map(toast => toast.title)).toEqual(['Session archived']))
+        expect(archiveSession).toHaveBeenCalledExactlyOnceWith(target.id)
+        expect(within(targetRow).queryByText('Session reopened')).not.toBeInTheDocument()
+    })
+
     it('reports a visible failure next to the row and retries there', async () => {
         const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: archived.id, resumed: true }))
             .mockRejectedValueOnce(new ApiError('Runner offline', 503, 'no_machine_online', '{"error":"Runner offline"}'))
@@ -471,6 +487,7 @@ describe('reopen from the session list', () => {
         [500, JSON.stringify({ code: 'resume_failed', error: 'Codex resume startup is still unconfirmed' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'operation has timed out' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Unexpected spawn result: undefined' })],
+        [500, JSON.stringify({ code: 'resume_failed', error: 'Codex startup is still unconfirmed for PID 1234; the process remains tracked. Wait for the existing session instead of creating another, or stop it explicitly.' })],
     ])('checks the session after HTTP %i with body %j', async (status, body) => {
         const fetch = vi.fn(async (url: string, init?: RequestInit) => {
             if (url === '/api/features') return Response.json({ githubPrAwareness: { enabled: false } })
@@ -492,6 +509,36 @@ describe('reopen from the session list', () => {
                 [`/api/sessions/${archived.id}`, 'GET'],
             ])
             expect(onSelect).not.toHaveBeenCalled()
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('checks the session if the server sends error headers and the reopen response stream breaks', async () => {
+        let disconnect!: () => void
+        const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+            if (url === '/api/features') return Response.json({ githubPrAwareness: { enabled: false } })
+            if (init?.method === 'POST') {
+                const stream = new ReadableStream({ pull(controller) {
+                    controller.enqueue(new TextEncoder().encode('{"code":"resume_failed",'))
+                    return new Promise<void>(resolve => {
+                        disconnect = () => { controller.error(new TypeError('Connection lost')); resolve() }
+                    })
+                } })
+                return new Response(stream, { status: 500, headers: { 'content-type': 'application/json' } })
+            }
+            return Response.json({ session: { ...archived, active: true } })
+        })
+        vi.stubGlobal('fetch', fetch)
+        try {
+            renderList([other, archived], new ApiClient('token'), other.id)
+            startReopen()
+            await waitFor(() => expect(disconnect).toBeDefined())
+            await act(async () => disconnect())
+            await waitFor(() => expect(toasts).toMatchObject([{ title: 'Reopen status unknown', action: { label: 'Check status' } }]))
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: archived.id }]))
+            expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
         } finally {
             vi.unstubAllGlobals()
         }

@@ -331,14 +331,14 @@ export class ApiClient {
     private async requestResponse(
         path: string,
         init?: RequestInit,
-        attempt: number = 0,
-        overrideToken?: string | null
+        options?: {
+            onServerErrorBodyReadFailure?: (error: unknown) => never
+            refreshedToken?: string
+        }
     ): Promise<Response> {
         const headers = new Headers(init?.headers)
         const liveToken = this.getToken ? this.getToken() : null
-        const authToken = overrideToken !== undefined
-            ? (overrideToken ?? (liveToken ?? this.token))
-            : (liveToken ?? this.token)
+        const authToken = options?.refreshedToken ?? liveToken ?? this.token
         if (authToken) {
             headers.set('authorization', `Bearer ${authToken}`)
         }
@@ -355,19 +355,22 @@ export class ApiClient {
         init?.signal?.throwIfAborted()
 
         if (res.status === 401) {
-            if (attempt === 0 && this.onUnauthorized) {
+            if (!options?.refreshedToken && this.onUnauthorized) {
                 const refreshed = await this.onUnauthorized()
                 init?.signal?.throwIfAborted()
                 if (refreshed) {
                     this.token = refreshed
-                    return await this.requestResponse(path, init, attempt + 1, refreshed)
+                    return await this.requestResponse(path, init, { ...options, refreshedToken: refreshed })
                 }
             }
             throw new ApiError('Session expired. Please sign in again.', res.status)
         }
 
         if (!res.ok) {
-            const body = await res.text().catch(() => '')
+            const body = await res.text().catch((error: unknown) => {
+                if (res.status >= 500) options?.onServerErrorBodyReadFailure?.(error)
+                return ''
+            })
             const code = parseErrorCode(body)
             throw new ApiError(
                 `HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(body, res.headers.get('content-type'))}`,
@@ -1133,7 +1136,8 @@ export class ApiClient {
         const request = async () => {
             const response = await this.requestResponse(
                 `/api/sessions/${encodeURIComponent(sessionId)}/reopen`,
-                { method: 'POST', body: JSON.stringify({}), signal: controller.signal }
+                { method: 'POST', body: JSON.stringify({}), signal: controller.signal },
+                { onServerErrorBodyReadFailure: error => { throw new ReopenResponseError(error) } }
             )
             const body: unknown = await response.json().catch((error: unknown) => {
                 throw new ReopenResponseError(error)
