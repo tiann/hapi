@@ -530,6 +530,7 @@ export default {
   'dialog.sessionFork.confirm': '確認',
   'dialog.sessionFork.confirming': 'フォーク中…',
   'dialog.reopen.dismiss': '閉じる',
+  'dialog.reopen.showStatus': '再開の状態を表示',
   'dialog.delete.title': 'セッションを削除',
   'dialog.delete.clearMeter': '応答のないジョブの記録を削除',
   'dialog.delete.clearMeterDetail': '「{job}」は15分以上応答していません。プロセスが終了したことを確認してください。進捗の記録だけを削除し、プロセスの停止やセッションの削除は行いません。',

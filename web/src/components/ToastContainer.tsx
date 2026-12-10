@@ -1,5 +1,5 @@
-import { Link, useNavigate } from '@tanstack/react-router'
-import { useLayoutEffect, useRef } from 'react'
+import { Link, useLocation, useNavigate } from '@tanstack/react-router'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { Toast } from '@/components/ui/Toast'
 import { useToast, type Toast as ToastData } from '@/lib/toast-context'
@@ -12,17 +12,26 @@ function ToastItem({ toast }: { toast: ToastData }) {
     const hovered = useRef(false)
     const focused = useRef(false)
     const actionLinkRef = useRef<HTMLAnchorElement>(null)
+    const actionRef = useRef<HTMLButtonElement>(null)
+    const compactRef = useRef<HTMLButtonElement>(null)
+    const [collapsed, setCollapsed] = useState(false)
     const checking = Boolean(toast.reopenFeedback?.checking)
+    const canCollapse = checking || Boolean(toast.reopenFeedback?.unconfirmed)
+    const showCompact = collapsed && canCollapse
     const linkLabel = toast.sessionLinkLabel ?? (toast.reopenFeedback ? t('session.action.enter') : undefined)
     const explicitActions = Boolean(toast.explicitActions || toast.reopenFeedback || linkLabel)
+    const sourceFilesPath = toast.reopenFeedback ? `/sessions/${toast.reopenFeedback.key}/files` : null
+    const fromSourceFiles = useLocation({ select: ({ pathname }) => sourceFilesPath !== null
+        && (pathname === sourceFilesPath || pathname === `${sourceFilesPath}/`) })
     useLayoutEffect(() => {
         if (!focused.current || document.activeElement !== document.body) return
-        if (actionLinkRef.current) actionLinkRef.current.focus({ preventScroll: true })
+        const target = actionLinkRef.current ?? compactRef.current ?? actionRef.current
+        if (target) target.focus({ preventScroll: true })
         else {
             focused.current = false
             setToastPaused(toast.id, hovered.current)
         }
-    }, [toast, setToastPaused])
+    }, [toast, setToastPaused, showCompact])
     const updateTimer = () => setToastPaused(toast.id, hovered.current || focused.current)
     const close = () => removeToast(toast.id)
     const openLegacyToast = () => {
@@ -32,6 +41,16 @@ function ToastItem({ toast }: { toast: ToastData }) {
         } else if (toast.url) {
             void navigate({ to: toast.url })
         }
+    }
+    if (showCompact) {
+        return <button
+            ref={compactRef}
+            type="button"
+            aria-description={toast.body}
+            title={toast.body}
+            className="pointer-events-auto min-h-8 max-w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 text-xs font-semibold text-[var(--app-link)] shadow-lg hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11"
+            onClick={() => setCollapsed(false)}
+        >{t('dialog.reopen.showStatus')}</button>
     }
     return (
         <Toast
@@ -46,11 +65,12 @@ function ToastItem({ toast }: { toast: ToastData }) {
                 },
             } : undefined}
             secondaryAction={checking ? undefined : toast.secondaryAction}
+            actionRef={actionRef}
             actionDisabled={checking}
             actionLink={toast.sessionId && linkLabel ? (
                 <Link
                     ref={actionLinkRef}
-                    to="/sessions/$sessionId"
+                    to={fromSourceFiles ? '/sessions/$sessionId/files' : '/sessions/$sessionId'}
                     params={{ sessionId: toast.sessionId }}
                     {...PRESERVE_SESSION_SIDEBAR_SCROLL}
                     className="inline-flex min-h-8 shrink-0 items-center rounded-md px-2 py-1 text-xs font-semibold text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11"
@@ -74,7 +94,7 @@ function ToastItem({ toast }: { toast: ToastData }) {
                 updateTimer()
             }}
             closeLabel={t('dialog.reopen.dismiss')}
-            onClose={close}
+            onClose={canCollapse ? () => setCollapsed(true) : close}
         />
     )
 }

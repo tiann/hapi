@@ -679,6 +679,7 @@ type SessionChatProps = {
     readOnly?: boolean
     retainedScrollTop?: number | null
     replacementId?: string | null
+    replacementRoute?: '/sessions/$sessionId/files'
     checkingSession?: boolean
     readThroughRevision?: number
     api: ApiClient
@@ -2352,6 +2353,7 @@ function SessionChatInner(props: SessionChatProps) {
                 onBack={props.onBack}
                 readOnly={props.readOnly}
                 replacementId={props.replacementId}
+                replacementRoute={props.replacementRoute}
                 onToggleFiles={!props.readOnly && props.session.metadata?.path ? handleToggleFiles : undefined}
                 filesActive={filesPanelOpen}
                 onToggleOutline={handleToggleOutline}

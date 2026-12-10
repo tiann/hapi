@@ -24,12 +24,13 @@ export type ToastProps = React.HTMLAttributes<HTMLDivElement> &
     onClose?: () => void
     closeLabel?: string
     action?: { label: string; onClick: () => void }
+    actionRef?: React.Ref<HTMLButtonElement>
     secondaryAction?: { label: string; onClick: () => void }
     actionLink?: React.ReactNode
     actionDisabled?: boolean
 }
 
-export function Toast({ title, body, onClose, closeLabel = 'Dismiss', action, secondaryAction, actionLink, actionDisabled, className, variant, ...props }: ToastProps) {
+export function Toast({ title, body, onClose, closeLabel = 'Dismiss', action, actionRef, secondaryAction, actionLink, actionDisabled, className, variant, ...props }: ToastProps) {
     const handleClose = (event: React.MouseEvent<HTMLButtonElement>) => {
         event.stopPropagation()
         onClose?.()
@@ -49,6 +50,7 @@ export function Toast({ title, body, onClose, closeLabel = 'Dismiss', action, se
                 {actionLink ?? (action ? <div className="flex shrink-0 flex-col items-end">
                     <button
                         type="button"
+                        ref={actionRef}
                         className="min-h-8 shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] aria-disabled:opacity-70 [@media(pointer:coarse)]:min-h-11"
                         aria-disabled={actionDisabled || undefined}
                         aria-label={actionDisabled ? action.label : undefined}

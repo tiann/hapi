@@ -577,6 +577,7 @@ export default {
   'dialog.sessionFork.confirm': '确定',
   'dialog.sessionFork.confirming': '分叉中…',
   'dialog.reopen.dismiss': '关闭',
+  'dialog.reopen.showStatus': '查看重新打开状态',
 
   'dialog.delete.title': '删除会话',
   'dialog.delete.clearMeter': '移除失联的任务记录',

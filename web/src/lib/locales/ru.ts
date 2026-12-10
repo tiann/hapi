@@ -459,6 +459,7 @@ export default {
   'dialog.sessionFork.confirm': 'Подтвердить',
   'dialog.sessionFork.confirming': 'Создание форка…',
   'dialog.reopen.dismiss': 'Закрыть',
+  'dialog.reopen.showStatus': 'Показать статус возобновления',
   'dialog.delete.title': 'Удалить сессию',
   'dialog.delete.clearMeter': 'Убрать запись задачи',
   'dialog.delete.clearMeterDetail': '«{job}» не обновлялась более 15 минут. Убедитесь, что процесс завершён. Будет удалён только индикатор, не процесс и не сессия.',

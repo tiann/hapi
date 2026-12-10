@@ -6,6 +6,7 @@ for (const scenario of [
     'removal before response', 'response without removal', 'status check without removal', 'same ID then deletion',
     'unconfirmed reopen then deletion', 'removal before lost response', 'retained search',
     'dismissed sidebar recovery', 'retained archive guidance', 'full-pane Files reopen', 'full-pane Files recovery',
+    'unselected sidebar recovery', 'background reopen in full-pane Files', 'background reopen in split Files',
 ] as const) {
     test(`keeps the selected view during reopen (${scenario})`, async ({ page }) => {
         const sourceId = 'original-chat'
@@ -19,24 +20,29 @@ for (const scenario of [
             pendingRequests: [], pendingRequestKinds: [], pendingRequestsCount: 0,
         }
         const replacement = { ...source, id: targetId, metadata: { ...source.metadata, name: 'Replacement chat' } }
+        const other = { ...source, id: 'other-chat', metadata: { ...source.metadata, name: 'Other chat' } }
         let merged = false
         let deleted = false
         let reopenRequests = 0
         let freshReads = 0
         let contextReads = 0
         let aliasReads = 0
-        const sidebarRecovery = scenario === 'dismissed sidebar recovery'
+        const unselectedRecovery = scenario === 'unselected sidebar recovery'
+        const sidebarRecovery = scenario === 'dismissed sidebar recovery' || unselectedRecovery
         const lostResponse = scenario === 'removal before lost response' || sidebarRecovery
         const retainedSearch = scenario === 'retained search'
         const filesRecovery = scenario === 'full-pane Files recovery'
         const filesReopen = scenario === 'full-pane Files reopen' || filesRecovery
+        const backgroundFiles = scenario === 'background reopen in full-pane Files' || scenario === 'background reopen in split Files'
         const removeBeforeResponse = scenario === 'removal before response' || lostResponse || filesReopen
-        const isMerge = removeBeforeResponse || retainedSearch || scenario === 'retained archive guidance'
+        const isMerge = removeBeforeResponse || retainedSearch || backgroundFiles || scenario === 'retained archive guidance'
             || scenario === 'response without removal' || scenario === 'status check without removal'
         if (filesReopen) {
             await page.setViewportSize({ width: 390, height: 844 })
             source.active = false
             source.metadata.lifecycleState = 'archived'
+        } else if (scenario === 'background reopen in full-pane Files') {
+            await page.setViewportSize({ width: 390, height: 844 })
         }
         const firstMatch = `${sourceId}-message-15`
         const secondMatch = `${sourceId}-message-9`
@@ -72,7 +78,9 @@ for (const scenario of [
             const { pathname: path, searchParams } = new URL(route.request().url())
             if (path === '/api/auth') return route.fulfill({ json: { token: `fixture.${payload}.signature`, user: { id: 'fixture' } } })
             if (path === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
-            if (path === '/api/sessions') return route.fulfill({ json: { sessions: deleted ? [] : [merged ? replacement : source] } })
+            if (path === '/api/sessions') return route.fulfill({ json: {
+                sessions: deleted ? [] : [merged ? replacement : source, ...(unselectedRecovery ? [other] : [])],
+            } })
             if (path === `/api/sessions/${sourceId}/archive`) {
                 source.active = false
                 source.metadata.lifecycleState = 'archived'
@@ -93,6 +101,7 @@ for (const scenario of [
                 return route.fulfill({ json: { session: merged ? replacement : source } })
             }
             if (path === `/api/sessions/${targetId}`) return route.fulfill({ json: { session: replacement } })
+            if (path === `/api/sessions/${other.id}`) return route.fulfill({ json: { session: other } })
             if (path === `/api/sessions/${sourceId}/content-search`) return route.fulfill({ json: {
                 matches: [firstMatch, 'older-message-outside-window', secondMatch].map((messageId, index) => ({
                     messageId, seq: index + 1, role: 'user', createdAt: now, snippet: 'Transcript', truncated: false,
@@ -158,18 +167,61 @@ for (const scenario of [
         await page.getByRole('menuitem', { name: 'Archive', exact: true }).click()
         await page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true }).click()
         const toasts = page.locator('.hapi-toast-stack')
+        await expect(toasts.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible()
+        if (backgroundFiles) {
+            await page.getByRole('button', { name: 'Files', exact: true }).click()
+            await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}/files$`))
+            const filesSearch = page.getByPlaceholder('Search files')
+            await expect(filesSearch).toBeVisible()
+            await toasts.getByRole('button', { name: 'Reopen', exact: true }).click()
+            await expect.poll(() => reopenRequests).toBe(1)
+            finishReopen()
+            const result = toasts.getByRole('link', { name: 'Enter session', exact: true })
+            await expect(result).toBeVisible()
+            await expect(result).toHaveAttribute('href', `/sessions/${targetId}/files`)
+            await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}/files$`))
+            await expect(filesSearch).toBeVisible()
+            const enter = page.getByRole('link', { name: 'Enter session', exact: true }).and(page.locator('a:not(.hapi-toast-stack a)'))
+            await expect(enter).toHaveAttribute('href', `/sessions/${targetId}/files`)
+            await enter.click()
+            await expect(page).toHaveURL(new RegExp(`/sessions/${targetId}/files$`))
+            await expect(filesSearch).toBeVisible()
+            return
+        }
         if (scenario === 'retained archive guidance') {
             await expect(page.getByText('This session is archived. Send a message to reopen it.', { exact: true })).toBeVisible()
         }
         const sourceRow = page.locator(`[data-session-row-id="${sourceId}"]`)
         if (sidebarRecovery) {
-            await expect(toasts.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible()
+            if (unselectedRecovery) await page.getByRole('button', { name: /Other chat/ }).click()
             await sourceRow.getByRole('button', { name: /Original chat/ }).click({ button: 'right' })
             await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click()
         } else {
             await toasts.getByRole('button', { name: 'Reopen', exact: true }).click()
         }
         await expect.poll(() => reopenRequests).toBe(1)
+        if (unselectedRecovery) {
+            await removeSource()
+            finishReopen()
+            const notice = toasts.getByRole('status').filter({ hasText: 'Reopen status unknown' })
+            await notice.getByRole('button', { name: 'Dismiss', exact: true }).click()
+            await expect(notice).toHaveCount(0)
+            await expect(sourceRow).toHaveCount(0)
+            await expect(page.locator('[data-retained-transcript]')).toHaveCount(0)
+            const compact = page.getByRole('button', { name: 'Show reopen status' })
+            await expect(compact).toBeFocused()
+            await compact.press('Enter')
+            const check = notice.getByRole('button', { name: 'Check status', exact: true })
+            await expect(check).toBeFocused()
+            await check.press('Enter')
+            await expect.poll(() => freshReads).toBe(1)
+            expect(reopenRequests).toBe(1)
+            await expect(page).toHaveURL(new RegExp(`/sessions/${other.id}$`))
+            await toasts.getByRole('link', { name: 'Enter session', exact: true }).click()
+            await expect(page).toHaveURL(new RegExp(`/sessions/${targetId}$`))
+            await expect(composer).toHaveText(draft)
+            return
+        }
         const checkStatus = page.getByRole('button', { name: 'Check status', exact: true })
         if (scenario === 'status check without removal') {
             finishReopen()

@@ -11,6 +11,7 @@ vi.mock('@tanstack/react-router', () => ({
     Link: ({ to, params, children, ref }: { to: string; params: { sessionId: string }; children: React.ReactNode; ref: React.Ref<HTMLAnchorElement> }) =>
         <a ref={ref} href={to.replace('$sessionId', params?.sessionId ?? '')}>{children}</a>,
     useNavigate: () => navigate,
+    useLocation: ({ select }: { select: (location: { pathname: string }) => unknown }) => select({ pathname: '/sessions' }),
 }))
 
 afterEach(() => { cleanup(); navigate.mockClear(); vi.useRealTimers() })
@@ -114,8 +115,11 @@ it('clears notices on a connection change and rejects notices published by the o
     act(() => { oldPublish(notice) })
     expect(screen.getByRole('button', { name: 'Check status' })).toBeVisible()
     const oldAction = notices[0]?.action?.onClick
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.getByRole('button', { name: 'Show reopen status' })).toBeVisible()
     rerender(view(null))
     rerender(view(connectionB))
+    expect(screen.queryByRole('button', { name: 'Show reopen status' })).not.toBeInTheDocument()
     expect(screen.queryByText(notice.body)).not.toBeInTheDocument()
     act(() => {
         oldAction?.()

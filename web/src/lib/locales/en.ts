@@ -552,6 +552,7 @@ export default {
   'dialog.reopen.unconfirmed': 'Reopen status unknown',
   'dialog.reopen.unconfirmedDescription': 'Check whether the session is online before trying again.',
   'dialog.reopen.checkStatus': 'Check status',
+  'dialog.reopen.showStatus': 'Show reopen status',
   'dialog.reopen.checkingStatus': 'Checking status…',
   'dialog.reopen.checkFailed': 'Wait a moment, then check the status again.',
   'dialog.reopen.stillOffline': 'The original session is offline. Wait a moment, then check again.',
