@@ -59,7 +59,7 @@ describe('useSessionActions - local archive progress', () => {
 })
 
 describe('useSessionActions - reopenSession', () => {
-    it.each(['session-A', 'session-B'])('reflects confirmed reopen on %s before refreshing', async targetId => {
+    it.each(['session-A', 'session-B'])('preserves a newer archive while refreshing reopen target %s', async targetId => {
         const client = new QueryClient()
         const source = {
             id: 'session-A', active: false, activeAt: 1,
@@ -72,7 +72,7 @@ describe('useSessionActions - reopenSession', () => {
         client.setQueryData(queryKeys.session(target.id), { session: target })
         let finishRefresh!: () => void
         const refresh = new Promise<void>(resolve => { finishRefresh = resolve })
-        vi.spyOn(client, 'invalidateQueries').mockImplementation(() => refresh)
+        const invalidate = vi.spyOn(client, 'invalidateQueries').mockImplementation(() => refresh)
         let confirm!: () => void
         const confirmation = new Promise<void>(resolve => { confirm = resolve })
         const api = {
@@ -92,12 +92,15 @@ describe('useSessionActions - reopenSession', () => {
         expect(cachedDetail()?.active).toBe(false)
         expect(cachedSummary()?.active).toBe(false)
 
+        const archivedAgain = { ...target, activeAt: 2, metadataVersion: 3 }
+        client.setQueryData(queryKeys.sessions, { sessions: summaries.map(row => row.id === targetId ? archivedAgain : row) })
+        client.setQueryData(queryKeys.session(targetId), { session: archivedAgain })
+
         try {
             await act(async () => { confirm(); await operationResult })
-            expect(cachedDetail()?.active).toBe(true)
-            expect(cachedSummary()?.active).toBe(true)
-            expect(cachedDetail()?.metadata.lifecycleState).toBeUndefined()
-            expect(cachedSummary()?.metadata.lifecycleState).toBeUndefined()
+            expect(cachedDetail()).toEqual(archivedAgain)
+            expect(cachedSummary()).toEqual(archivedAgain)
+            expect(invalidate.mock.calls.map(([filter]) => filter?.queryKey)).toEqual([queryKeys.session(target.id), queryKeys.sessions])
             if (target.id !== source.id) {
                 expect(client.getQueryData(queryKeys.session(source.id))).toEqual({ session: source })
             }

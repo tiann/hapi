@@ -2538,8 +2538,8 @@ function SessionChatInner(props: SessionChatProps) {
                     />
                     </div>
 
+                    <div ref={setReopenFeedbackTarget} />
                     <div className={outlineOpen ? 'max-sm:hidden' : undefined}>
-                        <div ref={setReopenFeedbackTarget} />
                         {codexCollaborationModeSupported && codexModelsState.error ? (
                             <div className="px-3 pb-2">
                                 <div className="mx-auto w-full max-w-content rounded-md bg-[var(--app-subtle-bg)] p-3 text-sm text-red-600">

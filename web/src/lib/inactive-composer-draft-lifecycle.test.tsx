@@ -5,10 +5,11 @@ import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
 import {
     clearDraftAttachments,
     getDraftAttachments,
+    getRestoredUploadMetadata,
     saveDraftAttachments,
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
-import { useComposerDraft } from '@/hooks/useComposerDraft'
+import { transferReopenDraft, useComposerDraft } from '@/hooks/useComposerDraft'
 import {
     attachmentDraftRevision,
     clearComposerDraftSnapshot,
@@ -28,6 +29,7 @@ function DraftLifecycleComposer(props: {
     active: boolean
     initialText?: string
     initialAttachments?: AttachmentDraftInput[]
+    beforeRestoreAttachment?: (file: File) => Promise<void>
 }): ReactElement {
     const [composerText, setComposerText] = useState(props.initialText ?? '')
     const [attachmentDrafts, setAttachmentDrafts] = useState<AttachmentDraftInput[]>(
@@ -52,11 +54,12 @@ function DraftLifecycleComposer(props: {
         canRestoreAttachments,
         setComposerText,
         async (file) => {
+            await props.beforeRestoreAttachment?.(file)
             setAttachmentDrafts((current) => {
                 if (current.some((item) => item.file.name === file.name && item.file.size === file.size)) {
                     return current
                 }
-                return [...current, { id: `restored-${file.name}`, file }]
+                return [...current, { id: getRestoredUploadMetadata(file)?.id ?? `restored-${file.name}`, file }]
             })
         },
     )
@@ -237,5 +240,35 @@ describe('inactive composer draft lifecycle', () => {
         clearComposerDraftSnapshot('session-source')
         await transferComposerDraft('session-source', 'session-reopened')
         expect((await getDraftAttachments('session-reopened')).map((item) => item.name)).toEqual(['notes.txt'])
+    })
+
+    it('restores every transferred file on return after leaving during the first upload', async () => {
+        const target = { id: 'target-file', file: new File(['target'], 'target.txt') }
+        const source = ['first', 'second'].map(id => ({ id, file: new File([id], `${id}.txt`) }))
+        saveDraftAttachments('session-source', source)
+        let finishUpload!: () => void
+        const beforeRestoreAttachment = vi.fn(() => new Promise<void>(resolve => { finishUpload = resolve }))
+        const opened = render(<DraftLifecycleComposer sessionId="session-reopened" active
+            initialAttachments={[target]} beforeRestoreAttachment={beforeRestoreAttachment} />)
+        await flushRAF()
+        await waitFor(() => expect(opened.getByTestId('lifecycle-composer')).toHaveAttribute('data-hydration', 'complete'))
+
+        const transfer = transferReopenDraft('session-source', 'session-reopened')
+        await waitFor(() => expect(beforeRestoreAttachment).toHaveBeenCalledOnce())
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        try {
+            document.dispatchEvent(new Event('visibilitychange'))
+            expect((await getDraftAttachments('session-reopened')).map(file => file.name)).toEqual(['target.txt', 'first.txt', 'second.txt'])
+        } finally {
+            visibility.mockRestore()
+        }
+        opened.unmount()
+        await act(async () => { finishUpload(); await transfer })
+        expect(await getDraftAttachments('session-source')).toEqual([])
+
+        const returned = render(<DraftLifecycleComposer sessionId="session-reopened" active />)
+        await flushRAF()
+        await waitFor(() => expect(returned.getByTestId('lifecycle-composer')).toHaveAttribute('data-attachments', 'target.txt,first.txt,second.txt'))
+        returned.unmount()
     })
 })

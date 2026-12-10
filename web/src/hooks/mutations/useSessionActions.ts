@@ -2,7 +2,7 @@ import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
-import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
+import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
@@ -47,44 +47,6 @@ export function useSessionActions(
 } {
     const queryClient = useQueryClient()
 
-    const markReopenedPresence = (targetSessionId: string) => {
-        const now = Date.now()
-        const confirmLifecycle = <T extends { lifecycleState?: string }>(metadata: T | null): T | null => {
-            return metadata?.lifecycleState === 'archived' ? { ...metadata, lifecycleState: undefined } : metadata
-        }
-        queryClient.setQueryData<SessionResponse | undefined>(queryKeys.session(targetSessionId), (previous) => {
-            if (!previous?.session) return previous
-            const metadata = confirmLifecycle(previous.session.metadata)
-            if (previous.session.active && metadata === previous.session.metadata) return previous
-            return {
-                ...previous,
-                session: {
-                    ...previous.session,
-                    active: true,
-                    activeAt: previous.session.active ? previous.session.activeAt : Math.max(previous.session.activeAt, now),
-                    metadata,
-                }
-            }
-        })
-        queryClient.setQueryData<SessionsResponse | undefined>(queryKeys.sessions, (previous) => {
-            if (!previous) return previous
-            let changed = false
-            const sessions = previous.sessions.map((summary) => {
-                if (summary.id !== targetSessionId) return summary
-                const metadata = confirmLifecycle(summary.metadata)
-                if (summary.active && metadata === summary.metadata) return summary
-                changed = true
-                return {
-                    ...summary,
-                    active: true,
-                    activeAt: summary.active ? summary.activeAt : Math.max(summary.activeAt, now),
-                    metadata,
-                }
-            })
-            return changed ? { ...previous, sessions } : previous
-        })
-    }
-
     const invalidateSession = async () => {
         if (!sessionId) return
         await queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId) })
@@ -128,8 +90,8 @@ export function useSessionActions(
             return await api.reopenSession(sessionId)
         },
         onSuccess: (result) => {
+            // The response confirms this operation. SSE and refresh determine current presence.
             // Leave the source detail in place until a replacement draft is handed off.
-            markReopenedPresence(result.sessionId)
             void queryClient.invalidateQueries({ queryKey: queryKeys.session(result.sessionId) })
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
         },

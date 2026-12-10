@@ -3,11 +3,10 @@ import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type ApiClient } from '@/api/client'
-import type { SessionsResponse, SessionSummary } from '@/types/api'
+import type { SessionSummary } from '@/types/api'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { clearDraftAttachments, getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { I18nProvider } from '@/lib/i18n-context'
-import { queryKeys } from '@/lib/query-keys'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
 import { getLiveComposerDraft, useComposerDraft } from '@/hooks/useComposerDraft'
@@ -265,8 +264,7 @@ describe('reopen from the session list', () => {
     it('reports same-id success on the visible row and keeps the current conversation', async () => {
         let confirm!: (result: { ok: true; sessionId: string; resumed: boolean }) => void
         const waiting = new Promise<{ ok: true; sessionId: string; resumed: boolean }>(resolve => { confirm = resolve })
-        const { client, container, onSelect, update } = renderList([other, archived], { reopenSession: () => waiting }, other.id)
-        client.setQueryData(queryKeys.sessions, { sessions: [other, archived] })
+        const { container, onSelect, update } = renderList([other, archived], { reopenSession: () => waiting }, other.id)
         const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
         const viewport = container.querySelector<HTMLElement>('.session-list-scrollbar-left')!
         mockResultVisibility(row, viewport)
@@ -278,9 +276,9 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
 
         await act(async () => confirm({ ok: true, sessionId: archived.id, resumed: true }))
-        const sessions = client.getQueryData<SessionsResponse>(queryKeys.sessions)!.sessions
-        update(sessions)
         expect(await within(row).findByText('Session reopened')).toBeVisible()
+        expect(within(row).queryByRole('button', { name: 'Archive' })).not.toBeInTheDocument()
+        update([other, { ...archived, active: true }])
         expect(within(row).getByRole('button', { name: 'Archive' })).toBeVisible()
         expect(screen.getByRole('button', { name: /Title current-chat/ })).toHaveAttribute('aria-current', 'page')
         expect(viewport.scrollTop).toBe(123)
