@@ -2041,6 +2041,20 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const pendingRequestPressedRef = useRef(false)
     const rowRef = useRef<HTMLDivElement>(null)
     const rowButtonRef = useRef<HTMLButtonElement>(null)
+    useLayoutEffect(() => {
+        const row = rowRef.current
+        if (!row) return
+        const refs = row.querySelector<HTMLElement>(':scope > .session-row-refs')
+        const apply = () => {
+            const width = refs ? Math.ceil(refs.getBoundingClientRect().width) : 0
+            row.style.setProperty('--session-row-ref-reserve', width > 0 ? `${width + 8}px` : '0px')
+        }
+        apply()
+        if (!refs || typeof ResizeObserver === 'undefined') return
+        const observer = new ResizeObserver(apply)
+        observer.observe(refs)
+        return () => observer.disconnect()
+    })
     const quickUnpinFocusRef = useContext(QuickUnpinFocusContext)
     const panelOpen = useContext(CollapsiblePanelOpenContext)
     const requestUnblockDialog = useContext(UnblockDialogRequestContext)
@@ -2322,8 +2336,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         <>
             <div
                 ref={rowRef}
-                className={`session-list-row relative flex w-full items-start rounded-lg transition-colors${groupSummary ? ' flex-wrap' : ''}`}
+                className="session-list-row relative w-full rounded-lg transition-colors"
                 data-session-row-id={s.id}
+                data-ref-chips={githubPrAwarenessEnabled && primaryPrRef ? 'pr' : undefined}
                 data-quick-action-count={quickActionCount > 0 ? quickActionCount : undefined}
                 data-quick-action-pending={quickArchivePending || quickUnpinPending ? '' : undefined}
             >
@@ -2345,7 +2360,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         // Selection highlight now lives in CSS, keyed off
                         // aria-current on this element (upstream), so no inline
                         // selected/bg class or duplicate transition-colors here.
-                        'session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg',
+                        'session-list-item session-row-control group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg',
                         // Reserve the rail width on every row so blocked rows do
                         // not shift their neighbours when the flag appears.
                         'border-l-2',
@@ -2387,7 +2402,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
                         data-testid="session-pr-chip-wrap"
-                        className="flex shrink-0 items-center self-start py-2 pr-2"
+                        className="session-row-refs flex shrink-0 items-center pr-2"
                         style={hasQuickAction
                             ? { paddingRight: 'calc(var(--session-row-action-span, 2rem) + 0.5rem)' }
                             : undefined}

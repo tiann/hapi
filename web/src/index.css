@@ -479,6 +479,62 @@ html:has(.chat-scroll-y) #root {
     --app-hint: color-mix(in srgb, var(--app-fg) 75%, var(--app-bg));
 }
 
+/* Session-row width budget: title and age on the first line; path, todos,
+   and the pull-request chip on the metadata line. Group summary stays below. */
+.session-list-row {
+    container-type: inline-size;
+    container-name: session-row;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+}
+.session-list-row > .session-row-control {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    width: 100%;
+}
+.session-row-title {
+    flex-basis: 55%;
+}
+.session-row-refs {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+}
+.session-list-row > .session-row-refs {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: end;
+    align-self: end;
+    margin: 0 0.5rem 0.45rem 0;
+    z-index: 1;
+}
+.session-list-row > [data-testid="session-group-summary"] {
+    grid-column: 1;
+    grid-row: 2;
+}
+.session-row-meta {
+    min-height: 1.25rem;
+    flex-wrap: nowrap;
+    padding-right: var(--session-row-ref-reserve, 0px);
+}
+@container session-row (max-width: 32rem) {
+    .session-row-control {
+        min-width: 0;
+        width: 100%;
+    }
+    .session-row-title-cluster {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .session-row-title {
+        flex: 1 1 auto;
+        min-width: 0;
+        max-width: 100%;
+    }
+}
+
 /* Row quick actions (unpin, archive): replace the time/progress cluster on
    hover, and on keyboard focus (not a click or tap) so they stay reachable
    without a mouse. Touch devices keep the long-press menu instead.
@@ -507,7 +563,11 @@ html:has(.chat-scroll-y) #root {
 }
 .session-list-row:has(:focus-visible) .session-row-header,
 .session-list-row[data-quick-action-pending] .session-row-header {
-    grid-template-columns: minmax(min(9rem, calc(100% - var(--session-row-action-span, 0px))), 1fr) minmax(0, max-content);
+    flex-wrap: wrap;
+}
+.session-list-row:has(:focus-visible) .session-row-title,
+.session-list-row[data-quick-action-pending] .session-row-title {
+    padding-right: var(--session-row-action-span, 0px);
 }
 @media (hover: hover) and (pointer: fine) {
     .session-list-row:hover .session-row-quick-action {
@@ -518,7 +578,10 @@ html:has(.chat-scroll-y) #root {
         min-width: var(--session-row-action-reserve, 0px);
     }
     .session-list-row:hover .session-row-header {
-        grid-template-columns: minmax(min(9rem, calc(100% - var(--session-row-action-span, 0px))), 1fr) minmax(0, max-content);
+        flex-wrap: wrap;
+    }
+    .session-list-row:hover .session-row-title {
+        padding-right: var(--session-row-action-span, 0px);
     }
 }
 

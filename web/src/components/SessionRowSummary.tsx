@@ -13,7 +13,13 @@ import {
     sessionIsUnread
 } from '@/lib/sessionAttention'
 import { getSessionLastSeenAt, getSessionManualUnreadAt } from '@/lib/sessionLastSeen'
-import { formatRelativeTime } from '@/lib/relativeTime'
+import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
+import {
+    sessionRowTimeReferent,
+    sessionRowTimeTitle,
+    sessionRowVisibleAge,
+    shouldShowSessionRowAge,
+} from '@/lib/sessionRowDensity'
 import { getStoppedSessionTime } from '@/lib/sessionListOrder'
 import { formatScheduledTooltipDetail } from '@/lib/scheduledTime'
 import { getCodexImportedAt, subscribeCodexImportedSessions } from '@/lib/codexImportedSessions'
@@ -61,18 +67,25 @@ function getTodoProgress(session: SessionSummary): { completed: number; total: n
 function formatCodexImportedRelativeTime(
     value: number,
     t: (key: string, params?: Record<string, string | number>) => string
-): string | null {
+): { label: string; named: boolean } | null {
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
     if (!Number.isFinite(ms)) return null
     const delta = Date.now() - ms
-    if (delta < 60_000) return t('session.time.importedFromCodex.justNow')
+    if (delta < 60_000) return { label: t('session.time.importedFromCodex.justNow'), named: true }
     const minutes = Math.floor(delta / 60_000)
-    if (minutes < 60) return t('session.time.importedFromCodex.minutesAgo', { n: minutes })
+    if (minutes < 60) return { label: t('session.time.importedFromCodex.minutesAgo', { n: minutes }), named: true }
     const hours = Math.floor(minutes / 60)
-    if (hours < 24) return t('session.time.importedFromCodex.hoursAgo', { n: hours })
+    if (hours < 24) return { label: t('session.time.importedFromCodex.hoursAgo', { n: hours }), named: true }
     const days = Math.floor(hours / 24)
-    if (days < 7) return t('session.time.importedFromCodex.daysAgo', { n: days })
-    return formatRelativeTime(value, t)
+    if (days < 7) return { label: t('session.time.importedFromCodex.daysAgo', { n: days }), named: true }
+    const fallback = formatRelativeTime(value, t)
+    return fallback ? { label: fallback, named: false } : null
+}
+
+function getSessionTimeStamp(session: SessionSummary, importedAt: number | null, showStoppedTime: boolean): number | null {
+    if (importedAt !== null) return importedAt
+    const time = showStoppedTime && !session.active ? getStoppedSessionTime(session) : session.updatedAt
+    return Number.isFinite(time) ? time : null
 }
 
 function getSessionTimeLabel(
@@ -80,14 +93,16 @@ function getSessionTimeLabel(
     importedAt: number | null,
     t: (key: string, params?: Record<string, string | number>) => string,
     showStoppedTime: boolean
-): string | null {
+): { label: string; importAgeAlreadyNamed: boolean } | null {
     if (importedAt !== null) {
-        return formatCodexImportedRelativeTime(importedAt, t)
+        const imported = formatCodexImportedRelativeTime(importedAt, t)
+        return imported ? { label: imported.label, importAgeAlreadyNamed: imported.named } : null
     }
     // In a list ordering stopped sessions by stop time (Active first), a stopped
     // row shows that time: its stop time when later than its last update.
     const time = showStoppedTime && !session.active ? getStoppedSessionTime(session) : session.updatedAt
-    return formatRelativeTime(time, t)
+    const label = formatRelativeTime(time, t)
+    return label ? { label, importAgeAlreadyNamed: false } : null
 }
 
 const PRESENCE_BADGE_CLASS = {
@@ -211,7 +226,16 @@ export function SessionRowSummary(props: {
     const codexSessionId = s.metadata?.flavor === 'codex' ? s.metadata?.agentSessionId : null
     const legacyImportedAt = useSyncExternalStore(subscribeCodexImportedSessions, () => getCodexImportedAt(codexSessionId))
     const importedAt = s.metadata?.codexImportedAt !== undefined ? s.metadata.codexImportedAt : legacyImportedAt
-    const timeLabel = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
+    const timeLabelParts = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
+    const timeLabel = timeLabelParts?.label ?? null
+    const timeReferent = sessionRowTimeReferent({
+        imported: importedAt !== null,
+        showStoppedTime,
+        active: s.active,
+    })
+    const timeStamp = getSessionTimeStamp(s, importedAt, showStoppedTime)
+    const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
+    const timeTitle = sessionRowTimeTitle(timeReferent, timeAbsolute, t)
     const attachedJob = s.attachedJob?.status === 'running' ? s.attachedJob : null
     const jobStale = attachedJob ? isAttachedJobStale(attachedJob, nowMs) : false
     const jobFraction = attachedJob ? attachedJobFraction(attachedJob) : null
@@ -242,6 +266,18 @@ export function SessionRowSummary(props: {
             : null
     // While any work runs, the spinner colour carries unread; the bold title and
     // accented time are the at-rest look.
+    const showAge = Boolean(timeLabel) && shouldShowSessionRowAge({
+        thinking: Boolean(s.thinking),
+        unread: isUnread,
+    })
+    const visibleAge = timeLabel
+        ? sessionRowVisibleAge({
+            referent: timeReferent,
+            relativeLabel: timeLabel,
+            importAgeAlreadyNamed: timeLabelParts?.importAgeAlreadyNamed ?? false,
+            t,
+        })
+        : null
     const emphasizeUnread = isUnread && !hasRunningWork
     const activityLabel = hasForegroundWork ? t('session.item.running') : t('session.item.background')
     const pendingRequestId = s.pendingRequests?.[0]?.id
@@ -295,30 +331,15 @@ export function SessionRowSummary(props: {
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 {/* Fade the disconnected title, keeping activity/unread indicators
                     and outliving job progress at full contrast. */}
-                <div className="session-row-header grid grid-cols-[minmax(9rem,1fr)_minmax(0,max-content)] items-center gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                <div className="session-row-header flex min-w-0 flex-nowrap items-center gap-x-2">
+                    <div className="session-row-title-cluster flex min-w-0 flex-1 flex-nowrap items-center gap-x-2">
                         <div
-                            className={`min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
+                            className={`session-row-title min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
                             title={sessionName}
+                            data-testid="session-row-title"
                         >
                             {sessionName}
                         </div>
-                        {blocked && blockedLabel ? (
-                            <span
-                                data-testid="session-blocked-chip"
-                                className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
-                                    blocked.stale
-                                        ? 'border-[var(--app-border)] text-[var(--app-hint)]'
-                                        : sessionBlockedIsError(blocked)
-                                            ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
-                                            : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
-                                }`}
-                                title={blocked.note ?? blockedLabel}
-                                aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
-                            >
-                                {blockedLabel}
-                            </span>
-                        ) : null}
                         {/* Model error outranks activity/unread: the turn looked
                             finished but failed, so this must not be collapsed
                             into the combined indicator below. */}
@@ -386,34 +407,22 @@ export function SessionRowSummary(props: {
                             </span>
                         ) : null}
                     </div>
-                    <div className={`flex min-w-0 items-center justify-end gap-2 overflow-hidden text-xs ${trailingClassName ?? ''}`}>
-                        {todoProgress ? (
-                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
-                                <BulbIcon className="h-3 w-3" />
-                                {todoProgress.completed}/{todoProgress.total}
-                            </span>
-                        ) : null}
-                        {/* The blocked chip already names the reason; repeating
-                            "pending N" here just crowds the title out of a narrow row. */}
-                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
-                            <span className="shrink-0 text-[var(--app-badge-warning-text)]">
-                                {t('session.item.pending')} {s.pendingRequestsCount}
-                            </span>
-                        ) : null}
-                        {primaryPrRef && showPrChip ? (
-                            <SessionPrChip
-                                refs={s.metadata?.externalRefs}
-                                displayProfile={prChipDisplay}
-                                nowMs={prNowMs}
-                                interactive={false}
-                            />
-                        ) : null}
-                        {timeLabel ? (
-                            <span className={`min-w-0 translate-y-[0.5px] truncate whitespace-nowrap tabular-nums ${
-                                emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
-                            }`}>{timeLabel}</span>
-                        ) : null}
-                    </div>
+                    {(showAge && visibleAge) || trailingClassName ? (
+                        <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
+                            {showAge && visibleAge ? (
+                                <span
+                                    className={`shrink-0 translate-y-[0.5px] whitespace-nowrap tabular-nums ${
+                                        emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
+                                    }`}
+                                    title={timeTitle}
+                                    data-testid="session-row-age"
+                                    data-time-referent={timeReferent}
+                                >
+                                    {visibleAge}
+                                </span>
+                            ) : null}
+                        </div>
+                    ) : null}
                 </div>
                 {attachedJob && jobProgressLabel ? (
                     <div
@@ -503,20 +512,63 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                 ) : null}
-                {projectLabel || machineLabel ? (
-                    <div className="truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
-                        {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
+                <div className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs">
+                    {blocked && blockedLabel ? (
+                        <span
+                            data-testid="session-blocked-chip"
+                            className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
+                                blocked.stale
+                                    ? 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                    : sessionBlockedIsError(blocked)
+                                        ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
+                                        : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
+                            }`}
+                            title={blocked.note ?? blockedLabel}
+                            aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
+                        >
+                            {blockedLabel}
+                        </span>
+                    ) : null}
+                    {projectLabel || machineLabel ? (
+                        <div className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
+                            {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
+                        </div>
+                    ) : showPath || worktreeLabel ? (
+                        <div
+                            className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]"
+                            title={worktreeLabel
+                                ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
+                                : undefined}
+                        >
+                            {worktreeLabel ?? s.metadata?.path ?? s.id}
+                        </div>
+                    ) : (
+                        <div className="min-w-0 flex-1" />
+                    )}
+                    <div className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 overflow-visible text-xs">
+                        {todoProgress ? (
+                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
+                                <BulbIcon className="h-3 w-3" />
+                                {todoProgress.completed}/{todoProgress.total}
+                            </span>
+                        ) : null}
+                        {/* The blocked chip already names the reason; repeating
+                            "pending N" here just crowds the title out of a narrow row. */}
+                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
+                            <span className="shrink-0 text-[var(--app-badge-warning-text)]">
+                                {t('session.item.pending')} {s.pendingRequestsCount}
+                            </span>
+                        ) : null}
+                        {primaryPrRef && showPrChip ? (
+                            <SessionPrChip
+                                refs={s.metadata?.externalRefs}
+                                displayProfile={prChipDisplay}
+                                nowMs={prNowMs}
+                                interactive={false}
+                            />
+                        ) : null}
                     </div>
-                ) : showPath || worktreeLabel ? (
-                    <div
-                        className="truncate text-xs text-[var(--app-hint)]"
-                        title={worktreeLabel
-                            ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
-                            : undefined}
-                    >
-                        {worktreeLabel ?? s.metadata?.path ?? s.id}
-                    </div>
-                ) : null}
+                </div>
             </div>
         </div>
     )
