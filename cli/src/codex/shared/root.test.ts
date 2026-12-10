@@ -669,6 +669,166 @@ describe('ready events', () => {
         await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
     });
 
+    it('holds ready while a destination turn was already pending before the drain sample', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const t1 = { id: 't1', status: 'completed', items: [] };
+        f.native.thread.turns = [t1];
+
+        const root = f.root as unknown as {
+            readyOwed: boolean;
+            readyCheck: { liveTurnId?: string; revision: number; retried?: boolean; checking?: boolean; checkAgain?: boolean };
+            turnRevision: number;
+            pendingDestinations: Set<string>;
+            checkReadinessDrain(check: unknown): Promise<string>;
+        };
+        root.readyOwed = true;
+        root.pendingDestinations.add('t2');
+        root.readyCheck = { liveTurnId: 't1', revision: root.turnRevision, retried: true };
+
+        const outcome = await root.checkReadinessDrain(root.readyCheck);
+
+        expect(outcome).toBe('holding');
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+        expect(root.pendingDestinations.has('t2')).toBe(true);
+    });
+
+    it('does not announce ready before a destination turn starts when queue removal precedes turn start', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        const t1 = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [t1];
+        f.native.notify('turn/started', { threadId: 'thread', turn: t1 });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        t1.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: t1 });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        f.native.queue = [];
+        f.native.notify('item/started', { threadId: 'thread', turnId: 't2', item: {
+            id: 'input-b', type: 'userMessage', clientId: 'b-1', content: [{ type: 'text', text: 'B' }]
+        } });
+        await f.drain();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await f.drain();
+        expect((await f.ledger()).entries['b-1']?.state).toBe('consumed');
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        const t2 = { id: 't2', status: 'completed', items: [] };
+        f.native.thread.turns.push(t2);
+        f.native.notify('turn/started', { threadId: 'thread', turn: t2 });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: t2 });
+        await f.drain();
+        await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+    });
+
+    it('announces ready once after a pending destination completes when the drain saw it before sampling', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const t1 = { id: 't1', status: 'completed', items: [] };
+        f.native.thread.turns = [t1];
+
+        const root = f.root as unknown as {
+            readyOwed: boolean;
+            readyCheck: { liveTurnId?: string; revision: number; retried?: boolean; checking?: boolean; checkAgain?: boolean };
+            turnRevision: number;
+            pendingDestinations: Set<string>;
+            checkReadinessDrain(check: unknown): Promise<string>;
+        };
+        root.readyOwed = true;
+        root.pendingDestinations.add('t2');
+        root.readyCheck = { liveTurnId: 't1', revision: root.turnRevision, retried: true };
+
+        await root.checkReadinessDrain(root.readyCheck);
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+        expect(root.pendingDestinations.has('t2')).toBe(true);
+
+        const t2 = { id: 't2', status: 'completed', items: [] };
+        f.native.thread.turns.push(t2);
+        f.native.notify('turn/completed', { threadId: 'thread', turn: t2 });
+        await f.drain();
+        await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+    });
+
+    it('reconnect preserves a destination whose turn has not started yet', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const t1 = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [t1];
+        f.native.notify('turn/started', { threadId: 'thread', turn: t1 });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        t1.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: t1 });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        // Queue removal commits the input to t2 before t2's turn/started arrives.
+        f.native.queue = [];
+        f.native.notify('item/started', { threadId: 'thread', turnId: 't2', item: {
+            id: 'input-b', type: 'userMessage', clientId: 'b-1', content: [{ type: 'text', text: 'B' }]
+        } });
+        await f.drain();
+        expect((await f.ledger()).entries['b-1']?.state).toBe('consumed');
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        // History still only shows terminal t1; t2 has not started yet.
+        f.native.thread.turns = [t1];
+        await (f.root as unknown as { reconnect(): Promise<void> }).reconnect();
+        await f.drain();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await f.drain();
+
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+        expect((f.root as unknown as { pendingDestinations: Set<string> }).pendingDestinations.has('t2')).toBe(true);
+
+        const t2 = { id: 't2', status: 'completed', items: [] };
+        f.native.thread.turns = [t1, t2];
+        f.native.notify('turn/started', { threadId: 'thread', turn: t2 });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: t2 });
+        await f.drain();
+        await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+    });
+
+    it('retires a stale destination when a later live turn completes after the destination never completed', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const t1 = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [t1];
+        f.native.notify('turn/started', { threadId: 'thread', turn: t1 });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        t1.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: t1 });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        // Commit the queued input to t2, but t2 never completes.
+        f.native.queue = [];
+        f.native.notify('item/started', { threadId: 'thread', turnId: 't2', item: {
+            id: 'input-b', type: 'userMessage', clientId: 'b-1', content: [{ type: 'text', text: 'B' }]
+        } });
+        await f.drain();
+        expect((await f.ledger()).entries['b-1']?.state).toBe('consumed');
+        expect((f.root as unknown as { pendingDestinations: Set<string> }).pendingDestinations.has('t2')).toBe(true);
+
+        // t2 disappears without a turn/completed; a later live turn t3 starts and completes.
+        const t3 = { id: 't3', status: 'inProgress', items: [] };
+        f.native.thread.turns = [t1, t3];
+        f.native.notify('turn/started', { threadId: 'thread', turn: t3 });
+        t3.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: t3 });
+        await f.drain();
+
+        await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+        expect((f.root as unknown as { pendingDestinations: Set<string> }).pendingDestinations.has('t2')).toBe(false);
+    });
+
     it('announces ready after reconnect when the last queued prompt was deleted while disconnected', async () => {
         const f = await fixture();
         await f.root.activate();

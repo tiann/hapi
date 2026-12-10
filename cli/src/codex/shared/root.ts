@@ -505,11 +505,11 @@ export class SharedCodexRoot {
                 const releaseQueueHolds = await this.queue.sampleReadinessDrain();
                 if (!releaseQueueHolds) return 'holding';
                 if (!this.isReadyCheckCurrent(check)) return 'stale';
-                const destinations = new Set(this.pendingDestinations);
                 const settledTurn = await this.readIdleHistoryTurn();
                 if (!settledTurn || (check.liveTurnId && settledTurn !== check.liveTurnId)) return 'inconclusive';
                 if (!this.isReadyCheckCurrent(check)) return 'stale';
-                if ([...this.pendingDestinations].some(id => !destinations.has(id))) return 'inconclusive';
+                // A destination still owns the ready boundary until its turn completes.
+                if (this.pendingDestinations.size > 0) return 'holding';
                 // A queue operation after the sample means the queue was never
                 // observed for this history read. Resample rather than spend the
                 // single history-lag retry on a changed queue.
@@ -620,6 +620,12 @@ export class SharedCodexRoot {
         if (method === 'turn/started') {
             const id = string(record(p.turn).id);
             if (this.processedActiveTurn && this.processedActiveTurn !== id) this.liveDequeues.clear();
+            if (id) {
+                for (const pendingId of [...this.pendingDestinations]) {
+                    // A later live turn proves an earlier pending destination no longer owns the boundary.
+                    if (pendingId !== id) this.pendingDestinations.delete(pendingId);
+                }
+            }
             this.processedActiveTurn = id;
             this.compactingTurn = undefined;
         }
@@ -686,9 +692,20 @@ export class SharedCodexRoot {
         const turns = Array.isArray(thread.turns) ? thread.turns.map(record) : [];
         if (this.reconnecting) {
             // A destination may have finished while its notifications were unavailable.
-            for (const turn of turns) {
+            for (const [index, turn] of turns.entries()) {
                 const id = string(turn.id);
-                if (id && isTerminalTurnStatus(turn.status)) {
+                if (!id || !this.pendingDestinations.has(id)) continue;
+                if (isTerminalTurnStatus(turn.status) || index < turns.length - 1) {
+                    // Terminal history, or a later thread turn, proves this destination no longer owns the boundary.
+                    this.pendingDestinations.delete(id);
+                    if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
+                }
+            }
+            const activeTurnId = string(turns.find(turn => turn.status === 'inProgress')?.id);
+            if (activeTurnId) {
+                for (const id of [...this.pendingDestinations]) {
+                    if (id === activeTurnId) continue;
+                    // A visible in-progress turn owns the running boundary, so an absent pending destination does not.
                     this.pendingDestinations.delete(id);
                     if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
                 }
