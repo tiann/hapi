@@ -1,5 +1,5 @@
 import { AcpSdkBackend } from '@/agent/backends/acp'
-import { needsWindowsShell, resolveGrokLaunchCommand } from '@/agent/grokCommand'
+import { grokSubprocess, requireGrokExecutable } from '@/agent/grokCommand'
 import { assertSafeWindowsShellArg } from './windowsShellArgs'
 
 const ANSI_SGR_PATTERN = /\u001b\[[0-9;]*m/g
@@ -18,9 +18,8 @@ function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     return result
 }
 
-export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?: string; command?: string }): string[] {
-    // A directly spawned executable takes any workspace path as one argument.
-    if (needsWindowsShell(opts.command ?? 'grok')) assertSafeWindowsShellArg(opts.cwd, 'cwd')
+export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?: string }): string[] {
+    assertSafeWindowsShellArg(opts.cwd, 'cwd')
     if (opts.model) assertSafeWindowsShellArg(opts.model, 'model')
     if (opts.effort) assertSafeWindowsShellArg(opts.effort, 'effort')
 
@@ -44,11 +43,12 @@ export function createGrokBackend(opts: {
     model?: string
     effort?: string
 }): AcpSdkBackend {
-    const command = resolveGrokLaunchCommand(opts.command)
+    const command = opts.command ?? requireGrokExecutable()
     return new AcpSdkBackend({
         command,
-        args: buildGrokAgentArgs({ ...opts, command }),
+        args: buildGrokAgentArgs(opts),
         env: filterEnv(process.env),
+        spawnProcess: grokSubprocess(command).spawn,
         // Grok ACP emits true agent_message_chunk deltas. Default overlap
         // dedupe treats a later "0" after "300" as an already-buffered suffix
         // and drops it, so the hub stores 300 instead of 3000.

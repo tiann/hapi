@@ -56,8 +56,6 @@ describe('buildGrokAgentArgs', () => {
         setWindowsPlatform()
 
         expect(() => buildGrokAgentArgs({ cwd: 'C:\\repo&whoami' })).toThrow('Invalid cwd')
-        // A resolved executable is spawned without a shell, so the path stays one argument.
-        expect(buildGrokAgentArgs({ cwd: 'C:\\repo&whoami', command: '/usr/bin/agent' })).toContain('C:\\repo&whoami')
         expect(() => buildGrokAgentArgs({
             cwd: 'C:\\repo',
             model: 'grok|whoami'
@@ -75,7 +73,7 @@ describe('createGrokBackend', () => {
     })
 
     it('concatenates ACP text chunks as deltas instead of overlap-deduping them', () => {
-        createGrokBackend({ cwd: '/tmp/project', model: 'grok-4.6' })
+        createGrokBackend({ command: '/opt/grok/bin/grok', cwd: '/tmp/project', model: 'grok-4.6' })
         expect(constructorCalls).toHaveLength(1)
         expect(constructorCalls[0]?.textChunkMode).toBe('delta')
         expect(constructorCalls[0]?.flavor).toBe('grok')

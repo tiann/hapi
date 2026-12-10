@@ -1,98 +1,68 @@
-import { statSync } from 'node:fs'
-import { delimiter, isAbsolute } from 'node:path'
-import spawn from 'cross-spawn'
+import * as childProcess from 'node:child_process'
+import { resolve, win32 } from 'node:path'
+import crossSpawn from 'cross-spawn'
 import type { Metadata } from '@/api/types'
-import { killProcessByChildProcess } from '@/utils/process'
 import { resolveExecutable } from './agentLaunchCommand'
 
 export type GrokCommandAlias = NonNullable<Metadata['grokCommand']>
 
-const ALIASES = ['agent', 'cursor-agent'] as const
-const PROBE_TIMEOUT_MS = 2_000
-
-// ponytail: keyed on the file PATH resolves to, so an unchanged wrapper script
-// that now execs a different binary keeps its old answer until restart.
-const classified = new Map<string, { stamp: string; unified: boolean }>()
-
-/** Absolute PATH entries only: a relative one would resolve inside the workspace. */
-export function resolveGrokExecutable(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
-    const pathValue = (env.PATH ?? '').split(delimiter).filter(entry => isAbsolute(entry)).join(delimiter)
-    return resolveExecutable(command, { pathValue, pathExt: env.PATHEXT })
+function resolveGrokExecutable(command: string, env: NodeJS.ProcessEnv): string | null {
+    const windows = process.platform === 'win32'
+    const pathExt = windows ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')
+        .map(extension => extension.trim())
+        .filter(extension => /^\.(com|exe|bat|cmd)$/i.test(extension))
+        .join(';') : undefined
+    const pathValue = windows ? (env.PATH ?? '').split(';').filter(win32.isAbsolute).join(';') : env.PATH
+    const executable = resolveExecutable(command, { pathValue, pathExt })
+    if (!executable) return null
+    return windows ? win32.resolve(executable) : resolve(executable)
 }
 
-/** What to spawn for a session's saved command; no saved command means plain `grok`. */
-export function resolveGrokLaunchCommand(saved = 'grok', env: NodeJS.ProcessEnv = process.env): string {
-    return resolveGrokExecutable(saved, env) ?? saved
+export function requireGrokExecutable(command: GrokCommandAlias | 'grok' = 'grok'): string {
+    const executable = resolveGrokExecutable(command, process.env)
+    if (!executable) throw new Error(`Grok command "${command}" is not installed or is not on PATH`)
+    return executable
 }
 
-/** A resolved executable is spawned directly, so its arguments never pass through a shell. */
-export function needsWindowsShell(command: string): boolean {
-    return process.platform === 'win32' && !isAbsolute(command)
-}
-
-function fileStamp(path: string): string {
-    try {
-        const stats = statSync(path)
-        return `${stats.mtimeMs}:${stats.size}`
-    } catch {
-        return ''
+export function grokSubprocess(executable: string) {
+    if (process.platform !== 'win32' || !/\.(cmd|bat)$/i.test(executable)) {
+        return { spawn: childProcess.spawn, sync: childProcess.spawnSync }
     }
+    // cross-spawn quotes the shim and its argv, but falls back to a bare cmd.exe.
+    if (!win32.isAbsolute(process.env.comspec ?? '')) {
+        throw new Error('A Grok batch shim requires an absolute ComSpec path')
+    }
+    return crossSpawn
 }
 
-function probeVersion(path: string, env: NodeJS.ProcessEnv): Promise<string | null> {
-    return new Promise(resolve => {
-        const child = spawn(path, ['--version'], { env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
-        let output = ''
-        const timeout = setTimeout(() => {
-            void killProcessByChildProcess(child, true)
-            resolve(null)
-        }, PROBE_TIMEOUT_MS)
-        child.stdout?.on('data', chunk => { output += chunk.toString() })
-        child.on('error', () => {
-            clearTimeout(timeout)
-            resolve(null)
+function isUnifiedGrokCli(executable: string, env: NodeJS.ProcessEnv): boolean {
+    try {
+        const result = grokSubprocess(executable).sync(executable, ['--version'], {
+            env,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+            windowsHide: true,
+            timeout: 2_000,
+            killSignal: 'SIGKILL'
         })
-        child.on('close', code => {
-            clearTimeout(timeout)
-            resolve(code === 0 ? output : null)
-        })
-    })
-}
-
-/** Static read of the last classification. `undefined`: not classified yet, or the file changed since. */
-function cachedUnified(command: string, env: NodeJS.ProcessEnv): boolean | undefined {
-    const path = resolveGrokExecutable(command, env)
-    if (!path) return false
-    const cached = classified.get(path)
-    return cached?.stamp === fileStamp(path) ? cached.unified : undefined
-}
-
-/** Runs the executable when it is new or changed, so never call this from an availability check. */
-async function classify(command: string, env: NodeJS.ProcessEnv): Promise<void> {
-    const path = resolveGrokExecutable(command, env)
-    if (!path || cachedUnified(command, env) !== undefined) return
-    const stamp = fileStamp(path)
-    const version = await probeVersion(path, env).catch(() => null) // spawn can throw synchronously
-    // A failed probe stays unclassified and is retried on the next call.
-    if (version !== null) classified.set(path, { stamp, unified: /^grok\s+2\./i.test(version.trimStart()) })
-}
-
-export async function refreshGrokCommandCache(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-    await Promise.all(['grok', ...ALIASES].map(command => classify(command, env)))
-}
-
-/** Static: true when an alias has already been classified as unified Grok Build. */
-export function hasKnownGrokAlias(env: NodeJS.ProcessEnv = process.env): boolean {
-    return ALIASES.some(command => cachedUnified(command, env) === true)
+        return !result.error && result.status === 0 && /^grok\s+2\./i.test(result.stdout.trimStart())
+    } catch {
+        return false
+    }
 }
 
 /**
  * Unified Grok Build upgraded in place over Cursor may only be reachable as
  * `agent` or `cursor-agent`. For new chats only: existing chats stay on the
- * command they were created with. `undefined` means plain `grok`.
+ * command they were created with. Only the alias is persisted.
  */
-export async function resolveNewGrokAlias(env: NodeJS.ProcessEnv = process.env): Promise<GrokCommandAlias | undefined> {
-    await refreshGrokCommandCache(env)
-    if (cachedUnified('grok', env)) return undefined
-    return ALIASES.find(command => cachedUnified(command, env) === true)
+export function resolveNewGrokCommand(env: NodeJS.ProcessEnv = process.env):
+    { executable: string; alias?: GrokCommandAlias } | undefined {
+    const grok = resolveGrokExecutable('grok', env)
+    if (grok && isUnifiedGrokCli(grok, env)) return { executable: grok }
+    for (const alias of ['agent', 'cursor-agent'] as const) {
+        const executable = resolveGrokExecutable(alias, env)
+        if (executable && isUnifiedGrokCli(executable, env)) return { executable, alias }
+    }
+    return grok ? { executable: grok } : undefined
 }

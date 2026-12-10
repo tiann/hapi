@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { resolveNewGrokAlias } from '@/agent/grokCommand'
+import { requireGrokExecutable, resolveNewGrokCommand } from '@/agent/grokCommand'
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory'
 import { grokLoop } from './loop'
 import { runGrok } from './runGrok'
 
-vi.mock('@/agent/grokCommand', () => ({ resolveNewGrokAlias: vi.fn() }))
+vi.mock('@/agent/grokCommand', () => ({ resolveNewGrokCommand: vi.fn(), requireGrokExecutable: vi.fn() }))
 vi.mock('@/agent/sessionFactory', () => ({ bootstrapExistingSession: vi.fn(), bootstrapSession: vi.fn() }))
 vi.mock('./loop', () => ({ grokLoop: vi.fn() }))
 vi.mock('@/claude/registerKillSessionHandler', () => ({ registerKillSessionHandler: vi.fn() }))
@@ -31,7 +31,8 @@ function bootstrapResult(metadata: { grokCommand?: 'agent' } = {}) {
 describe('Grok command selection', () => {
     beforeEach(() => {
         vi.resetAllMocks()
-        vi.mocked(resolveNewGrokAlias).mockResolvedValue('agent')
+        vi.mocked(resolveNewGrokCommand).mockReturnValue({ alias: 'agent', executable: '/opt/grok/bin/agent' })
+        vi.mocked(requireGrokExecutable).mockImplementation((alias) => `/opt/grok/bin/${alias ?? 'grok'}`)
         vi.mocked(bootstrapSession).mockImplementation(async (options) =>
             bootstrapResult(options.metadataOverrides as { grokCommand?: 'agent' }))
     })
@@ -39,14 +40,16 @@ describe('Grok command selection', () => {
     it('records the unified alias for a new chat', async () => {
         await runGrok({ startedBy: 'runner' })
 
-        expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: 'agent' }))
+        expect(bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ metadataOverrides: { grokCommand: 'agent' } }))
+        expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: '/opt/grok/bin/agent' }))
+        expect(requireGrokExecutable).not.toHaveBeenCalled()
     })
 
     it('keeps a native id resumed from the terminal on `grok`', async () => {
         await runGrok({ resumeSessionId: 'old-native-id' })
 
-        expect(resolveNewGrokAlias).not.toHaveBeenCalled()
-        expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: undefined }))
+        expect(resolveNewGrokCommand).not.toHaveBeenCalled()
+        expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: '/opt/grok/bin/grok' }))
     })
 
     it.each([undefined, 'agent'] as const)('reopens a saved session on its stored command (%s)', async (grokCommand) => {
@@ -54,7 +57,8 @@ describe('Grok command selection', () => {
 
         await runGrok({ existingSessionId: 'hapi-session', resumeSessionId: 'old-native-id' })
 
-        expect(resolveNewGrokAlias).not.toHaveBeenCalled()
-        expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: grokCommand }))
+        expect(resolveNewGrokCommand).not.toHaveBeenCalled()
+        expect(requireGrokExecutable).toHaveBeenCalledWith(grokCommand)
+        expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: `/opt/grok/bin/${grokCommand ?? 'grok'}` }))
     })
 })
