@@ -105,6 +105,33 @@ describe('transferComposerDraft', () => {
         expect(composerDraftWasHandedOff('source-a')).toBe(false)
     })
 
+    it('keeps hidden files and applies late visible picks when a guarded handoff aborts', async () => {
+        const hidden = new File(['hidden'], 'hidden.txt')
+        const removed = new File(['removed'], 'removed.txt')
+        const added = new File(['added'], 'added.txt')
+        mocks.getDraftAttachments.mockResolvedValue([hidden, removed])
+        mocks.getRestoredUploadMetadata.mockImplementation((file: File) => ({ id: file.name }))
+        await persistInactiveComposerAttachments('source-a', 'Initial text', [{ id: removed.name, file: removed }])
+        mocks.saveDraftAttachments.mockClear()
+
+        let targetAvailable = true
+        mocks.moveDraftAttachments.mockImplementationOnce(async (_source, _target, resolve) => {
+            const attachments = resolve()
+            await persistInactiveComposerAttachments('source-a', 'Latest text', [{ id: added.name, file: added }])
+            targetAvailable = false
+            return attachments
+        })
+        await expect(transferComposerDraft('source-a', 'target-a', [], { canCommit: () => targetAvailable }))
+            .rejects.toThrow('Draft replacement is no longer available')
+
+        expect(mocks.saveDraftAttachments).toHaveBeenCalledExactlyOnceWith('source-a', [
+            expect.objectContaining({ id: hidden.name, file: hidden }),
+            { id: added.name, file: added },
+        ])
+        expect(mocks.saveDraft).toHaveBeenCalledWith('source-a', 'Latest text')
+        expect(composerDraftWasHandedOff('source-a')).toBe(false)
+    })
+
     it('preserves target upload metadata while transferring source attachments', async () => {
         const source = new File(['source'], 'source.txt')
         const target = new File(['target'], 'target.txt')

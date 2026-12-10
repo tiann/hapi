@@ -77,7 +77,7 @@ import { normalizeMessageSearchTarget } from '@/lib/messageSearchTarget'
 import { buildFileMentionSearchQuery } from '@/lib/file-search-query'
 import FilesPage from '@/routes/sessions/files'
 import FilePage from '@/routes/sessions/file'
-import TerminalPage from '@/routes/sessions/terminal'
+import TerminalPage, { RetainedTerminalSession } from '@/routes/sessions/terminal'
 import SettingsLayout from '@/routes/settings/layout'
 import SettingsHubPage from '@/routes/settings'
 import SettingsGeneralPage from '@/routes/settings/general'
@@ -1064,6 +1064,7 @@ function SessionDetailRoute() {
     const isFiles = pathname === `${basePath}/files` || pathname === `${basePath}/files/`
     const isFilePreview = pathname === `${basePath}/file` || pathname === `${basePath}/file/`
     const isFilesRoute = isFiles || isFilePreview
+    const isTerminal = pathname === `${basePath}/terminal` || pathname === `${basePath}/terminal/`
     const filesPanelAvailable = useSessionFilesPanelAvailable()
     const fullPaneFiles = isFiles && !filesPanelAvailable
     const backgroundReopenPending = useBackgroundReopenPending(sessionId)
@@ -1231,7 +1232,11 @@ function SessionDetailRoute() {
         return <SessionFilesPanelProvider value={filesPanelState}><Outlet /></SessionFilesPanelProvider>
     }
 
-    // Narrow viewports (and the terminal route) keep the full-pane behavior.
+    if (isTerminal) {
+        return <RetainedTerminalSession.Provider value={retainedSession}><Outlet /></RetainedTerminalSession.Provider>
+    }
+
+    // Other detail outlets keep the full-pane behavior.
     if (!retainedView && !isChat && !filesPanelOpen) {
         return <Outlet />
     }

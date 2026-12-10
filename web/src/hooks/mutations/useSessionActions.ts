@@ -12,7 +12,7 @@ import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { transferReopenDraft } from '@/hooks/useComposerDraft'
 import { useIsCurrentToastConnection, useRemoveReopenToast } from '@/lib/toast-context'
 import { isReopenUnconfirmed } from '@/lib/reopenError'
-import { readReopenWithLiveUpdates, withReopenLiveUpdates } from '@/lib/sessionDetailRead'
+import { applyReopenLiveUpdate, withReopenLiveUpdates, type ReopenLiveUpdates } from '@/lib/sessionDetailRead'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
@@ -188,20 +188,41 @@ export function useSessionActions(
         }
     }
 
-    const preserveReplacementDraft = async (sourceId: string, targetId: string, archives: ReadonlySet<string>, canCommit?: () => boolean) => {
+    const preserveReplacementDraft = async (
+        sourceId: string, targetId: string, archives: ReadonlySet<string>, updates: ReopenLiveUpdates, checkedRemoval?: symbol,
+    ) => {
+        const canCommit = () => isCurrentConnection() && updates.get(targetId)?.removal === checkedRemoval
+        const assertTargetAvailable = () => {
+            if (!canCommit()) throw new ReopenResponseError(new Error('Replacement removed during reopen'))
+        }
+        assertTargetAvailable()
         if (sourceId !== targetId && !composerDraftWasHandedOff(sourceId)) {
-            if (!canCommit) retargetSharePendingTransfer(sourceId, targetId)
-            const transfer = canCommit ? transferReopenDraft(sourceId, targetId, canCommit) : transferReopenDraft(sourceId, targetId)
-            await transfer.catch((error: unknown) => {
-                if (canCommit && !canCommit()) throw new ReopenResponseError(error)
+            await transferReopenDraft(sourceId, targetId, canCommit).catch((error: unknown) => {
+                assertTargetAvailable()
                 console.warn('[composer-draft] transfer failed after reopen', error)
             })
-            if (canCommit?.()) retargetSharePendingTransfer(sourceId, targetId)
+            assertTargetAvailable()
+            retargetSharePendingTransfer(sourceId, targetId)
         }
-        if (!isCurrentConnection()) throw new Error('Connection changed')
         if (!archives.has(targetId)) return true
         removeReopenToast(sourceId)
         return false
+    }
+
+    const readReopenTarget = async (id: string): Promise<Session> => {
+        if (!api || !isCurrentConnection()) throw new Error('Connection changed')
+        const { session } = await api.getSession(id, {
+            fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
+        })
+        return session
+    }
+
+    const revalidateRemovedReopenTarget = async (sourceId: string) => {
+        try {
+            return await readReopenTarget(sourceId)
+        } catch (error) {
+            throw new ReopenResponseError(error)
+        }
     }
 
     const refreshReopenTarget = (targetId: string) => {
@@ -248,9 +269,45 @@ export function useSessionActions(
                 throw new ReopenResponseError(new Error('A reopen is still unconfirmed'))
             }
             if (attempt) attempt.canRetryOffline = false
-            let result: ReopenSessionResponse
             try {
-                result = await api.reopenSession(sessionId)
+                const result = await api.reopenSession(sessionId)
+                const returnedId = result.sessionId
+                const removal = updates.get(returnedId)?.removal
+                const verified = removal ? await revalidateRemovedReopenTarget(sessionId) : null
+                const targetId = verified?.id ?? returnedId
+                const checkedRemoval = targetId === returnedId ? removal : undefined
+                if (!isCurrentConnection()) throw new Error('Connection changed')
+                if (updates.get(targetId)?.removal === checkedRemoval) resolveReopenRoute(sessionId, targetId)
+                const canAnnounce = await preserveReplacementDraft(sessionId, targetId, archives, updates, checkedRemoval)
+                unconfirmed.delete(sessionId)
+                if (!canAnnounce) return null
+
+                // The POST omits presence and metadata versions. A fresh read can
+                // distinguish a subsequent stop from an older replayed update.
+                const live = updates.get(targetId)
+                if (!verified && live?.active !== false && live?.metadata?.value?.lifecycleState !== 'archived') {
+                    return result
+                }
+                try {
+                    const session = applyReopenLiveUpdate(verified ?? await readReopenTarget(targetId), updates)
+                    if (!isCurrentConnection() || archives.has(targetId)) return null
+                    if (updates.get(targetId)?.removal !== checkedRemoval) {
+                        throw new Error('Replacement removed during reopen verification')
+                    }
+                    if (session.id !== targetId) {
+                        if (!await preserveReplacementDraft(targetId, session.id, archives, updates)) return null
+                        resolveReopenRoute(sessionId, session.id)
+                    }
+                    if (session.metadata?.lifecycleState === 'archived') {
+                        return { ...result, sessionId: session.id, finalState: 'archived' }
+                    }
+                    if (!session.active) return { ...result, sessionId: session.id, finalState: 'offline' }
+                    if (classifyReopenStatus(session) !== 'online') throw new Error('Reopen readiness remains unconfirmed')
+                    return { ...result, sessionId: session.id }
+                } catch (error) {
+                    if (!isCurrentConnection() || archives.has(targetId)) return null
+                    throw new ReopenResponseError(error)
+                }
             } catch (error) {
                 if (archives.has(sessionId)) return null
                 if (isCurrentConnection()) {
@@ -261,39 +318,6 @@ export function useSessionActions(
                 }
                 throw error
             }
-            if (!isCurrentConnection()) throw new Error('Connection changed')
-            resolveReopenRoute(sessionId, result.sessionId)
-            const canAnnounce = await preserveReplacementDraft(sessionId, result.sessionId, archives)
-            unconfirmed.delete(sessionId)
-            if (!canAnnounce) return null
-            const live = updates.get(result.sessionId)
-            // The POST omits presence and metadata versions. A fresh read can
-            // distinguish a subsequent stop from an older replayed update.
-            if (live?.active === false || live?.metadata?.value?.lifecycleState === 'archived') {
-                try {
-                    const { session } = await readReopenWithLiveUpdates(queryClient, () => api.getSession(result.sessionId, {
-                        fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
-                    }))
-                    if (!isCurrentConnection() || archives.has(result.sessionId)) return null
-                    if (session.id !== result.sessionId) {
-                        resolveReopenRoute(sessionId, session.id)
-                        if (!await preserveReplacementDraft(result.sessionId, session.id, archives)) return null
-                    }
-                    if (session.metadata?.lifecycleState === 'archived') {
-                        return { ...result, sessionId: session.id, finalState: 'archived' }
-                    }
-                    if (!session.active) return { ...result, sessionId: session.id, finalState: 'offline' }
-                    if (classifyReopenStatus(session) !== 'online') {
-                        throw new Error('Reopen readiness remains unconfirmed')
-                    }
-                    return { ...result, sessionId: session.id }
-                } catch (error) {
-                    if (!isCurrentConnection() || archives.has(result.sessionId)) return null
-                    unconfirmed.set(sessionId, { followReplacement: options?.followReplacement === true, canRetryOffline: false })
-                    throw new ReopenResponseError(error)
-                }
-            }
-            return result
         })),
         onSuccess: result => { if (result) refreshReopenTarget(result.sessionId) },
     })
@@ -307,29 +331,14 @@ export function useSessionActions(
             if (attempt) attempt.canRetryOffline = false
             let statusRead: { session: Session; canAnnounce: boolean }
             try {
-                statusRead = await readReopenWithLiveUpdates(queryClient, async updates => {
-                    const read = () => api.getSession(sessionId, {
-                        fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
-                    })
-                    let { session } = await read()
+                statusRead = await withReopenLiveUpdates(queryClient, async updates => {
+                    let session = await readReopenTarget(sessionId)
                     const removedId = session.id
                     const removal = updates.get(removedId)?.removal
-                    if (removal) {
-                        try {
-                            ({ session } = await read())
-                        } catch (error) {
-                            throw new ReopenResponseError(error)
-                        }
-                    }
-                    const canCommit = () => {
-                        const latestRemoval = updates.get(session.id)?.removal
-                        return isCurrentConnection() && (!latestRemoval || (session.id === removedId && latestRemoval === removal))
-                    }
-                    if (!isCurrentConnection()) throw new Error('Connection changed')
-                    if (!canCommit()) throw new ReopenResponseError(new Error('Replacement removed during status check'))
-                    const canAnnounce = await preserveReplacementDraft(sessionId, session.id, archives, canCommit)
-                    if (!canCommit()) throw new ReopenResponseError(new Error('Replacement removed during status check'))
-                    return { session, canAnnounce }
+                    if (removal) session = await revalidateRemovedReopenTarget(sessionId)
+                    const checkedRemoval = session.id === removedId ? removal : undefined
+                    const canAnnounce = await preserveReplacementDraft(sessionId, session.id, archives, updates, checkedRemoval)
+                    return { session: applyReopenLiveUpdate(session, updates), canAnnounce }
                 })
             } catch (error) {
                 if (archives.has(sessionId)) return null

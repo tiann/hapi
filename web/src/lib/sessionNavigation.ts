@@ -15,6 +15,9 @@ export function getSessionReplacementNavigation(sourceId: string, pathname: stri
     if (pathname === `${base}/files` || pathname === `${base}/files/`) {
         return { to: '/sessions/$sessionId/files' as const, search: true as const }
     }
+    if (pathname === `${base}/terminal` || pathname === `${base}/terminal/`) {
+        return { to: '/sessions/$sessionId/terminal' as const }
+    }
     return { to: '/sessions/$sessionId' as const }
 }
 

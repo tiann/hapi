@@ -505,6 +505,60 @@ describe('reopen from the session list', () => {
         clearDraftAttachments(survivingId)
     })
 
+    it.each(['POST response', 'draft transfer', 'redirect to a survivor'])('recovers from replacement deletion during the %s', async phase => {
+        const targetId = 'removed-reopen-target'
+        const survivorId = 'reopen-target-survivor'
+        let finishReopen!: (result: Awaited<ReturnType<ApiClient['reopenSession']>>) => void
+        const reopenSession = vi.fn<ApiClient['reopenSession']>(() => new Promise(resolve => { finishReopen = resolve }))
+        const getSession = vi.fn<ApiClient['getSession']>().mockRejectedValue(new ApiError('Session not found', 404))
+        if (phase === 'redirect to a survivor') {
+            const survivor: Session = { ...makeSession({ id: survivorId }), namespace: 'default', seq: 0,
+                createdAt: 0, agentState: null, thinkingAt: 0, serviceTier: null, modelReasoningEffort: null,
+                metadata: { path: '/work/app', host: 'runner' } }
+            getSession.mockResolvedValueOnce({ session: survivor })
+        }
+        const { client } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(archived.id, 'Draft before replacement deletion')
+        saveDraftAttachments(archived.id, [{ id: 'removed-target-file', file: new File(['draft'], 'draft.txt') }])
+        clearDraftAttachments(targetId)
+        clearDraftAttachments(survivorId)
+        const transfer = composerDraft.transferReopenDraft
+        let finishTransfer = () => {}
+        if (phase === 'draft transfer') {
+            vi.spyOn(composerDraft, 'transferReopenDraft').mockImplementation(async (...args) => {
+                await new Promise<void>(resolve => { finishTransfer = resolve })
+                await transfer(...args)
+            })
+        }
+
+        startReopen()
+        await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
+        const respond = () => finishReopen({ ok: true, resumed: true, sessionId: targetId })
+        if (phase === 'draft transfer') {
+            await act(async () => respond())
+            await waitFor(() => expect(composerDraft.transferReopenDraft).toHaveBeenCalledOnce())
+        }
+        observeSessionDetail(client, targetId, { active: false, activeAt: 20 })
+        observeSessionDetail(client, targetId, null)
+        if (phase === 'draft transfer') await act(async () => finishTransfer())
+        else {
+            await act(async () => respond())
+            expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { fresh: true, signal: expect.any(AbortSignal) })
+        }
+
+        const draftId = phase === 'redirect to a survivor' ? survivorId : archived.id
+        await waitFor(() => expect(toasts[0]).toMatchObject(phase === 'redirect to a survivor'
+            ? { sessionId: survivorId, action: { label: 'Enter session' } }
+            : { sessionId: '', action: { label: 'Check status' } }))
+        expect(getDraft(draftId)).toBe('Draft before replacement deletion')
+        expect((await getDraftAttachments(draftId)).map(file => file.name)).toEqual(['draft.txt'])
+        expect(getDraft(targetId)).toBe('')
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(draftId, '')
+        clearDraftAttachments(draftId)
+    })
+
     it('keeps checking the original offline session until the Hub resolves a replacement', async () => {
         const targetId = 'late-cursor-replacement'
         const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
@@ -698,7 +752,7 @@ describe('reopen from the session list', () => {
         fireEvent.click(within(targetRow).getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session archived' }]))
         if (phase === 'response') await act(async () => respond())
-        await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith(archived.id, target.id))
+        await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith(archived.id, target.id, expect.any(Function)))
         await act(async () => finishTransfer())
         await waitFor(() => expect(client.isMutating()).toBe(0))
         expect(toasts).toMatchObject([{ title: 'Session archived' }])
@@ -731,7 +785,7 @@ describe('reopen from the session list', () => {
         }
         observeSessionDetail(client, targetId, { active: false, activeAt: 20, metadata: { version: 2, value: archivedTarget.metadata } })
         if (phase === 'response') await act(async () => respond())
-        await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith(archived.id, targetId))
+        await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith(archived.id, targetId, expect.any(Function)))
         await act(async () => finishTransfer())
         await waitFor(() => expect(client.isMutating()).toBe(0))
         if (stillArchived) {

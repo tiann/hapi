@@ -305,7 +305,7 @@ it.each([true, false])('waits for draft transfer and only follows a replacement 
     const rendered = render(view(session))
     fireEvent.click(screen.getByTitle('More actions'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
-    await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith('original', 'replacement'))
+    await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith('original', 'replacement', expect.any(Function)))
     expect(navigate).not.toHaveBeenCalled()
     if (!staysOnSource) rendered.rerender(view({ ...session, id: 'other' }))
     await act(async () => finishTransfer())

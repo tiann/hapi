@@ -32,9 +32,10 @@ function subscribe(client: QueryClient, id: string | null, observe: Observer): (
 }
 
 type ReopenLiveUpdate = Pick<SessionPatch, 'active' | 'activeAt' | 'metadata'> & { removal?: symbol }
+export type ReopenLiveUpdates = ReadonlyMap<string, ReopenLiveUpdate>
 
 // The resolved ID may be unknown until the Hub responds.
-export async function withReopenLiveUpdates<T>(client: QueryClient, operation: (updates: ReadonlyMap<string, ReopenLiveUpdate>) => Promise<T>): Promise<T> {
+export async function withReopenLiveUpdates<T>(client: QueryClient, operation: (updates: ReopenLiveUpdates) => Promise<T>): Promise<T> {
     const updates = new Map<string, ReopenLiveUpdate>()
     const unsubscribe = subscribe(client, null, (event, id) => {
         if (!event) {
@@ -60,27 +61,21 @@ export async function withReopenLiveUpdates<T>(client: QueryClient, operation: (
     }
 }
 
-export async function readReopenWithLiveUpdates<T extends { session: Session }>(
-    client: QueryClient,
-    read: (updates: ReadonlyMap<string, ReopenLiveUpdate>) => Promise<T>,
-): Promise<T> {
-    return await withReopenLiveUpdates(client, async updates => {
-        const result = await read(updates)
-        const latest = updates.get(result.session.id)
-        if (!latest) return result
-        const session = { ...result.session }
-        if (latest.metadata && latest.metadata.version > session.metadataVersion) {
-            session.metadata = latest.metadata.value
-            session.metadataVersion = latest.metadata.version
-        }
-        // A disconnect can share the preceding keepalive's timestamp.
-        if (latest.active !== undefined && latest.activeAt !== undefined
-            && (latest.activeAt > session.activeAt || (latest.activeAt === session.activeAt && !latest.active))) {
-            session.active = latest.active
-            session.activeAt = latest.activeAt
-        }
-        return { ...result, session }
-    })
+export function applyReopenLiveUpdate(session: Session, updates: ReopenLiveUpdates): Session {
+    const latest = updates.get(session.id)
+    if (!latest) return session
+    const current = { ...session }
+    if (latest.metadata && latest.metadata.version > session.metadataVersion) {
+        current.metadata = latest.metadata.value
+        current.metadataVersion = latest.metadata.version
+    }
+    // A disconnect can share the preceding keepalive's timestamp.
+    if (latest.active !== undefined && latest.activeAt !== undefined
+        && (latest.activeAt > session.activeAt || (latest.activeAt === session.activeAt && !latest.active))) {
+        current.active = latest.active
+        current.activeAt = latest.activeAt
+    }
+    return current
 }
 
 export async function readSessionWithLiveUpdates<T extends { session: Session }>(client: QueryClient, id: string, read: () => Promise<T>): Promise<T> {

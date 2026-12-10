@@ -7,7 +7,7 @@ for (const scenario of [
     'unconfirmed reopen then deletion', 'removal before lost response', 'retained search',
     'dismissed sidebar recovery', 'retained archive guidance', 'full-pane Files reopen', 'full-pane Files recovery',
     'unselected sidebar recovery', 'background reopen in full-pane Files', 'background reopen in split Files',
-    'select source during sidebar reopen', 'background reopen in file preview',
+    'select source during sidebar reopen', 'background reopen in file preview', 'background reopen in terminal',
 ] as const) {
     test(`keeps the selected view during reopen (${scenario})`, async ({ page }) => {
         const sourceId = 'original-chat'
@@ -36,9 +36,10 @@ for (const scenario of [
         const filesRecovery = scenario === 'full-pane Files recovery'
         const filesReopen = scenario === 'full-pane Files reopen' || filesRecovery
         const filePreview = scenario === 'background reopen in file preview'
+        const terminalReopen = scenario === 'background reopen in terminal'
         const backgroundFiles = scenario === 'background reopen in full-pane Files' || scenario === 'background reopen in split Files' || filePreview
         const removeBeforeResponse = scenario === 'removal before response' || lostResponse || filesReopen || selectDuringReopen
-        const isMerge = removeBeforeResponse || retainedSearch || backgroundFiles || scenario === 'retained archive guidance'
+        const isMerge = removeBeforeResponse || retainedSearch || backgroundFiles || terminalReopen || scenario === 'retained archive guidance'
             || scenario === 'response without removal' || scenario === 'status check without removal'
         if (filesReopen) {
             await page.setViewportSize({ width: 390, height: 844 })
@@ -144,6 +145,31 @@ for (const scenario of [
         const removeSource = () => page.evaluate(sessionId => window.dispatchEvent(new CustomEvent('test:session-removed', {
             detail: JSON.stringify({ type: 'session-removed', sessionId, namespace: 'default' }),
         })), sourceId)
+        if (terminalReopen) {
+            await page.route('**/socket.io/**', route => route.abort())
+            source.active = false
+            source.metadata.lifecycleState = 'archived'
+            await page.goto(`/sessions/${sourceId}/terminal`)
+            const inactive = page.getByText('Session is inactive. Terminal is unavailable.', { exact: true })
+            await expect(inactive).toBeVisible()
+            const xterm = page.locator('.xterm')
+            await expect(xterm).toBeVisible()
+            await xterm.evaluate(element => { element.setAttribute('data-test-original-terminal', 'true') })
+            await page.locator(`[data-session-row-id="${sourceId}"]`).getByRole('button', { name: /Original chat/ }).click({ button: 'right' })
+            await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click()
+            await expect.poll(() => reopenRequests).toBe(1)
+            await removeSource()
+            await expect.poll(() => aliasReads).toBeGreaterThan(0)
+            finishReopen()
+            const enter = page.locator('.hapi-toast-stack').getByRole('link', { name: 'Enter session', exact: true })
+            await expect(enter).toBeVisible()
+            await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}/terminal$`))
+            await expect(xterm).toHaveAttribute('data-test-original-terminal', 'true')
+            await expect(inactive).toBeVisible()
+            await enter.click()
+            await expect(page).toHaveURL(new RegExp(`/sessions/${targetId}/terminal$`))
+            return
+        }
         if (filesReopen) {
             await page.goto(`/sessions/${sourceId}/files`)
             await expect(page.getByPlaceholder('Search files')).toBeVisible()
