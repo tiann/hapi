@@ -778,14 +778,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     /**
-     * Built once, after the first `initialize`, so the tool list matches the
-     * runtime that will run the calls; a restarted backend reuses it.
+     * Built after `initialize` so the tool list matches the runtime that will
+     * run the calls. A relaunched backend reuses the bridge only when its
+     * version selects the same tools; agy can change version mid-session.
      */
     private async ensureMcpBridge(backend: AcpSdkBackend): Promise<void> {
-        if (this.hapiMcpTools) return;
+        const enabledTools = agyHapiMcpToolsFor(backend.getAgentVersion());
+        if (this.happyServer && this.hapiMcpTools === enabledTools) return;
+        this.stopMcpBridge();
+        this.hapiMcpTools = null;
+        this.acpMcpServers = [];
         const session = this.session;
         const titleSync = this.titleSync;
-        const enabledTools = agyHapiMcpToolsFor(backend.getAgentVersion());
         const { server, mcpServers } = await this.buildMcpBridge(session.client, {
             onChangeTitle: () => titleSync?.markManualTitle(),
             workingDirectory: session.path,

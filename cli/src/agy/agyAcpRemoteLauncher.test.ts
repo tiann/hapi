@@ -3159,6 +3159,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         });
         const backend2 = new FakeAgyBackend();
         backend2.supportsSystemPromptAppend = true;
+        backend2.agentVersion = '1.5.30';
 
         const { run } = launch(session, [backend1, backend2]);
         await vi.waitFor(() => expect(backend1.newSessionConfigs).toHaveLength(1));
@@ -3213,6 +3214,40 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         queue.close();
         await run;
         expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('replaces the bridge with self-session tools when a relaunched agy acp is older', async () => {
+        const { session, queue } = makeSession();
+        const backend1 = new FakeAgyBackend();
+        backend1.supportsSystemPromptAppend = true;
+        backend1.agentVersion = '1.5.27';
+        backend1.promptScripts.push(async () => {
+            backend1.alive = false;
+            throw new Error('acp crashed');
+        });
+        const backend2 = new FakeAgyBackend();
+        backend2.supportsSystemPromptAppend = true;
+        backend2.agentVersion = '1.5.2';
+
+        const { run } = launch(session, [backend1, backend2]);
+        queue.push('crash turn', REVIEW, 'msg-1');
+        await vi.waitFor(() => expect(backend1.alive).toBe(false));
+        queue.push('after crash', REVIEW, 'msg-2');
+        await vi.waitFor(() => expect(backend2.resumeSessionConfigs).toHaveLength(1));
+
+        expect(mcpBridgeHarness.calls.map((call) => (call.options as { enabledTools: string[] }).enabledTools)).toEqual([
+            ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            ['change_title', 'session_job', 'skill_lookup']
+        ]);
+        // The peer-enabled bridge is gone before the older runtime starts.
+        expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(1);
+        const meta = backend2.resumeSessionConfigs[0]?.meta as { antigravity?: { systemPrompt?: { append?: string } } };
+        expect(meta?.antigravity?.systemPrompt?.append).toContain('Peer session MCP tools are not exposed');
+        expect(meta?.antigravity?.systemPrompt?.append).not.toContain('read it with inspect_peer');
+
+        queue.close();
+        await run;
+        expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(2);
     });
 
     it.each([['1.5.26'], ['1.5.27-beta.1'], [null]])('keeps peer tools off agy acp %s, which is not verified to ask before MCP calls', async (version) => {
