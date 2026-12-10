@@ -1,0 +1,172 @@
+// @vitest-environment-options { "url": "http://hub.test/" }
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { I18nProvider } from '@/lib/i18n-context'
+import { useAppContext } from '@/lib/app-context'
+import { getAskUserQuestionDraft, saveAskUserQuestionDraft } from '@/lib/ask-user-question-drafts'
+import { queryClient } from '@/lib/query-client'
+import { writeLastIdentityKey } from '@/lib/identity-switch'
+
+const reloadMocks = vi.hoisted(() => ({ reload: vi.fn() }))
+
+vi.mock('@/lib/identity-switch', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
+    return { ...actual, reloadForIdentityChange: reloadMocks.reload }
+})
+
+vi.mock('@tanstack/react-router', () => ({
+    Outlet: () => {
+        const { api, token } = useAppContext()
+        return (
+            <div data-testid="shell" data-token={token}>
+                <div data-testid="boot-draft">{getAskUserQuestionDraft('shared:tool-1')?.fallbackText ?? 'none'}</div>
+                <button type="button" onClick={() => void api.getSessions().catch(() => {})}>Fetch Sessions</button>
+            </div>
+        )
+    },
+    useLocation: ({ select }: { select: (loc: { pathname: string }) => unknown }) => select({ pathname: '/sessions' }),
+    useMatchRoute: () => () => false,
+    useNavigate: () => vi.fn(),
+    useRouter: () => ({ history: { location: { pathname: '/sessions', search: '', hash: '', state: {} }, replace: vi.fn() } })
+}))
+vi.mock('@/hooks/useSSE', () => ({ useSSE: () => ({ subscriptionId: null }) }))
+vi.mock('@/hooks/usePushNotifications', () => ({
+    pushNotificationsDisabled: () => false,
+    usePushNotifications: () => ({ isSupported: false, permission: 'default', subscribe: vi.fn() })
+}))
+vi.mock('@/hooks/useVisibilityReporter', () => ({ useVisibilityReporter: () => {} }))
+vi.mock('@/components/InstallPrompt', () => ({ InstallPrompt: () => null }))
+vi.mock('@/components/PwaUpdateBanner', () => ({
+    PwaUpdateBanner: () => null,
+    PwaUpdateBannerWithStatusOffset: () => null
+}))
+
+import { App } from './App'
+
+const HUB = 'http://hub.test'
+
+function fakeJwt(sub: string, expOffsetSeconds = 3600): string {
+    const encode = (value: unknown) => btoa(JSON.stringify(value))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+        uid: 1, ns: sub === 'alice' ? 'default' : 'work', authMethod: 'cloudflareAccess',
+        cfAccessSub: sub, cfAccessEmail: `${sub}@example.com`,
+        exp: Math.floor(Date.now() / 1000) + expOffsetSeconds
+    })}.signature`
+}
+
+const ALICE_KEY = JSON.stringify(['cloudflareAccess', 'default', 'alice-sub', 'alice@example.com', '1'])
+
+function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+function renderApp() {
+    return render(
+        <I18nProvider>
+            <QueryClientProvider client={queryClient}>
+                <App />
+            </QueryClientProvider>
+        </I18nProvider>,
+    )
+}
+
+function stubFetch(activeJwt: { current: string }, state: { rejectNextSessions: boolean }) {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+        const path = new URL(String(input), window.location.href).pathname
+        if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+        if (path === '/api/auth/cloudflare' || path === '/api/auth') return jsonResponse({ token: activeJwt.current, user: { id: 1, firstName: 'Web User' } })
+        if (path === '/api/sessions') {
+            if (state.rejectNextSessions) {
+                state.rejectNextSessions = false
+                return jsonResponse({ error: 'Invalid token' }, 401)
+            }
+            return jsonResponse({ sessions: [] })
+        }
+        if (path === '/health') return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+        return jsonResponse({ error: 'Not Found' }, 404)
+    }))
+}
+
+describe('App — identity change reloads instead of rewriting outgoing state', () => {
+    beforeEach(() => {
+        localStorage.clear()
+        sessionStorage.clear()
+        queryClient.clear()
+        reloadMocks.reload.mockReset()
+        vi.stubGlobal('matchMedia', vi.fn(() => ({
+            matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()
+        })))
+    })
+
+    afterEach(() => {
+        cleanup()
+        vi.unstubAllGlobals()
+    })
+
+    it('reloads exactly once, keeps the outgoing subtree, and clears late writes on the next boot', async () => {
+        writeLastIdentityKey(HUB, ALICE_KEY)
+        const aliceToken = fakeJwt('alice')
+        const bobToken = fakeJwt('bob')
+        const activeJwt = { current: aliceToken }
+        const state = { rejectNextSessions: false }
+        stubFetch(activeJwt, state)
+
+        renderApp()
+        await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
+
+        queryClient.setQueryData(['alice-only'], { owner: 'alice' })
+        saveAskUserQuestionDraft('shared:tool-1', {
+            step: 1,
+            selectedByQuestion: [[0]],
+            otherSelectedByQuestion: [false],
+            otherTextByQuestion: [''],
+            fallbackText: 'alice answer',
+        })
+
+        activeJwt.current = bobToken
+        state.rejectNextSessions = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+
+        // The detected switch must not clear the outgoing tree itself: with the
+        // reload navigation mocked out, the old document keeps its state.
+        expect(queryClient.getQueryData(['alice-only'])).toEqual({ owner: 'alice' })
+        expect(getAskUserQuestionDraft('shared:tool-1')?.fallbackText).toBe('alice answer')
+
+        // A late producer from the outgoing identity writes one more answer.
+        saveAskUserQuestionDraft('shared:tool-1', {
+            step: 1,
+            selectedByQuestion: [[0]],
+            otherSelectedByQuestion: [false],
+            otherTextByQuestion: [''],
+            fallbackText: 'alice late answer',
+        })
+
+        // Simulate the reload: a fresh document boots as Bob with Alice's marker.
+        cleanup()
+        localStorage.setItem(`hapi_access_token::${HUB}`, activeJwt.current)
+        renderApp()
+        await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', bobToken))
+
+        expect(screen.getByTestId('boot-draft')).toHaveTextContent('none')
+        expect(getAskUserQuestionDraft('shared:tool-1')).toBeNull()
+    })
+
+    it('does not reload for a same-identity refresh', async () => {
+        const aliceToken = fakeJwt('alice')
+        const activeJwt = { current: aliceToken }
+        const state = { rejectNextSessions: false }
+        stubFetch(activeJwt, state)
+
+        renderApp()
+        await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
+
+        state.rejectNextSessions = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+        await act(async () => { await Promise.resolve() })
+
+        expect(reloadMocks.reload).not.toHaveBeenCalled()
+    })
+})

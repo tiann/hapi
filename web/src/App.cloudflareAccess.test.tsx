@@ -69,6 +69,12 @@ vi.mock('@/lib/passkey', () => ({
     signInWithPasskey: vi.fn(async () => 'pk-session')
 }))
 
+const identitySwitchMocks = vi.hoisted(() => ({ reload: vi.fn() }))
+vi.mock('@/lib/identity-switch', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
+    return { ...actual, reloadForIdentityChange: identitySwitchMocks.reload }
+})
+
 vi.mock('@/components/InstallPrompt', () => ({
     InstallPrompt: () => null
 }))
@@ -116,6 +122,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         routerMocks.sendFailed.mockReset()
         routerMocks.sessionsLoaded.mockReset()
         routerMocks.sessionsFailed.mockReset()
+        identitySwitchMocks.reload.mockReset()
         vi.stubGlobal('matchMedia', vi.fn(() => ({
             matches: false,
             addEventListener: vi.fn(),
@@ -274,7 +281,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(routerMocks.sendFailed).toHaveBeenCalledWith(expect.objectContaining({ status: 401 }))
     })
 
-    it('clears user caches and avoids legacy service-worker responses on a namespace switch', async () => {
+    it('keeps same-identity caches, leaves the outgoing document alone on a switch, and clears on the next boot', async () => {
         const exp = Math.floor(Date.now() / 1000) + 3600
         const aliceJwt1 = fakeJwt({
             uid: 1,
@@ -333,6 +340,10 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             if (url.endsWith('/api/auth/cloudflare')) {
                 return jsonResponse({ token: activeJwt, user: { id: 1, firstName: 'Web User' } })
             }
+            // The simulated next boot signs in from the stored access token.
+            if (url.endsWith('/api/auth')) {
+                return jsonResponse({ token: activeJwt, user: { id: 1, firstName: 'Web User' } })
+            }
             if (url.endsWith('/api/health')) {
                 return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
             }
@@ -357,6 +368,12 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         renderApp(queryClient)
 
         await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', aliceJwt1))
+        // The first boot commits Alice as the marker owner and drops whatever
+        // transient stores a previous document left behind.
+        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({ type: 'CLEAR_API_CACHES' }))
+        const clearCallsAfterBoot = swPostMessage.mock.calls.filter(
+            ([message]) => (message as { type?: string }).type === 'CLEAR_API_CACHES'
+        ).length
 
         // Populate React Query caches and message-window cache for Alice.
         queryClient.setQueryData(['machines'], [{ id: 'alice-machine' }])
@@ -382,14 +399,29 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(queryClient.getQueryData(['usage', 'summary'])).toEqual({ totalTokens: 1234 })
         expect(getMessageWindowState('alice-session').messages).toHaveLength(1)
         expect(deleteCache).not.toHaveBeenCalled()
-        expect(swPostMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'CLEAR_API_CACHES' }))
+        expect(swPostMessage.mock.calls.filter(
+            ([message]) => (message as { type?: string }).type === 'CLEAR_API_CACHES'
+        )).toHaveLength(clearCallsAfterBoot)
 
-        // Silent identity switch (Alice -> Bob): all caches must be cleared.
+        // Silent identity switch (Alice -> Bob): the outgoing document is not
+        // rewritten; the reload carries the switch and the next boot clears.
         activeJwt = bobJwt
         rejectNextSessions = true
         await act(async () => {
             screen.getByRole('button', { name: 'Fetch Sessions' }).click()
         })
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bobJwt))
+        expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
+        expect(queryClient.getQueryData(['machines'])).toEqual([{ id: 'alice-machine' }])
+        expect(getMessageWindowState('alice-session').messages).toHaveLength(1)
+        expect(swPostMessage.mock.calls.filter(
+            ([message]) => (message as { type?: string }).type === 'CLEAR_API_CACHES'
+        )).toHaveLength(clearCallsAfterBoot)
+
+        // The boot after the reload sees Bob under Alice's marker and clears.
+        cleanup()
+        localStorage.setItem(`hapi_access_token::http://hub.test`, bobJwt)
+        renderApp(queryClient)
         await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bobJwt))
         expect(queryClient.getQueryData(['machines'])).toBeUndefined()
         expect(queryClient.getQueryData(['usage', 'summary'])).toBeUndefined()
@@ -397,10 +429,9 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(getMessageWindowState('alice-session').messages).toEqual([])
         expect(sessionStorage.getItem('hapi:message-window:v2:alice-persisted')).toBeNull()
         expect(deleteCache).not.toHaveBeenCalled()
-        expect(swPostMessage).toHaveBeenCalledWith({
-            type: 'CLEAR_API_CACHES',
-            preserveIdentity: JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1']),
-        })
+        expect(swPostMessage.mock.calls.filter(
+            ([message]) => (message as { type?: string }).type === 'CLEAR_API_CACHES'
+        )).toHaveLength(clearCallsAfterBoot + 1)
 
         sessionsOffline = true
         routerMocks.sessionsLoaded.mockClear()
@@ -564,6 +595,15 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             fireEvent.click(screen.getByRole('button', { name: 'Sign In' }))
         })
 
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', otherNsTokenJwt))
+        // A different namespace is a different identity: the document reloads
+        // instead of rewriting itself, and the next boot drops the old stores.
+        expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
+        expect(queryClient.getQueryData(['machines'])).toEqual([{ id: 'alice-machine' }])
+
+        cleanup()
+        localStorage.setItem('hapi_access_token::http://hub.test', otherNsTokenJwt)
+        renderApp(queryClient)
         await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', otherNsTokenJwt))
         expect(queryClient.getQueryData(['machines'])).toBeUndefined()
         expect(getMessageWindowState('alice-session').messages).toEqual([])

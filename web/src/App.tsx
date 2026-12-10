@@ -21,10 +21,16 @@ import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
 import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
-import { clearAllMessageWindows, clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
-import { clearAllAskUserQuestionDrafts } from '@/lib/ask-user-question-drafts'
-import { clearAllQueuedEditRecoveries } from '@/lib/queued-edit-recovery'
+import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
 import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
+import { decodeJwtIdentityKey } from '@/lib/authIdentity'
+import {
+    clearTransientIdentityStores,
+    identityChangeNeedsReload,
+    identityKeyFromStoredCredentials,
+    reconcileIdentityOnBoot,
+    reloadForIdentityChange,
+} from '@/lib/identity-switch'
 import { composerDraftIdentityScope, setComposerDraftScope } from '@/lib/composerDraftScope'
 import { postPushAudience, pushAudienceFromToken } from '@/lib/pushAudience'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
@@ -99,7 +105,8 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const pushEnrollDelayRef = useRef(PUSH_ENROLL_RETRY_BASE_MS)
     const pushEnrollGenerationRef = useRef(0)
     const hadTokenRef = useRef(false)
-    const [identityEpoch, setIdentityEpoch] = useState(0)
+    const bootReconciledRef = useRef(false)
+    const identityChangeDetectedRef = useRef(false)
     // The audience the service worker was last told about, as a dedupe key.
     // Starts as undefined (not null) so the initial state is always posted
     // once: a page loaded while signed out must clear an audience the worker
@@ -114,25 +121,22 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         // cleanup runs.
         pushEnrollGenerationRef.current += 1
     }, [])
-    const clearUserCaches = useCallback((preserveIdentity?: string | null) => {
+    const clearUserCaches = useCallback(() => {
         isFirstConnectRef.current = true
         syncTokenRef.current = 0
-        queryClient.clear()
-        clearAllMessageWindows()
         // In-flight UI recovery is dropped with the identity that started it;
         // the user starts fresh after switching accounts.
-        clearAllAskUserQuestionDrafts()
-        clearAllQueuedEditRecoveries()
-        void clearAuthenticatedApiCaches(preserveIdentity)
+        clearTransientIdentityStores(queryClient)
     }, [queryClient])
     const handleIdentityChange = useCallback((nextIdentity?: string | null) => {
+        if (!identityChangeNeedsReload(baseUrl, nextIdentity ?? null)) return
+        // Retire in-flight enrollment work before leaving this document. No
+        // persistent state is touched here: the boot after reload owns cleanup,
+        // so an outgoing component or promise cannot write into the new account.
         resetPushEnrollment()
-        // The identity being left keeps no message-window state: failed or
-        // pending sends there are dropped, and the user resends after returning.
-        clearUserCaches(nextIdentity)
-        setIdentityEpoch((epoch) => epoch + 1)
-        onToastIdentityChange()
-    }, [clearUserCaches, resetPushEnrollment, onToastIdentityChange])
+        identityChangeDetectedRef.current = true
+        reloadForIdentityChange()
+    }, [baseUrl, resetPushEnrollment])
     const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
@@ -150,6 +154,22 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         }
     }, [token])
 
+    // Transient stores are cleared by the boot that follows an identity
+    // switch, not by the switch itself: the outgoing document must not keep
+    // writing behind a reload. When stored credentials already name an
+    // identity, that check runs synchronously before anything mounts.
+    const clearAudienceForBoot = useCallback(() => {
+        lastPostedPushAudienceRef.current = null
+        postPushAudience(null)
+    }, [])
+    if (!bootReconciledRef.current && !identityChangeDetectedRef.current) {
+        const bootIdentity = identityKeyFromStoredCredentials(baseUrl)
+        if (bootIdentity !== undefined) {
+            bootReconciledRef.current = true
+            reconcileIdentityOnBoot(baseUrl, bootIdentity, queryClient, clearAudienceForBoot)
+        }
+    }
+
     // Draft helpers without a mounted composer (file/terminal composers,
     // dictation, send cleanup) use the same partition as the chat composer.
     // The effect runs after the outgoing composer's cleanup, so that final save
@@ -158,6 +178,18 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     useEffect(() => {
         setComposerDraftScope(composerScope)
     }, [composerScope])
+
+    // Cloudflare Access holds no stored credential, so the boot check above
+    // defers. The first settled auth state decides: a marker that names another
+    // identity drops the outgoing identity's transient stores here. A detected
+    // switch skips this because that document is being replaced by reload().
+    useEffect(() => {
+        if (bootReconciledRef.current || identityChangeDetectedRef.current) return
+        if (isAuthSourceLoading || isAuthLoading) return
+        if (authSource?.type === 'cloudflareAccess' && !token && !authError) return
+        bootReconciledRef.current = true
+        reconcileIdentityOnBoot(baseUrl, token ? decodeJwtIdentityKey(token) : null, queryClient, clearAudienceForBoot)
+    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, authSource, authError, queryClient, clearAudienceForBoot])
 
     // The worker's audience record is shared by all tabs. A second tab still
     // discovering Access must not say "signed out" and delete it: that would
@@ -597,7 +629,6 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         enabled: sseEnabled,
         token: token ?? '',
         baseUrl,
-        sessionEpoch: identityEpoch,
         subscription: globalEventSubscription,
         scope: 'global',
         hubClock: api?.hubClock,
@@ -611,7 +642,6 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         enabled: sseEnabled && Boolean(sessionEventSubscription),
         token: token ?? '',
         baseUrl,
-        sessionEpoch: identityEpoch,
         subscription: sessionEventSubscription ?? undefined,
         scope: 'full',
         onConnect: handleSessionSseConnect,
@@ -786,7 +816,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     }
 
     return (
-        <AppContextProvider key={identityEpoch} value={{ api, token, baseUrl, titleSuggestionAvailable, passkeyRegistrationAllowed }}>
+        <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable, passkeyRegistrationAllowed }}>
             <VoiceProvider>
                 <SyncingBanner isSyncing={revealSyncing} />
                 <ReconnectingBanner

@@ -1,16 +1,29 @@
 // @vitest-environment-options { "url": "http://hub.test/" }
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
 import { getAskUserQuestionDraft } from '@/lib/ask-user-question-drafts'
 import { getQueuedEditRecovery } from '@/lib/queued-edit-recovery'
+import { queryClient } from '@/lib/query-client'
+import { writeLastIdentityKey } from '@/lib/identity-switch'
+
+vi.mock('@/lib/identity-switch', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
+    return { ...actual, reloadForIdentityChange: vi.fn() }
+})
 
 vi.mock('@tanstack/react-router', () => ({
     Outlet: () => {
         const { api } = useAppContext()
-        return <button type="button" onClick={() => void api.getSessions().catch(() => {})}>Fetch Sessions</button>
+        return (
+            <div data-testid="boot-store-state">
+                <span data-testid="ask-draft">{getAskUserQuestionDraft('shared:tool-1')?.fallbackText ?? 'none'}</span>
+                <span data-testid="edit-recovery">{getQueuedEditRecovery('shared')?.text ?? 'none'}</span>
+                <button type="button" onClick={() => void api.getSessions().catch(() => {})}>Fetch Sessions</button>
+            </div>
+        )
     },
     useLocation: ({ select }: { select: (loc: { pathname: string }) => unknown }) => select({ pathname: '/sessions' }),
     useMatchRoute: () => () => false,
@@ -31,24 +44,29 @@ vi.mock('@/components/PwaUpdateBanner', () => ({
 
 import { App } from './App'
 
-function fakeJwt(sub: string): string {
+const HUB = 'http://hub.test'
+
+function fakeJwt(sub: string, ns: string): string {
     const encode = (value: unknown) => btoa(JSON.stringify(value))
         .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
     return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
-        uid: 1, ns: 'default', authMethod: 'cloudflareAccess',
+        uid: 1, ns, authMethod: 'cloudflareAccess',
         cfAccessSub: sub, cfAccessEmail: `${sub}@example.com`,
         exp: Math.floor(Date.now() / 1000) + 3600
     })}.signature`
 }
 
+const ALICE_KEY = JSON.stringify(['cloudflareAccess', 'default', 'alice-sub', 'alice@example.com', '1'])
+
 function jsonResponse(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 }
 
-describe('App — transient in-flight drafts on identity change', () => {
+describe('App — boot clears stores written for another identity', () => {
     beforeEach(() => {
         localStorage.clear()
         sessionStorage.clear()
+        queryClient.clear()
         vi.stubGlobal('matchMedia', vi.fn(() => ({
             matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()
         })))
@@ -59,7 +77,8 @@ describe('App — transient in-flight drafts on identity change', () => {
         vi.unstubAllGlobals()
     })
 
-    it('drops another account\'s question answers and queued-edit recovery on an account switch', async () => {
+    it('drops another account\'s question answers and queued-edit recovery before the app mounts', async () => {
+        writeLastIdentityKey(HUB, ALICE_KEY)
         sessionStorage.setItem('hapi:ask-user-question-drafts', JSON.stringify({
             'shared:tool-1': {
                 step: 1, selectedByQuestion: [[0]], otherSelectedByQuestion: [false],
@@ -72,39 +91,28 @@ describe('App — transient in-flight drafts on identity change', () => {
                 composerTextAtEdit: '', pendingScheduleAtEdit: null
             }
         }))
+        localStorage.setItem(`hapi_access_token::${HUB}`, fakeJwt('bob', 'work'))
 
-        let activeJwt = fakeJwt('alice')
-        let rejectNextSessions = false
         vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
             const path = new URL(String(url), window.location.href).pathname
-            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
-            if (path === '/api/auth/cloudflare') return jsonResponse({ token: activeJwt, user: { id: 1, firstName: 'Web User' } })
-            if (path === '/api/sessions') {
-                if (rejectNextSessions) {
-                    rejectNextSessions = false
-                    return jsonResponse({ error: 'Invalid token' }, 401)
-                }
-                return jsonResponse({ sessions: [] })
-            }
+            if (path === '/api/auth') return jsonResponse({ token: fakeJwt('bob', 'work'), user: { id: 1, firstName: 'Web User' } })
+            if (path === '/api/sessions') return jsonResponse({ sessions: [] })
             if (path === '/health') return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
             return jsonResponse({ error: 'Not Found' }, 404)
         }))
 
         render(
             <I18nProvider>
-                <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <QueryClientProvider client={queryClient}>
                     <App />
                 </QueryClientProvider>
             </I18nProvider>,
         )
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Fetch Sessions' })).toBeInTheDocument())
+        await waitFor(() => expect(screen.getByTestId('boot-store-state')).toBeInTheDocument())
 
-        activeJwt = fakeJwt('bob')
-        rejectNextSessions = true
-        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
-        await waitFor(() => {
-            expect(getAskUserQuestionDraft('shared:tool-1')).toBeNull()
-            expect(getQueuedEditRecovery('shared')).toBeNull()
-        })
+        expect(screen.getByTestId('ask-draft')).toHaveTextContent('none')
+        expect(screen.getByTestId('edit-recovery')).toHaveTextContent('none')
+        expect(getAskUserQuestionDraft('shared:tool-1')).toBeNull()
+        expect(getQueuedEditRecovery('shared')).toBeNull()
     })
 })
