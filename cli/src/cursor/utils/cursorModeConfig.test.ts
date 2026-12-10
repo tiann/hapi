@@ -109,13 +109,13 @@ describe('applyCursorAcpMode', () => {
         expect(setMode).toHaveBeenCalledWith('session-1', 'ask');
     });
 
-    it('swallows setMode errors', async () => {
+    it('reports a refusal when both requests fail', async () => {
         const setMode = vi.fn(async () => {
             throw new Error('method not found');
         });
         const backend = { setMode } as unknown as AcpSdkBackend;
 
-        await expect(applyCursorAcpMode(backend, 'session-1', 'ask')).resolves.toBeUndefined();
+        await expect(applyCursorAcpMode(backend, 'session-1', 'ask')).resolves.toBe(false);
     });
 });
 
