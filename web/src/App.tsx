@@ -108,6 +108,13 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const everHadTokenRef = useRef(false)
     const bootReconciledRef = useRef(false)
     const identityChangeDetectedRef = useRef(false)
+    // Boot reconciliation must run before any identity-scoped consumer
+    // mounts: children restore transient state in their own effects, which
+    // React runs before this component's effects. When stored credentials
+    // already name a boot identity, the render-time check below reconciles
+    // before the first commit and the gate starts open; otherwise the
+    // authenticated tree waits for the settled boot reconciliation.
+    const [bootReady, setBootReady] = useState(() => identityKeyFromStoredCredentials(baseUrl) !== undefined)
     // The audience the service worker was last told about, as a dedupe key.
     // Starts as undefined (not null) so the initial state is always posted
     // once: a page loaded while signed out must clear an audience the worker
@@ -200,6 +207,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         if (!hasProvenIdentity) return
         bootReconciledRef.current = true
         reconcileIdentityOnBoot(baseUrl, token ? decodeJwtIdentityKey(token) : null, queryClient, clearAudienceForBoot)
+        setBootReady(true)
     }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, queryClient, clearAudienceForBoot])
 
     // The worker's audience record is shared by all tabs. A second tab still
@@ -844,6 +852,19 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
                 <div className="text-xs text-[var(--app-hint)]">
                     Open this page from Telegram using the bot's "Open App" button (not "Open in browser").
                 </div>
+            </div>,
+        )
+    }
+
+    // No identity-scoped consumer may render before boot reconciliation has
+    // run for the authenticated identity: the render-time check above counts
+    // as run, and the deferred path opens the gate once it settles. The
+    // document that requested a reload keeps its outgoing tree until the
+    // navigation replaces it.
+    if (!bootReady && !bootReconciledRef.current && !identityChangeDetectedRef.current) {
+        return withPwaBanner(
+            <div className="h-full flex items-center justify-center p-4">
+                <LoadingState label={t('authorizing')} className="text-sm" />
             </div>,
         )
     }

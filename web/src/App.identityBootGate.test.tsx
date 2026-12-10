@@ -1,0 +1,191 @@
+// @vitest-environment-options { "url": "http://hub.test/" }
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { I18nProvider } from '@/lib/i18n-context'
+import { useAppContext } from '@/lib/app-context'
+import type { ChatToolCall } from '@/chat/types'
+import { AskUserQuestionFooter } from '@/components/ToolCard/AskUserQuestionFooter'
+import { askUserQuestionDraftKey, getAskUserQuestionDraft } from '@/lib/ask-user-question-drafts'
+
+vi.mock('@/components/MarkdownRenderer', () => ({
+    MarkdownRenderer: ({ content }: { content: string }) => <span>{content}</span>
+}))
+
+const identitySwitchMocks = vi.hoisted(() => ({ reload: vi.fn() }))
+vi.mock('@/lib/identity-switch', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
+    return { ...actual, reloadForIdentityChange: identitySwitchMocks.reload }
+})
+
+vi.mock('@tanstack/react-router', () => ({
+    Outlet: () => {
+        const { api } = useAppContext()
+        return (
+            <div data-testid="shell">
+                <AskUserQuestionFooter
+                    api={api}
+                    sessionId="session-1"
+                    tool={pendingQuestionTool()}
+                    disabled={false}
+                    onDone={() => {}}
+                />
+                <button type="button" onClick={() => void api.getSessions().catch(() => {})}>Fetch Sessions</button>
+            </div>
+        )
+    },
+    useLocation: ({ select }: { select: (loc: { pathname: string }) => unknown }) => select({ pathname: '/sessions' }),
+    useMatchRoute: () => () => false,
+    useNavigate: () => vi.fn(),
+    useRouter: () => ({ history: { location: { pathname: '/sessions', search: '', hash: '', state: {} }, replace: vi.fn() } })
+}))
+vi.mock('@/hooks/useSSE', () => ({ useSSE: () => ({ subscriptionId: null }) }))
+vi.mock('@/hooks/usePushNotifications', () => ({
+    pushNotificationsDisabled: () => false,
+    usePushNotifications: () => ({ isSupported: false, permission: 'default', subscribe: vi.fn() })
+}))
+vi.mock('@/hooks/useVisibilityReporter', () => ({ useVisibilityReporter: () => {} }))
+vi.mock('@/components/InstallPrompt', () => ({ InstallPrompt: () => null }))
+vi.mock('@/components/PwaUpdateBanner', () => ({
+    PwaUpdateBanner: () => null,
+    PwaUpdateBannerWithStatusOffset: () => null
+}))
+
+import { App } from './App'
+
+const HUB = 'http://hub.test'
+const DRAFT_KEY = askUserQuestionDraftKey('session-1', 'tool-1')
+
+function pendingQuestionTool(): ChatToolCall {
+    return {
+        id: 'tool-1',
+        name: 'AskUserQuestion',
+        state: 'running',
+        input: {
+            questions: [{
+                header: 'Deploy',
+                question: 'Deploy to staging?',
+                options: [
+                    { label: 'Yes', description: null },
+                    { label: 'No', description: null },
+                ],
+                multiSelect: false,
+                allowFreeText: false,
+            }],
+        },
+        createdAt: 1,
+        startedAt: 1,
+        completedAt: null,
+        execStartedAt: null,
+        execCompletedAt: null,
+        description: null,
+        permission: { id: 'perm-1', status: 'pending' },
+    }
+}
+
+function fakeJwt(sub: string, ns = sub === 'alice' ? 'default' : 'work'): string {
+    const encode = (value: unknown) => btoa(JSON.stringify(value))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+        uid: 1, ns, authMethod: 'cloudflareAccess',
+        cfAccessSub: `${sub}-sub`, cfAccessEmail: `${sub}@example.com`,
+        exp: Math.floor(Date.now() / 1000) + 3600
+    })}.signature`
+}
+
+const ALICE_JWT = fakeJwt('alice')
+const BOB_JWT = fakeJwt('bob')
+
+function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+function aliceDraft() {
+    return {
+        step: 1,
+        selectedByQuestion: [[0]],
+        otherSelectedByQuestion: [false],
+        otherTextByQuestion: [''],
+        fallbackText: 'alice answer',
+    }
+}
+
+function renderApp() {
+    return render(
+        <I18nProvider>
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <App />
+            </QueryClientProvider>
+        </I18nProvider>,
+    )
+}
+
+function stubHubFetch(activeJwt: { current: string }, state: { rejectNextSessions: boolean }, authResponse?: Response) {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+        const path = new URL(String(input), window.location.href).pathname
+        if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+        if (path === '/api/auth/cloudflare' || path === '/api/auth') {
+            return authResponse ?? jsonResponse({ token: activeJwt.current, user: { id: 1, firstName: 'Web User' } })
+        }
+        if (path === '/api/sessions') {
+            if (state.rejectNextSessions) {
+                state.rejectNextSessions = false
+                return jsonResponse({ error: 'Invalid token' }, 401)
+            }
+            return jsonResponse({ sessions: [] })
+        }
+        if (path === '/health') return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+        return jsonResponse({ error: 'Not Found' }, 404)
+    }))
+}
+
+describe('App — identity consumers wait for boot reconciliation', () => {
+    beforeEach(() => {
+        localStorage.clear()
+        sessionStorage.clear()
+        identitySwitchMocks.reload.mockReset()
+        window.history.replaceState(null, '', '/')
+        vi.stubGlobal('matchMedia', vi.fn(() => ({
+            matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()
+        })))
+    })
+
+    afterEach(() => {
+        cleanup()
+        vi.unstubAllGlobals()
+    })
+
+    it('does not restore the outgoing identity answer into a credential-less Cloudflare reboot', async () => {
+        const activeJwt = { current: ALICE_JWT }
+        const state = { rejectNextSessions: false }
+        stubHubFetch(activeJwt, state)
+
+        renderApp()
+        const yes = await screen.findByRole('radio', { name: 'Yes' })
+        await act(async () => { yes.click() })
+        expect(screen.getByRole('radio', { name: 'Yes' })).toHaveAttribute('aria-checked', 'true')
+
+        // Alice -> Bob is detected and a reload is requested; the outgoing
+        // document keeps rendering until the navigation replaces it.
+        activeJwt.current = BOB_JWT
+        state.rejectNextSessions = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+        await waitFor(() => expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1))
+
+        // The outgoing footer's cleanup writes Alice's late draft.
+        cleanup()
+        expect(getAskUserQuestionDraft(DRAFT_KEY)?.selectedByQuestion).toEqual([[0]])
+
+        // Credential-less reboot as Bob: no stored credential names the boot
+        // identity, so the footer must not mount before the boot that proves
+        // Bob has cleared Alice's transient stores.
+        renderApp()
+        await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
+        // Let the mounted footer's restore effect land before judging what the
+        // boot left in the store.
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await Promise.resolve() })
+        expect(screen.getByRole('radio', { name: 'Yes' })).toHaveAttribute('aria-checked', 'false')
+        expect(getAskUserQuestionDraft(DRAFT_KEY)).toBeNull()
+    })
+})
