@@ -3,8 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CREATABLE_AGENT_FLAVORS, type AgentAvailabilityEntry, type AgentFlavor } from '@hapi/protocol'
 import type { AgentPickerProps } from './ink/AgentPicker'
 
-const { availabilityMock, renderMock, restoreMock } = vi.hoisted(() => ({
+const { availabilityMock, choiceMock, renderMock, restoreMock } = vi.hoisted(() => ({
     availabilityMock: vi.fn<(agent: AgentFlavor) => AgentAvailabilityEntry>(),
+    choiceMock: vi.fn<(agent: AgentFlavor) => boolean>(),
     renderMock: vi.fn<(element: React.ReactElement<AgentPickerProps>, options: unknown) => {
         unmount: () => void
         waitUntilExit: () => Promise<void>
@@ -12,7 +13,7 @@ const { availabilityMock, renderMock, restoreMock } = vi.hoisted(() => ({
     restoreMock: vi.fn()
 }))
 
-vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: availabilityMock }))
+vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: availabilityMock, isNewSessionChoice: choiceMock }))
 vi.mock('@/agent/grokCommand', () => ({ refreshGrokCommandCache: async () => {} }))
 vi.mock('./terminalState', () => ({ restoreTerminalState: restoreMock }))
 vi.mock('ink', async (importOriginal) => ({
@@ -28,6 +29,7 @@ describe('agent selection lifecycle', () => {
     beforeEach(() => {
         vi.clearAllMocks()
         availabilityMock.mockImplementation((agent) => ({ agent, available: agent === 'codex' }))
+        choiceMock.mockReturnValue(true)
         renderMock.mockImplementation(() => {
             let finish: () => void = () => {}
             const exited = new Promise<void>((resolve) => { finish = resolve })
@@ -50,6 +52,18 @@ describe('agent selection lifecycle', () => {
         expect(await pending).toEqual({ type: 'selected', agent: 'codex' })
         expect(restoreMock).toHaveBeenCalledOnce()
         expect(unmount.mock.invocationCallOrder[0]).toBeLessThan(restoreMock.mock.invocationCallOrder[0])
+    })
+
+    it('omits Cursor when unified Grok Build replaced it', async () => {
+        choiceMock.mockImplementation((agent) => agent !== 'cursor')
+        const pending = selectAgent()
+        await vi.waitFor(() => expect(renderMock).toHaveBeenCalled())
+        const props = renderMock.mock.calls[0][0].props
+        expect(props.agents.map((entry) => entry.agent)).toEqual(
+            [...CREATABLE_AGENT_FLAVORS].filter((agent) => agent !== 'cursor').sort()
+        )
+        props.onCancel(0)
+        await pending
     })
 
     it.each([0, 130] as const)('cleans up on cancellation with code %s', async (exitCode) => {

@@ -81,9 +81,14 @@ export async function refreshGrokCommandCache(env: NodeJS.ProcessEnv = process.e
     await Promise.all(['grok', ...ALIASES].map(command => classify(command, env)))
 }
 
+/** Static: true when `command` has already been classified as unified Grok Build. */
+export function isKnownUnifiedGrokCli(command: string, env: NodeJS.ProcessEnv = process.env): boolean {
+    return cachedUnified(command, env) === true
+}
+
 /** Static: true when an alias has already been classified as unified Grok Build. */
 export function hasKnownGrokAlias(env: NodeJS.ProcessEnv = process.env): boolean {
-    return ALIASES.some(command => cachedUnified(command, env) === true)
+    return ALIASES.some(command => isKnownUnifiedGrokCli(command, env))
 }
 
 /**

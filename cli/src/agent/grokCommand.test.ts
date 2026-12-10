@@ -2,7 +2,7 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { getAgentAvailability, getSpawnAvailability } from './agentAvailability'
+import { getAgentAvailability, getAgentAvailabilityResponse, getSpawnAvailability } from './agentAvailability'
 import { refreshGrokCommandCache, resolveGrokLaunchCommand, resolveNewGrokAlias } from './grokCommand'
 
 const UNIFIED = 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]'
@@ -31,6 +31,19 @@ describe.skipIf(process.platform === 'win32')('new Grok chat command', () => {
         ['legacy grok and legacy Cursor', { grok: 'grok 0.2.93', agent: '2026.03.20-abc' }, undefined]
     ])('%s', async (_name, versions, expected) => {
         expect(await resolveNewGrokAlias(await envWith(versions))).toBe(expected)
+    })
+
+    it.each([
+        ['unified', UNIFIED, false],
+        ['legacy Cursor', '2026.03.20-abc', true]
+    ])('lists Cursor for new sessions only when agent is not unified (%s)', async (_name, version, listed) => {
+        const env = await envWith({ agent: version })
+        await refreshGrokCommandCache(env)
+        const agents = getAgentAvailabilityResponse(env).agents.map(entry => entry.agent)
+        expect(agents.includes('cursor')).toBe(listed)
+        expect(agents).toContain('grok')
+        // Existing Cursor chats still pass the runner's launch preflight.
+        expect(getAgentAvailability('cursor', env)).toEqual({ agent: 'cursor', available: true })
     })
 
     it('offers an alias-only Grok Build from the cache, without running it', async () => {
