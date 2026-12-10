@@ -1115,7 +1115,8 @@ describe('reopen from the session list', () => {
     it.each([
         [200, ''], [200, '{"ok":'], [200, '{"ok":true}'], [503, '<html>Service unavailable</html>'],
         [503, JSON.stringify({ error: 'Service unavailable' })],
-        [520, '<html>Web server returned an unknown error</html>'], [524, 'Gateway timeout'],
+        [520, '<html>Web server returned an unknown error</html>'],
+        [520, JSON.stringify({ error: 'Web server returned an unknown error' })], [524, 'Gateway timeout'],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Codex resume startup is still unconfirmed' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'operation has timed out' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Session failed to become active' })],

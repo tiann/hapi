@@ -43,7 +43,7 @@ type PendingTransfer = {
     /** Attachment-aware revision recorded during the move (never invent empty from keystrokes). */
     latest?: { text: string; attachments: AttachmentDraftInput[] }
     /** Visible edits made while the transfer was loading the full source draft. */
-    visibleEdit?: { attachments: AttachmentDraftInput[]; previousIds: ReadonlySet<string> }
+    visibleEdit?: { attachments: AttachmentDraftInput[]; previousIds: ReadonlySet<string>; submittedDuringTransfer?: boolean }
     /** Text-only keystrokes while inactive (no live attachment snapshot). */
     latestText?: string
 }
@@ -176,41 +176,31 @@ async function persistInactiveComposerAttachmentsNow(
     // A queued persist may settle during/after the source move — buffer onto
     // the in-flight transfer instead of recreating the retiring source row.
     if (pendingTransfers.has(sessionId)) {
-        // A newer synchronous barrier edit already recorded latest; keep it.
-        // Re-read the map after awaits — TS would otherwise keep a stale
-        // `pending.latest` narrowing across the async gap.
-        const latestBeforeRead = pendingTransfers.get(sessionId)?.latest
-        if (latestBeforeRead) {
-            return latestBeforeRead.attachments
-        }
-        saveDraft(sessionId, text)
         const previousVisibleIds = inactiveVisibleIds.get(sessionId) ?? new Set<string>()
         // Fail closed: never publish pending.latest / liveSnapshots from a
         // best-effort empty read that would erase hidden stored files on move.
         const stored = await loadPersistedAttachments(sessionId, { throwOnError: true })
-        const latestAfterRead = pendingTransfers.get(sessionId)?.latest
-        if (latestAfterRead) {
-            return latestAfterRead.attachments
-        }
-        // Transfer may have finished while we read storage.
-        if (!pendingTransfers.has(sessionId)) {
-            if (composerDraftWasHandedOff(sessionId)) {
-                return [...visibleAttachments]
+        const pending = pendingTransfers.get(sessionId)
+        if (pending) {
+            const newer = pending.visibleEdit?.submittedDuringTransfer ? pending.visibleEdit : undefined
+            const attachments = newer?.attachments ?? [...visibleAttachments]
+            // Drain queued saves in order while keeping edits submitted after
+            // the handoff started. The transaction needs all observed IDs.
+            pending.visibleEdit = {
+                attachments,
+                previousIds: new Set([
+                    ...(pending.visibleEdit?.previousIds ?? []),
+                    ...previousVisibleIds,
+                    ...visibleAttachments.map(item => item.id),
+                ]),
+                submittedDuringTransfer: newer?.submittedDuringTransfer,
             }
-        } else {
-            const pending = pendingTransfers.get(sessionId)!
-            if (pending.visibleEdit) {
-                const attachments = applyVisibleAttachmentEdit(stored, pending.visibleEdit)
-                pending.latest = { text: pending.latestText ?? text, attachments }
-                return attachments
-            }
-            // The move rereads IndexedDB, so a filtered snapshot alone cannot
-            // carry a queued removal into that transaction.
-            pending.visibleEdit = { attachments: [...visibleAttachments], previousIds: previousVisibleIds }
             const merged = applyVisibleAttachmentEdit(stored, pending.visibleEdit)
-            pending.latest = { text: pending.latestText ?? text, attachments: merged }
-            liveSnapshots.set(sessionId, { text, attachments: merged })
-            inactiveVisibleIds.set(sessionId, new Set(visibleAttachments.map((item) => item.id)))
+            const latestText = pending.latestText ?? text
+            saveDraft(sessionId, latestText)
+            pending.latest = { text: latestText, attachments: merged }
+            liveSnapshots.set(sessionId, pending.latest)
+            inactiveVisibleIds.set(sessionId, new Set(attachments.map(item => item.id)))
             return merged
         }
     }
@@ -264,13 +254,15 @@ export async function persistInactiveComposerAttachments(
         saveDraft(sessionId, text)
         // With no inactive visibility record, a prior live composer exposed
         // its whole snapshot. An explicit empty record means a fresh inactive mount.
+        const queued = inactivePersistQueue.get(sessionId)
         const observed = inactiveVisibleIds.get(sessionId)
-            ?? inactivePersistQueue.get(sessionId)?.visibleIds
+            ?? queued?.visibleIds
             ?? new Set(liveSnapshots.get(sessionId)?.attachments.map(item => item.id))
-        if (visibleAttachments.length || observed?.size) {
+        if (visibleAttachments.length || queued || observed.size) {
             pending.visibleEdit = {
                 attachments: [...visibleAttachments],
-                previousIds: new Set([...(pending.visibleEdit?.previousIds ?? []), ...(observed ?? [])]),
+                previousIds: new Set([...(pending.visibleEdit?.previousIds ?? []), ...observed, ...(queued?.visibleIds ?? [])]),
+                submittedDuringTransfer: true,
             }
             inactiveVisibleIds.set(sessionId, new Set(visibleAttachments.map(item => item.id)))
         }
