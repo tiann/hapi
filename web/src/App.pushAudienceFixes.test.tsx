@@ -162,4 +162,64 @@ describe('App — push audience clearing only on proven identity change', () => 
         await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
         await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
     })
+
+    it('does not restore a stale audience after another tab validates a different account', async () => {
+        const { writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const activeJwt = { current: fakeJwt('alice') }
+        const state = { rejectNextSessions: false }
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') return jsonResponse({ token: activeJwt.current, user: { id: 1, firstName: 'Alice' } })
+            if (path === '/api/sessions') {
+                if (state.rejectNextSessions) {
+                    state.rejectNextSessions = false
+                    return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                return jsonResponse({ sessions: [] })
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+
+        // Another tab validated a different account and now owns the shared marker.
+        writeLastIdentityKey(window.location.origin, JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1']))
+
+        pushAudienceMocks.post.mockClear()
+        await act(async () => { window.dispatchEvent(new Event('focus')) })
+        await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+
+        expect(pushAudienceMocks.post).not.toHaveBeenCalled()
+    })
+
+    it('posts the audience when the identity marker cannot be read back', async () => {
+        const originalGetItem = Storage.prototype.getItem
+        const originalSetItem = Storage.prototype.setItem
+        const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+            if (key.startsWith('hapi:last-identity:')) return 'not-json'
+            return originalGetItem.call(this, key)
+        })
+        const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+            if (key.startsWith('hapi:last-identity:')) throw new DOMException('QuotaExceededError')
+            return originalSetItem.call(this, key, value)
+        })
+
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') return jsonResponse({ token: fakeJwt('alice'), user: { id: 1, firstName: 'Alice' } })
+            if (path === '/api/sessions') return jsonResponse({ sessions: [] })
+            return jsonResponse({ sessions: [] })
+        }))
+
+        try {
+            renderApp()
+            await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+        } finally {
+            getItemSpy.mockRestore()
+            setItemSpy.mockRestore()
+        }
+    })
 })

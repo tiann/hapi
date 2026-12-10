@@ -27,6 +27,7 @@ import { decodeJwtIdentityKey } from '@/lib/authIdentity'
 import {
     clearTransientIdentityStores,
     identityChangeNeedsReload,
+    readLastIdentityKey,
     reconcileIdentityOnBoot,
     reloadForIdentityChange,
 } from '@/lib/identity-switch'
@@ -216,6 +217,9 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     // shared record when it was deleted externally.
     useEffect(() => {
         if (!pushAudienceSettled) return
+        const currentIdentity = token ? decodeJwtIdentityKey(token) : null
+        const sharedIdentity = readLastIdentityKey(baseUrl)
+        if (sharedIdentity !== undefined && sharedIdentity !== currentIdentity) return
         const audience = pushAudienceFromToken(token)
         const dedupeKey = audience ? `${audience.ns}\u0000${audience.sub}` : null
         if (lastPostedPushAudienceRef.current === dedupeKey) {
@@ -224,14 +228,19 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         }
         lastPostedPushAudienceRef.current = dedupeKey
         postPushAudience(audience)
-    }, [token, pushAudienceSettled])
+    }, [token, pushAudienceSettled, baseUrl])
     // A record deleted while this tab is idle is repaired as soon as the tab
     // is seen again, without waiting for the next token refresh.
     useEffect(() => {
         if (!pushAudienceSettled || !token) return
         const audience = pushAudienceFromToken(token)
         if (!audience) return
-        const repost = () => postPushAudience(audience)
+        const currentIdentity = decodeJwtIdentityKey(token)
+        const repost = () => {
+            const sharedIdentity = readLastIdentityKey(baseUrl)
+            if (sharedIdentity !== undefined && sharedIdentity !== currentIdentity) return
+            postPushAudience(audience)
+        }
         const onVisibilityChange = () => {
             if (document.visibilityState === 'visible') repost()
         }
@@ -241,7 +250,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             window.removeEventListener('focus', repost)
             document.removeEventListener('visibilitychange', onVisibilityChange)
         }
-    }, [token, pushAudienceSettled])
+    }, [token, pushAudienceSettled, baseUrl])
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)

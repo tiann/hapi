@@ -509,28 +509,111 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             audience: { ns: 'default', sub: 'alice-sub' }
         }))
 
-        // Identity switch: the new audience replaces the stored one.
+        // Identity switch: the outgoing tab requests reload and must not overwrite
+        // the shared audience before the next boot records the new identity.
         activeJwt = bobJwt
         rejectNextSessions = true
         await act(async () => {
             screen.getByRole('button', { name: 'Fetch Sessions' }).click()
         })
         await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bobJwt))
-        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({
+        expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
+        expect(swPostMessage).not.toHaveBeenCalledWith({
             type: 'push-audience',
             audience: { ns: 'work', sub: 'bob-sub' }
-        }))
+        })
 
         // Sign-out: the app holds no identity, so the worker must forget it.
+        const callsBeforeSignOut = swPostMessage.mock.calls.length
         revoked = true
         rejectNextSessions = true
         await act(async () => {
             screen.getByRole('button', { name: 'Fetch Sessions' }).click()
         })
         await waitFor(() => expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument())
+        await waitFor(() => {
+            const signOutCalls = swPostMessage.mock.calls.slice(callsBeforeSignOut)
+            expect(signOutCalls).toContainEqual([{
+                type: 'push-audience',
+                audience: null
+            }])
+        })
+    })
+
+    it('posts the new identity audience on the boot after an identity switch', async () => {
+        const exp = Math.floor(Date.now() / 1000) + 3600
+        const aliceJwt = fakeJwt({
+            uid: 1,
+            ns: 'default',
+            authMethod: 'cloudflareAccess',
+            cfAccessSub: 'alice-sub',
+            cfAccessEmail: 'alice@example.com',
+            exp
+        })
+        const bobJwt = fakeJwt({
+            uid: 1,
+            ns: 'work',
+            authMethod: 'cloudflareAccess',
+            cfAccessSub: 'bob-sub',
+            cfAccessEmail: 'bob@example.com',
+            exp: exp + 600
+        })
+
+        const swPostMessage = vi.fn()
+        Object.defineProperty(navigator, 'serviceWorker', {
+            configurable: true,
+            value: {
+                controller: { postMessage: swPostMessage },
+                register: vi.fn(async () => ({
+                    update: vi.fn(async () => {}),
+                    addEventListener: vi.fn(),
+                    removeEventListener: vi.fn()
+                })),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn()
+            }
+        })
+
+        let activeJwt = aliceJwt
+        let rejectNextSessions = false
+        vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
+            const path = new URL(String(url), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') return jsonResponse({ token: activeJwt, user: { id: 1, firstName: 'Web User' } })
+            if (path === '/health') return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            if (path === '/api/sessions') {
+                if (rejectNextSessions) {
+                    rejectNextSessions = false
+                    return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                return jsonResponse({ sessions: [] })
+            }
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', aliceJwt))
         await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({
             type: 'push-audience',
-            audience: null
+            audience: { ns: 'default', sub: 'alice-sub' }
+        }))
+
+        activeJwt = bobJwt
+        rejectNextSessions = true
+        await act(async () => {
+            screen.getByRole('button', { name: 'Fetch Sessions' }).click()
+        })
+        await waitFor(() => expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1))
+
+        cleanup()
+        sessionStorage.clear()
+        swPostMessage.mockClear()
+        renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bobJwt))
+
+        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({
+            type: 'push-audience',
+            audience: { ns: 'work', sub: 'bob-sub' }
         }))
     })
 
