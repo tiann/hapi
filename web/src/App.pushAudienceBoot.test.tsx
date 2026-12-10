@@ -1,0 +1,115 @@
+// @vitest-environment-options { "url": "http://hub.test/" }
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { I18nProvider } from '@/lib/i18n-context'
+import { useAppContext } from '@/lib/app-context'
+import { writeTabIdentityKey } from '@/lib/identity-switch'
+
+vi.mock('@/lib/identity-switch', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
+    return { ...actual, reloadForIdentityChange: vi.fn() }
+})
+
+vi.mock('@tanstack/react-router', () => ({
+    Outlet: () => {
+        const { api, token } = useAppContext()
+        return (
+            <div data-testid="shell" data-token={token}>
+                <button type="button" onClick={() => void api.getSessions().catch(() => {})}>Fetch Sessions</button>
+            </div>
+        )
+    },
+    useLocation: ({ select }: { select: (loc: { pathname: string }) => unknown }) => select({ pathname: '/sessions' }),
+    useMatchRoute: () => () => false,
+    useNavigate: () => vi.fn(),
+    useRouter: () => ({ history: { location: { pathname: '/sessions', search: '', hash: '', state: {} }, replace: vi.fn() } })
+}))
+vi.mock('@/hooks/useSSE', () => ({ useSSE: () => ({ subscriptionId: null }) }))
+vi.mock('@/hooks/usePushNotifications', () => ({
+    pushNotificationsDisabled: () => false,
+    usePushNotifications: () => ({ isSupported: false, permission: 'default', subscribe: vi.fn() })
+}))
+vi.mock('@/hooks/useVisibilityReporter', () => ({ useVisibilityReporter: () => {} }))
+vi.mock('@/components/InstallPrompt', () => ({ InstallPrompt: () => null }))
+vi.mock('@/components/PwaUpdateBanner', () => ({
+    PwaUpdateBanner: () => null,
+    PwaUpdateBannerWithStatusOffset: () => null
+}))
+
+const pushAudienceMocks = vi.hoisted(() => ({ post: vi.fn() }))
+vi.mock('@/lib/pushAudience', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/pushAudience')>()
+    return { ...actual, postPushAudience: pushAudienceMocks.post }
+})
+
+import { App } from './App'
+
+const HUB = 'http://hub.test'
+const ALICE_KEY = JSON.stringify(['cloudflareAccess', 'default', 'alice-sub', 'alice@example.com', '1'])
+
+function fakeJwt(sub: string, ns = 'default', expOffsetSeconds = 3600): string {
+    const encode = (value: unknown) => btoa(JSON.stringify(value))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+        uid: 1, ns, authMethod: 'cloudflareAccess',
+        cfAccessSub: `${sub}-sub`, cfAccessEmail: `${sub}@example.com`,
+        exp: Math.floor(Date.now() / 1000) + expOffsetSeconds
+    })}.signature`
+}
+
+const ALICE_JWT = fakeJwt('alice')
+
+function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+function renderApp() {
+    return render(
+        <I18nProvider>
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <App />
+            </QueryClientProvider>
+        </I18nProvider>,
+    )
+}
+
+function stubTelegramEnvironment(): void {
+    window.location.hash = '#tgWebAppVersion=1&tgWebAppPlatform=web'
+}
+
+describe('App — push audience waits for proven boot states', () => {
+    beforeEach(() => {
+        localStorage.clear()
+        sessionStorage.clear()
+        pushAudienceMocks.post.mockReset()
+        window.history.replaceState(null, '', '/')
+        window.location.hash = ''
+        vi.stubGlobal('matchMedia', vi.fn(() => ({
+            matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()
+        })))
+    })
+
+    afterEach(() => {
+        cleanup()
+        vi.unstubAllGlobals()
+    })
+
+    it('clears the audience once a delayed Telegram not_bound supersedes a failed discovery', async () => {
+        stubTelegramEnvironment()
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') {
+                // Discovery fails first; the delayed Telegram data arrives with
+                // it and the polling fallback picks it up on its next tick.
+                window.history.pushState({}, '', '/?tgWebAppData=late-init-data')
+                throw new TypeError('Network request failed')
+            }
+            if (path === '/api/auth') return jsonResponse({ error: 'not_bound' }, 401)
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith(null), { timeout: 5_000 })
+    })
+})

@@ -151,6 +151,9 @@ export function useAuthSource(baseUrl: string): {
         const setTelegram = (initData: string) => {
             if (cancelled || committed || ignoreLaunchCredentialsRef.current) return
             committed = true
+            // A proven auth source supersedes a failed Access discovery: boot
+            // reconciliation and the push audience must settle against it.
+            setDiscoveryFailed(false)
             setAuthSource({ type: 'telegram', initData })
             setIsTelegram(true)
             setIsLoading(false)
@@ -302,6 +305,8 @@ export function useAuthSource(baseUrl: string): {
     const setAccessToken = useCallback((token: string) => {
         storeAccessToken(accessTokenKey, token)
         clearStoredAccessToken(passkeySessionKey)
+        // A proven sign-in supersedes a failed Access discovery.
+        setDiscoveryFailed(false)
         setAuthSource({ type: 'accessToken', token })
         setSignedOut(false)
     }, [accessTokenKey, passkeySessionKey])
@@ -311,6 +316,8 @@ export function useAuthSource(baseUrl: string): {
         // so a stale/rotated token cannot shadow the passkey session.
         clearStoredAccessToken(accessTokenKey)
         storeAccessToken(passkeySessionKey, session)
+        // A proven sign-in supersedes a failed Access discovery.
+        setDiscoveryFailed(false)
         setAuthSource({ type: 'passkey', session })
         setSignedOut(false)
     }, [accessTokenKey, passkeySessionKey])
@@ -321,6 +328,8 @@ export function useAuthSource(baseUrl: string): {
         setIsLoading(false)
         clearStoredAccessToken(accessTokenKey)
         clearStoredAccessToken(passkeySessionKey)
+        // A proven sign-out supersedes a failed Access discovery.
+        setDiscoveryFailed(false)
         setAuthSource(null)
         setSignedOut(true)
     }, [accessTokenKey, passkeySessionKey])
