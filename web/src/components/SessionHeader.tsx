@@ -287,7 +287,7 @@ export function SessionHeader(props: {
         }
     }, [githubPrAwarenessEnabled, primaryPrRef, prChipDisplay, prClockTick, t])
 
-    const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasUnconfirmedReopen, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
+    const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasUnconfirmedReopen, shouldFollowUnconfirmedReopen, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
         api,
         session.id,
         session.metadata?.flavor ?? null
@@ -413,6 +413,7 @@ export function SessionHeader(props: {
 
     const checkReopenStatus = async () => {
         if (!api || reopenInProgress.current || hasPendingLifecycleAction()) return
+        followReopenReplacement.current = shouldFollowUnconfirmedReopen()
         reopenInProgress.current = true
         unconfirmedNotice.current = null
         const inDetail = mountedSession.current === session.id
@@ -431,7 +432,10 @@ export function SessionHeader(props: {
             }
             const { sessionId: targetId, status } = result
             if (status === 'online') reportReopenSuccess(targetId)
-            else if (status === 'pending' || status === 'quarantined') {
+            else if (status === 'archived') {
+                if (mountedSession.current === session.id) removeReopenToast(session.id)
+                reportReopenFailure(t('dialog.reopen.archivedRetry'), true)
+            } else if (status === 'pending' || status === 'quarantined') {
                 reportReopenFailure(t(status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'), false, true)
             } else if (targetId !== session.id) {
                 if (mountedSession.current === session.id) setReopenFeedback(null)
@@ -447,13 +451,13 @@ export function SessionHeader(props: {
 
     const handleReopen = async (followReplacement = true) => {
         if (reopenInProgress.current || hasPendingLifecycleAction()) return
-        followReopenReplacement.current = followReplacement
         if (hasUnconfirmedReopen()) return await checkReopenStatus()
+        followReopenReplacement.current = followReplacement
         reopenInProgress.current = true
         unconfirmedNotice.current = null
         if (mountedSession.current === session.id) setReopenFeedback(null)
         try {
-            const result = await reopenSession()
+            const result = await reopenSession(followReplacement)
             if (result) reportReopenSuccess(result.sessionId)
         } catch (error) {
             reportReopenError(error)

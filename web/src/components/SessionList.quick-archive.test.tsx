@@ -358,19 +358,55 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it('does not announce a reopen after the replacement archives during draft transfer', async () => {
+    it('offers Retry after checks find a confirmed archive without a startup attempt', async () => {
+        const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+            .mockResolvedValueOnce({ ok: true, sessionId: archived.id, resumed: true })
+        const getSession = vi.fn<() => ReturnType<ApiClient['getSession']>>()
+            .mockResolvedValueOnce({ session: { id: archived.id, active: false } } as Awaited<ReturnType<ApiClient['getSession']>>)
+            .mockResolvedValueOnce({ session: { id: archived.id, active: false, metadata: {
+                ...archived.metadata, codexResumePending: { machineId: 'runner', nativeSessionId: 'native-id' },
+            } } } as Awaited<ReturnType<ApiClient['getSession']>>)
+            .mockResolvedValueOnce({ session: { id: archived.id, active: false, metadata: archived.metadata } } as Awaited<ReturnType<ApiClient['getSession']>>)
+        renderList([other, archived], { reopenSession, getSession }, other.id)
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]?.body).toContain('The original session is offline'))
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]?.body).toContain('The runner is still processing the reopen'))
+        expect(toasts[0]?.action?.label).toBe('Check status')
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Retry'))
+        expect(reopenSession).toHaveBeenCalledOnce()
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]?.title).toBe('Session reopened'))
+        expect(getSession).toHaveBeenCalledTimes(3)
+        expect(reopenSession).toHaveBeenCalledTimes(2)
+    })
+
+    it.each(['response', 'draft transfer'])('does not announce a reopen after the replacement archives while awaiting the %s', async phase => {
         const target = makeSession({ id: 'archived-during-transfer' })
         let finishTransfer!: () => void
+        let finishResponse!: (result: Awaited<ReturnType<ApiClient['reopenSession']>>) => void
+        const response = new Promise<Awaited<ReturnType<ApiClient['reopenSession']>>>(resolve => { finishResponse = resolve })
         const transfer = vi.spyOn(composerDraft, 'transferReopenDraft')
             .mockReturnValue(new Promise<void>(resolve => { finishTransfer = resolve }))
-        const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: target.id, resumed: true }))
+        const reopenSession = vi.fn(() => response)
         const archiveSession = vi.fn(async () => {})
         const { client, container, onSelect } = renderList([other, archived, target], { reopenSession, archiveSession }, other.id)
         startReopen()
-        await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith(archived.id, target.id))
+        const respond = () => finishResponse({ ok: true, sessionId: target.id, resumed: true })
+        await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
+        if (phase === 'draft transfer') {
+            await act(async () => respond())
+            await waitFor(() => expect(transfer).toHaveBeenCalledOnce())
+        }
         const targetRow = container.querySelector<HTMLElement>(`[data-session-row-id="${target.id}"]`)!
         fireEvent.click(within(targetRow).getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session archived' }]))
+        if (phase === 'response') await act(async () => respond())
+        await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith(archived.id, target.id))
         await act(async () => finishTransfer())
         await waitFor(() => expect(client.isMutating()).toBe(0))
         expect(toasts).toMatchObject([{ title: 'Session archived' }])

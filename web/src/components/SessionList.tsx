@@ -1720,6 +1720,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             }
             const { sessionId: targetId, status } = result
             if (status === 'online') reportReopenSuccess(targetId)
+            else if (status === 'archived') reportReopenFailure(t('dialog.reopen.archivedRetry'))
             else if (status === 'pending' || status === 'quarantined') {
                 reportUnconfirmedReopen(t(status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'))
             } else if (targetId !== s.id) {
