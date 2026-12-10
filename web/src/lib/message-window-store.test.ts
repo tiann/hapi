@@ -26,6 +26,7 @@ import {
     reconcileQueuedLocalIds,
     removeOptimisticMessage,
     rewindMessageWindow,
+    setAgySteerPlacement,
     setMessageWindowTargetLock,
     setMessageViewMode,
     subscribeMessageWindow,
@@ -2885,6 +2886,44 @@ describe('optimistic and queued-message operations', () => {
         expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual([
             'before-1', 'steer-row-1', 'reply', 'steer-row-2'
         ])
+    })
+
+    it('keeps the live steer badge when a fresh copy replaces the still-pending row', async () => {
+        const id = sessionId('steer-badge-refresh')
+        const pendingRow = (): DecryptedMessage => ({
+            id: 'stored-steer',
+            seq: 2,
+            localId: 'steer-1',
+            content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+            createdAt: 2_500,
+            invokedAt: null,
+            deliveryState: 'indeterminate',
+            deliveryPending: true
+        } as DecryptedMessage)
+        await syncTailMessages(createApi(vi.fn(async () => latestResponse([
+            pendingRow(),
+            makeAgentMessage({ id: 'reply', seq: 3, at: 3_000 })
+        ], { epoch: 7 }))), id)
+        setAgySteerPlacement(id, 'stored-steer', true)
+        expect(getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')?.agySteerPlaced).toBe(true)
+
+        // A fresh server copy (e.g. a search-result context fetch) replaces
+        // the row: the hub emits the placement once, so the live badge must
+        // survive the replacement while the row still awaits confirmation.
+        ingestIncomingMessages(id, [pendingRow()])
+        const refreshed = getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')
+        expect(refreshed).toMatchObject({ deliveryPending: true, agySteerPlaced: true })
+
+        // Settlement strips the live signals; a pending replacement copy
+        // must not re-arm them afterwards.
+        markMessagesConsumed(id, ['steer-1'], 2_800)
+        expect(getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')).toMatchObject({
+            status: 'sent',
+            invokedAt: 2_800
+        })
+        expect(getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')?.agySteerPlaced).toBeUndefined()
+        ingestIncomingMessages(id, [pendingRow()])
+        expect(getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')?.agySteerPlaced).toBeUndefined()
     })
 
     it('drops a steered row omitted by an authoritative rewind refresh', async () => {
