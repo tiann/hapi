@@ -223,20 +223,32 @@ describe('captured agy 1.5.28 ACP updates', () => {
         ['singleEdit', 'Edit', {
             file_path: '/workspace/sample.txt', old_string: 'GAMMA', new_string: 'GAMMA\ndelta'
         }, 'edit'],
-        ['read', 'Read', { file_path: '/workspace/sample.txt' }, 'agy-numbered-read'],
-        ['taskStatus', 'Bash', { description: 'Check background task (task-10)', task_id: 'session/task-10' }, 'other'],
-        ['taskKill', 'Bash', { description: 'Stop background task (task-10)', task_id: 'session/task-10' }, 'other']
+        ['read', 'Read', { file_path: '/workspace/sample.txt' }, 'agy-numbered-read']
     ] as const)('converts %s to a canonical wire card', async (key, name, input, nativeKind) => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message), { flavor: 'agy' });
         const frame = captured[key].params.update;
-        await handler.handleUpdate(frame);
-        const call = messages.find((message) => message.type === 'tool_call');
-        if (!call) throw new Error('Missing tool call');
-        expect(convertAgentMessage(mapAgyToolCall(call))).toMatchObject({
+        expect(convertAgentMessage(mapAgyToolCall(await capturedCall(frame)))).toMatchObject({
             type: 'tool-call', callId: frame.toolCallId, name, input, nativeKind, status: 'completed'
         });
     });
+
+    it.each([
+        ['taskStatus', 'Check background task (task-10)'],
+        ['taskKill', 'Stop background task (task-10)']
+    ] as const)('converts %s to a Bash card titled by its action, without input', async (key, nativeTitle) => {
+        const frame = captured[key].params.update;
+        const converted = convertAgentMessage(mapAgyToolCall(await capturedCall(frame)));
+        expect(converted).toMatchObject({ type: 'tool-call', callId: frame.toolCallId, name: 'Bash', nativeTitle });
+        expect(JSON.parse(JSON.stringify(converted))).not.toHaveProperty('input');
+    });
+
+    async function capturedCall(frame: unknown): Promise<ToolCall> {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message), { flavor: 'agy' });
+        await handler.handleUpdate(frame as Parameters<AcpMessageHandler['handleUpdate']>[0]);
+        const call = messages.find((message): message is ToolCall => message.type === 'tool_call');
+        if (!call) throw new Error('Missing tool call');
+        return call;
+    }
 });
 
 describe('mapAgyToolResult', () => {

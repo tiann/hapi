@@ -423,7 +423,7 @@ function extractReadPathFromInput(input: unknown): string | null {
  * Returns null when the text isn't a consecutively-numbered block.
  */
 export function parseNumberedFileLines(text: string): { startLine: number; body: string } | null {
-    const lines = text.split('\n')
+    const lines = text.replace(/\r\n/g, '\n').split('\n')
     const header = lines[0].match(/^Showing lines (\d+)-(\d+) of (\d+)$/)
     if (header) lines.shift()
     else if (lines.length < 2) return null
@@ -439,7 +439,11 @@ export function parseNumberedFileLines(text: string): { startLine: number; body:
         expected++
         body.push(match[2])
     }
-    if (header && (startLine !== Number(header[1]) || expected - 1 !== Number(header[2]) || expected - 1 > Number(header[3]))) return null
+    if (header) {
+        const [headerStart, headerEnd, total] = header.slice(1).map(Number)
+        const lastLine = expected - 1
+        if (startLine !== headerStart || lastLine !== headerEnd || lastLine > total) return null
+    }
     return startLine === null ? null : { startLine, body: body.join('\n') }
 }
 

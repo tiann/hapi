@@ -560,7 +560,8 @@ describe('read file result formatting', () => {
     it.each([
         ['Showing lines 1-3 of 3\n1: alpha\n2: BETA\n3: gamma', 'alpha\nBETA\ngamma', '1'],
         ['Showing lines 1-1 of 1\n1:   print(42)  ', '  print(42)  ', '1'],
-        ['Showing lines 50-51 of 110\n50: first\n51: second', 'first\nsecond', '50']
+        ['Showing lines 50-51 of 110\n50: first\n51: second', 'first\nsecond', '50'],
+        ['Showing lines 1-2 of 2\r\n1: alpha\r\n2: beta', 'alpha\nbeta', '1']
     ])('renders AGY ACP numbered Read output (%s)', (result, body, startLine) => {
         const { container } = renderToolResult('Read', result, {}, 'dialog', 'agy-numbered-read')
 

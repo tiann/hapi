@@ -78,9 +78,14 @@ export function mapAgyToolCall(message: ToolCall): ToolCall {
             const taskId = asText(args.TaskId);
             if (!taskId || (args.Action !== 'status' && args.Action !== 'kill')) return message;
             const action = args.Action === 'status' ? 'Check' : 'Stop';
-            name = 'Bash';
-            input = { description: `${action} background task (${taskId.split('/').at(-1)})`, task_id: taskId };
-            break;
+            // No command to show: the title carries the action, and an absent
+            // input renders the card's placeholder instead of a raw JSON block.
+            return {
+                ...message,
+                name: 'Bash',
+                title: `${action} background task (${taskId.split('/').at(-1)})`,
+                input: undefined
+            };
         }
         case 'read_file':
             return { ...message, name: 'Read', input: compact({ file_path: args.Path }), kind: 'agy-numbered-read' };
