@@ -46,6 +46,19 @@ describe('composer-attachment-drafts', () => {
         expect(await mod.getDraftAttachments('session-1')).toEqual([])
     })
 
+    it('saves composer changes without losing incoming files or reviving a removed file', async () => {
+        const mod = await import('./composer-attachment-drafts')
+        const removed = { id: 'removed', file: new File(['removed'], 'removed.txt') }
+        const incoming = { id: 'incoming', file: new File(['incoming'], 'incoming.txt') }
+        const picked = { id: 'picked', file: new File(['picked'], 'picked.txt') }
+        mod.saveDraftAttachments('source', [incoming])
+        await mod.moveDraftAttachments('source', 'target', () => [removed, incoming])
+
+        mod.saveDraftAttachments('target', [picked], { observedIds: new Set([removed.id, picked.id]) })
+
+        expect((await mod.getDraftAttachments('target')).map(file => file.name)).toEqual(['picked.txt', 'incoming.txt'])
+    })
+
     it('does not read stale IndexedDB data while a clear is being persisted', async () => {
         const mod = await import('./composer-attachment-drafts')
         mod.saveDraftAttachments('session-1', [{ id: 'x', file: new File(['x'], 'x.txt') }])

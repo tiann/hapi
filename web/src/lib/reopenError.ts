@@ -1,7 +1,8 @@
-import { ApiError } from '@/api/client'
+import { ApiError, ReopenResponseError } from '@/api/client'
 
 export function isReopenUnconfirmed(error: unknown): boolean {
-    return error instanceof TypeError
+    return error instanceof ReopenResponseError
+        || error instanceof TypeError
         || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
         || (error instanceof ApiError && (error.status === 502 || error.status === 504))
 }

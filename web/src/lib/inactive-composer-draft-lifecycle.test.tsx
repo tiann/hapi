@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, waitFor } from '@testing-library/react'
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
+import * as attachmentStore from '@/lib/composer-attachment-drafts'
 import {
     clearDraftAttachments,
     getDraftAttachments,
@@ -13,6 +14,7 @@ import { transferReopenDraft, useComposerDraft } from '@/hooks/useComposerDraft'
 import {
     attachmentDraftRevision,
     clearComposerDraftSnapshot,
+    forgetComposerDraftHandoff,
     persistInactiveComposerAttachments,
     resetInactiveComposerAttachmentVisibility,
     setComposerDraftSnapshot,
@@ -124,6 +126,7 @@ describe('inactive composer draft lifecycle', () => {
             clearDraft(sessionId)
             clearDraftAttachments(sessionId)
             clearComposerDraftSnapshot(sessionId)
+            forgetComposerDraftHandoff(sessionId)
         }
     })
 
@@ -265,6 +268,58 @@ describe('inactive composer draft lifecycle', () => {
         opened.unmount()
         await act(async () => { finishUpload(); await transfer })
         expect(await getDraftAttachments('session-source')).toEqual([])
+
+        const returned = render(<DraftLifecycleComposer sessionId="session-reopened" active />)
+        await flushRAF()
+        await waitFor(() => expect(returned.getByTestId('lifecycle-composer')).toHaveAttribute('data-attachments', 'target.txt,first.txt,second.txt'))
+        returned.unmount()
+    })
+
+    it.each(['leave', 'hide'] as const)('keeps incoming files when the operator chooses to %s during the final draft write', async action => {
+        const target = { id: 'target-file', file: new File(['target'], 'target.txt') }
+        const source = ['first', 'second'].map(id => ({ id, file: new File([id], `${id}.txt`) }))
+        saveDraftAttachments('session-source', source)
+        const beforeRestoreAttachment = vi.fn(async (_file: File) => {})
+        const opened = render(<DraftLifecycleComposer sessionId="session-reopened" active
+            initialAttachments={[target]} beforeRestoreAttachment={beforeRestoreAttachment} />)
+        await flushRAF()
+        await waitFor(() => expect(opened.getByTestId('lifecycle-composer')).toHaveAttribute('data-hydration', 'complete'))
+
+        let finishWrite!: () => void
+        const writing = new Promise<void>(resolve => { finishWrite = resolve })
+        const move = attachmentStore.moveDraftAttachments
+        const writeStarted = vi.fn()
+        const moveSpy = vi.spyOn(attachmentStore, 'moveDraftAttachments').mockImplementation(async (...args) => {
+            const files = await move(...args)
+            if (args[0] === args[1]) {
+                // The corrective write has published its cache. Hold the caller
+                // here as an uncommitted IndexedDB write would.
+                writeStarted()
+                await writing
+            }
+            return files
+        })
+        const transfer = transferReopenDraft('session-source', 'session-reopened')
+        try {
+            await waitFor(() => expect(writeStarted).toHaveBeenCalledOnce())
+            expect(beforeRestoreAttachment).not.toHaveBeenCalled()
+            expect(await getDraftAttachments('session-source')).toEqual([])
+            if (action === 'leave') {
+                opened.unmount()
+            } else {
+                const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+                try {
+                    document.dispatchEvent(new Event('visibilitychange'))
+                } finally {
+                    visibility.mockRestore()
+                }
+            }
+            expect((await getDraftAttachments('session-reopened')).map(file => file.name)).toEqual(['target.txt', 'first.txt', 'second.txt'])
+        } finally {
+            await act(async () => { finishWrite(); await transfer })
+            moveSpy.mockRestore()
+            opened.unmount()
+        }
 
         const returned = render(<DraftLifecycleComposer sessionId="session-reopened" active />)
         await flushRAF()

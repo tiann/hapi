@@ -163,7 +163,7 @@ describe('useComposerDraft', () => {
         unmount()
 
         expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'my draft')
-        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [])
+        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [], { observedIds: new Set() })
     })
 
     it('saves draft when the page becomes hidden, without unmounting (hapi#1882)', async () => {
@@ -185,7 +185,7 @@ describe('useComposerDraft', () => {
         document.dispatchEvent(new Event('visibilitychange'))
 
         expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'my draft')
-        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [])
+        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [], { observedIds: new Set() })
 
         Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
     })

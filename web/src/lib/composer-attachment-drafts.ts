@@ -188,8 +188,24 @@ export async function getDraftAttachments(
     }
 }
 
-export function saveDraftAttachments(sessionId: string, attachments: AttachmentDraftInput[]): void {
-    if (attachments.length === 0) {
+export function saveDraftAttachments(
+    sessionId: string,
+    attachments: readonly AttachmentDraftInput[],
+    options?: { observedIds: ReadonlySet<string> },
+): void {
+    const storedFiles = attachments.map(toStoredFile)
+    if (options) {
+        const savingIds = new Set(attachments.map(attachment => attachment.id))
+        // A move publishes its files to the cache before the transaction settles.
+        // Preserve files the composer has yet to see, while honoring removals.
+        for (const file of cache.get(sessionId) ?? []) {
+            const metadata = getRestoredUploadMetadata(file)
+            if (metadata && !options.observedIds.has(metadata.id) && !savingIds.has(metadata.id)) {
+                storedFiles.push(toStoredFile({ ...metadata, file }))
+            }
+        }
+    }
+    if (storedFiles.length === 0) {
         // Keep an empty cache entry as a tombstone until the queued IndexedDB
         // delete completes, so a fast remount cannot read and restore stale files.
         setCachedFiles(sessionId, [])
@@ -197,7 +213,6 @@ export function saveDraftAttachments(sessionId: string, attachments: AttachmentD
         return
     }
 
-    const storedFiles = attachments.map(toStoredFile)
     const copies = storedFiles.map(toFile)
     setCachedFiles(sessionId, copies)
     queueWrite({

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, type ApiClient } from '@/api/client'
+import { ApiClient, ApiError } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { clearDraftAttachments, getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
@@ -388,6 +388,32 @@ describe('reopen from the session list', () => {
         expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { signal: expect.any(AbortSignal) })
         expect(reopenSession).toHaveBeenCalledOnce()
         expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it.each(['', '{"ok":', '{"ok":true}'])('checks the session after an unreadable reopen response (%j)', async body => {
+        const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+            if (url === '/api/features') return Response.json({ githubPrAwareness: { enabled: false } })
+            if (init?.method === 'POST') return new Response(body, { status: 200 })
+            return Response.json({ session: { ...archived, active: true } })
+        })
+        vi.stubGlobal('fetch', fetch)
+        try {
+            const { onSelect } = renderList([other, archived], new ApiClient('token'), other.id)
+            startReopen()
+            await waitFor(() => expect(toasts).toMatchObject([{
+                title: 'Reopen status unknown', action: { label: 'Check status' },
+            }]))
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: archived.id }]))
+            expect(fetch.mock.calls.filter(([url]) => url.startsWith('/api/sessions/'))
+                .map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
+                [`/api/sessions/${archived.id}/reopen`, 'POST'],
+                [`/api/sessions/${archived.id}`, 'GET'],
+            ])
+            expect(onSelect).not.toHaveBeenCalled()
+        } finally {
+            vi.unstubAllGlobals()
+        }
     })
 
     it('replaces the checking toast when the check finds a replacement session', async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { getDraft, markDraftEdited, saveDraft } from '@/lib/composer-drafts'
 import {
     getDraftAttachments,
@@ -86,9 +86,13 @@ export function useComposerDraft(
     attachmentsRef.current = attachments
     // A stored file can be durable before the adapter has published it in the composer.
     const pendingAttachmentsRef = useRef(new Map<string, AttachmentDraftInput>())
+    const observedAttachmentIds = useMemo(() => new Set<string>(), [sessionId])
     useLayoutEffect(() => {
-        for (const attachment of attachments) pendingAttachmentsRef.current.delete(attachment.id)
-    }, [attachments])
+        for (const attachment of attachments) {
+            observedAttachmentIds.add(attachment.id)
+            pendingAttachmentsRef.current.delete(attachment.id)
+        }
+    }, [attachments, observedAttachmentIds])
     useEffect(() => {
         if (!sessionId) return
         const composer = {
@@ -246,7 +250,7 @@ export function useComposerDraft(
                 const visibleIds = new Set(visible.map(attachment => attachment.id))
                 const pending = [...pendingAttachmentsRef.current.values()].filter(attachment => !visibleIds.has(attachment.id))
                 if (visible.length || pending.length || attachmentsReadyRef.current) {
-                    saveDraftAttachments(sessionId, [...visible, ...pending])
+                    saveDraftAttachments(sessionId, [...visible, ...pending], { observedIds: observedAttachmentIds })
                 }
             } else if (attachmentsRef.current.length > 0) {
                 // Merge visible pending picks into IndexedDB; do not replace the
