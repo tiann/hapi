@@ -52,14 +52,17 @@ describe.skipIf(process.platform === 'win32')('new Grok chat command', () => {
 
 it.each(['exe', 'cmd'])('probes and returns the resolved Windows agent.%s', (extension) => {
     const executable = `C:\\Program Files\\Grok Build\\agent.${extension}`
-    vi.spyOn(launchCommand, 'resolveExecutable').mockImplementation((name) => name === 'agent' ? executable : null)
+    const resolve = vi.spyOn(launchCommand, 'resolveExecutable').mockImplementation((name) => name === 'agent' ? executable : null)
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    vi.spyOn(process, 'cwd').mockReturnValue('D:\\workspace')
     vi.stubEnv('comspec', 'C:\\Windows\\System32\\cmd.exe')
     const probe = extension === 'exe' ? vi.spyOn(childProcess, 'spawnSync') : vi.spyOn(spawn, 'sync')
     probe.mockClear().mockReturnValue({
         pid: 1, output: [], stdout: UNIFIED, stderr: '', status: 0, signal: null
     })
 
-    expect(resolveNewGrokCommand({ PATH: 'C:\\Program Files\\Grok Build' })).toEqual({ alias: 'agent', executable })
+    const pathValue = 'C:\\Program Files\\Grok Build;\\\\host\\share\\bin'
+    expect(resolveNewGrokCommand({ PATH: `\\Tools\\bin;${pathValue}` })).toEqual({ alias: 'agent', executable })
+    expect(resolve).toHaveBeenLastCalledWith('agent', { pathValue, pathExt: expect.any(String) })
     expect(probe).toHaveBeenCalledExactlyOnceWith(executable, ['--version'], expect.not.objectContaining({ shell: true }))
 })

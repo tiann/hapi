@@ -65,12 +65,12 @@ export type AcpStderrError = {
 };
 
 /** @internal Exported for regression tests. */
-export function buildAcpStdioSpawnOptions(env?: Record<string, string>, cwd?: string, shell = process.platform === 'win32'): SpawnOptions {
+export function buildAcpStdioSpawnOptions(env?: Record<string, string>, cwd?: string): SpawnOptions {
     return {
         env,
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        shell,
+        shell: process.platform === 'win32',
         windowsHide: process.platform === 'win32'
     };
 }
@@ -137,11 +137,12 @@ export class AcpStdioTransport {
             }
         }
 
-        const spawnProcess = options.spawnProcess ?? spawn;
-        const process = spawnProcess(
+        const spawnOptions = buildAcpStdioSpawnOptions(options.env, options.cwd);
+        if (options.spawnProcess) spawnOptions.shell = false;
+        const process = (options.spawnProcess ?? spawn)(
             options.command,
             options.args ?? [],
-            buildAcpStdioSpawnOptions(options.env, options.cwd, options.spawnProcess ? false : undefined)
+            spawnOptions
         ) as ChildProcessWithoutNullStreams;
         return new AcpStdioTransport(process, false, options.command);
     }

@@ -31,7 +31,7 @@ function bootstrapResult(metadata: { grokCommand?: 'agent' } = {}) {
 describe('Grok command selection', () => {
     beforeEach(() => {
         vi.resetAllMocks()
-        vi.mocked(resolveNewGrokCommand).mockReturnValue({ alias: 'agent', executable: '/opt/grok/bin/agent' })
+        vi.mocked(resolveNewGrokCommand).mockReturnValue({ alias: 'agent', executable: '/opt/unified/agent' })
         vi.mocked(requireGrokExecutable).mockImplementation((alias) => `/opt/grok/bin/${alias ?? 'grok'}`)
         vi.mocked(bootstrapSession).mockImplementation(async (options) =>
             bootstrapResult(options.metadataOverrides as { grokCommand?: 'agent' }))
@@ -41,24 +41,19 @@ describe('Grok command selection', () => {
         await runGrok({ startedBy: 'runner' })
 
         expect(bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ metadataOverrides: { grokCommand: 'agent' } }))
-        expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: '/opt/grok/bin/agent' }))
-        expect(requireGrokExecutable).not.toHaveBeenCalled()
+        expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: '/opt/unified/agent' }))
     })
 
-    it('keeps a native id resumed from the terminal on `grok`', async () => {
-        await runGrok({ resumeSessionId: 'old-native-id' })
-
-        expect(resolveNewGrokCommand).not.toHaveBeenCalled()
-        expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: '/opt/grok/bin/grok' }))
-    })
-
-    it.each([undefined, 'agent'] as const)('reopens a saved session on its stored command (%s)', async (grokCommand) => {
+    it.each([
+        [undefined, undefined],
+        ['hapi-session', undefined],
+        ['hapi-session', 'agent']
+    ] as const)('resumes on the original command (HAPI session %s, alias %s)', async (existingSessionId, grokCommand) => {
         vi.mocked(bootstrapExistingSession).mockResolvedValue(bootstrapResult({ grokCommand }))
 
-        await runGrok({ existingSessionId: 'hapi-session', resumeSessionId: 'old-native-id' })
+        await runGrok({ existingSessionId, resumeSessionId: 'old-native-id' })
 
         expect(resolveNewGrokCommand).not.toHaveBeenCalled()
-        expect(requireGrokExecutable).toHaveBeenCalledWith(grokCommand)
         expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: `/opt/grok/bin/${grokCommand ?? 'grok'}` }))
     })
 })
