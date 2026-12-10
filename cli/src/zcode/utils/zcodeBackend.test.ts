@@ -85,6 +85,62 @@ describe('ZCodeSdkBackend.prompt — idle resume retry', () => {
         expect(resumeIdx).toBeLessThan(sendIdxs[1])
     })
 
+    it('recreates the session when resume reports session-not-found (cold eviction)', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+
+        let sendCount = 0
+        fakeTransport.request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+            if (method === 'session/subscribe') return { eventSeq: 0, events: [], sessionId: params.sessionId }
+            if (method === 'session/create') return { session: { sessionId: 'sess_new' } }
+            if (method === 'session/resume') {
+                // A cold session was evicted AND deleted — resume cannot find it.
+                throw new ZCodeRpcError('Session not found: sess_old', -32004, { code: 'sessionNotFound' })
+            }
+            if (method === 'session/send') {
+                sendCount++
+                if (sendCount === 1) {
+                    throw new ZCodeRpcError('Session runtime is not ready', -32004, { code: 'runtimeNotReady' })
+                }
+                return { accepted: true, sessionId: params.sessionId }
+            }
+            return {}
+        })
+
+        const recreated: string[] = []
+        backend.onSessionRecreated((id) => recreated.push(id))
+
+        const promptPromise = backend.prompt('sess_old', [{ type: 'text', text: 'hi' }], vi.fn())
+        eventHandler()({ method: 'computer-use/operation-event', params: { kind: 'turn-completed' } })
+        await promptPromise
+
+        const methods = requestedMethods()
+        expect(methods).toContain('session/resume')
+        expect(methods).toContain('session/create')
+        expect(recreated).toEqual(['sess_new'])
+        expect(backend.getCurrentSessionId()).toBe('sess_new')
+        // The retry send carried the NEW session id.
+        const sendCalls = fakeTransport.request.mock.calls.filter((c) => c[0] === 'session/send')
+        expect(sendCalls).toHaveLength(2)
+        expect((sendCalls[1][1] as Record<string, unknown>).sessionId).toBe('sess_new')
+    })
+
+    it('rethrows a resume error that is not session-not-found', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+
+        fakeTransport.request.mockImplementation(async (method: string) => {
+            if (method === 'session/subscribe') return { eventSeq: 0, events: [] }
+            if (method === 'session/send') throw new ZCodeRpcError('Session runtime is not ready', -32004, { code: 'runtimeNotReady' })
+            if (method === 'session/resume') throw new ZCodeRpcError('Resume blew up', -32603)
+            return {}
+        })
+
+        const promptPromise = backend.prompt('sess_x', [{ type: 'text', text: 'hi' }], vi.fn())
+        await expect(promptPromise).rejects.toThrow('Resume blew up')
+        expect(requestedMethods()).not.toContain('session/create')
+    })
+
     it('rethrows a non-runtimeNotReady error without resuming', async () => {
         const backend = makeBackend()
         await backend.initialize()

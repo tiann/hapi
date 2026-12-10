@@ -114,6 +114,15 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         this.zcodeSessionId = zcodeSessionId;
         session.onSessionFound(zcodeSessionId);
 
+        // If the app-server cold-evicts this session (created but never prompted,
+        // ~15-20 min idle), prompt() recreates it and fires this callback — sync
+        // both the loop-local id and the field so the next turn and aborts use it.
+        backend.onSessionRecreated((newId) => {
+            zcodeSessionId = newId;
+            this.zcodeSessionId = newId;
+            session.onSessionFound(newId);
+        });
+
         this.permissionHandler = new ZcodePermissionHandler(
             session.client,
             backend,

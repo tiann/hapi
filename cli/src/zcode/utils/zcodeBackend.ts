@@ -61,6 +61,9 @@ export class ZCodeSdkBackend implements AgentBackend {
     private onUpdate: ((msg: AgentMessage) => void) | null = null
     private turnDone: { resolve: () => void } | null = null
     private initialized = false
+    /** The live ZCode native session id, kept current across cold-eviction recreation. */
+    private currentSessionId: string | null = null
+    private sessionRecreatedHandler: ((newSessionId: string) => void) | null = null
 
     constructor(options: ZCodeSdkBackendOptions) {
         this.options = options
@@ -192,7 +195,8 @@ export class ZCodeSdkBackend implements AgentBackend {
         const res = await this.transport.request<ZCodeCreateSessionResult>('session/create', {
             workspace: { workspacePath: config.cwd, workspaceKey: config.cwd },
         })
-        return res.session.sessionId
+        this.currentSessionId = res.session.sessionId
+        return this.currentSessionId
     }
 
     /** Resume an existing ZCode session (not part of the AgentBackend interface). */
@@ -200,7 +204,8 @@ export class ZCodeSdkBackend implements AgentBackend {
         const res = await this.transport.request<ZCodeCreateSessionResult>('session/resume', {
             sessionId: config.sessionId,
         })
-        return res.session.sessionId
+        this.currentSessionId = res.session.sessionId
+        return this.currentSessionId
     }
 
     async prompt(
@@ -239,9 +244,29 @@ export class ZCodeSdkBackend implements AgentBackend {
         } catch (error) {
             if (!isRuntimeNotReady(error)) throw error
             logger.debug(`[zcode] Session ${sessionId} runtime not ready (idle unload); resuming`)
-            await this.transport.request('session/resume', { sessionId })
+            try {
+                await this.transport.request('session/resume', { sessionId })
+            } catch (resumeError) {
+                // A cold session (created but never prompted) is evicted and deleted
+                // outright after ~15-20 min idle — resume reports "Session not found".
+                // Recreate it in the same workspace and carry on with the new id.
+                if (!isSessionNotFound(resumeError)) throw resumeError
+                logger.debug(`[zcode] Session ${sessionId} was cold-evicted; recreating`)
+                sessionId = await this.recreateSession()
+            }
             await this.sendOnce(sessionId, text)
         }
+    }
+
+    private async recreateSession(): Promise<string> {
+        const cwd = this.options.spawnCwd ?? process.cwd()
+        const res = await this.transport.request<ZCodeCreateSessionResult>('session/create', {
+            workspace: { workspacePath: cwd, workspaceKey: cwd },
+        })
+        const newId = res.session.sessionId
+        this.currentSessionId = newId
+        this.sessionRecreatedHandler?.(newId)
+        return newId
     }
 
     private async sendOnce(sessionId: string, text: string): Promise<void> {
@@ -309,6 +334,16 @@ export class ZCodeSdkBackend implements AgentBackend {
         return this.currentMode
     }
 
+    /** The live ZCode native session id (updated after a cold-eviction recreation). */
+    getCurrentSessionId(): string | null {
+        return this.currentSessionId
+    }
+
+    /** Register a callback fired when prompt() recreates a cold-evicted session. */
+    onSessionRecreated(handler: (newSessionId: string) => void): void {
+        this.sessionRecreatedHandler = handler
+    }
+
     async disconnect(): Promise<void> {
         this.transport.rejectAll(new Error('ZCode backend disconnected'))
         this.transport.kill()
@@ -329,6 +364,20 @@ function isRuntimeNotReady(error: unknown): boolean {
         if (error.rpcCode === -32004) return true
         const data = error.data as { code?: string } | undefined
         return data?.code === 'runtimeNotReady'
+    }
+    return false
+}
+
+/**
+ * The app-server no longer knows this session id — a cold session (created but
+ * never prompted) was evicted and deleted, so `session/resume` reports
+ * "Session not found". Triggers recreation in `subscribeAndSend`.
+ */
+function isSessionNotFound(error: unknown): boolean {
+    if (error instanceof ZCodeRpcError) {
+        const data = error.data as { code?: string } | undefined
+        if (data?.code === 'sessionNotFound' || data?.code === 'sessionNotResident') return true
+        return /session not found/i.test(error.message ?? '')
     }
     return false
 }
