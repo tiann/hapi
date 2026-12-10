@@ -1697,6 +1697,39 @@ describe('SessionList collapse behavior', () => {
         expect(screen.getByRole('button', { name: /Unread pinned task/ })).toBeInTheDocument()
     })
 
+    it('reveals collapsed global pins when Working only is enabled', () => {
+        const sessions = [makeSession({
+            id: 'working-global-pin',
+            globalPinned: true,
+            active: true,
+            thinking: true,
+            metadata: { path: '/work/project', name: 'Working pinned task', flavor: 'unknown' },
+        })]
+        renderWithProviders(
+            <SessionList
+                sessions={sessions}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        expect(panel).toHaveAttribute('data-open', 'true')
+        expect(header).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /Working pinned task/ })).toBeInTheDocument()
+    })
+
     it('allows a directory group to collapse while searching', () => {
         const sessions = [
             makeSession({

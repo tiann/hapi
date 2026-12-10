@@ -2811,7 +2811,7 @@ export function SessionList(props: {
     )
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
-    const pinnedSectionOpen = !pinnedSectionCollapsed || (listView.unreadOnly && !isSearchFiltering)
+    const pinnedSectionOpen = !pinnedSectionCollapsed || (isFiltering && normalizedQuery.length === 0)
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
     const previousSelection = useRef(selectedSessionId)
     const groupOverrides = ephemeralFilter ? filterCollapseOverrides : collapseOverrides
