@@ -38,12 +38,13 @@ export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?:
 }
 
 export function createGrokBackend(opts: {
+    command?: string
     cwd: string
     model?: string
     effort?: string
 }): AcpSdkBackend {
     return new AcpSdkBackend({
-        command: getAgentLaunchCommand('grok'),
+        command: opts.command ?? getAgentLaunchCommand('grok'),
         args: buildGrokAgentArgs(opts),
         env: filterEnv(process.env),
         // Grok ACP emits true agent_message_chunk deltas. Default overlap
@@ -57,7 +58,7 @@ export function createGrokBackend(opts: {
 export function formatGrokError(error: unknown): string {
     const message = stripAnsi(error instanceof Error ? error.message : String(error))
     if (/authentication required|no auth method id provided/i.test(message)) {
-        return 'Grok authentication required. Run `grok login --device-auth` on this machine, or configure XAI_API_KEY.'
+        return 'Grok authentication required. Run `grok login --device-auth` (or `agent login` if Grok Build is installed as `agent`) on this machine, or configure XAI_API_KEY.'
     }
     return message
 }

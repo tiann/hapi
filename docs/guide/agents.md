@@ -269,6 +269,8 @@ Tracking issue: [tiann/hapi#784](https://github.com/tiann/hapi/issues/784).
 
 HAPI can run the official Grok Build CLI locally and control the same coding session remotely from the Web/PWA.
 
+New sessions prefer unified Grok Build 2.x. If it replaced Cursor in place and is only reachable as `agent` or `cursor-agent`, HAPI uses that command and reopens the session with it. Existing sessions, including `hapi grok --resume <id>`, keep using `grok`.
+
 ### Install
 
 Install Grok Build using the official installer:

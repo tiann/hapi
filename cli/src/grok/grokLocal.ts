@@ -37,6 +37,7 @@ export function buildGrokLocalArgs(opts: GrokLocalOptions): string[] {
 }
 
 export async function grokLocal(opts: GrokLocalOptions & {
+    command?: string
     path: string
     abort: AbortSignal
 }): Promise<void> {
@@ -45,7 +46,7 @@ export async function grokLocal(opts: GrokLocalOptions & {
     logger.debug(`[GrokLocal] Spawning grok with args: ${JSON.stringify(args)}`)
 
     await spawnWithTerminalGuard({
-        command: getAgentLaunchCommand('grok'),
+        command: opts.command ?? getAgentLaunchCommand('grok'),
         args,
         cwd: opts.path,
         env: process.env,
