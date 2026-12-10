@@ -204,8 +204,10 @@ async function persistInactiveComposerAttachmentsNow(
                 pending.latest = { text: pending.latestText ?? text, attachments }
                 return attachments
             }
-            const retained = stored.filter((item) => !previousVisibleIds.has(item.id))
-            const merged = mergeAttachmentsById(retained, visibleAttachments)
+            // The move rereads IndexedDB, so a filtered snapshot alone cannot
+            // carry a queued removal into that transaction.
+            pending.visibleEdit = { attachments: [...visibleAttachments], previousIds: previousVisibleIds }
+            const merged = applyVisibleAttachmentEdit(stored, pending.visibleEdit)
             pending.latest = { text: pending.latestText ?? text, attachments: merged }
             liveSnapshots.set(sessionId, { text, attachments: merged })
             inactiveVisibleIds.set(sessionId, new Set(visibleAttachments.map((item) => item.id)))

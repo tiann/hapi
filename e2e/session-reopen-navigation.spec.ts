@@ -60,7 +60,7 @@ test('merges a replacement draft saved in another tab after the destination was 
     expect(stored).toEqual({ source: [], destination: ['local-pick.txt', 'newer.txt', 'source.txt'] })
 })
 
-for (const outcome of ['commit', 'rollback'] as const) {
+for (const outcome of ['commit', 'rollback', 'queued removal'] as const) {
     test(`keeps newer source attachments across tabs during reopen (${outcome})`, async ({ page, context }) => {
         const fixture = '/e2e-fixtures/scratchlist-fixture.html'
         await page.goto(fixture)
@@ -75,21 +75,29 @@ for (const outcome of ['commit', 'rollback'] as const) {
             })))
         }, { attachmentModule, ids })
         await saveSource(['retained', 'removed-elsewhere', 'removed-here'])
-        const cached = await page.evaluate(async attachmentModule => {
-            const { getDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
-            return (await getDraftAttachments('source')).map(file => file.name)
-        }, attachmentModule)
+        const cached = await page.evaluate(async ({ attachmentModule, transferModule, outcome }) => {
+            const { getDraftAttachments, getRestoredUploadMetadata } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+            const files = await getDraftAttachments('source')
+            if (outcome === 'queued removal') {
+                const { persistInactiveComposerAttachments } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
+                const file = files.find(file => file.name === 'removed-here.txt')!
+                await persistInactiveComposerAttachments('source', '', [{ ...getRestoredUploadMetadata(file)!, file }])
+            }
+            return files.map(file => file.name)
+        }, { attachmentModule, transferModule, outcome })
         expect(cached).toEqual(['retained.txt', 'removed-elsewhere.txt', 'removed-here.txt'])
         await saveSource(['retained', 'removed-here', 'newer'])
 
         await page.evaluate(async ({ transferModule, outcome }) => {
-            const { transferComposerDraft } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
+            const { persistInactiveComposerAttachments, transferComposerDraft } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
             let checks = 0
+            const localPick = { id: 'local', file: new File(['local'], 'local.txt') }
+            const persist = outcome === 'queued removal' ? persistInactiveComposerAttachments('source', '', [localPick]) : undefined
             const move = transferComposerDraft('source', 'replacement', [], {
                 preserveTargetAttachments: true,
-                canCommit: () => outcome === 'commit' || ++checks < 5,
-                readSourceAttachmentEdit: () => ({
-                    attachments: [{ id: 'local', file: new File(['local'], 'local.txt') }],
+                canCommit: () => outcome !== 'rollback' || ++checks < 5,
+                readSourceAttachmentEdit: outcome === 'queued removal' ? undefined : () => ({
+                    attachments: [localPick],
                     removedIds: new Set(['removed-here']),
                 }),
             })
@@ -97,6 +105,7 @@ for (const outcome of ['commit', 'rollback'] as const) {
                 () => { if (outcome === 'rollback') throw new Error('Expected the draft move to roll back') },
                 error => { if (outcome !== 'rollback' || error.message !== 'Draft replacement is no longer available') throw error },
             )
+            await persist
         }, { transferModule, outcome })
 
         await otherTab.reload()
