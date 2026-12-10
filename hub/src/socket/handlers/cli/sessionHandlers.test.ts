@@ -322,6 +322,60 @@ it('carries the bumped epoch on a steered late consumed event and omits it when 
     }
 })
 
+it('bumps the epoch when a placed confirmation lands on the snapshot head', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-head-'))
+    const store = new Store(join(folder, 'hub.db'))
+    let now = Date.now()
+    const originalNow = Date.now
+    Date.now = () => now
+    const sid = store.sessions.getOrCreateSession('agy-steer-head', { flavor: 'agy' }, null, 'default').id
+    const socket = new FakeSocket()
+    const events: SyncEvent[] = []
+    const page = () => new MessageService(store, {} as Server, {} as EventPublisher)
+    try {
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+            emitAccessError() {}, onWebappEvent: event => events.push(event)
+        })
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'before' } })
+        now += 10
+        const row = store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+        // Placement in the enqueue millisecond of the newest row: the placed
+        // position equals the steer's own position, the snapshot head.
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer', dispatchId: 'dispatch', placed: true })
+
+        const latest = page().getMessagesPage(sid, { limit: 20 })
+        expect(latest.page.snapshotHeadAt).toBe(row.createdAt)
+        expect(latest.page.snapshotHeadSeq).toBe(row.seq)
+
+        // Confirmation in a later millisecond: the row does not move, so a
+        // cursor reader already at the head would never re-receive it and
+        // would keep showing it queued.
+        now += 50
+        socket.trigger('messages-consumed', ack)
+
+        expect(store.messages.getMessageById(sid, row.id)?.invokedAt).toBe(row.createdAt)
+        const epochBefore = latest.page.epoch
+        expect(store.messages.getMessageEpoch(sid)).toBe(epochBefore + 1)
+        const consumed = events.find(event => event.type === 'messages-consumed')
+        expect(consumed).toMatchObject({ epoch: epochBefore + 1, previousEpoch: epochBefore })
+        const reader = page().getMessagesPage(sid, {
+            limit: 20,
+            after: { at: latest.page.snapshotHeadAt!, seq: latest.page.snapshotHeadSeq! },
+            epoch: epochBefore
+        })
+        expect(reader.page.reset).toBe(true)
+        expect(reader.messages.map(message => (message.content as { text?: string }).text)).toContain('steer')
+    } finally {
+        socket.trigger('disconnect', undefined)
+        store.close()
+        Date.now = originalNow
+        rmSync(folder, { recursive: true, force: true })
+    }
+})
+
 it('does not rebroadcast stored messages and retains repeated consumption acknowledgements', () => {
     const store = new Store(':memory:')
     const session = store.sessions.getOrCreateSession('dedupe-replay', {}, null, 'default')

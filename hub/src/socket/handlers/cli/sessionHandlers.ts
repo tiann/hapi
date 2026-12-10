@@ -565,8 +565,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const row = dispatch?.at === undefined ? null : activeDispatchRow(key, data.dispatchId)
         const invokedAt = row && dispatch?.at !== undefined ? dispatch.at : Date.now()
         // Cursor readers paginate from the full head, including queued rows.
+        // A placed confirmation that lands at the head (equal position, the
+        // steer itself unchanged) also invalidates: readers already past that
+        // position get an empty incremental page and would keep the row
+        // queued, so only the epoch bump's reset verdict re-delivers it.
+        // A confirmation placed strictly beyond the head needs no bump —
+        // forward readers encounter the row on their next page.
         const head = row ? store.messages.getNewestMessagePosition(data.sid) : null
-        const invalidate = Boolean(row && head && (invokedAt < head.at || (invokedAt === head.at && row.seq < head.seq)))
+        const invalidate = Boolean(row && head && (invokedAt < head.at || (invokedAt === head.at && row.seq <= head.seq)))
         let consumed: { sessionUpdatedAt: number; messageEpoch: number; previousEpoch?: number }
         try {
             consumed = store.recordMessagesConsumed(
