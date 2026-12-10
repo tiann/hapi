@@ -143,12 +143,30 @@ function renderApp() {
     )
 }
 
-function stubHubFetch(activeJwt: { current: string }, state: { rejectNextSessions: boolean }, authResponse?: Response) {
-    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+interface AuthRequestBody {
+    initData?: string
+    accessToken?: string
+    passkeySession?: string
+}
+
+/**
+ * Records the body of each /api/auth request so a test can name the credential
+ * the boot actually exchanged.
+ */
+function stubHubFetch(
+    activeJwt: { current: string },
+    state: { rejectNextSessions: boolean },
+    options: { authResponse?: Response; authBodies?: AuthRequestBody[] } = {},
+) {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
         const path = new URL(String(input), window.location.href).pathname
         if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
-        if (path === '/api/auth/cloudflare' || path === '/api/auth') {
-            return authResponse ?? jsonResponse({ token: activeJwt.current, user: { id: 1, firstName: 'Web User' } })
+        if (path === '/api/auth/cloudflare') {
+            return options.authResponse ?? jsonResponse({ token: activeJwt.current, user: { id: 1, firstName: 'Web User' } })
+        }
+        if (path === '/api/auth') {
+            options.authBodies?.push(JSON.parse(String(init?.body ?? '{}')) as AuthRequestBody)
+            return options.authResponse ?? jsonResponse({ token: activeJwt.current, user: { id: 1, firstName: 'Web User' } })
         }
         if (path === '/api/sessions') {
             if (state.rejectNextSessions) {
@@ -244,7 +262,7 @@ describe('App — identity consumers wait for boot reconciliation', () => {
         localStorage.setItem(`hapi_access_token::${HUB}`, ALICE_JWT)
         window.history.replaceState(null, '', '/?initData=tg-init-data')
 
-        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false }, jsonResponse({ error: 'not_bound' }, 401))
+        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false }, { authResponse: jsonResponse({ error: 'not_bound' }, 401) })
 
         renderApp()
         await waitFor(() => expect(screen.getByText('Bind Telegram')).toBeInTheDocument())
@@ -269,14 +287,14 @@ describe('App — identity consumers wait for boot reconciliation', () => {
         // has rendered: no Telegram marker exists while the boot starts.
         function InjectLateTelegram() {
             useLayoutEffect(() => {
-                window.Telegram = {
+                vi.stubGlobal('Telegram', {
                     WebApp: {
                         initData: 'late-telegram-init-data',
                         themeParams: {},
                         ready: () => {},
                         expand: () => {},
                     },
-                }
+                })
             }, [])
             return null
         }
@@ -316,13 +334,15 @@ describe('App — identity consumers wait for boot reconciliation', () => {
         })
         localStorage.setItem(`hapi_access_token::${HUB}`, RAW_CLI_TOKEN)
 
-        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false })
+        const authBodies: AuthRequestBody[] = []
+        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false }, { authBodies })
 
         renderApp()
         await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
         await act(async () => { await Promise.resolve() })
         await act(async () => { await Promise.resolve() })
 
+        expect(authBodies).toEqual([{ accessToken: RAW_CLI_TOKEN }])
         // The hub proves the same Bob identity: Bob's own draft must survive.
         expect(screen.getByRole('radio', { name: 'No' })).toHaveAttribute('aria-checked', 'true')
         expect(getAskUserQuestionDraft(DRAFT_KEY)?.fallbackText).toBe('bob answer')
@@ -337,13 +357,15 @@ describe('App — identity consumers wait for boot reconciliation', () => {
         saveAskUserQuestionDraft(DRAFT_KEY, aliceDraft())
         localStorage.setItem(`hapi_access_token::${HUB}`, RAW_CLI_TOKEN)
 
-        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false })
+        const authBodies: AuthRequestBody[] = []
+        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false }, { authBodies })
 
         renderApp()
         await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
         await act(async () => { await Promise.resolve() })
         await act(async () => { await Promise.resolve() })
 
+        expect(authBodies).toEqual([{ accessToken: RAW_CLI_TOKEN }])
         // The hub proves Bob, so Alice's answer must be gone before the footer
         // mounts.
         expect(screen.getByRole('radio', { name: 'Yes' })).toHaveAttribute('aria-checked', 'false')
@@ -361,15 +383,18 @@ describe('App — identity consumers wait for boot reconciliation', () => {
             otherTextByQuestion: [''],
             fallbackText: 'bob answer',
         })
-        localStorage.setItem(`hapi_passkey_session::${HUB}`, fakePasskeySession())
+        const passkeySession = fakePasskeySession()
+        localStorage.setItem(`hapi_passkey_session::${HUB}`, passkeySession)
 
-        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false })
+        const authBodies: AuthRequestBody[] = []
+        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false }, { authBodies })
 
         renderApp()
         await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
         await act(async () => { await Promise.resolve() })
         await act(async () => { await Promise.resolve() })
 
+        expect(authBodies).toEqual([{ passkeySession }])
         // The hub proves the same Bob identity: Bob's own draft must survive.
         expect(screen.getByRole('radio', { name: 'No' })).toHaveAttribute('aria-checked', 'true')
         expect(getAskUserQuestionDraft(DRAFT_KEY)?.fallbackText).toBe('bob answer')
