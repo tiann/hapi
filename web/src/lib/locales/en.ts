@@ -554,7 +554,7 @@ export default {
   'dialog.reopen.checkStatus': 'Check status',
   'dialog.reopen.checkingStatus': 'Checking status…',
   'dialog.reopen.checkFailed': 'Wait a moment, then check the status again.',
-  'dialog.reopen.stillOffline': 'The session is still offline. Try reopening it again.',
+  'dialog.reopen.stillOffline': 'The original session is offline. Wait a moment, then check again.',
   'dialog.reopen.replacementOffline': 'Replacement session is offline',
   'dialog.reopen.runnerPending': 'The runner is still processing the reopen. Wait a moment, then check again.',
   'dialog.reopen.cleanupPending': 'The runner could not clean up the previous reopen attempt. Check the HAPI runner, then check this status again.',

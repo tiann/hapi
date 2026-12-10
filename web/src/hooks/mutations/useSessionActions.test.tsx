@@ -183,7 +183,7 @@ describe('useSessionActions - reopenSession', () => {
 
         let response: { ok: true; sessionId: string; resumed: boolean } | undefined
         await act(async () => {
-            response = await result.current.reopenSession()
+            response = (await result.current.reopenSession()) ?? undefined
         })
 
         expect(reopen).toHaveBeenCalledWith('session-A')

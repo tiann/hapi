@@ -1637,11 +1637,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const canReopenAfterArchive = Boolean(api && s.metadata?.path && !cursorReopenDisabledReason
         && !(s.metadata.flavor === 'cursor' && !s.metadata.agentSessionId && s.hasConversationContent))
 
-    const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, isPending } = useSessionActions(
+    const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasUnconfirmedReopen, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, isPending } = useSessionActions(
         api,
         s.id,
         s.metadata?.flavor ?? null
     )
+    const checkingReopenOutcome = hasUnconfirmedReopen()
     const reopenInProgress = useRef(false)
     const checkingStatus = reopenFeedback?.kind === 'unconfirmed' && reopenFeedback.checking
     useLayoutEffect(() => {
@@ -1712,7 +1713,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             action: { label: t('dialog.reopen.checkingStatus'), onClick: () => {} },
         })
         try {
-            const { sessionId: targetId, status } = await readReopenStatus()
+            const result = await readReopenStatus()
+            if (!result) {
+                onReopenFeedback(s.id, null)
+                return
+            }
+            const { sessionId: targetId, status } = result
             if (status === 'online') reportReopenSuccess(targetId)
             else if (status === 'pending' || status === 'quarantined') {
                 reportUnconfirmedReopen(t(status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'))
@@ -1721,7 +1727,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     kind: 'error', title: t('dialog.reopen.replacementOffline'), sessionTitle: getSessionTitle(s), targetId,
                     action: { label: t('session.action.view'), onClick: () => onSelect(targetId) },
                 })
-            } else reportReopenFailure(t('dialog.reopen.stillOffline'))
+            } else reportUnconfirmedReopen(t('dialog.reopen.stillOffline'))
         } catch (error) {
             if (canRetryReopen(error)) reportUnconfirmedReopen(t('dialog.reopen.checkFailed'))
             else reportReopenFailure(t(reopenErrorMessageKey(error)), false)
@@ -1731,12 +1737,14 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     }
 
     const handleReopen = async () => {
+        if (hasUnconfirmedReopen()) return await checkReopenStatus()
         if (reopenInProgress.current || hasPendingLifecycleAction()) return
         reopenInProgress.current = true
         onReopenFeedback(s.id, { kind: 'pending' })
         try {
-            const { sessionId } = await reopenSession()
-            reportReopenSuccess(sessionId)
+            const result = await reopenSession()
+            if (result) reportReopenSuccess(result.sessionId)
+            else onReopenFeedback(s.id, null)
         } catch (error) {
             if (isReopenUnconfirmed(error)) reportUnconfirmedReopen(reopenErrorMessage(error, t('dialog.reopen.unconfirmedDescription')))
             else reportReopenFailure(reopenErrorMessage(error, t(reopenErrorMessageKey(error))), canRetryReopen(error))
@@ -1816,7 +1824,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const showQuickArchive = s.active || quickArchivePending
     const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0
-    const showRowMenu = !s.active
+    const showRowMenu = !s.active || checkingReopenOutcome
     const openRowMenu = (trigger: HTMLButtonElement, point?: { x: number; y: number }) => {
         const bounds = trigger.getBoundingClientRect()
         menuTriggerRef.current = trigger
@@ -2095,14 +2103,15 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 forkDisabledReason={forkDisabledReason}
                 onArchive={() => setArchiveOpen(true)}
                 onDissolveGroup={canDissolveGroup ? () => setDissolveOpen(true) : undefined}
-                onReopen={cursorReopenDisabledReason ? undefined : () => {
+                onReopen={!checkingReopenOutcome && cursorReopenDisabledReason ? undefined : () => {
                     rowButtonRef.current?.focus({ preventScroll: true })
                     void handleReopen()
                 }}
                 lifecycleActionPending={quickArchivePending || reopenPending || reopenStatusPending}
                 reopening={reopenPending}
-                reopenDisabledReason={cursorReopenDisabledReason}
-                reopenHint={cursorReopenUnverifiedHint}
+                checkingReopenOutcome={checkingReopenOutcome}
+                reopenDisabledReason={checkingReopenOutcome ? undefined : cursorReopenDisabledReason}
+                reopenHint={checkingReopenOutcome ? undefined : cursorReopenUnverifiedHint}
                 onDelete={() => props.onRequestDelete(s)}
                 anchorPoint={menuAnchorPoint}
             />

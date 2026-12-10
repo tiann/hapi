@@ -287,11 +287,12 @@ export function SessionHeader(props: {
         }
     }, [githubPrAwarenessEnabled, primaryPrRef, prChipDisplay, prClockTick, t])
 
-    const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
+    const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasUnconfirmedReopen, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
         api,
         session.id,
         session.metadata?.flavor ?? null
     )
+    const checkingReopenOutcome = hasUnconfirmedReopen()
     const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
     const isReopening = useIsMutating({ mutationKey: sessionReopenMutationKey(session.id), exact: true }) > 0
     const isCheckingReopenStatus = useIsMutating({ mutationKey: sessionReopenStatusMutationKey(session.id), exact: true }) > 0
@@ -422,8 +423,13 @@ export function SessionHeader(props: {
             action: { label: t('dialog.reopen.checkingStatus'), onClick: () => {} },
         })
         try {
-            const { sessionId: targetId, status } = await readReopenStatus()
+            const result = await readReopenStatus()
             if (!isCurrentConnection()) return
+            if (!result) {
+                if (mountedSession.current === session.id) setReopenFeedback(null)
+                return
+            }
+            const { sessionId: targetId, status } = result
             if (status === 'online') reportReopenSuccess(targetId)
             else if (status === 'pending' || status === 'quarantined') {
                 reportReopenFailure(t(status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'), false, true)
@@ -431,7 +437,7 @@ export function SessionHeader(props: {
                 if (mountedSession.current === session.id) setReopenFeedback(null)
                 addToast({ title: t('dialog.reopen.replacementOffline'), body: title, sessionId: targetId, url: '',
                     sessionLinkLabel: t('session.action.view'), reopenFeedback: { key: session.id } })
-            } else reportReopenFailure(t('dialog.reopen.stillOffline'), true)
+            } else reportReopenFailure(t('dialog.reopen.stillOffline'), false, true)
         } catch (error) {
             reportReopenError(error, true)
         } finally {
@@ -441,13 +447,14 @@ export function SessionHeader(props: {
 
     const handleReopen = async (followReplacement = true) => {
         if (reopenInProgress.current || hasPendingLifecycleAction()) return
+        followReopenReplacement.current = followReplacement
+        if (hasUnconfirmedReopen()) return await checkReopenStatus()
         reopenInProgress.current = true
         unconfirmedNotice.current = null
-        followReopenReplacement.current = followReplacement
         if (mountedSession.current === session.id) setReopenFeedback(null)
         try {
             const result = await reopenSession()
-            reportReopenSuccess(result.sessionId)
+            if (result) reportReopenSuccess(result.sessionId)
         } catch (error) {
             reportReopenError(error)
         } finally {
@@ -783,14 +790,15 @@ export function SessionHeader(props: {
                 onSyncCodex={api && codexSessionId && !session.active ? handleSyncCodex : undefined}
                 onSyncPi={api && piSessionId && !session.active ? handleSyncPi : undefined}
                 onArchive={() => setArchiveOpen(true)}
-                onReopen={props.canReopen === false ? undefined : () => {
+                onReopen={!checkingReopenOutcome && props.canReopen === false ? undefined : () => {
                     menuAnchorRef.current?.focus({ preventScroll: true })
                     void handleReopen()
                 }}
                 lifecycleActionPending={isArchiving || isReopening || isCheckingReopenStatus}
                 reopening={isReopening}
-                reopenDisabledReason={props.reopenDisabledReason}
-                reopenHint={props.reopenHint}
+                checkingReopenOutcome={checkingReopenOutcome}
+                reopenDisabledReason={checkingReopenOutcome ? undefined : props.reopenDisabledReason}
+                reopenHint={checkingReopenOutcome ? undefined : props.reopenHint}
                 onDelete={() => setDeleteOpen(true)}
                 anchorPoint={menuAnchorPoint}
                 menuId={menuId}

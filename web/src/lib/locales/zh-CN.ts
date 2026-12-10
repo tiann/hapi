@@ -556,7 +556,7 @@ export default {
   'dialog.reopen.checkStatus': '检查状态',
   'dialog.reopen.checkingStatus': '正在检查状态…',
   'dialog.reopen.checkFailed': '请稍等片刻，再检查会话状态。',
-  'dialog.reopen.stillOffline': '会话仍未在线，可以重试重新打开。',
+  'dialog.reopen.stillOffline': '原会话当前离线，请稍后再次检查状态。',
   'dialog.reopen.replacementOffline': '替代会话当前离线',
   'dialog.reopen.runnerPending': '运行器仍在处理重新打开请求，请稍后再检查状态。',
   'dialog.reopen.cleanupPending': '运行器未能清理上一次重新打开的进程。请检查 HAPI 运行器，然后再次检查状态。',

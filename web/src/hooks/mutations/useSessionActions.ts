@@ -1,7 +1,7 @@
 import { useCallback } from 'react'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
-import type { ApiClient } from '@/api/client'
+import { ReopenResponseError, type ApiClient } from '@/api/client'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
@@ -11,6 +11,7 @@ import { composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { transferReopenDraft } from '@/hooks/useComposerDraft'
 import { useIsCurrentToastConnection, useRemoveReopenToast } from '@/lib/toast-context'
+import { isReopenUnconfirmed } from '@/lib/reopenError'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
@@ -20,6 +21,25 @@ export const sessionPinMutationKey = (sessionId: string | null) => ['session-pin
 const REOPEN_STATUS_TIMEOUT_MS = 15_000
 
 type ReopenStatus = 'online' | 'offline' | 'pending' | 'quarantined'
+type ReopenStatusResult = { sessionId: string; status: ReopenStatus }
+
+// A dismissed toast or an unmounted list does not resolve the Hub operation.
+// Scope the shared guard to the query client and authenticated connection.
+const unconfirmedReopens = new WeakMap<() => boolean, WeakMap<QueryClient, Set<string>>>()
+
+function getUnconfirmedReopens(connection: () => boolean, queryClient: QueryClient): Set<string> {
+    let clients = unconfirmedReopens.get(connection)
+    if (!clients) {
+        clients = new WeakMap()
+        unconfirmedReopens.set(connection, clients)
+    }
+    let sessions = clients.get(queryClient)
+    if (!sessions) {
+        sessions = new Set()
+        clients.set(queryClient, sessions)
+    }
+    return sessions
+}
 
 function classifyReopenStatus(session: Session): ReopenStatus {
     const piAttempt = session.metadata?.piResumeAttempt?.state
@@ -36,9 +56,11 @@ export function subscribeToConfirmedSessionLifecycle(queryClient: QueryClient, o
         if (event.type !== 'updated' || event.action.type !== 'success') return
         const [kind, sessionId] = event.mutation.options.mutationKey ?? []
         if (typeof sessionId !== 'string') return
+        const result = event.action.data
         if (kind === sessionArchiveMutationKey(null)[0]) onConfirmed(sessionId, 'archive')
-        else if (kind === sessionReopenMutationKey(null)[0]
-            || (kind === sessionReopenStatusMutationKey(null)[0] && event.mutation.state.data?.status === 'online')) {
+        else if ((kind === sessionReopenMutationKey(null)[0] && result)
+            || (kind === sessionReopenStatusMutationKey(null)[0] && (result?.status === 'online'
+                || (result?.status === 'offline' && result.sessionId !== sessionId)))) {
             onConfirmed(sessionId, 'reopen')
         }
     })
@@ -53,8 +75,9 @@ export function useSessionActions(
     abortSession: () => Promise<void>
     isAborting: boolean
     archiveSession: () => Promise<void>
-    reopenSession: () => Promise<ReopenSessionResponse>
-    checkReopenStatus: () => Promise<{ sessionId: string; status: ReopenStatus }>
+    reopenSession: () => Promise<ReopenSessionResponse | null>
+    checkReopenStatus: () => Promise<ReopenStatusResult | null>
+    hasUnconfirmedReopen: () => boolean
     hasPendingLifecycleAction: () => boolean
     switchSession: () => Promise<void>
     setPermissionMode: (mode: PermissionMode) => Promise<void>
@@ -77,6 +100,8 @@ export function useSessionActions(
     const queryClient = useQueryClient()
     const isCurrentConnection = useIsCurrentToastConnection()
     const removeReopenToast = useRemoveReopenToast()
+    const unconfirmed = getUnconfirmedReopens(isCurrentConnection, queryClient)
+    const hasUnconfirmedReopen = () => !!sessionId && unconfirmed.has(sessionId)
 
     const invalidateSession = async () => {
         if (!sessionId) return
@@ -91,11 +116,21 @@ export function useSessionActions(
     }
 
     const preserveReplacementDraft = async (sourceId: string, targetId: string) => {
-        if (sourceId === targetId || composerDraftWasHandedOff(sourceId)) return
-        retargetSharePendingTransfer(sourceId, targetId)
-        await transferReopenDraft(sourceId, targetId).catch((error: unknown) => {
-            console.warn('[composer-draft] transfer failed after reopen', error)
+        if (sourceId === targetId || composerDraftWasHandedOff(sourceId)) return true
+        let archivedDuringTransfer = false
+        const unsubscribe = subscribeToConfirmedSessionLifecycle(queryClient, (id, action) => {
+            if (id === targetId && action === 'archive') archivedDuringTransfer = true
         })
+        retargetSharePendingTransfer(sourceId, targetId)
+        try {
+            await transferReopenDraft(sourceId, targetId)
+        } catch (error) {
+            console.warn('[composer-draft] transfer failed after reopen', error)
+        } finally {
+            unsubscribe()
+        }
+        if (archivedDuringTransfer) removeReopenToast(sourceId)
+        return !archivedDuringTransfer
     }
 
     const refreshReopenTarget = (targetId: string) => {
@@ -127,24 +162,33 @@ export function useSessionActions(
         // Archive confirms cleanup, while SSE and refresh determine current presence.
         onSuccess: () => {
             if (!sessionId || !isCurrentConnection()) return
+            unconfirmed.delete(sessionId)
             removeReopenToast(sessionId)
             void invalidateSession()
         },
     })
 
-    const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({
+    const reopenMutation = useMutation<ReopenSessionResponse | null, Error, void>({
         mutationKey: sessionReopenMutationKey(sessionId),
         mutationFn: async () => {
             if (!api || !sessionId || !isCurrentConnection()) {
                 throw new Error('Session unavailable')
             }
-            const result = await api.reopenSession(sessionId)
+            if (hasUnconfirmedReopen()) throw new ReopenResponseError(new Error('A reopen is still unconfirmed'))
+            let result: ReopenSessionResponse
+            try {
+                result = await api.reopenSession(sessionId)
+            } catch (error) {
+                if (isCurrentConnection() && isReopenUnconfirmed(error)) unconfirmed.add(sessionId)
+                throw error
+            }
             if (!isCurrentConnection()) throw new Error('Connection changed')
-            await preserveReplacementDraft(sessionId, result.sessionId)
+            const canAnnounce = await preserveReplacementDraft(sessionId, result.sessionId)
             if (!isCurrentConnection()) throw new Error('Connection changed')
-            return result
+            unconfirmed.delete(sessionId)
+            return canAnnounce ? result : null
         },
-        onSuccess: ({ sessionId: targetId }) => refreshReopenTarget(targetId),
+        onSuccess: result => { if (result) refreshReopenTarget(result.sessionId) },
     })
 
     const reopenStatusMutation = useMutation({
@@ -153,11 +197,17 @@ export function useSessionActions(
             if (!api || !sessionId || !isCurrentConnection()) throw new Error('Session unavailable')
             const { session } = await api.getSession(sessionId, { signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS) })
             if (!isCurrentConnection()) throw new Error('Connection changed')
-            await preserveReplacementDraft(sessionId, session.id)
+            const canAnnounce = await preserveReplacementDraft(sessionId, session.id)
             if (!isCurrentConnection()) throw new Error('Connection changed')
-            return { sessionId: session.id, status: classifyReopenStatus(session) }
+            const status = classifyReopenStatus(session)
+            if (!canAnnounce || status === 'online' || (status === 'offline' && session.id !== sessionId)) {
+                unconfirmed.delete(sessionId)
+            } else {
+                unconfirmed.add(sessionId)
+            }
+            return canAnnounce ? { sessionId: session.id, status } : null
         },
-        onSuccess: ({ sessionId: targetId }) => refreshReopenTarget(targetId),
+        onSuccess: result => { if (result) refreshReopenTarget(result.sessionId) },
     })
 
     const switchMutation = useMutation({
@@ -367,6 +417,7 @@ export function useSessionActions(
         archiveSession: archiveMutation.mutateAsync,
         reopenSession: reopenMutation.mutateAsync,
         checkReopenStatus: reopenStatusMutation.mutateAsync,
+        hasUnconfirmedReopen,
         hasPendingLifecycleAction: () =>
             queryClient.isMutating({ mutationKey: sessionArchiveMutationKey(sessionId), exact: true }) > 0
             || queryClient.isMutating({ mutationKey: sessionReopenMutationKey(sessionId), exact: true }) > 0

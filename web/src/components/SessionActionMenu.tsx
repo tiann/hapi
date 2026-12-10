@@ -89,6 +89,7 @@ type SessionActionMenuProps = {
     /** Present on a group leader whose group still has sessions to archive. */
     onDissolveGroup?: () => void
     onReopen?: () => void
+    checkingReopenOutcome?: boolean
     lifecycleActionPending?: boolean
     reopening?: boolean
     reopenDisabledReason?: string
@@ -294,6 +295,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         onArchive,
         onDissolveGroup,
         onReopen,
+        checkingReopenOutcome = false,
         lifecycleActionPending = false,
         reopening = false,
         reopenDisabledReason,
@@ -601,7 +603,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                         {t('session.action.archive')}
                     </button>
                 ) : null}
-                {!sessionActive && (
+                {(!sessionActive || checkingReopenOutcome) && (
                     <>
                         {onReopen || reopening || reopenDisabledReason || reopenHint ? (
                             <>
@@ -622,12 +624,12 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                                 >
                                     {reopening ? <LoaderIcon aria-hidden="true" className="h-[18px] w-[18px] motion-safe:animate-spin" />
                                         : <ReopenIcon className="text-[var(--app-hint)]" />}
-                                    {t(reopening ? 'dialog.reopen.pending' : 'session.action.reopen')}
+                                    {t(reopening ? 'dialog.reopen.pending' : checkingReopenOutcome ? 'dialog.reopen.checkStatus' : 'session.action.reopen')}
                                 </button>
                                 <MenuHint id={`${resolvedMenuId}-reopen-hint`} text={reopenDisabledReason ?? reopenHint} />
                             </>
                         ) : null}
-                        <button
+                        {!sessionActive ? <button
                             type="button"
                             role="menuitem"
                             className={`${baseItemClassName} text-red-500 hover:bg-red-500/10`}
@@ -635,7 +637,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                         >
                             <TrashIcon className="text-red-500" />
                             {t('session.action.delete')}
-                        </button>
+                        </button> : null}
                     </>
                 )}
             </div>

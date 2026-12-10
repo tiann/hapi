@@ -517,7 +517,7 @@ export default {
   'dialog.reopen.error.notFound': 'HAPI がこのセッションを見つけられませんでした。セッション一覧を更新してください。',
   'dialog.reopen.error.rateLimited': 'リクエストが多すぎます。少し待ってから、もう一度お試しください。',
   'dialog.reopen.error.tryAgain': '少し待ってから、もう一度開いてください。',
-  'dialog.reopen.stillOffline': 'セッションはまだオフラインです。再開をお試しください。',
+  'dialog.reopen.stillOffline': '元のセッションはオフラインです。少し待ってから、もう一度状態を確認してください。',
   'dialog.reopen.replacementOffline': '引き継ぎ先のセッションはオフラインです',
   'dialog.reopen.runnerPending': 'ランナーはセッションの再開処理を続けています。少し待ってから、もう一度状態を確認してください。',
   'dialog.reopen.cleanupPending': 'ランナーは前回の再開処理を後片付けできませんでした。HAPI ランナーを確認してから、もう一度状態を確認してください。',

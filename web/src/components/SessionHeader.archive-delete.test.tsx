@@ -168,9 +168,10 @@ it.each([true, false])('keeps replacement recovery consistent with its entry poi
     await waitFor(() => expect(getSession).toHaveBeenCalledExactlyOnceWith('original', { signal: expect.any(AbortSignal) }))
 
     fireEvent.click(observer.getByTitle('More actions'))
-    expect(screen.getByRole('menuitem', { name: 'Reopen' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    expect(screen.getByRole('menuitem', { name: 'Check status' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Check status' }))
     expect(reopenSession).toHaveBeenCalledOnce()
+    expect(getSession).toHaveBeenCalledOnce()
 
     await act(async () => finishCheck({ session: { ...original, id: 'replacement', active: true } }))
     await waitFor(() => expect(toasts).toEqual(expect.arrayContaining([expect.objectContaining({

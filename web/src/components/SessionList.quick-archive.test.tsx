@@ -11,6 +11,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
 import { getLiveComposerDraft, useComposerDraft } from '@/hooks/useComposerDraft'
+import * as composerDraft from '@/hooks/useComposerDraft'
 import { SessionList } from './SessionList'
 import { SessionHeader } from './SessionHeader'
 
@@ -314,22 +315,68 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it('clears a sidebar recovery action when the header confirms a same-id reopen', async () => {
-        const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
-            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-            .mockResolvedValueOnce({ ok: true, sessionId: archived.id, resumed: true })
+    it.each(['header', 'sidebar'])('routes the %s menu to a status read for an unconfirmed sidebar reopen', async entry => {
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        const getSession = vi.fn(async () => ({ session: { id: archived.id, active: true } } as Awaited<ReturnType<ApiClient['getSession']>>))
         const headerSession = { ...archived, namespace: 'default', seq: 0, createdAt: 0, agentState: null,
             thinkingAt: 0, modelReasoningEffort: null, serviceTier: null } as Session
-        const { container } = renderList([other, archived], { reopenSession }, archived.id, headerSession)
+        const { container } = renderList([other, archived], { reopenSession, getSession }, archived.id, headerSession)
         const row = container.querySelector<HTMLElement>(`[data-session-row-id="${archived.id}"]`)!
         startReopen()
         await waitFor(() => expect(toasts).toMatchObject([{ action: { label: 'Check status' } }]))
         const detail = within(screen.getByTestId('detail'))
-        fireEvent.click(detail.getByTitle('More actions'))
-        fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
-        expect(await detail.findByText('Session reopened')).toBeVisible()
+        if (entry === 'header') fireEvent.click(detail.getByTitle('More actions'))
+        else fireEvent.contextMenu(within(row).getByRole('button', { name: /Archived chat/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Check status' }))
+        await waitFor(() => expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { signal: expect.any(AbortSignal) }))
+        expect(reopenSession).toHaveBeenCalledOnce()
+        if (entry === 'header') expect(await detail.findByText('Session reopened')).toBeVisible()
+        else await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened' }]))
         expect(within(row).queryByRole('button', { name: 'Check status' })).not.toBeInTheDocument()
-        expect(toasts).toEqual([])
+        if (entry === 'header') expect(toasts).toEqual([])
+    })
+
+    it('keeps checking the original offline session until the Hub resolves a replacement', async () => {
+        const targetId = 'late-cursor-replacement'
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        const getSession = vi.fn<() => ReturnType<ApiClient['getSession']>>()
+            .mockResolvedValueOnce({ session: { id: archived.id, active: false } } as Awaited<ReturnType<ApiClient['getSession']>>)
+            .mockResolvedValueOnce({ session: { id: targetId, active: true } } as Awaited<ReturnType<ApiClient['getSession']>>)
+        clearDraftAttachments(archived.id)
+        clearDraftAttachments(targetId)
+        const { onSelect } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]).toMatchObject({
+            title: 'Reopen status unknown', body: expect.stringContaining('The original session is offline'), action: { label: 'Check status' },
+        }))
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Session reopened', sessionId: targetId }))
+        expect(getSession).toHaveBeenCalledTimes(2)
+        expect(reopenSession).toHaveBeenCalledOnce()
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('does not announce a reopen after the replacement archives during draft transfer', async () => {
+        const target = makeSession({ id: 'archived-during-transfer' })
+        let finishTransfer!: () => void
+        const transfer = vi.spyOn(composerDraft, 'transferReopenDraft')
+            .mockReturnValue(new Promise<void>(resolve => { finishTransfer = resolve }))
+        const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: target.id, resumed: true }))
+        const archiveSession = vi.fn(async () => {})
+        const { client, container, onSelect } = renderList([other, archived, target], { reopenSession, archiveSession }, other.id)
+        startReopen()
+        await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith(archived.id, target.id))
+        const targetRow = container.querySelector<HTMLElement>(`[data-session-row-id="${target.id}"]`)!
+        fireEvent.click(within(targetRow).getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session archived' }]))
+        await act(async () => finishTransfer())
+        await waitFor(() => expect(client.isMutating()).toBe(0))
+        expect(toasts).toMatchObject([{ title: 'Session archived' }])
+        expect(toasts).toHaveLength(1)
+        expect(screen.queryByText('Session reopened')).not.toBeInTheDocument()
+        expect(onSelect).not.toHaveBeenCalled()
     })
 
     it.each(['sidebar', 'header'])('clears unresolved reopen feedback only after the %s confirms archive', async entry => {
