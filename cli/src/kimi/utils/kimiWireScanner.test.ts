@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appendFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -6,9 +6,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { convertKimiWireEvent, createKimiWireScanner, type KimiWireScanner } from './kimiWireScanner';
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 const hashPrefix = (content: string): string => createHash('sha256').update(content).digest('hex');
+
+// The watcher fires its own scans; defining it as a no-op keeps a test's
+// result to the scans the test runs itself.
+vi.mock('@/modules/watcher/startFileWatcher', () => ({
+    startFileWatcher: () => Object.assign(() => {}, { verifyIdentity: () => {} })
+}));
 
 describe('convertKimiWireEvent', () => {
     it('converts user prompts and steers', () => {
@@ -142,8 +146,7 @@ describe('kimiWireScanner', () => {
             wirePath,
             onEvent: (event) => events.push(event)
         });
-
-        await wait(300);
+        await scanner.flush();
         expect(events).toHaveLength(0);
 
         await appendFile(
@@ -154,7 +157,7 @@ describe('kimiWireScanner', () => {
             }) + '\n'
         );
 
-        await wait(700);
+        await scanner.flush();
         expect(events).toHaveLength(1);
         expect(events[0]?.type).toBe('context.append_loop_event');
     });
@@ -179,19 +182,112 @@ describe('kimiWireScanner', () => {
                 device: fileStats.dev,
                 inode: fileStats.ino,
                 offset: Buffer.byteLength(oldLine),
-                prefixHash: hashPrefix(oldLine)
+                prefixHash: hashPrefix(oldLine),
+                lockedSize: Buffer.byteLength(oldLine)
             },
             onEvent: (event) => events.push(event)
         });
-
-        await wait(300);
+        await scanner.flush();
         expect(events).toHaveLength(1);
         expect(events[0]).toMatchObject({
             type: 'turn.prompt',
             input: [{ type: 'text', text: 'confirming prompt' }]
         });
-        await wait(300);
+        await scanner.flush();
         expect(events).toHaveLength(1);
+    });
+
+    it('starts at the lock-confirmed size when the journal grew before this launch took its lock', async () => {
+        const oldLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'old' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const foreignLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'another holder turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, oldLine + foreignLine);
+        const fileStats = await stat(wirePath);
+
+        // The prefix still matches, but a previous lock holder appended the
+        // second record before this launch took over the session.
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: {
+                device: fileStats.dev,
+                inode: fileStats.ino,
+                offset: Buffer.byteLength(oldLine),
+                prefixHash: hashPrefix(oldLine),
+                lockedSize: fileStats.size
+            },
+            onEvent: (event) => events.push(event)
+        });
+        await scanner.flush();
+        expect(events).toHaveLength(0);
+
+        await appendFile(
+            wirePath,
+            JSON.stringify({
+                type: 'turn.prompt',
+                input: [{ type: 'text', text: 'our first turn' }],
+                origin: { kind: 'user' }
+            }) + '\n'
+        );
+        await scanner.flush();
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'our first turn' }]
+        });
+    });
+
+    it('mirrors records appended after lock confirmation and skips records appended before it', async () => {
+        const oldLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'old' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const foreignLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'previous holder turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const ourLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'our first prompt' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+
+        await writeFile(wirePath, oldLine);
+        const baselineStats = await stat(wirePath);
+        await appendFile(wirePath, foreignLine);
+        const lockedSize = (await stat(wirePath)).size;
+        await appendFile(wirePath, ourLine);
+        expect((await stat(wirePath)).size).toBeGreaterThan(lockedSize);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: {
+                device: baselineStats.dev,
+                inode: baselineStats.ino,
+                offset: baselineStats.size,
+                prefixHash: hashPrefix(oldLine),
+                lockedSize
+            },
+            onEvent: (event) => events.push(event)
+        });
+        await scanner.flush();
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'our first prompt' }]
+        });
+
+        await appendFile(wirePath, ourLine);
+        await scanner.flush();
+        expect(events).toHaveLength(2);
     });
 
     it('resumes a migrated journal at its end without replaying its kept turns', async () => {
@@ -216,6 +312,7 @@ describe('kimiWireScanner', () => {
             device: baselineStats.dev,
             inode: baselineStats.ino,
             offset: baselineStats.size,
+            lockedSize: baselineStats.size,
             prefixHash: hashPrefix(original)
         };
 
@@ -231,10 +328,10 @@ describe('kimiWireScanner', () => {
 
         scanner = await createKimiWireScanner({
             wirePath,
-            wireBaseline: baseline,
+            wireBaseline: { ...baseline, lockedSize: (await stat(wirePath)).size },
             onEvent: (event) => events.push(event)
         });
-        await wait(300);
+        await scanner.flush();
 
         // The historical boundary cannot be established, so the scanner
         // resumes at the migrated journal's end instead of replaying it.
@@ -252,7 +349,7 @@ describe('kimiWireScanner', () => {
             })
         ].join('\n') + '\n';
         await appendFile(wirePath, newTurn);
-        await wait(700);
+        await scanner.flush();
 
         expect(events).toHaveLength(3);
         expect(events[0]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'new prompt' }] });
@@ -283,6 +380,7 @@ describe('kimiWireScanner', () => {
             device: baselineStats.dev,
             inode: baselineStats.ino,
             offset: baselineStats.size,
+            lockedSize: baselineStats.size,
             prefixHash: hashPrefix(firstLine)
         };
 
@@ -301,8 +399,7 @@ describe('kimiWireScanner', () => {
             wireBaseline: baseline,
             onEvent: (event) => events.push(event)
         });
-
-        await wait(300);
+        await scanner.flush();
         // The copied prompt belongs to the resumed conversation already; only
         // the new turn is forwarded.
         expect(events).toHaveLength(1);
@@ -329,6 +426,7 @@ describe('kimiWireScanner', () => {
             device: baselineStats.dev,
             inode: baselineStats.ino,
             offset: baselineStats.size,
+            lockedSize: baselineStats.size,
             prefixHash: hashPrefix(firstLine)
         };
 
@@ -343,8 +441,7 @@ describe('kimiWireScanner', () => {
             wireBaseline: baseline,
             onEvent: (event) => events.push(event)
         });
-
-        await wait(300);
+        await scanner.flush();
         expect(events).toHaveLength(0);
 
         await appendFile(
@@ -355,11 +452,213 @@ describe('kimiWireScanner', () => {
                 origin: { kind: 'user' }
             }) + '\n'
         );
-        await wait(700);
+        await scanner.flush();
         expect(events).toHaveLength(1);
         expect(events[0]).toMatchObject({
             type: 'turn.prompt',
             input: [{ type: 'text', text: 'after replacement' }]
+        });
+    });
+
+    it('primes to EOF when the prefix fingerprint is missing and a larger journal replaces the baseline', async () => {
+        const baselineLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'baseline turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, baselineLine);
+        const baselineStats = await stat(wirePath);
+
+        const replacement = [
+            JSON.stringify({
+                type: 'turn.prompt',
+                input: [{ type: 'text', text: 'replayed first turn' }],
+                origin: { kind: 'user' }
+            }),
+            JSON.stringify({
+                type: 'turn.prompt',
+                input: [{ type: 'text', text: 'replayed second turn' }],
+                origin: { kind: 'user' }
+            })
+        ].join('\n') + '\n';
+        const replacementPath = join(testDir, 'wire-replacement.jsonl');
+        await writeFile(replacementPath, replacement);
+        await rename(replacementPath, wirePath);
+        const replacedStats = await stat(wirePath);
+        expect(replacedStats.ino).not.toBe(baselineStats.ino);
+        expect(replacedStats.size).toBeGreaterThan(baselineStats.size);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: {
+                device: baselineStats.dev,
+                inode: baselineStats.ino,
+                offset: baselineStats.size,
+                prefixHash: null,
+                lockedSize: replacedStats.size
+            },
+            onEvent: (event) => events.push(event)
+        });
+        await scanner.flush();
+        expect(events).toHaveLength(0);
+
+        await appendFile(
+            wirePath,
+            JSON.stringify({
+                type: 'turn.prompt',
+                input: [{ type: 'text', text: 'after attach' }],
+                origin: { kind: 'user' }
+            }) + '\n'
+        );
+        await scanner.flush();
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'after attach' }]
+        });
+    });
+
+    it('resumes a journal replaced after attach beyond the baseline at its current end', async () => {
+        const oldLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'old resumed turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const foreignLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'previous holder turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const ourLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'our first turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, oldLine);
+        const baselineStats = await stat(wirePath);
+        // The previous holder appended before this launch took the lock, so
+        // the scanner attaches beyond the prelaunch prefix.
+        await appendFile(wirePath, foreignLine);
+        const lockedSize = (await stat(wirePath)).size;
+        expect(lockedSize).toBeGreaterThan(baselineStats.size);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: {
+                device: baselineStats.dev,
+                inode: baselineStats.ino,
+                offset: baselineStats.size,
+                prefixHash: hashPrefix(oldLine),
+                lockedSize
+            },
+            onEvent: (event) => events.push(event)
+        });
+        await scanner.flush();
+        expect(events).toHaveLength(0);
+
+        await appendFile(wirePath, ourLine);
+        await scanner.flush();
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'our first turn' }] });
+
+        // The journal is replaced under a new inode by a copy of everything
+        // it held: only the end of the replacement bounds what is unmirrored.
+        const replacementPath = join(testDir, 'wire-replacement.jsonl');
+        await writeFile(replacementPath, oldLine + foreignLine + ourLine);
+        await rename(replacementPath, wirePath);
+        const replacedStats = await stat(wirePath);
+        expect(replacedStats.ino).not.toBe(baselineStats.ino);
+        expect(replacedStats.size).toBeGreaterThan(lockedSize);
+
+        await scanner.flush();
+        expect(events).toHaveLength(1);
+    });
+
+    it('reads a record split across scans after a lock-confirmed boundary below it', async () => {
+        const oldLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'old' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const foreignLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'previous holder turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const ourLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: '한국어 대화' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, oldLine + foreignLine);
+        const baselineStats = await stat(wirePath);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: {
+                device: baselineStats.dev,
+                inode: baselineStats.ino,
+                offset: Buffer.byteLength(oldLine),
+                prefixHash: hashPrefix(oldLine),
+                lockedSize: baselineStats.size
+            },
+            onEvent: (event) => events.push(event)
+        });
+        await scanner.flush();
+        expect(events).toHaveLength(0);
+
+        const splitAt = ourLine.indexOf('국') + 1;
+        await appendFile(wirePath, ourLine.slice(0, splitAt));
+        await scanner.flush();
+        expect(events).toHaveLength(0);
+
+        await appendFile(wirePath, ourLine.slice(splitAt));
+        await scanner.flush();
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: '한국어 대화' }]
+        });
+    });
+
+    it('reads from its start a journal replaced after attach, under a new inode, before any read past the prelaunch offset', async () => {
+        const oldLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'old resumed turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const newLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'replacement turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, oldLine);
+        const baselineStats = await stat(wirePath);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: {
+                device: baselineStats.dev,
+                inode: baselineStats.ino,
+                offset: baselineStats.size,
+                prefixHash: null,
+                lockedSize: baselineStats.size
+            },
+            onEvent: (event) => events.push(event)
+        });
+        await scanner.flush();
+        expect(events).toHaveLength(0);
+
+        const replacementPath = join(testDir, 'wire-replacement.jsonl');
+        await writeFile(replacementPath, newLine);
+        await rename(replacementPath, wirePath);
+        expect((await stat(wirePath)).ino).not.toBe(baselineStats.ino);
+
+        await scanner.flush();
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'replacement turn' }]
         });
     });
 
@@ -375,6 +674,7 @@ describe('kimiWireScanner', () => {
             device: baselineStats.dev,
             inode: baselineStats.ino,
             offset: baselineStats.size,
+            lockedSize: baselineStats.size,
             prefixHash: hashPrefix(oldLine)
         };
 
@@ -391,10 +691,10 @@ describe('kimiWireScanner', () => {
 
         scanner = await createKimiWireScanner({
             wirePath,
-            wireBaseline: baseline,
+            wireBaseline: { ...baseline, lockedSize: rewrittenStats.size },
             onEvent: (event) => events.push(event)
         });
-        await wait(300);
+        await scanner.flush();
 
         // The captured prefix is gone, so the rewritten records cannot be told
         // apart from already mirrored ones; the journal resumes at its end.
@@ -408,7 +708,7 @@ describe('kimiWireScanner', () => {
                 origin: { kind: 'user' }
             }) + '\n'
         );
-        await wait(700);
+        await scanner.flush();
         expect(events).toHaveLength(1);
         expect(events[0]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'appended after rewrite' }] });
     });
@@ -422,12 +722,64 @@ describe('kimiWireScanner', () => {
 
         const line = JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'hi' }], origin: { kind: 'user' } });
         await appendFile(wirePath, line.slice(0, 30));
-        await wait(300);
+        await scanner.flush();
         expect(events).toHaveLength(0);
 
         await appendFile(wirePath, line.slice(30) + '\n');
-        await wait(700);
+        await scanner.flush();
         expect(events).toHaveLength(1);
         expect(events[0]?.type).toBe('turn.prompt');
+    });
+});
+
+describe('kimiWireScanner split-point delivery', () => {
+    let testDir: string;
+    let wirePath: string;
+    let scanner: KimiWireScanner | null = null;
+    let events: unknown[] = [];
+
+    function recordLine(): Buffer {
+        return Buffer.from(JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: '한국어 대화 🌊' }],
+            origin: { kind: 'user' }
+        }) + '\n', 'utf8');
+    }
+
+    async function runSplitAt(k: number): Promise<void> {
+        await writeFile(wirePath, '');
+        const line = recordLine();
+        scanner = await createKimiWireScanner({ wirePath, onEvent: (event) => events.push(event) });
+        await scanner.flush();
+        await appendFile(wirePath, line.subarray(0, k));
+        await scanner.flush();
+        await appendFile(wirePath, line.subarray(k));
+        await scanner.flush();
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: '한국어 대화 🌊' }] });
+    }
+
+    beforeEach(async () => {
+        testDir = join(tmpdir(), `kimi-split-${Date.now()}-${Math.random()}`);
+        await mkdir(testDir, { recursive: true });
+        wirePath = join(testDir, 'wire.jsonl');
+        events = [];
+    });
+
+    afterEach(async () => {
+        if (scanner) await scanner.cleanup();
+        scanner = null;
+        if (existsSync(testDir)) await rm(testDir, { recursive: true, force: true });
+    });
+
+    it('delivers a record split at k=1', async () => runSplitAt(1));
+
+    it('delivers a record split at k=L-1', async () => runSplitAt(recordLine().length - 1));
+
+    it('delivers a record split inside a UTF-8 multibyte character', async () => {
+        const line = recordLine();
+        const at = line.indexOf(Buffer.from('한', 'utf8'));
+        expect(at).toBeGreaterThanOrEqual(0);
+        await runSplitAt(at + 1);
     });
 });

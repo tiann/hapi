@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { INCLUSIVE_INPUT_TOKEN_USAGE_MARKER } from '@hapi/protocol/usage';
 import { open, stat } from 'node:fs/promises';
 import { BaseSessionScanner, type SessionFileScanResult, type SessionFileScanStats } from '@/modules/common/session/BaseSessionScanner';
+
 import { logger } from '@/ui/logger';
 import type { CodexMessage } from '@/agent/messageConverter';
 import { hashKimiWirePrefix, type KimiWireBaseline } from './kimiWireFingerprint';
@@ -181,6 +182,8 @@ type KimiResumePosition = {
 };
 
 export interface KimiWireScanner {
+    /** Runs a scan now and resolves once it has forwarded its events. */
+    flush: () => Promise<void>;
     cleanup: () => Promise<void>;
 }
 
@@ -188,6 +191,9 @@ export async function createKimiWireScanner(opts: KimiWireScannerOptions): Promi
     const scanner = new KimiWireScannerImpl(opts);
     await scanner.start();
     return {
+        flush: async () => {
+            await scanner.flush();
+        },
         cleanup: async () => {
             await scanner.cleanup();
         }
@@ -198,7 +204,11 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
     private readonly wirePath: string;
     private readonly onEvent: (event: KimiWireEvent) => void;
     private readonly wireBaseline: KimiWireBaseline | undefined;
+
     private fileEpoch = 0;
+    // Set when the scanner attached beyond the prelaunch offset, where the
+    // captured prefix no longer bounds what was mirrored.
+    private attachedBeyondPrelaunchOffset = false;
     private fileState: {
         device: number;
         inode: number;
@@ -265,27 +275,64 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
 
     /**
      * Reuse the captured offset only while the journal still starts with the
-     * captured prefix. When it no longer does (kimi-code rewrites an older
-     * journal when a session is restored), the historical boundary cannot be
-     * established, so resume from the journal's current end; records written
-     * before the first read are not mirrored.
+     * captured prefix and had not grown before this launch acquired the session
+     * lock. Records added by an earlier holder, and journals with no
+     * fingerprint, have no mirrored boundary at the captured offset: resume at
+     * the lock boundary when the journal is still the one it was recorded
+     * against and reaches it, or at the journal's current end otherwise.
+     * Records written before the first read are not mirrored.
      */
     private async resolveResumePosition(): Promise<KimiResumePosition> {
         const baseline = this.wireBaseline;
         if (!baseline) {
             return { offset: 0, device: 0, inode: 0 };
         }
-        if (!baseline.prefixHash) {
-            return { offset: baseline.offset, device: baseline.device, inode: baseline.inode };
-        }
-        const prefixHash = await hashKimiWirePrefix(this.wirePath, baseline.offset);
+        // The lock boundary bounds unmirrored records on its own: every record
+        // before it predates the lock. The captured prefix decides only between
+        // the prelaunch offset and that boundary, and only when the journal had
+        // not grown before the lock.
+        const grewBeforeLock = baseline.lockedSize !== undefined && baseline.lockedSize > baseline.offset;
+        const prefixHash = !grewBeforeLock && baseline.prefixHash
+            ? await hashKimiWirePrefix(this.wirePath, baseline.offset)
+            : null;
         if (prefixHash !== null && prefixHash === baseline.prefixHash) {
             return { offset: baseline.offset, device: baseline.device, inode: baseline.inode };
         }
+        if (grewBeforeLock) {
+            // The matching check is skipped, so the attach position does not
+            // vouch for the captured prefix; nothing before the lock boundary
+            // was mirrored.
+            this.attachedBeyondPrelaunchOffset = true;
+        }
+        return await this.unmirroredResumePosition(baseline);
+    }
+
+    /**
+     * The lock boundary is a byte offset into the journal the locator recorded
+     * when this launch's lock was confirmed, so it bounds unmirrored records
+     * only while the same journal still reaches it. In every other case — a
+     * journal replaced before attach, one shortened below the boundary, or one
+     * attached beyond the prelaunch offset — no earlier offset bounds what hapi
+     * has not mirrored, and the journal is resumed at its current end.
+     */
+    private async unmirroredResumePosition(baseline: KimiWireBaseline): Promise<KimiResumePosition> {
         const current = await stat(this.wirePath).catch(() => null);
-        return current
-            ? { offset: current.size, device: current.dev, inode: current.ino }
-            : { offset: 0, device: baseline.device, inode: baseline.inode };
+        if (!current) {
+            const boundary = baseline.lockedSize;
+            const offset = typeof boundary === 'number' && boundary > 0 ? boundary : baseline.offset;
+            return { offset, device: baseline.device, inode: baseline.inode };
+        }
+        const sameJournal = current.dev === baseline.device && current.ino === baseline.inode;
+        if (sameJournal && baseline.lockedSize !== undefined) {
+            if (baseline.lockedSize > 0 && current.size >= baseline.lockedSize) {
+                return { offset: baseline.lockedSize, device: current.dev, inode: current.ino };
+            }
+            if (baseline.lockedSize === 0) {
+                const offset = current.size >= baseline.offset ? baseline.offset : current.size;
+                return { offset, device: current.dev, inode: current.ino };
+            }
+        }
+        return { offset: current.size, device: current.dev, inode: current.ino };
     }
 
     private async replacementKeepsBaseline(size: number): Promise<boolean> {
@@ -310,21 +357,31 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
             previous
             && (previous.device !== fileStats.dev || previous.inode !== fileStats.ino)
         );
+        const pastPrelaunchOffset = this.attachedBeyondPrelaunchOffset
+            || startOffset > (this.wireBaseline?.offset ?? 0);
         let effectiveStartOffset = startOffset;
         let partialLine = previous?.partialLine ?? Buffer.alloc(0);
         let nextLineIndex = previous?.nextLineIndex ?? 0;
 
         if (identityChanged || fileStats.size < effectiveStartOffset) {
-            // A journal that was replaced while this launch had not read past
-            // the prelaunch prefix may be a copy of it: the copied records
+            // A journal replaced under a new inode while this launch had not
+            // read past the prelaunch offset, and whose content still starts
+            // with the captured prefix, is a copy of it: the copied records
             // already belong to the resumed conversation, so the scan
-            // continues after them. Any other replacement is a new journal and
-            // is read from its start.
+            // continues after them. A replacement of a journal that had read
+            // past the prelaunch offset, or of one attached beyond it, is
+            // resumed from its current end: reading it from its start would
+            // mirror pre-lock history and copied records again. Any other
+            // replacement — including one under a new inode when no read has
+            // passed the prelaunch offset but the prefix cannot be fingerprinted
+            // — is a new journal and is read from its start.
             const copiedPrefix = identityChanged
-                && effectiveStartOffset <= (this.wireBaseline?.offset ?? 0)
+                && !pastPrelaunchOffset
                 && await this.replacementKeepsBaseline(fileStats.size);
             if (!copiedPrefix) {
-                effectiveStartOffset = 0;
+                effectiveStartOffset = identityChanged && pastPrelaunchOffset
+                    ? fileStats.size
+                    : 0;
                 partialLine = Buffer.alloc(0);
                 nextLineIndex = 0;
             }

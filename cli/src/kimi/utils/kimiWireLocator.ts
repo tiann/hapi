@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { logger } from '@/ui/logger';
 import { getKimiCodeHome } from './config';
@@ -42,6 +43,9 @@ const DEFAULT_LOCATOR_INTERVAL_MS = 500;
 // time and kimi-code creating the session directory or stamping its session
 // lock right after.
 const STARTUP_GRACE_MS = 2000;
+
+/** Bytes searched from the measured end for the last record terminator. */
+const RECORD_BOUNDARY_TAIL_BYTES = 64 * 1024;
 
 const WORKDIR_KEY_PREFIX = 'wd_';
 const WORKDIR_HASH_LENGTH = 12;
@@ -113,6 +117,9 @@ class KimiWireLocatorImpl {
     private readonly onLocated: KimiWireLocatorOptions['onLocated'];
     private readonly onAmbiguous?: KimiWireLocatorOptions['onAmbiguous'];
     private readonly initialSessionIds = new Set<string>();
+    // Journal boundary recorded when this launch's lock was first confirmed,
+    // and the file identity it belongs to. Later polls reuse it.
+    private lockBoundary: { device: number; inode: number; size: number } | null = null;
     private resumeWireBaseline: { size: number; mtimeMs: number; device: number; inode: number; prefixHash: string | null; content: Buffer | null } | null = null;
     // File identity a confirmed identical comparison belongs to; polls skip
     // rehashing while the candidate still matches it.
@@ -336,8 +343,22 @@ class KimiWireLocatorImpl {
             const sessionDir = join(this.workspaceDir, entry.name);
             const wirePath = getKimiWirePath(sessionDir);
             const statePath = getKimiStatePath(sessionDir);
-            const wireStats = await stat(wirePath).catch(() => null);
-            if (!wireStats || !wireStats.isFile()) {
+            let wireStats: Stats | null = null;
+            let wireStatFailure: unknown = null;
+            try {
+                wireStats = await stat(wirePath);
+            } catch (error) {
+                wireStatFailure = error;
+            }
+            if (wireStatFailure !== null || wireStats === null || !wireStats.isFile()) {
+                // The journal this poll would measure cannot be stat'd; the poll
+                // is skipped and retried, logged so it is not silent.
+                if (this.resumeSessionId) {
+                    logger.debug(
+                        `[kimi-wire-locator] Could not measure resumed kimi journal at ${wirePath}; skipping this poll`,
+                        wireStatFailure ?? 'not a regular file'
+                    );
+                }
                 continue;
             }
 
@@ -365,13 +386,25 @@ class KimiWireLocatorImpl {
                 continue;
             }
 
-            if (this.resumeSessionId && this.resumeWireBaseline) {
+            // A resume publishes only with its lock boundary: without it the
+            // scanner cannot tell records written before the lock from records
+            // written after. The next poll retries the measurement.
+            let resumeLockedStats: Stats | null = null;
+            if (this.resumeWireBaseline) {
+                const boundary = await this.lockBoundaryFor(wirePath, wireStats);
+                if (boundary === 'replaced' || boundary === null) {
+                    continue;
+                }
+                resumeLockedStats = boundary;
+            }
+
+            if (this.resumeSessionId && this.resumeWireBaseline && resumeLockedStats) {
                 const baseline = this.resumeWireBaseline;
-                if (wireStats.size < baseline.size) {
+                if (resumeLockedStats.size < baseline.size) {
                     // A truncation or incomplete rewrite can land between polls.
                     // Keep polling until the journal holds at least one complete
                     // record that shows a change from the baseline.
-                    if (wireStats.size === 0) {
+                    if (resumeLockedStats.size === 0) {
                         continue;
                     }
                     const currentContent = await this.readCompleteWireRecord(wirePath);
@@ -386,10 +419,10 @@ class KimiWireLocatorImpl {
                     if (baseline.content === null) {
                         continue;
                     }
-                } else if (wireStats.size === baseline.size) {
-                    if (wireStats.mtimeMs === baseline.mtimeMs
-                        && wireStats.dev === baseline.device
-                        && wireStats.ino === baseline.inode) {
+                } else if (resumeLockedStats.size === baseline.size) {
+                    if (resumeLockedStats.mtimeMs === baseline.mtimeMs
+                        && resumeLockedStats.dev === baseline.device
+                        && resumeLockedStats.ino === baseline.inode) {
                         // Same file identity at the same size and mtime: nothing to publish.
                         continue;
                     }
@@ -404,7 +437,7 @@ class KimiWireLocatorImpl {
                     // Rehashing the whole journal on every poll costs a full read
                     // while the resumed TUI stays idle, so a confirmed identical
                     // comparison is reused until the file identity changes.
-                    if (this.matchesIdenticalCache(wireStats)) {
+                    if (this.matchesIdenticalCache(resumeLockedStats)) {
                         continue;
                     }
                     const prefixHash = await hashKimiWirePrefix(wirePath, baseline.size);
@@ -413,11 +446,11 @@ class KimiWireLocatorImpl {
                     }
                     if (prefixHash === baseline.prefixHash) {
                         this.identicalReplacement = {
-                            device: wireStats.dev,
-                            inode: wireStats.ino,
-                            size: wireStats.size,
-                            mtimeMs: wireStats.mtimeMs,
-                            ctimeMs: wireStats.ctimeMs
+                            device: resumeLockedStats.dev,
+                            inode: resumeLockedStats.ino,
+                            size: resumeLockedStats.size,
+                            mtimeMs: resumeLockedStats.mtimeMs,
+                            ctimeMs: resumeLockedStats.ctimeMs
                         };
                         continue;
                     }
@@ -435,17 +468,100 @@ class KimiWireLocatorImpl {
                 sessionId: entry.name,
                 wirePath,
                 statePath,
-                ...(this.resumeWireBaseline ? {
+                ...(this.resumeWireBaseline && resumeLockedStats && this.lockBoundary ? {
                     wireBaseline: {
                         device: this.resumeWireBaseline.device,
                         inode: this.resumeWireBaseline.inode,
                         offset: this.resumeWireBaseline.size,
-                        prefixHash: this.resumeWireBaseline.prefixHash
+                        prefixHash: this.resumeWireBaseline.prefixHash,
+                        lockedSize: this.lockBoundary.size
                     }
                 } : {})
             });
         }
         return candidates;
+    }
+
+    /**
+     * The journal boundary for a session whose lock names this launch. The
+     * boundary is recorded on the first such poll and reused on every later
+     * one, so an append made between two settled polls stays after the
+     * boundary and is mirrored. It is the end of the last complete record at
+     * or before the size measured after the lock read, so a record still being
+     * written at that moment is read from its start. Returns 'replaced' when
+     * the journal is no longer the file the recorded boundary belongs to, so
+     * the poll skips it, and null when the boundary cannot be measured. Every
+     * skip is logged so a journal that stays unreadable is not retried silently.
+     */
+    private async lockBoundaryFor(wirePath: string, before: Stats): Promise<Stats | 'replaced' | null> {
+        const recorded = this.lockBoundary;
+        if (recorded && recorded.device === before.dev && recorded.inode === before.ino) {
+            return before;
+        }
+        if (recorded) {
+            // A later journal is not the one the boundary was recorded against.
+            this.lockBoundary = null;
+        }
+        let after: Stats | null = null;
+        let failure: unknown = null;
+        try {
+            after = await stat(wirePath);
+        } catch (error) {
+            failure = error;
+        }
+        if (failure !== null || after === null || !after.isFile()) {
+            logger.debug(
+                `[kimi-wire-locator] Could not measure resumed kimi journal at ${wirePath}; skipping this poll`,
+                failure ?? 'not a regular file'
+            );
+            return null;
+        }
+        if (after.dev !== before.dev || after.ino !== before.ino) {
+            // The journal read here is not the one whose size was measured; the
+            // next poll measures the replacement instead.
+            logger.debug(`[kimi-wire-locator] Resumed kimi journal was replaced at ${wirePath}; skipping this poll`);
+            return 'replaced';
+        }
+        const size = await this.completeRecordEnd(wirePath, after.size);
+        if (size === null) {
+            logger.debug(
+                `[kimi-wire-locator] Could not find a record boundary in resumed kimi journal at ${wirePath}; skipping this poll`
+            );
+            return null;
+        }
+        this.lockBoundary = { device: after.dev, inode: after.ino, size };
+        return after;
+    }
+
+    /**
+     * End of the last complete record at or before `size`: one past the last
+     * newline at or before that point. Scans backward in chunks so a complete
+     * record earlier than the last tail window is still found. Returns 0 only
+     * when no complete record ends before `size`. Returns null when the
+     * boundary cannot be measured, so the poll retries fail-closed.
+     */
+    private async completeRecordEnd(wirePath: string, size: number): Promise<number | null> {
+        let end = size;
+        while (end > 0) {
+            const from = Math.max(0, end - RECORD_BOUNDARY_TAIL_BYTES);
+            const length = end - from;
+            let chunk: Buffer;
+            try {
+                chunk = await readFileRange(wirePath, from, length);
+            } catch (error) {
+                logger.debug(`[kimi-wire-locator] Failed to read the tail of ${wirePath}: ${error}`);
+                return null;
+            }
+            const newline = chunk.lastIndexOf(0x0a);
+            if (newline !== -1) {
+                return from + newline + 1;
+            }
+            if (from === 0) {
+                return 0;
+            }
+            end = from;
+        }
+        return 0;
     }
 
     private async readCompleteWireRecord(wirePath: string): Promise<Buffer | null> {
@@ -496,4 +612,23 @@ class KimiWireLocatorImpl {
 function normalizePath(value: string): string {
     const normalized = resolve(value);
     return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+async function readFileRange(filePath: string, startOffset: number, length: number): Promise<Buffer> {
+    const content = Buffer.allocUnsafe(length);
+    let bytesRead = 0;
+    const handle = await open(filePath, 'r');
+    try {
+        while (bytesRead < length) {
+            const result = await handle.read(content, bytesRead, length - bytesRead, startOffset + bytesRead);
+            if (result.bytesRead === 0) break;
+            bytesRead += result.bytesRead;
+        }
+    } finally {
+        await handle.close();
+    }
+    if (bytesRead < length) {
+        throw new Error(`Journal ended after ${bytesRead} of ${length} bytes`);
+    }
+    return content;
 }
