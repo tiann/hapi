@@ -35,7 +35,7 @@ import type { HapiSessionExportResult } from '@hapi/protocol/sessionExport'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 import { clearAgentTerminalBuffer } from '../socket/agentTerminalBuffer'
 import type { SSEManager } from '../sse/sseManager'
-import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
+import { CursorLegacyMigrator, minLegacyBlobsForMessageCount, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
 import { toAttachedJob } from '../store/sessionJobs'
 import {
     buildJobTerminalWakePrompt,
@@ -5412,6 +5412,10 @@ export class SyncEngine {
             // meant to clean up — refusing here would defeat the whole
             // point and silently fall back to the legacy launcher forever.
             const outcome = await migrator.migrateOne(session, { forceArchiveRunning: true })
+            if (!outcome.ok && outcome.reason === 'cross_host_session' && await this.upgradeCursorStoreOnOwningRunner(session, namespace)) {
+                bannerCleanupNeeded = false
+                return this.sessionCache.getSessionByNamespace(session.id, namespace) ?? session
+            }
             if (outcome.ok) {
                 console.info('[auto-migrate] success', {
                     sessionId: session.id,
@@ -5484,6 +5488,32 @@ export class SyncEngine {
             }
         }
         return session
+    }
+
+    /**
+     * The legacy store lives on another host: ask the owning runner to copy and
+     * ACP-verify it, then flip. Only a copy made by this call is trusted; an ACP
+     * store that already exists is never replaced and may be stale, so the
+     * session stays on stream-json.
+     */
+    private async upgradeCursorStoreOnOwningRunner(session: Session, namespace: string): Promise<boolean> {
+        const md = session.metadata
+        if (!md?.machineId || !md.cursorSessionId) return false
+        const owner = this.resolveOnlineMachineForSession(session, namespace, { strictMachineId: true })
+        // Older runners ignore the history floor, so they are never asked to copy.
+        if (!owner?.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.CursorLegacyUpgrade)) return false
+        const copy = await this.rpcGateway.prepareCursorImportForMachine(owner.id, md.cursorSessionId, md.path, {
+            minBlobCount: minLegacyBlobsForMessageCount(this.store.messages.countMessages(session.id))
+        })
+        const flip = copy.success && copy.sourceFormat === 'legacy'
+            ? this.flipCursorSessionProtocolToAcp(session.id, namespace, null).result
+            : null
+        console.info('[auto-migrate] owning runner upgrade', {
+            sessionId: session.id, machineId: owner.id, flip,
+            sourceFormat: copy.success ? copy.sourceFormat : undefined,
+            refusal: copy.success ? undefined : copy.reason
+        })
+        return flip === 'success'
     }
 
     /**
@@ -5709,6 +5739,10 @@ export class SyncEngine {
         // synchronously before resuming. The user sees the regular session
         // loading state for ~3–5s longer; the session opens as ACP.
         const session = await this.maybeAutoMigrateLegacyCursorSession(initialSession, namespace)
+        // The migrate step can take seconds; a terminal may have reopened the session meanwhile.
+        if (this.sessionCache.getSessionByNamespace(access.sessionId, namespace)?.active) {
+            return { type: 'success', sessionId: access.sessionId }
+        }
 
         const targetResult = this.resolveLocalResumeTarget(access.sessionId, namespace)
         let flavor: AgentFlavor
