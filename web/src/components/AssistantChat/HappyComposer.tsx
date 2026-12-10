@@ -4,7 +4,7 @@ import {
     getPermissionModeOptionsForFlavor,
     type CopilotAgentMode
 } from '@hapi/protocol'
-import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react'
+import { ComposerPrimitive, useAui, useAuiState, type Attachment } from '@assistant-ui/react'
 import { flushTapSync } from '@assistant-ui/tap'
 import {
     type ChangeEvent as ReactChangeEvent,
@@ -49,7 +49,7 @@ import { supportsEffort, supportsModelChange, usesModelReasoningEffort, PI_THINK
 import type { PiThinkingLevel } from '@hapi/protocol'
 import { markSkillUsed } from '@/lib/recent-skills'
 import { useComposerDraft } from '@/hooks/useComposerDraft'
-import type { AttachmentDraftInput } from '@/lib/composer-attachment-drafts'
+import { saveDraftAttachments, type AttachmentDraftInput } from '@/lib/composer-attachment-drafts'
 import { persistInactiveComposerAttachments, setComposerDraftSnapshot, updateComposerDraftTextSnapshot, attachmentDraftRevision, resetInactiveComposerAttachmentVisibility } from '@/lib/composer-draft-transfer'
 import { useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
 import { FloatingOverlay } from '@/components/ChatInput/FloatingOverlay'
@@ -704,7 +704,7 @@ export function HappyComposer(props: {
         onEdit: handleRichEdit,
     } = useRichComposerBridge(api, setInputState, sendError, onClearSendError, recordUserEdit)
 
-    const attachmentDrafts = orderedAttachments.flatMap((attachment) => {
+    const toAttachmentDrafts = (items: readonly Attachment[]) => items.flatMap((attachment) => {
         if (!attachment.file) return []
         const upload = attachment as typeof attachment & { path?: string; previewUrl?: string; uploadSessionId?: string }
         return [{
@@ -715,6 +715,7 @@ export function HappyComposer(props: {
             uploadSessionId: upload.uploadSessionId,
         }]
     })
+    const attachmentDrafts = toAttachmentDrafts(orderedAttachments)
     const attachmentRevision = attachmentDraftRevision(attachmentDrafts)
     const latestComposerTextRef = useRef(composerText)
     latestComposerTextRef.current = composerText
@@ -1544,6 +1545,7 @@ export function HappyComposer(props: {
     const [longPaste, setLongPaste] = useState<(LongPaste & { generation: number }) | null>(null)
     const textAttachmentsEnabled = active && !controlsDisabled && pendingSchedule == null && props.attachmentsEnabled !== false
     const canAttachLongPaste = textAttachmentsEnabled && !isUploadingPaste && longPaste?.draft === composerText
+        && draftHydration.complete && draftHydration.sessionId === sessionId
         && longPaste.generation === userEditGenerationRef.current
 
     useLayoutEffect(() => () => {
@@ -1569,21 +1571,28 @@ export function HappyComposer(props: {
         const unsubscribe = composer.subscribe(() => {
             if (composer.getState().text !== draft) upload.cancelled = true
         })
+        const draftUnchanged = () => !upload.cancelled && composer.getState().text === draft
+            && generation === userEditGenerationRef.current
         try {
             const uploaded = await composer.addAttachment(file).then(() => true, (error) => {
                 console.error('Error attaching pasted text:', error)
                 return false
             })
             const current = composer.getState()
-            const index = current.attachments.findIndex((item) => item.file === file)
-            const attachment = current.attachments[index]
+            const attachment = current.attachments.find((item) => item.file === file)
             const path = (attachment as { path?: string } | undefined)?.path
-            if (uploaded && attachment?.status.type === 'requires-action' && typeof path === 'string' && path.length > 0
-                && !upload.cancelled && current.text === draft && generation === userEditGenerationRef.current) {
-                composer.setText(draft.slice(0, start) + draft.slice(end))
-            } else if (attachment) {
-                await composer.getAttachmentByIndex(index).remove()
+            if (uploaded && attachment?.status.type === 'requires-action' && typeof path === 'string' && path.length > 0 && draftUnchanged()) {
+                // The shortened text is saved separately from attachment drafts.
+                const saved = !sessionId || (typeof indexedDB !== 'undefined' && await saveDraftAttachments(
+                    sessionId, toAttachmentDrafts(orderItemsById(current.attachments, attachmentOrderRef.current)),
+                ).then(() => true, () => false))
+                if (saved && draftUnchanged() && composer.getState().attachments.includes(attachment)) {
+                    composer.setText(draft.slice(0, start) + draft.slice(end))
+                    return
+                }
             }
+            const index = composer.getState().attachments.findIndex((item) => item.file === file)
+            if (index >= 0) await composer.getAttachmentByIndex(index).remove()
         } catch (error) {
             console.error('Error completing pasted text attachment:', error)
         } finally {

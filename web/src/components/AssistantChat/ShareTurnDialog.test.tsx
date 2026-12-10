@@ -14,6 +14,10 @@ vi.mock('html2canvas-pro', () => ({
 }))
 
 const snapshots = [{
+    html: '<div><div data-hapi-collapsible="true" class="max-h-60 overflow-hidden">long prompt</div></div>',
+    text: 'long prompt',
+    role: 'user' as const,
+}, {
     html: `
         <div data-hapi-message-role="assistant">
             <div data-hapi-generated-media-id="generated-1" data-hapi-generated-media-file-name="fixture.zip">
@@ -55,6 +59,7 @@ describe('ShareTurnDialog generated-file lifecycle', () => {
         const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click')
         const view = renderDialog(getGeneratedMediaBlob)
 
+        expect((await screen.findByText('long prompt')).className).toBe('')
         fireEvent.click(await screen.findByRole('button', { name: 'Prepare download' }))
         await waitFor(() => expect(getGeneratedMediaBlob).toHaveBeenCalledWith('generated-1'))
 
@@ -80,27 +85,6 @@ describe('ShareTurnDialog generated-file lifecycle', () => {
         expect(createObjectUrl).not.toHaveBeenCalled()
         expect(anchorClick).not.toHaveBeenCalled()
     })
-})
-
-it('shares the whole prompt when it starts collapsed', async () => {
-    render(
-        <I18nProvider>
-            <ShareTurnDialog
-                isOpen
-                title="Long prompt"
-                metadataItems={[]}
-                sourceSnapshots={[{
-                    html: '<div><div data-hapi-collapsible="true" class="max-h-60 overflow-hidden">long prompt</div></div>',
-                    text: 'long prompt',
-                    role: 'user' as const,
-                }]}
-                onClose={vi.fn()}
-            />
-        </I18nProvider>
-    )
-
-    await waitFor(() => expect(document.querySelector('[data-hapi-collapsible]')).not.toBeNull())
-    expect(document.querySelector('[data-hapi-collapsible]')?.className).toBe('')
 })
 
 describe('inlineBlobImageSources', () => {

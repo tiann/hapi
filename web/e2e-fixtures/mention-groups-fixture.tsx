@@ -37,7 +37,7 @@ function Fixture() {
         isSending: false, isRunning: false, onSendMessage: () => {}, onAbort: async () => {}, attachmentAdapter, allowSendWhenInactive: true })
     return <AssistantRuntimeProvider runtime={runtime}>
         <main className="mx-auto max-w-3xl pt-80">
-            <HappyComposer agentFlavor="codex" active={active} allowSendWhenInactive autocompleteSuggestions={suggest} />
+            <HappyComposer sessionId={session.id} agentFlavor="codex" active={active} allowSendWhenInactive autocompleteSuggestions={suggest} />
         </main>
     </AssistantRuntimeProvider>
 }

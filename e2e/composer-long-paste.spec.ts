@@ -16,9 +16,20 @@ for (const richMentions of ['0', '1']) {
         const offer = (page: Page) => page.getByRole('button', { name: 'Attach as .txt instead' })
 
         test.use({ permissions: ['clipboard-read', 'clipboard-write'], serviceWorkers: 'block' })
-
-        for (const outcome of ['success', 'rejected', 'edited']) {
+        for (const outcome of ['success', 'rejected', 'edited', 'storage-abort']) {
             test(`keeps the draft until the upload settles (${outcome})`, async ({ page }) => {
+                if (outcome === 'storage-abort') await page.addInitScript(() => {
+                    const put = IDBObjectStore.prototype.put
+                    IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+                        const request = put.apply(this, args)
+                        const transaction = this.transaction
+                        if (transaction.db.name === 'hapi-composer-drafts' && this.name === 'attachments') {
+                            transaction.addEventListener('abort', () => sessionStorage.setItem('draft-write-aborted', '1'))
+                            request.addEventListener('success', () => transaction.abort())
+                        }
+                        return request
+                    }
+                })
                 let finishUpload!: () => void
                 const pendingUpload = new Promise<void>((resolve) => { finishUpload = resolve })
                 await page.route(uploadUrl, async (route) => {
@@ -61,6 +72,11 @@ for (const richMentions of ['0', '1']) {
                 } else {
                     await expect(attachment).toHaveCount(0)
                     await expect.poll(() => read(page)).toBe(original + text + (outcome === 'edited' ? ' edited' : ''))
+                    if (outcome === 'storage-abort') {
+                        await expect.poll(() => page.evaluate(() => sessionStorage.getItem('draft-write-aborted'))).toBe('1')
+                        await page.reload()
+                        await expect.poll(() => read(page)).toBe(original + text)
+                    }
                 }
             })
         }
