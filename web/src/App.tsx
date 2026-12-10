@@ -105,6 +105,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const pushEnrollDelayRef = useRef(PUSH_ENROLL_RETRY_BASE_MS)
     const pushEnrollGenerationRef = useRef(0)
     const hadTokenRef = useRef(false)
+    const everHadTokenRef = useRef(false)
     const bootReconciledRef = useRef(false)
     const identityChangeDetectedRef = useRef(false)
     // The audience the service worker was last told about, as a dedupe key.
@@ -137,7 +138,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         identityChangeDetectedRef.current = true
         reloadForIdentityChange()
     }, [baseUrl, resetPushEnrollment])
-    const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
+    const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
     const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
@@ -146,6 +147,9 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     useEffect(() => {
         if (token) {
             hadTokenRef.current = true
+            // A later settled error is proof of sign-out only if this tab once
+            // held a token; an initial exchange failure proves nothing.
+            everHadTokenRef.current = true
             return
         }
         if (hadTokenRef.current) {
@@ -186,29 +190,58 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     useEffect(() => {
         if (bootReconciledRef.current || identityChangeDetectedRef.current) return
         if (isAuthSourceLoading || isAuthLoading) return
+        if (discoveryFailed) return
         if (authSource?.type === 'cloudflareAccess' && !token && !authError) return
+        // Without a proven identity (token, binding screen, explicit sign-out,
+        // or a rejection after this tab held a token) the boot cannot say the
+        // marker is stale, so clearing waits for a settled state that can.
+        const hasProvenIdentity = Boolean(token) || needsBinding || signedOut
+            || (Boolean(authError) && everHadTokenRef.current) || !authSource
+        if (!hasProvenIdentity) return
         bootReconciledRef.current = true
         reconcileIdentityOnBoot(baseUrl, token ? decodeJwtIdentityKey(token) : null, queryClient, clearAudienceForBoot)
-    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, authSource, authError, queryClient, clearAudienceForBoot])
+    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, queryClient, clearAudienceForBoot])
 
     // The worker's audience record is shared by all tabs. A second tab still
-    // discovering Access must not say "signed out" and delete it: that would
-    // strip the first tab's tagged notifications to generic ones with no
-    // repost. Wait for a settled state before posting anything.
+    // discovering Access, or whose discovery failed, must not say "signed out"
+    // and delete it: that would strip the first tab's tagged notifications to
+    // generic ones with no repost. Only proven sign-out states may clear.
     const accessDiscoveryPending = authSource?.type === 'cloudflareAccess' && !token && !authError
-    const pushAudienceSettled = !isAuthSourceLoading && !isAuthLoading && !needsBinding
-        && !accessDiscoveryPending && (Boolean(token) || !authSource || Boolean(authError))
+    const audienceProvenSignedOut = needsBinding || signedOut || (Boolean(authError) && everHadTokenRef.current)
+    const pushAudienceSettled = !isAuthSourceLoading && !isAuthLoading
+        && !accessDiscoveryPending && !discoveryFailed
+        && (Boolean(token) || audienceProvenSignedOut || !authSource)
     // Keep the service worker's stored audience in step with the app's active
     // identity: set on sign-in, replaced on an identity switch, cleared on
-    // sign-out. A same-identity token refresh keeps the same audience and is
-    // deduped, so the worker is only told when the identity actually moves.
+    // proven sign-out. Re-posting the same audience is cheap and repairs the
+    // shared record when it was deleted externally.
     useEffect(() => {
         if (!pushAudienceSettled) return
         const audience = pushAudienceFromToken(token)
         const dedupeKey = audience ? `${audience.ns}\u0000${audience.sub}` : null
-        if (lastPostedPushAudienceRef.current === dedupeKey) return
+        if (lastPostedPushAudienceRef.current === dedupeKey) {
+            if (audience) postPushAudience(audience)
+            return
+        }
         lastPostedPushAudienceRef.current = dedupeKey
         postPushAudience(audience)
+    }, [token, pushAudienceSettled])
+    // A record deleted while this tab is idle is repaired as soon as the tab
+    // is seen again, without waiting for the next token refresh.
+    useEffect(() => {
+        if (!pushAudienceSettled || !token) return
+        const audience = pushAudienceFromToken(token)
+        if (!audience) return
+        const repost = () => postPushAudience(audience)
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'visible') repost()
+        }
+        window.addEventListener('focus', repost)
+        document.addEventListener('visibilitychange', onVisibilityChange)
+        return () => {
+            window.removeEventListener('focus', repost)
+            document.removeEventListener('visibilitychange', onVisibilityChange)
+        }
     }, [token, pushAudienceSettled])
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null

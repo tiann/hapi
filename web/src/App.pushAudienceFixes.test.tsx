@@ -1,0 +1,165 @@
+// @vitest-environment-options { "url": "http://hub.test/" }
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { I18nProvider } from '@/lib/i18n-context'
+import { useAppContext } from '@/lib/app-context'
+
+vi.mock('@/lib/identity-switch', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
+    return { ...actual, reloadForIdentityChange: vi.fn() }
+})
+
+vi.mock('@tanstack/react-router', () => ({
+    Outlet: () => {
+        const { api } = useAppContext()
+        return <button type="button" onClick={() => void api.getSessions().catch(() => {})}>Fetch Sessions</button>
+    },
+    useLocation: ({ select }: { select: (loc: { pathname: string }) => unknown }) => select({ pathname: '/sessions' }),
+    useMatchRoute: () => () => false,
+    useNavigate: () => vi.fn(),
+    useRouter: () => ({ history: { location: { pathname: '/sessions', search: '', hash: '', state: {} }, replace: vi.fn() } })
+}))
+vi.mock('@/hooks/useSSE', () => ({ useSSE: () => ({ subscriptionId: null }) }))
+vi.mock('@/hooks/usePushNotifications', () => ({
+    pushNotificationsDisabled: () => false,
+    usePushNotifications: () => ({ isSupported: false, permission: 'default', subscribe: vi.fn() })
+}))
+vi.mock('@/hooks/useVisibilityReporter', () => ({ useVisibilityReporter: () => {} }))
+vi.mock('@/components/InstallPrompt', () => ({ InstallPrompt: () => null }))
+vi.mock('@/components/PwaUpdateBanner', () => ({
+    PwaUpdateBanner: () => null,
+    PwaUpdateBannerWithStatusOffset: () => null
+}))
+
+const pushAudienceMocks = vi.hoisted(() => ({ post: vi.fn() }))
+vi.mock('@/lib/pushAudience', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/pushAudience')>()
+    return { ...actual, postPushAudience: pushAudienceMocks.post }
+})
+
+import { App } from './App'
+
+function fakeJwt(sub: string, expOffsetSeconds = 3600): string {
+    const encode = (value: unknown) => btoa(JSON.stringify(value))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+        uid: 1, ns: 'default', authMethod: 'cloudflareAccess',
+        cfAccessSub: sub, cfAccessEmail: `${sub}@example.com`,
+        exp: Math.floor(Date.now() / 1000) + expOffsetSeconds
+    })}.signature`
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+function renderApp() {
+    return render(
+        <I18nProvider>
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <App />
+            </QueryClientProvider>
+        </I18nProvider>,
+    )
+}
+
+describe('App — push audience clearing only on proven identity change', () => {
+    beforeEach(() => {
+        localStorage.clear()
+        sessionStorage.clear()
+        pushAudienceMocks.post.mockReset()
+        window.history.replaceState(null, '', '/')
+        vi.stubGlobal('matchMedia', vi.fn(() => ({
+            matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()
+        })))
+    })
+
+    afterEach(() => {
+        cleanup()
+        vi.unstubAllGlobals()
+    })
+
+    it('clears the audience on the stable Telegram not_bound binding screen', async () => {
+        window.history.replaceState(null, '', '/?initData=test-init-data')
+        const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth') {
+                expect(init?.method).toBe('POST')
+                return jsonResponse({ error: 'not_bound' }, 401)
+            }
+            return jsonResponse({ sessions: [] })
+        })
+        vi.stubGlobal('fetch', fetchMock)
+
+        renderApp()
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith(null))
+    })
+
+    it('keeps another tab\'s audience when Cloudflare discovery fails transiently', async () => {
+        const fetchMock = vi.fn(async (input: string | URL) => {
+            if (new URL(String(input), window.location.href).pathname === '/api/auth/methods') {
+                throw new TypeError('Network request failed')
+            }
+            return jsonResponse({ sessions: [] })
+        })
+        vi.stubGlobal('fetch', fetchMock)
+
+        renderApp()
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+            expect.stringContaining('/api/auth/methods'),
+            expect.anything(),
+        ))
+
+        expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
+    })
+
+    it('keeps another tab\'s audience when the initial token exchange fails', async () => {
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') return jsonResponse({ error: 'Access denied' }, 403)
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await Promise.resolve() })
+
+        expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
+    })
+
+    it('repairs an externally deleted audience on focus and on a deduped token refresh', async () => {
+        const activeJwt = { current: fakeJwt('alice') }
+        const state = { rejectNextSessions: false }
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') return jsonResponse({ token: activeJwt.current, user: { id: 1, firstName: 'Alice' } })
+            if (path === '/api/sessions') {
+                if (state.rejectNextSessions) {
+                    state.rejectNextSessions = false
+                    return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                return jsonResponse({ sessions: [] })
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+
+        // Simulate the worker record being deleted out from under this tab.
+        pushAudienceMocks.post.mockClear()
+        await act(async () => { window.dispatchEvent(new Event('focus')) })
+        expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' })
+
+        pushAudienceMocks.post.mockClear()
+        // A same-identity refresh issues a new token string; the audience is
+        // deduped but must still be re-posted so the record can repair itself.
+        activeJwt.current = fakeJwt('alice', 7200)
+        state.rejectNextSessions = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+    })
+})

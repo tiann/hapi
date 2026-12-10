@@ -64,6 +64,8 @@ function clearStoredAccessToken(key: string): void {
     }
 }
 
+type CloudflareDiscovery = boolean | 'error'
+
 const CLOUDFLARE_DISCOVERY_TIMEOUT_MS = 5000
 
 function isSameOriginHub(baseUrl: string): boolean {
@@ -77,11 +79,11 @@ function isSameOriginHub(baseUrl: string): boolean {
 
 /**
  * Discover whether the hub is reachable through a configured Cloudflare
- * Access edge. Only same-origin hub requests are eligible. Any failure —
- * 404 from older hubs, disabled capability, network error, timeout — yields
- * false so the caller falls back to the existing manual login.
+ * Access edge. Only same-origin hub requests are eligible. A definitive
+ * absence (404 or disabled capability) returns false; network failures and
+ * timeouts return 'error' so callers can avoid treating them as sign-out.
  */
-async function discoverCloudflareAccess(baseUrl: string, timeoutMs: number): Promise<boolean> {
+async function discoverCloudflareAccess(baseUrl: string, timeoutMs: number): Promise<CloudflareDiscovery> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
@@ -91,11 +93,13 @@ async function discoverCloudflareAccess(baseUrl: string, timeoutMs: number): Pro
             headers: { 'cache-control': 'no-store' }
         })
         if (response.type === 'opaqueredirect') return true
-        if (!response.ok) return false
+        // A 404 is an older hub without the capability, which is a definitive
+        // answer. Other failures are transient and must not count as sign-out.
+        if (!response.ok) return response.status === 404 ? false : 'error'
         const data = await response.json() as { cloudflareAccess?: unknown }
         return data.cloudflareAccess === true
     } catch {
-        return false
+        return 'error'
     } finally {
         clearTimeout(timer)
     }
@@ -105,6 +109,8 @@ export function useAuthSource(baseUrl: string): {
     authSource: AuthSource | null
     isLoading: boolean
     isTelegram: boolean
+    signedOut: boolean
+    discoveryFailed: boolean
     setAccessToken: (token: string) => void
     setPasskeySession: (session: string) => void
     clearAuth: () => void
@@ -112,6 +118,8 @@ export function useAuthSource(baseUrl: string): {
     const [authSource, setAuthSource] = useState<AuthSource | null>(null)
     const [isLoading, setIsLoading] = useState(true)
     const [isTelegram, setIsTelegram] = useState(false)
+    const [signedOut, setSignedOut] = useState(false)
+    const [discoveryFailed, setDiscoveryFailed] = useState(false)
     const retryCountRef = useRef(0)
     const ignoreLaunchCredentialsRef = useRef(false)
     const accessTokenKey = useMemo(() => getAccessTokenKey(baseUrl), [baseUrl])
@@ -123,6 +131,8 @@ export function useAuthSource(baseUrl: string): {
         setAuthSource(null)
         setIsTelegram(false)
         setIsLoading(true)
+        setSignedOut(false)
+        setDiscoveryFailed(false)
 
         let cancelled = false
         let committed = false
@@ -144,12 +154,14 @@ export function useAuthSource(baseUrl: string): {
             setAuthSource({ type: 'telegram', initData })
             setIsTelegram(true)
             setIsLoading(false)
+            setSignedOut(false)
         }
         const setCloudflare = () => {
             if (cancelled || committed || ignoreLaunchCredentialsRef.current) return
             committed = true
             setAuthSource({ type: 'cloudflareAccess' })
             setIsLoading(false)
+            setSignedOut(false)
         }
         const setManual = () => {
             if (cancelled) return
@@ -255,11 +267,14 @@ export function useAuthSource(baseUrl: string): {
         }
 
         let discoveryDone = false
-        const finishDiscovery = (available: boolean) => {
+        const finishDiscovery = (available: CloudflareDiscovery) => {
             if (cancelled || discoveryDone) return
             discoveryDone = true
             if (discoveryTimer) clearTimeout(discoveryTimer)
-            if (!available || ignoreLaunchCredentialsRef.current) {
+            // A failed discovery is not proof of sign-out: another tab may
+            // still hold a valid audience for this hub.
+            if (available === 'error') setDiscoveryFailed(true)
+            if (available === false || available === 'error' || ignoreLaunchCredentialsRef.current) {
                 afterDiscovery()
                 return
             }
@@ -276,10 +291,10 @@ export function useAuthSource(baseUrl: string): {
             }
             setCloudflare()
         }
-        discoveryTimer = setTimeout(() => finishDiscovery(false), CLOUDFLARE_DISCOVERY_TIMEOUT_MS)
+        discoveryTimer = setTimeout(() => finishDiscovery('error'), CLOUDFLARE_DISCOVERY_TIMEOUT_MS)
         void discoverCloudflareAccess(baseUrl, CLOUDFLARE_DISCOVERY_TIMEOUT_MS)
             .then(finishDiscovery)
-            .catch(() => finishDiscovery(false))
+            .catch(() => finishDiscovery('error'))
 
         return cleanup
     }, [accessTokenKey, baseUrl, passkeySessionKey])
@@ -288,6 +303,7 @@ export function useAuthSource(baseUrl: string): {
         storeAccessToken(accessTokenKey, token)
         clearStoredAccessToken(passkeySessionKey)
         setAuthSource({ type: 'accessToken', token })
+        setSignedOut(false)
     }, [accessTokenKey, passkeySessionKey])
 
     const setPasskeySession = useCallback((session: string) => {
@@ -296,6 +312,7 @@ export function useAuthSource(baseUrl: string): {
         clearStoredAccessToken(accessTokenKey)
         storeAccessToken(passkeySessionKey, session)
         setAuthSource({ type: 'passkey', session })
+        setSignedOut(false)
     }, [accessTokenKey, passkeySessionKey])
 
     const clearAuth = useCallback(() => {
@@ -305,12 +322,15 @@ export function useAuthSource(baseUrl: string): {
         clearStoredAccessToken(accessTokenKey)
         clearStoredAccessToken(passkeySessionKey)
         setAuthSource(null)
+        setSignedOut(true)
     }, [accessTokenKey, passkeySessionKey])
 
     return {
         authSource,
         isLoading,
         isTelegram,
+        signedOut,
+        discoveryFailed,
         setAccessToken,
         setPasskeySession,
         clearAuth
