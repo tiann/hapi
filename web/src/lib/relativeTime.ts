@@ -29,6 +29,27 @@ export function formatRelativeTime(
 }
 
 /**
+ * Session-row ages are always in the past, so the visible label omits "ago".
+ * Same buckets as formatRelativeTime. Tooltips keep the absolute stamp.
+ */
+export function formatSessionRowRelativeTime(
+    value: number,
+    t: (key: string, params?: Record<string, string | number>) => string
+): string | null {
+    const ms = value < 1_000_000_000_000 ? value * 1000 : value
+    if (!Number.isFinite(ms)) return null
+    const delta = Date.now() - ms
+    if (delta < 60_000) return t('session.time.justNow')
+    const minutes = Math.floor(delta / 60_000)
+    if (minutes < 60) return t('session.time.compact.minutes', { n: minutes })
+    const hours = Math.floor(minutes / 60)
+    if (hours < 24) return t('session.time.compact.hours', { n: hours })
+    const days = Math.floor(hours / 24)
+    if (days < 7) return t('session.time.compact.days', { n: days })
+    return formatSessionListDate(new Date(ms))
+}
+
+/**
  * Absolute date+time string for tooltips that want the precise stamp
  * alongside the smart-relative label. Locale-aware.
  */

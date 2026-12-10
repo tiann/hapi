@@ -75,7 +75,8 @@ describe('SessionRowSummary density', () => {
         expect(age).toHaveAttribute('data-time-referent', 'stoppedAt')
         expect(age.getAttribute('title') ?? '').toMatch(/Stopped/)
         expect(age.textContent ?? '').toMatch(/^stopped /)
-        expect(age.textContent ?? '').toMatch(/23h ago/)
+        expect(age.textContent ?? '').toMatch(/23h/)
+        expect(age.textContent ?? '').not.toMatch(/ago/)
     })
 
     it('keeps last-activity ages bare on an active row', () => {
@@ -84,7 +85,7 @@ describe('SessionRowSummary density', () => {
                 <SessionRowSummary session={makeSummary({ thinking: false, active: true })} />
             </I18nProvider>
         )
-        expect(screen.getByTestId('session-row-age').textContent).toBe('23h ago')
+        expect(screen.getByTestId('session-row-age').textContent).toBe('23h')
     })
 
     it('names import age in the visible text when the import label would otherwise be bare', () => {

@@ -78,28 +78,28 @@ describe('sessionRowDensity relative time', () => {
         }
         expect(sessionRowVisibleAge({
             referent: 'lastActivity',
-            relativeLabel: '23h ago',
+            relativeLabel: '23h',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('23h ago')
+        })).toBe('23h')
         expect(sessionRowVisibleAge({
             referent: 'stoppedAt',
-            relativeLabel: '23h ago',
+            relativeLabel: '23h',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('stopped 23h ago')
+        })).toBe('stopped 23h')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
-            relativeLabel: 'imported from Codex 3h ago',
+            relativeLabel: 'imported from Codex 3h',
             importAgeAlreadyNamed: true,
             t,
-        })).toBe('imported from Codex 3h ago')
+        })).toBe('imported from Codex 3h')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
-            relativeLabel: '2w ago',
+            relativeLabel: '2w',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('imported 2w ago')
+        })).toBe('imported 2w')
     })
 
     it('hides the age while a turn is running unless the row is unread', () => {

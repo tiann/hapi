@@ -44,7 +44,7 @@ export function shouldShowSessionRowAge(opts: {
 
 /**
  * Visible age text names its referent when that referent is not last activity.
- * Last activity stays bare (`23h ago`). Hover titles remain the detail layer.
+ * Last activity stays bare (`23h`). Hover titles remain the detail layer.
  */
 export function sessionRowVisibleAge(opts: {
     referent: SessionRowTimeReferent

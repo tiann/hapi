@@ -734,13 +734,13 @@ describe('SessionRowSummary time label', () => {
             <I18nProvider><SessionRowSummary session={makeSummary({ ...quiet, active })} showStoppedTime={showStoppedTime} /></I18nProvider>
         )
         const view = render(row(false, true))
-        expect(screen.getByText('stopped 5m ago')).toBeInTheDocument()
+        expect(screen.getByText('stopped 5m')).toBeInTheDocument()
 
         // Other callers (Active first off, mention tooltips) keep the activity time.
         view.rerender(row(false))
-        expect(screen.getByText('12h ago')).toBeInTheDocument()
+        expect(screen.getByText('12h')).toBeInTheDocument()
         view.rerender(row(true, true))
-        expect(screen.getByText('12h ago')).toBeInTheDocument()
+        expect(screen.getByText('12h')).toBeInTheDocument()
     })
 
     it('advances the relative time without a parent render', () => {
@@ -755,7 +755,7 @@ describe('SessionRowSummary time label', () => {
         expect(screen.getByText('just now')).toHaveClass('translate-y-[0.5px]')
 
         act(() => { vi.advanceTimersByTime(2 * 60_000) })
-        expect(screen.getByText('2m ago')).toBeInTheDocument()
+        expect(screen.getByText('2m')).toBeInTheDocument()
     })
 
     it('accents the time for unread output only once work stops', () => {
