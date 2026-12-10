@@ -266,6 +266,7 @@ export function SessionHeader(props: {
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
     const menuId = useId()
     const menuAnchorRef = useRef<HTMLButtonElement | null>(null)
+    const replacementLinkRef = useRef<HTMLAnchorElement | null>(null)
     const [renameOpen, setRenameOpen] = useState(false)
     const [linkPrOpen, setLinkPrOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
@@ -293,7 +294,7 @@ export function SessionHeader(props: {
     }, [githubPrAwarenessEnabled, primaryPrRef, prChipDisplay, prClockTick, t])
 
     const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasUnconfirmedReopen, shouldFollowUnconfirmedReopen, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
-        api,
+        props.api,
         session.id,
         session.metadata?.flavor ?? null
     )
@@ -311,6 +312,8 @@ export function SessionHeader(props: {
     } | null>(null)
     const reopenResult = reopenFeedback?.sessionId === session.id && !isArchiving ? reopenFeedback : null
     const mountedSession = useRef<string | null>(null)
+    const readOnlyRef = useRef(props.readOnly)
+    useLayoutEffect(() => { readOnlyRef.current = props.readOnly }, [props.readOnly])
     const reopenInProgress = useRef(false)
     const followReopenReplacement = useRef(true)
     const reopenRecoveryFocused = useRef(false)
@@ -340,7 +343,9 @@ export function SessionHeader(props: {
     useLayoutEffect(() => {
         if (!reopenRecoveryFocused.current || (reopenResult && reopenResult.kind !== 'success' && !isReopening)) return
         reopenRecoveryFocused.current = false
-        if (document.activeElement === document.body) menuAnchorRef.current?.focus({ preventScroll: true })
+        if (document.activeElement === document.body) {
+            (replacementLinkRef.current ?? menuAnchorRef.current)?.focus({ preventScroll: true })
+        }
     }, [reopenResult, isReopening])
     useEffect(() => {
         if (reopenResult?.kind !== 'success') return undefined
@@ -386,10 +391,14 @@ export function SessionHeader(props: {
 
     const reportReopenSuccess = (targetId: string) => {
         if (!isCurrentConnection()) return
-        if (targetId !== session.id && followReopenReplacement.current && mountedSession.current === session.id) {
-            onSessionReopened?.(targetId)
+        const inDetail = mountedSession.current === session.id
+        if (targetId !== session.id) {
+            if (inDetail) {
+                setReopenFeedback(null)
+                if (followReopenReplacement.current) onSessionReopened?.(targetId)
+            }
         }
-        if (targetId !== session.id || mountedSession.current !== session.id) {
+        if (targetId !== session.id || !inDetail) {
             addToast({ title: t('session.reopened.title'), body: title, sessionId: targetId, url: '', reopenFeedback: { key: session.id } })
         } else {
             removeReopenToast(session.id)
@@ -433,7 +442,7 @@ export function SessionHeader(props: {
     }
 
     const checkReopenStatus = async () => {
-        if (!api || reopenInProgress.current || hasPendingLifecycleAction()) return
+        if (!props.api || !isCurrentConnection() || reopenInProgress.current || hasPendingLifecycleAction()) return
         followReopenReplacement.current = shouldFollowUnconfirmedReopen()
         reopenInProgress.current = true
         unconfirmedNotice.current = null
@@ -475,7 +484,7 @@ export function SessionHeader(props: {
     }
 
     const handleReopen = async (followReplacement = true, retryOffline = false) => {
-        if (reopenInProgress.current || hasPendingLifecycleAction()) return
+        if (readOnlyRef.current || reopenInProgress.current || hasPendingLifecycleAction()) return
         if (!retryOffline && hasUnconfirmedReopen()) return await checkReopenStatus()
         followReopenReplacement.current = followReplacement
         reopenInProgress.current = true
@@ -497,6 +506,7 @@ export function SessionHeader(props: {
 
     const checkingStatus = reopenResult?.kind === 'checking'
     const canCheckStatus = reopenResult?.kind === 'unconfirmed' || checkingStatus
+    const canRetry = !props.readOnly && reopenResult?.retry
     const statusFeedback = reopenResult ? (
         <div className="mx-auto flex w-full max-w-content items-center justify-between gap-2 px-3 py-2 text-sm">
             <div className="min-w-0 [overflow-wrap:anywhere]" role={reopenResult.kind === 'error' ? 'alert' : 'status'}>
@@ -514,7 +524,7 @@ export function SessionHeader(props: {
                     </>
                 )}
             </div>
-            {canCheckStatus || reopenResult.retry ? <div className="flex shrink-0 flex-col items-end">
+            {canCheckStatus || canRetry ? <div className="flex shrink-0 flex-col items-end">
                 <button
                     type="button"
                     aria-disabled={checkingStatus || isCheckingReopenStatus || isReopening || undefined}
@@ -528,7 +538,7 @@ export function SessionHeader(props: {
                     }}
                 >{checkingStatus ? <LoaderIcon className="h-4 w-4 motion-safe:animate-spin" />
                     : t(canCheckStatus ? 'dialog.reopen.checkStatus' : 'button.retry')}</button>
-                {reopenResult.retryOffline ? <button
+                {!props.readOnly && reopenResult.retryOffline ? <button
                     type="button"
                     className="min-h-8 rounded px-2 text-xs font-medium text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11"
                     onClick={event => {
@@ -539,6 +549,11 @@ export function SessionHeader(props: {
             </div> : null}
         </div>
     ) : null
+    const reopenFeedbackContent = statusFeedback && props.reopenFeedbackTarget
+        ? createPortal(statusFeedback, props.reopenFeedbackTarget)
+        : statusFeedback
+    // Entering the replacement before recovery finishes can leave the source draft behind.
+    const enterReplacementId = isReopening || isCheckingReopenStatus || checkingReopenOutcome ? null : props.replacementId
 
     const handleSyncCodex = async () => {
         if (!api || !codexSessionId || isSyncingCodex || session.active) return
@@ -637,7 +652,7 @@ export function SessionHeader(props: {
 
     // In Telegram, don't render header (Telegram provides its own)
     if (isTelegramApp()) {
-        return null
+        return reopenFeedbackContent
     }
 
     return (
@@ -788,8 +803,8 @@ export function SessionHeader(props: {
                         </button>
                     ) : null}
 
-                    {props.readOnly ? (props.replacementId ? (
-                        <Link to="/sessions/$sessionId" params={{ sessionId: props.replacementId }} {...PRESERVE_SESSION_SIDEBAR_SCROLL}
+                    {props.readOnly ? (enterReplacementId ? (
+                        <Link ref={replacementLinkRef} to="/sessions/$sessionId" params={{ sessionId: enterReplacementId }} {...PRESERVE_SESSION_SIDEBAR_SCROLL}
                             className="rounded-md px-2 py-2 text-sm font-medium text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]">
                             {t('session.action.enter')}
                         </Link>
@@ -812,6 +827,8 @@ export function SessionHeader(props: {
                     </>}
                 </div>
             </div>
+
+            {reopenFeedbackContent}
 
             {!props.readOnly && <><SessionActionMenu
                 isOpen={menuOpen}
@@ -850,8 +867,6 @@ export function SessionHeader(props: {
                 anchorPoint={menuAnchorPoint}
                 menuId={menuId}
             />
-
-            {statusFeedback && props.reopenFeedbackTarget ? createPortal(statusFeedback, props.reopenFeedbackTarget) : statusFeedback}
 
             <RenameSessionDialog
                 isOpen={renameOpen}

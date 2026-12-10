@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } })
 
-for (const scenario of ['removal before response', 'response without removal', 'status check without removal', 'same ID then deletion', 'unconfirmed reopen then deletion'] as const) {
+for (const scenario of ['removal before response', 'response without removal', 'status check without removal', 'same ID then deletion', 'unconfirmed reopen then deletion', 'removal before lost response', 'retained search'] as const) {
     test(`keeps the selected transcript only for a merge (${scenario})`, async ({ page }) => {
         const sourceId = 'original-chat'
         const targetId = 'replacement-chat'
@@ -18,7 +18,17 @@ for (const scenario of ['removal before response', 'response without removal', '
         let merged = false
         let deleted = false
         let reopenRequested = false
-        const isMerge = scenario === 'removal before response' || scenario === 'response without removal' || scenario === 'status check without removal'
+        let freshReads = 0
+        let contextReads = 0
+        const lostResponse = scenario === 'removal before lost response'
+        const retainedSearch = scenario === 'retained search'
+        const isMerge = lostResponse || retainedSearch || scenario === 'removal before response'
+            || scenario === 'response without removal' || scenario === 'status check without removal'
+        const firstMatch = `${sourceId}-message-15`
+        const secondMatch = `${sourceId}-message-9`
+        const makeMessages = (id: string) => Array.from({ length: 24 }, (_, index) => ({ id: `${id}-message-${index}`, seq: index + 1,
+            localId: null, createdAt: now + index, invokedAt: now + index,
+            content: { role: 'user', content: { type: 'text', text: `Transcript for ${id}, message ${index + 1}` } } }))
         let finishReopen!: () => void
         const reopenResponse = new Promise<void>(resolve => { finishReopen = resolve })
         const payload = Buffer.from(JSON.stringify({ exp: Math.floor(now / 1000) + 3600 })).toString('base64url')
@@ -45,7 +55,7 @@ for (const scenario of ['removal before response', 'response without removal', '
             })
         })
         await page.route(url => url.pathname.startsWith('/api/'), async route => {
-            const path = new URL(route.request().url()).pathname
+            const { pathname: path, searchParams } = new URL(route.request().url())
             if (path === '/api/auth') return route.fulfill({ json: { token: `fixture.${payload}.signature`, user: { id: 'fixture' } } })
             if (path === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
             if (path === '/api/sessions') return route.fulfill({ json: { sessions: deleted ? [] : [merged ? replacement : source] } })
@@ -59,20 +69,31 @@ for (const scenario of ['removal before response', 'response without removal', '
                 reopenRequested = true
                 merged = isMerge
                 await reopenResponse
-                if (scenario === 'unconfirmed reopen then deletion' || scenario === 'status check without removal') return route.abort('failed')
+                if (lostResponse || scenario === 'unconfirmed reopen then deletion' || scenario === 'status check without removal') return route.abort('failed')
                 return route.fulfill({ json: { ok: true, resumed: true, sessionId: isMerge ? targetId : sourceId } })
             }
             if (path === `/api/sessions/${sourceId}`) {
+                if (searchParams.has('reopenStatus')) freshReads += 1
                 if (deleted) return route.fulfill({ status: 404, json: { error: 'Session not found' } })
                 return route.fulfill({ json: { session: merged ? replacement : source } })
             }
             if (path === `/api/sessions/${targetId}`) return route.fulfill({ json: { session: replacement } })
+            if (path === `/api/sessions/${sourceId}/content-search`) return route.fulfill({ json: {
+                matches: [firstMatch, 'older-message-outside-window', secondMatch].map((messageId, index) => ({
+                    messageId, seq: index + 1, role: 'user', createdAt: now, snippet: 'Transcript', truncated: false,
+                })), total: 3, hasPotentiallyIncompleteResults: false,
+            } })
+            if (path.endsWith('/context')) {
+                contextReads += 1
+                return route.fulfill({ json: {
+                    messages: makeMessages(sourceId), targetMessageId: path.split('/')[5],
+                    page: { epoch: 1, hasMore: true, nextBeforeSeq: 1, nextBeforeAt: now, snapshotHeadSeq: 24, snapshotHeadAt: now + 23 },
+                } })
+            }
             if (path.endsWith('/messages')) {
                 const id = path.split('/')[3]
                 return route.fulfill({ json: {
-                    messages: Array.from({ length: 24 }, (_, index) => ({ id: `${id}-message-${index}`, seq: index + 1,
-                        localId: null, createdAt: now + index, invokedAt: now + index,
-                        content: { role: 'user', content: { type: 'text', text: `Transcript for ${id}, message ${index + 1}` } } })),
+                    messages: makeMessages(id),
                     page: { direction: 'latest', limit: 24, epoch: 1, reset: false, hasMore: false,
                         nextBeforeSeq: null, nextBeforeAt: null, nextAfterSeq: null, nextAfterAt: null,
                         snapshotHeadSeq: 24, snapshotHeadAt: now + 23, readThroughRevision: 1 },
@@ -82,8 +103,17 @@ for (const scenario of ['removal before response', 'response without removal', '
             return route.fulfill({ json: { machines: [], entries: [] } })
         })
 
-        await page.goto(`/sessions/${sourceId}`)
+        await page.goto(`/sessions/${sourceId}${retainedSearch ? `?messageId=${firstMatch}&messageQuery=Transcript` : ''}`)
         await expect(page.getByText(`Transcript for ${sourceId}, message 24`, { exact: true })).toBeVisible()
+        const searchNavigation = page.getByTestId('search-match-navigation')
+        const highlight = page.locator('[data-hapi-source-search-match="true"]')
+        if (retainedSearch) {
+            await expect(highlight).toHaveAttribute('data-hapi-source-message-id', firstMatch)
+            await expect(searchNavigation).toContainText('1/3')
+        }
+        const draft = 'Unsent draft from the original chat'
+        const composer = page.getByTestId('rich-composer-input')
+        if (lostResponse) await composer.fill(draft)
         await page.getByRole('button', { name: 'More actions', exact: true }).last().click()
         await page.getByRole('menuitem', { name: 'Archive', exact: true }).click()
         await page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true }).click()
@@ -105,7 +135,7 @@ for (const scenario of ['removal before response', 'response without removal', '
         const removeSource = () => page.evaluate(sessionId => window.dispatchEvent(new CustomEvent('test:session-removed', {
             detail: JSON.stringify({ type: 'session-removed', sessionId, namespace: 'default' }),
         })), sourceId)
-        if (scenario === 'removal before response') await removeSource()
+        if (scenario === 'removal before response' || lostResponse) await removeSource()
         else if (scenario === 'status check without removal') await checkStatus.press('Enter')
         else finishReopen()
         if (!isMerge) {
@@ -122,14 +152,34 @@ for (const scenario of ['removal before response', 'response without removal', '
         await expect(retained.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0)
         await expect(retained.getByRole('button', { name: 'More actions', exact: true })).toHaveCount(0)
         await expect.poll(() => transcript.evaluate(element => element.scrollTop)).toBe(scrollTop)
-        if (scenario === 'removal before response') finishReopen()
+        if (scenario === 'removal before response' || lostResponse) finishReopen()
+        if (lostResponse) {
+            await expect(retained.getByRole('button', { name: 'Check status', exact: true })).toBeVisible()
+            await expect(retained.getByRole('link', { name: 'Enter session', exact: true })).toHaveCount(0)
+            await expect(page.locator(`[data-session-row-id="${sourceId}"]`)).toHaveCount(0)
+            await checkStatus.press('Enter')
+            await expect.poll(() => freshReads).toBe(1)
+            await expect(retained.getByRole('button', { name: 'Checking status…', exact: true })).toHaveCount(0)
+            await expect(retained.getByRole('link', { name: 'Enter session', exact: true })).toBeFocused()
+        }
         await expect(toasts.getByRole('link', { name: 'Enter session', exact: true })).toBeVisible()
         await expect(retained.getByText(`Transcript for ${sourceId}, message 10`, { exact: true })).toBeVisible()
         await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}$`))
+        if (retainedSearch) {
+            const priorContextReads = contextReads
+            await expect(searchNavigation).toContainText('1/2')
+            await searchNavigation.getByRole('button', { name: 'Next match' }).click()
+            await expect(highlight).toHaveAttribute('data-hapi-source-message-id', secondMatch)
+            await expect(searchNavigation).toContainText('2/2')
+            await searchNavigation.getByRole('button', { name: 'Previous match' }).click()
+            await expect(highlight).toHaveAttribute('data-hapi-source-message-id', firstMatch)
+            expect(contextReads).toBe(priorContextReads)
+        }
         const enter = retained.getByRole('link', { name: 'Enter session', exact: true })
         await enter.click()
         await expect(page).toHaveURL(new RegExp(`/sessions/${targetId}$`))
         await expect(page.getByText(`Transcript for ${targetId}, message 24`, { exact: true })).toBeVisible()
         await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+        if (lostResponse) await expect(composer).toHaveText(draft)
     })
 }

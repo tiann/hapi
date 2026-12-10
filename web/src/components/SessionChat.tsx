@@ -1776,6 +1776,10 @@ function SessionChatInner(props: SessionChatProps) {
         () => props.messages.filter((m) => !isQueuedForInvocation(m)),
         [props.messages]
     )
+    const retainedMessageIds = useMemo(
+        () => props.readOnly ? new Set(visibleMessages.map(message => message.id)) : undefined,
+        [props.readOnly, visibleMessages]
+    )
 
     const normalizedMessages: NormalizedMessage[] = useMemo(() => {
         // Clear caches immediately when session changes (before useEffect runs)
@@ -2497,6 +2501,7 @@ function SessionChatInner(props: SessionChatProps) {
                         // Without prefixes, React may reuse the wrong component's DOM/localStorage.
                         key={`thread-${props.session.id}`}
                         retainedScrollTop={props.retainedScrollTop}
+                        retainedMessageIds={retainedMessageIds}
                         api={props.api}
                         session={props.session}
                         serviceTier={effectiveCodexServiceTier}
@@ -2541,7 +2546,7 @@ function SessionChatInner(props: SessionChatProps) {
                         initialTargetMessageQuery={pendingMessageTarget ? undefined : props.initialTargetMessageQuery}
                         targetHighlightKind={pendingMessageTarget ? 'pending-request' : 'search'}
                         searchRequestId={(props.searchRequestId ?? 0) + (pendingMessageTarget?.version ?? 0)}
-                        onLoadMessageContext={props.onLoadMessageContext}
+                        onLoadMessageContext={props.readOnly ? undefined : props.onLoadMessageContext}
                         onInitialTargetConsumed={pendingMessageTarget
                             ? consumeMessagePendingRequestTarget
                             : props.onInitialTargetConsumed}
