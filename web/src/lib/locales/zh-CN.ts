@@ -1164,7 +1164,6 @@ export default {
   'settings.general.peerSpawn.permissionMode': '默认权限模式',
   'settings.general.peerSpawn.permissionMode.desc': '新建会话与对等 spawn 的默认权限模式（yolo 会映射到各风味的自动批准等价项）。',
   'settings.general.peerSpawn.model': '默认模型',
-  'settings.general.peerSpawn.model.desc': '所选智能体的默认模型 id（按风味；失焦后保存）。新建会话与对等 spawn 未指定 model 时使用。',
   'settings.general.sessionSummary.title': '会话状态摘要',
   'settings.general.sessionSummary.description': '选择是否让受支持的智能体输出状态摘要，以及是否在聊天中显示。',
   'settings.general.sessionSummaryContract': '输出状态摘要',
