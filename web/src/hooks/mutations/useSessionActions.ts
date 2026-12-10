@@ -21,7 +21,7 @@ export const sessionPinMutationKey = (sessionId: string | null) => ['session-pin
 const REOPEN_STATUS_TIMEOUT_MS = 15_000
 
 type ReopenStatus = 'online' | 'offline' | 'archived' | 'pending' | 'quarantined'
-type ReopenStatusResult = { sessionId: string; status: ReopenStatus }
+type ReopenStatusResult = { sessionId: string; status: ReopenStatus; canRetryOffline: boolean }
 type ReopenOptions = { followReplacement?: boolean; retryOffline?: boolean }
 type UnconfirmedReopen = { followReplacement: boolean; canRetryOffline: boolean }
 
@@ -208,6 +208,7 @@ export function useSessionActions(
             try {
                 result = await api.reopenSession(sessionId)
             } catch (error) {
+                if (archives.has(sessionId)) return null
                 if (isCurrentConnection()) {
                     if (isReopenUnconfirmed(error)) unconfirmed.set(sessionId, {
                         followReplacement: options?.followReplacement === true, canRetryOffline: false,
@@ -230,19 +231,34 @@ export function useSessionActions(
             if (!api || !sessionId || !isCurrentConnection()) throw new Error('Session unavailable')
             const attempt = unconfirmed.get(sessionId)
             if (attempt) attempt.canRetryOffline = false
-            const { session } = await api.getSession(sessionId, { fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS) })
+            let session: Session
+            try {
+                session = (await api.getSession(sessionId, {
+                    fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
+                })).session
+            } catch (error) {
+                if (archives.has(sessionId)) return null
+                throw error
+            }
             if (!isCurrentConnection()) throw new Error('Connection changed')
             const canAnnounce = await preserveReplacementDraft(sessionId, session.id, archives)
+            if (!canAnnounce) {
+                unconfirmed.delete(sessionId)
+                return null
+            }
             const status = classifyReopenStatus(session, sessionId)
-            if (!canAnnounce || status === 'online' || status === 'archived' || (status === 'offline' && session.id !== sessionId)) {
+            // The Hub can reconcile persisted attempts on an explicit retry. An
+            // offline replacement must still be accessed through its own ID.
+            const canRetryOffline = session.id === sessionId && !session.active && status !== 'archived'
+            if (status === 'online' || status === 'archived' || (status === 'offline' && session.id !== sessionId)) {
                 unconfirmed.delete(sessionId)
             } else {
                 unconfirmed.set(sessionId, {
                     followReplacement: attempt?.followReplacement ?? false,
-                    canRetryOffline: status === 'offline' && session.id === sessionId,
+                    canRetryOffline,
                 })
             }
-            return canAnnounce ? { sessionId: session.id, status } : null
+            return { sessionId: session.id, status, canRetryOffline }
         }),
         onSuccess: result => { if (result) refreshReopenTarget(result.sessionId) },
     })

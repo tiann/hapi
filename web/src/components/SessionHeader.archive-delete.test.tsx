@@ -242,13 +242,16 @@ it('keeps Check status available after leaving a detail page with an unconfirmed
 })
 
 it.each([
-    ['ptyResumeAttempt', 'resuming', true, 'The runner is still processing the reopen'],
-    ['piResumeAttempt', 'terminating', false, 'The runner is still processing the reopen'],
-    ['piResumeAttempt', 'quarantined', true, 'The runner could not clean up the previous reopen attempt'],
-    ['ptyResumeAttempt', 'quarantined', true, 'The runner could not clean up the previous reopen attempt'],
-] as const)('keeps detail recovery available for %s in state %s', async (attemptKey, state, active, message) => {
+    ['ptyResumeAttempt', 'resuming', true, false, 'The runner is still processing the reopen'],
+    ['piResumeAttempt', 'terminating', false, true, 'Retrying can stop the previous runner process'],
+    ['piResumeAttempt', 'quarantined', true, false, 'The runner could not clean up the previous reopen attempt'],
+    ['ptyResumeAttempt', 'quarantined', true, false, 'The runner could not clean up the previous reopen attempt'],
+    ['ptyResumeAttempt', 'quarantined', false, true, 'Retrying can stop the previous runner process'],
+] as const)('keeps detail recovery available for %s in state %s with active=%s', async (attemptKey, state, active, canRetry, message) => {
     const session = { id: 'header-unready', active: false, metadata: { path: '/repo', host: 'test' } } as Session
-    const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+    const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
+        .mockRejectedValueOnce(new TypeError('Connection lost'))
+        .mockResolvedValueOnce({ ok: true, sessionId: session.id, resumed: true })
     const getSession = vi.fn(async () => ({ session: { ...session, active, metadata: {
         ...session.metadata, [attemptKey]: { state, machineId: 'runner', startedAt: 1 },
     } } }))
@@ -262,10 +265,16 @@ it.each([
     fireEvent.click(await screen.findByRole('button', { name: 'Check status' }))
     expect(await screen.findByText(message, { exact: false })).toBeVisible()
     expect(screen.queryByText('Session reopened')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Check status' })).toBeEnabled()
     expect(getSession).toHaveBeenCalledOnce()
     expect(reopenSession).toHaveBeenCalledOnce()
+    if (canRetry) {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        expect(await screen.findByText('Session reopened')).toBeVisible()
+        expect(reopenSession).toHaveBeenCalledTimes(2)
+    } else {
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    }
 })
 
 it.each([true, false])('waits for draft transfer and only follows a replacement if still viewing the source (%s)', async staysOnSource => {

@@ -561,6 +561,7 @@ export default {
   'dialog.reopen.replacementOffline': '替代会话当前离线',
   'dialog.reopen.runnerPending': '运行器仍在处理重新打开请求，请稍后再检查状态。',
   'dialog.reopen.cleanupPending': '运行器未能清理上一次重新打开的进程。请检查 HAPI 运行器，然后再次检查状态。',
+  'dialog.reopen.cleanupRetry': '会话当前离线。请先确认 HAPI 运行器已上线。重试可能会停止上一次启动的进程。',
   'dialog.reopen.error.runnerOffline': '请让 HAPI 运行端上线后重试。',
   'dialog.reopen.error.missingResumeInfo': '此会话缺少恢复所需的信息。你仍可以查看聊天记录，或新建会话继续工作。',
   'dialog.reopen.error.unavailable': 'HAPI 无法恢复此会话。你可以查看聊天记录，或新建会话继续工作。',

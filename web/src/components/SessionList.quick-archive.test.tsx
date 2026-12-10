@@ -428,6 +428,58 @@ describe('reopen from the session list', () => {
         expect(screen.getByRole('menuitem', { name: 'Reopen' })).toBeEnabled()
     })
 
+    it.each(['reopen', 'status check'])('ignores a late %s failure after a project archive succeeds', async operation => {
+        let rejectResponse!: (error: Error) => void
+        const response = new Promise<never>((_resolve, reject) => { rejectResponse = reject })
+        const reopenSession = vi.fn(() => operation === 'reopen' ? response : Promise.reject(new TypeError('Connection lost')))
+        const getSession = vi.fn(() => response)
+        const archiveSession = vi.fn(async () => {})
+        const { client, update } = renderList([other, archived], { reopenSession, getSession, archiveSession }, other.id)
+        startReopen()
+        await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
+        if (operation === 'status check') {
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(() => expect(getSession).toHaveBeenCalledOnce())
+        }
+        update([other, { ...archived, active: true }])
+        fireEvent.contextMenu(screen.getByTitle('/work/app'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledWith(archived.id))
+        await waitFor(() => expect(client.isMutating()).toBe(1))
+        update([other, archived])
+        await act(async () => rejectResponse(new TypeError('Connection lost')))
+        await waitFor(() => expect(client.isMutating()).toBe(0))
+        expect(toasts).toEqual([])
+        fireEvent.contextMenu(screen.getByRole('button', { name: /Archived chat/ }))
+        expect(screen.getByRole('menuitem', { name: 'Reopen' })).toBeEnabled()
+    })
+
+    it('offers an explicit retry for offline PTY quarantine while keeping the menu on Check status', async () => {
+        const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
+            .mockRejectedValueOnce(new ApiError('HTTP 500', 500, 'resume_failed',
+                '{"error":"PTY resume timed out and the child is still active"}'))
+            .mockResolvedValueOnce({ ok: true, sessionId: archived.id, resumed: true })
+        const getSession = vi.fn(async () => ({ session: { id: archived.id, active: false, metadata: {
+            ptyResumeAttempt: { state: 'quarantined', machineId: 'runner', startedAt: 1 },
+        } } } as Awaited<ReturnType<ApiClient['getSession']>>))
+        const { onSelect } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        expect(toasts[0]?.secondaryAction).toBeUndefined()
+        fireEvent.contextMenu(screen.getByRole('button', { name: /Archived chat/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Check status' }))
+        await waitFor(() => expect(toasts[0]?.secondaryAction?.label).toBe('Retry'))
+        expect(toasts[0]?.action?.label).toBe('Check status')
+        expect(reopenSession).toHaveBeenCalledOnce()
+        act(() => toasts[0]?.secondaryAction?.onClick())
+        await waitFor(() => expect(toasts[0]?.title).toBe('Session reopened'))
+        expect(getSession).toHaveBeenCalledOnce()
+        expect(reopenSession).toHaveBeenCalledTimes(2)
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
     it('offers Retry after checks find a confirmed archive without a startup attempt', async () => {
         const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
             .mockRejectedValueOnce(new TypeError('Failed to fetch'))
@@ -444,7 +496,8 @@ describe('reopen from the session list', () => {
         act(() => toasts[0]?.action?.onClick())
         await waitFor(() => expect(toasts[0]?.body).toContain('The original session is offline'))
         act(() => toasts[0]?.action?.onClick())
-        await waitFor(() => expect(toasts[0]?.body).toContain('The runner is still processing the reopen'))
+        await waitFor(() => expect(toasts[0]?.body).toContain('Retrying can stop the previous runner process'))
+        expect(toasts[0]?.secondaryAction?.label).toBe('Retry')
         expect(toasts[0]?.action?.label).toBe('Check status')
         act(() => toasts[0]?.action?.onClick())
         await waitFor(() => expect(toasts[0]?.action?.label).toBe('Retry'))

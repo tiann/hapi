@@ -1720,17 +1720,19 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 onReopenFeedback(s.id, null)
                 return
             }
-            const { sessionId: targetId, status } = result
+            const { sessionId: targetId, status, canRetryOffline } = result
             if (status === 'online') reportReopenSuccess(targetId)
             else if (status === 'archived') reportReopenFailure(t('dialog.reopen.archivedRetry'))
             else if (status === 'pending' || status === 'quarantined') {
-                reportUnconfirmedReopen(t(status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'))
+                const message = canRetryOffline ? 'dialog.reopen.cleanupRetry'
+                    : status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'
+                reportUnconfirmedReopen(t(message), canRetryOffline)
             } else if (targetId !== s.id) {
                 onReopenFeedback(s.id, {
                     kind: 'error', title: t('dialog.reopen.replacementOffline'), sessionTitle: getSessionTitle(s), targetId,
                     action: { label: t('session.action.view'), onClick: () => onSelect(targetId) },
                 })
-            } else reportUnconfirmedReopen(t('dialog.reopen.stillOffline'), true)
+            } else reportUnconfirmedReopen(t('dialog.reopen.stillOffline'), canRetryOffline)
         } catch (error) {
             if (canRetryReopen(error)) reportUnconfirmedReopen(t('dialog.reopen.checkFailed'))
             else reportReopenFailure(t(reopenErrorMessageKey(error)), false)

@@ -451,6 +451,7 @@ export default {
   'dialog.reopen.replacementOffline': 'Новая сессия не подключена',
   'dialog.reopen.runnerPending': 'Раннер всё ещё открывает сессию. Подождите немного и снова проверьте статус.',
   'dialog.reopen.cleanupPending': 'Раннер не смог завершить очистку после предыдущей попытки. Проверьте раннер HAPI, затем снова проверьте статус.',
+  'dialog.reopen.cleanupRetry': 'Сессия не подключена. Перед повторной попыткой подключите раннер HAPI. Повторная попытка может остановить процесс, запущенный ранее.',
   'dialog.sessionFork.title': 'Форк сессии',
   'dialog.sessionFork.description': 'Создать новую сессию с последней завершённой точки? Текущая сессия не будет изменена.',
   'dialog.sessionFork.confirm': 'Подтвердить',

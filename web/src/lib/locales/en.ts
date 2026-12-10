@@ -559,6 +559,7 @@ export default {
   'dialog.reopen.replacementOffline': 'Replacement session is offline',
   'dialog.reopen.runnerPending': 'The runner is still processing the reopen. Wait a moment, then check again.',
   'dialog.reopen.cleanupPending': 'The runner could not clean up the previous reopen attempt. Check the HAPI runner, then check this status again.',
+  'dialog.reopen.cleanupRetry': 'The session is offline. Bring the HAPI runner online before retrying. Retrying can stop the previous runner process.',
   'dialog.reopen.error.runnerOffline': 'Bring the HAPI runner online, then try again.',
   'dialog.reopen.error.missingResumeInfo': 'This session is missing information needed to resume. You can still view its chat history or start a new session.',
   'dialog.reopen.error.unavailable': 'HAPI cannot resume this session. You can view its chat history or start a new session.',

@@ -522,6 +522,7 @@ export default {
   'dialog.reopen.replacementOffline': '引き継ぎ先のセッションはオフラインです',
   'dialog.reopen.runnerPending': 'ランナーはセッションの再開処理を続けています。少し待ってから、もう一度状態を確認してください。',
   'dialog.reopen.cleanupPending': 'ランナーは前回の再開処理を後片付けできませんでした。HAPI ランナーを確認してから、もう一度状態を確認してください。',
+  'dialog.reopen.cleanupRetry': 'セッションはオフラインです。再試行する前に HAPI ランナーをオンラインにしてください。再試行すると、前回起動したプロセスが停止することがあります。',
   'dialog.sessionFork.title': 'セッションをフォーク',
   'dialog.sessionFork.description': '最後に完了した時点から新しいセッションを作成しますか？現在のセッションは変更されません。',
   'dialog.sessionFork.confirm': '確認',

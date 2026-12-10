@@ -432,18 +432,20 @@ export function SessionHeader(props: {
                 if (mountedSession.current === session.id) setReopenFeedback(null)
                 return
             }
-            const { sessionId: targetId, status } = result
+            const { sessionId: targetId, status, canRetryOffline } = result
             if (status === 'online') reportReopenSuccess(targetId)
             else if (status === 'archived') {
                 if (mountedSession.current === session.id) removeReopenToast(session.id)
                 reportReopenFailure(t('dialog.reopen.archivedRetry'), true)
             } else if (status === 'pending' || status === 'quarantined') {
-                reportReopenFailure(t(status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'), false, true)
+                const message = canRetryOffline ? 'dialog.reopen.cleanupRetry'
+                    : status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'
+                reportReopenFailure(t(message), false, true, canRetryOffline)
             } else if (targetId !== session.id) {
                 if (mountedSession.current === session.id) setReopenFeedback(null)
                 addToast({ title: t('dialog.reopen.replacementOffline'), body: title, sessionId: targetId, url: '',
                     sessionLinkLabel: t('session.action.view'), reopenFeedback: { key: session.id } })
-            } else reportReopenFailure(t('dialog.reopen.stillOffline'), false, true, true)
+            } else reportReopenFailure(t('dialog.reopen.stillOffline'), false, true, canRetryOffline)
         } catch (error) {
             reportReopenError(error, true)
         } finally {
