@@ -60,7 +60,7 @@ registerRoute(
 )
 
 registerRoute(
-    ({ url }) => /^\/api\/sessions\/[^/]+$/.test(url.pathname),
+    ({ url }) => /^\/api\/sessions\/[^/]+$/.test(url.pathname) && !url.searchParams.has('reopenStatus'),
     new NetworkFirst({
         cacheName: 'api-session-detail',
         networkTimeoutSeconds: 10,

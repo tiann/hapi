@@ -302,6 +302,7 @@ export function SessionHeader(props: {
         kind: 'success' | 'error' | 'unconfirmed' | 'checking'
         body?: string
         retry?: boolean
+        retryOffline?: boolean
     } | null>(null)
     const reopenResult = reopenFeedback?.sessionId === session.id && !isArchiving ? reopenFeedback : null
     const mountedSession = useRef<string | null>(null)
@@ -386,7 +387,7 @@ export function SessionHeader(props: {
         }
     }
 
-    const reportReopenFailure = (body: string, retry: boolean, unconfirmed = false) => {
+    const reportReopenFailure = (body: string, retry: boolean, unconfirmed = false, retryOffline = false) => {
         if (!isCurrentConnection()) return
         const notice: Omit<Toast, 'id'> = {
             title: t(unconfirmed ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle'),
@@ -394,10 +395,11 @@ export function SessionHeader(props: {
             sessionId: '', url: '', reopenFeedback: { key: session.id, unconfirmed },
             action: unconfirmed ? { label: t('dialog.reopen.checkStatus'), onClick: () => void checkReopenStatus() }
                 : retry ? { label: t('button.retry'), onClick: () => void handleReopen(false) } : undefined,
+            secondaryAction: retryOffline ? { label: t('button.retry'), onClick: () => void handleReopen(false, true) } : undefined,
         }
         if (mountedSession.current === session.id) {
             unconfirmedNotice.current = unconfirmed ? notice : null
-            setReopenFeedback(unconfirmed ? { sessionId: session.id, kind: 'unconfirmed', body }
+            setReopenFeedback(unconfirmed ? { sessionId: session.id, kind: 'unconfirmed', body, retryOffline }
                 : { sessionId: session.id, kind: 'error', body, retry })
             return
         }
@@ -441,7 +443,7 @@ export function SessionHeader(props: {
                 if (mountedSession.current === session.id) setReopenFeedback(null)
                 addToast({ title: t('dialog.reopen.replacementOffline'), body: title, sessionId: targetId, url: '',
                     sessionLinkLabel: t('session.action.view'), reopenFeedback: { key: session.id } })
-            } else reportReopenFailure(t('dialog.reopen.stillOffline'), false, true)
+            } else reportReopenFailure(t('dialog.reopen.stillOffline'), false, true, true)
         } catch (error) {
             reportReopenError(error, true)
         } finally {
@@ -449,15 +451,15 @@ export function SessionHeader(props: {
         }
     }
 
-    const handleReopen = async (followReplacement = true) => {
+    const handleReopen = async (followReplacement = true, retryOffline = false) => {
         if (reopenInProgress.current || hasPendingLifecycleAction()) return
-        if (hasUnconfirmedReopen()) return await checkReopenStatus()
+        if (!retryOffline && hasUnconfirmedReopen()) return await checkReopenStatus()
         followReopenReplacement.current = followReplacement
         reopenInProgress.current = true
         unconfirmedNotice.current = null
         if (mountedSession.current === session.id) setReopenFeedback(null)
         try {
-            const result = await reopenSession(followReplacement)
+            const result = await reopenSession({ followReplacement, retryOffline })
             if (result) reportReopenSuccess(result.sessionId)
         } catch (error) {
             reportReopenError(error)
@@ -485,7 +487,7 @@ export function SessionHeader(props: {
                     </>
                 )}
             </div>
-            {canCheckStatus || reopenResult.retry ? (
+            {canCheckStatus || reopenResult.retry ? <div className="flex shrink-0 flex-col items-end">
                 <button
                     type="button"
                     aria-disabled={checkingStatus || isCheckingReopenStatus || isReopening || undefined}
@@ -499,7 +501,15 @@ export function SessionHeader(props: {
                     }}
                 >{checkingStatus ? <LoaderIcon className="h-4 w-4 motion-safe:animate-spin" />
                     : t(canCheckStatus ? 'dialog.reopen.checkStatus' : 'button.retry')}</button>
-            ) : null}
+                {reopenResult.retryOffline ? <button
+                    type="button"
+                    className="min-h-8 rounded px-2 text-xs font-medium text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11"
+                    onClick={event => {
+                        reopenRecoveryFocused.current = document.activeElement === event.currentTarget
+                        void handleReopen(followReopenReplacement.current, true)
+                    }}
+                >{t('button.retry')}</button> : null}
+            </div> : null}
         </div>
     ) : null
 

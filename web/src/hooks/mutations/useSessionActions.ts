@@ -22,12 +22,14 @@ const REOPEN_STATUS_TIMEOUT_MS = 15_000
 
 type ReopenStatus = 'online' | 'offline' | 'archived' | 'pending' | 'quarantined'
 type ReopenStatusResult = { sessionId: string; status: ReopenStatus }
+type ReopenOptions = { followReplacement?: boolean; retryOffline?: boolean }
+type UnconfirmedReopen = { followReplacement: boolean; canRetryOffline: boolean }
 
 // A dismissed toast or an unmounted list does not resolve the Hub operation.
 // Scope the shared guard to the query client and authenticated connection.
-const unconfirmedReopens = new WeakMap<() => boolean, WeakMap<QueryClient, Map<string, boolean>>>()
+const unconfirmedReopens = new WeakMap<() => boolean, WeakMap<QueryClient, Map<string, UnconfirmedReopen>>>()
 
-function getUnconfirmedReopens(connection: () => boolean, queryClient: QueryClient): Map<string, boolean> {
+function getUnconfirmedReopens(connection: () => boolean, queryClient: QueryClient): Map<string, UnconfirmedReopen> {
     let clients = unconfirmedReopens.get(connection)
     if (!clients) {
         clients = new WeakMap()
@@ -39,6 +41,20 @@ function getUnconfirmedReopens(connection: () => boolean, queryClient: QueryClie
         clients.set(queryClient, sessions)
     }
     return sessions
+}
+
+export function useArchiveSessionWithRecoveryCleanup() {
+    const queryClient = useQueryClient()
+    const isCurrentConnection = useIsCurrentToastConnection()
+    const removeReopenToast = useRemoveReopenToast()
+    const unconfirmed = getUnconfirmedReopens(isCurrentConnection, queryClient)
+    return async (sessionId: string, api: ApiClient) => {
+        if (!isCurrentConnection()) throw new Error('Connection changed')
+        await api.archiveSession(sessionId)
+        if (!isCurrentConnection()) throw new Error('Connection changed')
+        unconfirmed.delete(sessionId)
+        removeReopenToast(sessionId)
+    }
 }
 
 function classifyReopenStatus(session: Session, sourceId: string): ReopenStatus {
@@ -78,7 +94,7 @@ export function useSessionActions(
     abortSession: () => Promise<void>
     isAborting: boolean
     archiveSession: () => Promise<void>
-    reopenSession: (followReplacement?: boolean) => Promise<ReopenSessionResponse | null>
+    reopenSession: (options?: ReopenOptions) => Promise<ReopenSessionResponse | null>
     checkReopenStatus: () => Promise<ReopenStatusResult | null>
     hasUnconfirmedReopen: () => boolean
     shouldFollowUnconfirmedReopen: () => boolean
@@ -105,6 +121,7 @@ export function useSessionActions(
     const isCurrentConnection = useIsCurrentToastConnection()
     const removeReopenToast = useRemoveReopenToast()
     const unconfirmed = getUnconfirmedReopens(isCurrentConnection, queryClient)
+    const archiveWithRecoveryCleanup = useArchiveSessionWithRecoveryCleanup()
     const hasUnconfirmedReopen = () => !!sessionId && unconfirmed.has(sessionId)
 
     const invalidateSession = async () => {
@@ -167,30 +184,36 @@ export function useSessionActions(
             if (!api || !sessionId || !isCurrentConnection()) {
                 throw new Error('Session unavailable')
             }
-            await api.archiveSession(sessionId)
-            if (!isCurrentConnection()) throw new Error('Connection changed')
+            await archiveWithRecoveryCleanup(sessionId, api)
         },
         // Archive confirms cleanup, while SSE and refresh determine current presence.
         onSuccess: () => {
             if (!sessionId || !isCurrentConnection()) return
-            unconfirmed.delete(sessionId)
-            removeReopenToast(sessionId)
             void invalidateSession()
         },
     })
 
-    const reopenMutation = useMutation<ReopenSessionResponse | null, Error, boolean | undefined>({
+    const reopenMutation = useMutation<ReopenSessionResponse | null, Error, ReopenOptions | undefined>({
         mutationKey: sessionReopenMutationKey(sessionId),
-        mutationFn: followReplacement => withArchiveTracking(async archives => {
+        mutationFn: options => withArchiveTracking(async archives => {
             if (!api || !sessionId || !isCurrentConnection()) {
                 throw new Error('Session unavailable')
             }
-            if (hasUnconfirmedReopen()) throw new ReopenResponseError(new Error('A reopen is still unconfirmed'))
+            const attempt = unconfirmed.get(sessionId)
+            if (attempt && (!options?.retryOffline || !attempt.canRetryOffline)) {
+                throw new ReopenResponseError(new Error('A reopen is still unconfirmed'))
+            }
+            if (attempt) attempt.canRetryOffline = false
             let result: ReopenSessionResponse
             try {
                 result = await api.reopenSession(sessionId)
             } catch (error) {
-                if (isCurrentConnection() && isReopenUnconfirmed(error)) unconfirmed.set(sessionId, followReplacement === true)
+                if (isCurrentConnection()) {
+                    if (isReopenUnconfirmed(error)) unconfirmed.set(sessionId, {
+                        followReplacement: options?.followReplacement === true, canRetryOffline: false,
+                    })
+                    else unconfirmed.delete(sessionId)
+                }
                 throw error
             }
             if (!isCurrentConnection()) throw new Error('Connection changed')
@@ -205,14 +228,19 @@ export function useSessionActions(
         mutationKey: sessionReopenStatusMutationKey(sessionId),
         mutationFn: () => withArchiveTracking(async archives => {
             if (!api || !sessionId || !isCurrentConnection()) throw new Error('Session unavailable')
-            const { session } = await api.getSession(sessionId, { signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS) })
+            const attempt = unconfirmed.get(sessionId)
+            if (attempt) attempt.canRetryOffline = false
+            const { session } = await api.getSession(sessionId, { fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS) })
             if (!isCurrentConnection()) throw new Error('Connection changed')
             const canAnnounce = await preserveReplacementDraft(sessionId, session.id, archives)
             const status = classifyReopenStatus(session, sessionId)
             if (!canAnnounce || status === 'online' || status === 'archived' || (status === 'offline' && session.id !== sessionId)) {
                 unconfirmed.delete(sessionId)
-            } else if (!unconfirmed.has(sessionId)) {
-                unconfirmed.set(sessionId, false)
+            } else {
+                unconfirmed.set(sessionId, {
+                    followReplacement: attempt?.followReplacement ?? false,
+                    canRetryOffline: status === 'offline' && session.id === sessionId,
+                })
             }
             return canAnnounce ? { sessionId: session.id, status } : null
         }),
@@ -427,7 +455,7 @@ export function useSessionActions(
         reopenSession: reopenMutation.mutateAsync,
         checkReopenStatus: reopenStatusMutation.mutateAsync,
         hasUnconfirmedReopen,
-        shouldFollowUnconfirmedReopen: () => !!sessionId && unconfirmed.get(sessionId) === true,
+        shouldFollowUnconfirmedReopen: () => !!sessionId && unconfirmed.get(sessionId)?.followReplacement === true,
         hasPendingLifecycleAction: () =>
             queryClient.isMutating({ mutationKey: sessionArchiveMutationKey(sessionId), exact: true }) > 0
             || queryClient.isMutating({ mutationKey: sessionReopenMutationKey(sessionId), exact: true }) > 0

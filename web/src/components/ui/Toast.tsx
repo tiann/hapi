@@ -24,11 +24,12 @@ export type ToastProps = React.HTMLAttributes<HTMLDivElement> &
     onClose?: () => void
     closeLabel?: string
     action?: { label: string; onClick: () => void }
+    secondaryAction?: { label: string; onClick: () => void }
     actionLink?: React.ReactNode
     actionDisabled?: boolean
 }
 
-export function Toast({ title, body, onClose, closeLabel = 'Dismiss', action, actionLink, actionDisabled, className, variant, ...props }: ToastProps) {
+export function Toast({ title, body, onClose, closeLabel = 'Dismiss', action, secondaryAction, actionLink, actionDisabled, className, variant, ...props }: ToastProps) {
     const handleClose = (event: React.MouseEvent<HTMLButtonElement>) => {
         event.stopPropagation()
         onClose?.()
@@ -45,7 +46,7 @@ export function Toast({ title, body, onClose, closeLabel = 'Dismiss', action, ac
                     <div className="text-sm font-semibold leading-5">{title}</div>
                     <div className="mt-1 text-xs [overflow-wrap:anywhere] text-[var(--app-hint)]">{body}</div>
                 </div>
-                {actionLink ?? (action ? (
+                {actionLink ?? (action ? <div className="flex shrink-0 flex-col items-end">
                     <button
                         type="button"
                         className="min-h-8 shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] aria-disabled:opacity-70 [@media(pointer:coarse)]:min-h-11"
@@ -55,7 +56,12 @@ export function Toast({ title, body, onClose, closeLabel = 'Dismiss', action, ac
                     >
                         {actionDisabled ? <LoaderIcon className="h-4 w-4 motion-safe:animate-spin" /> : action.label}
                     </button>
-                ) : null)}
+                    {secondaryAction ? <button
+                        type="button"
+                        className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11"
+                        onClick={event => { event.stopPropagation(); secondaryAction.onClick() }}
+                    >{secondaryAction.label}</button> : null}
+                </div> : null)}
                 {onClose ? (
                     <button
                         type="button"

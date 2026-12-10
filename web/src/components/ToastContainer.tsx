@@ -45,6 +45,7 @@ function ToastItem({ toast }: { toast: ToastData }) {
                     toast.action?.onClick()
                 },
             } : undefined}
+            secondaryAction={checking ? undefined : toast.secondaryAction}
             actionDisabled={checking}
             actionLink={toast.sessionId && linkLabel ? (
                 <Link

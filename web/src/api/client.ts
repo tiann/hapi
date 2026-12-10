@@ -1,4 +1,5 @@
 import { HubClock } from '@/lib/hubClock'
+import { randomId } from '@/lib/randomId'
 import type { AttachedJob } from '@hapi/protocol'
 import { ReopenSessionResponseSchema, type BranchConversationRequest, type BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
@@ -692,8 +693,15 @@ export class ApiClient {
         })
     }
 
-    async getSession(sessionId: string, options?: { signal?: AbortSignal }): Promise<SessionResponse> {
-        return await this.request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`, options)
+    async getSession(sessionId: string, options?: { signal?: AbortSignal; fresh?: boolean }): Promise<SessionResponse> {
+        const path = `/api/sessions/${encodeURIComponent(sessionId)}`
+        if (options?.fresh) {
+            // A unique URL also avoids cache hits in an older running Service Worker.
+            return await this.request<SessionResponse>(`${path}?reopenStatus=${randomId()}`, {
+                cache: 'no-store', signal: options.signal,
+            })
+        }
+        return await this.request<SessionResponse>(path, { signal: options?.signal })
     }
 
     async getSessionExport(

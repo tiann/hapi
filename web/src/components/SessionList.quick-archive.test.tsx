@@ -311,7 +311,7 @@ describe('reopen from the session list', () => {
         update([other, makeSession({ id: targetId })])
         act(() => toasts[0]?.action?.onClick())
         await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: targetId }]))
-        expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { signal: expect.any(AbortSignal) })
+        expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { fresh: true, signal: expect.any(AbortSignal) })
         expect(onSelect).not.toHaveBeenCalled()
     })
 
@@ -328,7 +328,7 @@ describe('reopen from the session list', () => {
         if (entry === 'header') fireEvent.click(detail.getByTitle('More actions'))
         else fireEvent.contextMenu(within(row).getByRole('button', { name: /Archived chat/ }))
         fireEvent.click(screen.getByRole('menuitem', { name: 'Check status' }))
-        await waitFor(() => expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { signal: expect.any(AbortSignal) }))
+        await waitFor(() => expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { fresh: true, signal: expect.any(AbortSignal) }))
         expect(reopenSession).toHaveBeenCalledOnce()
         if (entry === 'header') expect(await detail.findByText('Session reopened')).toBeVisible()
         else await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened' }]))
@@ -351,11 +351,81 @@ describe('reopen from the session list', () => {
         await waitFor(() => expect(toasts[0]).toMatchObject({
             title: 'Reopen status unknown', body: expect.stringContaining('The original session is offline'), action: { label: 'Check status' },
         }))
+        expect(toasts[0]?.secondaryAction?.label).toBe('Retry')
         act(() => toasts[0]?.action?.onClick())
         await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Session reopened', sessionId: targetId }))
         expect(getSession).toHaveBeenCalledTimes(2)
         expect(reopenSession).toHaveBeenCalledOnce()
         expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('keeps status unconfirmed when only a stale session detail is available', async () => {
+        const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+            if (url === '/api/features') return Response.json({ githubPrAwareness: { enabled: false } })
+            if (init?.method === 'POST' || init?.cache === 'no-store') throw new TypeError('Hub unreachable')
+            return Response.json({ session: { ...archived, active: true } })
+        })
+        vi.stubGlobal('fetch', fetch)
+        try {
+            renderList([other, archived], new ApiClient('token'), other.id)
+            startReopen()
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(() => expect(toasts[0]?.body).toContain('Wait a moment, then check the status again.'))
+            const reads = fetch.mock.calls.filter(([url, init]) => url.startsWith(`/api/sessions/${archived.id}`) && init?.method !== 'POST')
+            expect(reads).toHaveLength(1)
+            expect(reads[0]?.[1]?.cache).toBe('no-store')
+            expect(new URL(reads[0]![0], 'https://hub.test').searchParams.get('reopenStatus')).toBeTruthy()
+            expect(toasts[0]?.title).toBe('Reopen status unknown')
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('retries an unmarked offline session only when the operator chooses Retry', async () => {
+        const disconnected = {
+            ...archived,
+            namespace: 'default',
+            seq: 0,
+            createdAt: 0,
+            agentState: null,
+            thinkingAt: 0,
+            modelReasoningEffort: null,
+            serviceTier: null,
+            metadata: { name: 'Archived chat', path: '/work/app', host: 'runner' },
+        } satisfies Session
+        const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
+            .mockRejectedValueOnce(new TypeError('Hub unreachable'))
+            .mockResolvedValueOnce({ ok: true, sessionId: disconnected.id, resumed: true })
+        const getSession = vi.fn(async () => ({ session: disconnected }))
+        renderList([other, disconnected], { reopenSession, getSession }, other.id)
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]?.secondaryAction?.label).toBe('Retry'))
+        expect(reopenSession).toHaveBeenCalledOnce()
+        act(() => toasts[0]?.secondaryAction?.onClick())
+        await waitFor(() => expect(toasts[0]?.title).toBe('Session reopened'))
+        expect(reopenSession).toHaveBeenCalledTimes(2)
+        expect(getSession).toHaveBeenCalledOnce()
+    })
+
+    it('clears the reopen guard and toast after a project archive succeeds', async () => {
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        const archiveSession = vi.fn(async () => {})
+        const { update, container } = renderList([other, archived], { reopenSession, archiveSession }, other.id)
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        update([other, { ...archived, active: true }])
+        fireEvent.contextMenu(screen.getByTitle('/work/app'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledWith(archived.id))
+        await waitFor(() => expect(toasts).toEqual([]))
+        update([other, archived])
+        const row = container.querySelector<HTMLElement>(`[data-session-row-id="${archived.id}"]`)!
+        fireEvent.contextMenu(within(row).getByRole('button', { name: /Archived chat/ }))
+        expect(screen.getByRole('menuitem', { name: 'Reopen' })).toBeEnabled()
     })
 
     it('offers Retry after checks find a confirmed archive without a startup attempt', async () => {
@@ -560,7 +630,7 @@ describe('reopen from the session list', () => {
         fireEvent.click(check)
         await act(async () => confirm({ session: { id: archived.id, active: true } } as Awaited<ReturnType<ApiClient['getSession']>>))
         expect(await within(row).findByText('Session reopened')).toBeVisible()
-        expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { signal: expect.any(AbortSignal) })
+        expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { fresh: true, signal: expect.any(AbortSignal) })
         expect(reopenSession).toHaveBeenCalledOnce()
         expect(onSelect).not.toHaveBeenCalled()
     })
@@ -587,7 +657,7 @@ describe('reopen from the session list', () => {
             act(() => toasts[0]?.action?.onClick())
             await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: archived.id }]))
             expect(fetch.mock.calls.filter(([url]) => url.startsWith('/api/sessions/'))
-                .map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
+                .map(([url, init]) => [url.split('?')[0], init?.method ?? 'GET'])).toEqual([
                 [`/api/sessions/${archived.id}/reopen`, 'POST'],
                 [`/api/sessions/${archived.id}`, 'GET'],
             ])

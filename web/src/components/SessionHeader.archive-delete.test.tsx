@@ -167,7 +167,7 @@ it.each([true, false])('keeps replacement recovery consistent with its entry poi
     expect(await initiator.findByRole('button', { name: 'Check status' })).toBeVisible()
     fireEvent.click(initiator.getByTitle('More actions'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Check status' }))
-    await waitFor(() => expect(getSession).toHaveBeenCalledExactlyOnceWith('original', { signal: expect.any(AbortSignal) }))
+    await waitFor(() => expect(getSession).toHaveBeenCalledExactlyOnceWith('original', { fresh: true, signal: expect.any(AbortSignal) }))
 
     fireEvent.click(observer.getByTitle('More actions'))
     expect(screen.getByRole('menuitem', { name: 'Check status' })).toBeDisabled()

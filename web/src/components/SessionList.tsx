@@ -1439,6 +1439,7 @@ type ReopenResultFeedback = {
     title: string
     sessionTitle: string
     action?: NonNullable<Toast['action']>
+    secondaryAction?: NonNullable<Toast['action']>
     checking?: boolean
 } & ({ kind: 'success'; targetId: string; sourceId: string } | { kind: 'error' | 'unconfirmed'; body?: string; targetId?: string })
 type ReopenFeedback = { kind: 'pending' } | ReopenResultFeedback
@@ -1693,13 +1694,14 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         })
     }
 
-    const reportUnconfirmedReopen = (message = t('dialog.reopen.unconfirmedDescription')) => {
+    const reportUnconfirmedReopen = (message = t('dialog.reopen.unconfirmedDescription'), canRetryOffline = false) => {
         onReopenFeedback(s.id, {
             kind: 'unconfirmed',
             title: t('dialog.reopen.unconfirmed'),
             body: message,
             sessionTitle: getSessionTitle(s),
             action: { label: t('dialog.reopen.checkStatus'), onClick: () => void checkReopenStatus() },
+            secondaryAction: canRetryOffline ? { label: t('button.retry'), onClick: () => void handleReopen(true) } : undefined,
         })
     }
 
@@ -1728,7 +1730,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     kind: 'error', title: t('dialog.reopen.replacementOffline'), sessionTitle: getSessionTitle(s), targetId,
                     action: { label: t('session.action.view'), onClick: () => onSelect(targetId) },
                 })
-            } else reportUnconfirmedReopen(t('dialog.reopen.stillOffline'))
+            } else reportUnconfirmedReopen(t('dialog.reopen.stillOffline'), true)
         } catch (error) {
             if (canRetryReopen(error)) reportUnconfirmedReopen(t('dialog.reopen.checkFailed'))
             else reportReopenFailure(t(reopenErrorMessageKey(error)), false)
@@ -1737,13 +1739,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const handleReopen = async () => {
-        if (hasUnconfirmedReopen()) return await checkReopenStatus()
+    const handleReopen = async (retryOffline = false) => {
+        if (!retryOffline && hasUnconfirmedReopen()) return await checkReopenStatus()
         if (reopenInProgress.current || hasPendingLifecycleAction()) return
         reopenInProgress.current = true
         onReopenFeedback(s.id, { kind: 'pending' })
         try {
-            const result = await reopenSession()
+            const result = await reopenSession({ retryOffline })
             if (result) reportReopenSuccess(result.sessionId)
             else onReopenFeedback(s.id, null)
         } catch (error) {
@@ -2053,20 +2055,32 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                             <span className="font-medium">{reopenFeedback.title}</span>
                             {reopenFeedback.body ? <><br />{reopenFeedback.body}</> : null}
                         </p>
-                        {reopenFeedback.action ? <button
-                            ref={recoveryButtonRef}
-                            type="button"
-                            aria-disabled={checkingStatus || reopenStatusPending || quickArchivePending || undefined}
-                            aria-label={checkingStatus ? reopenFeedback.action.label : undefined}
-                            className="min-h-8 shrink-0 rounded px-1.5 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] aria-disabled:opacity-70 [@media(pointer:coarse)]:min-h-11"
-                            onClick={() => {
-                                if (checkingStatus) return
-                                recoveryFocusedRef.current = document.activeElement === recoveryButtonRef.current
-                                reopenFeedback.action?.onClick()
-                            }}
-                        >
-                            {checkingStatus ? <LoaderIcon className="h-4 w-4 motion-safe:animate-spin" /> : reopenFeedback.action.label}
-                        </button> : null}
+                        {reopenFeedback.action ? (
+                            <div className="flex shrink-0 flex-col items-end">
+                                <button
+                                    ref={recoveryButtonRef}
+                                    type="button"
+                                    aria-disabled={checkingStatus || reopenStatusPending || quickArchivePending || undefined}
+                                    aria-label={checkingStatus ? reopenFeedback.action.label : undefined}
+                                    className="min-h-8 shrink-0 rounded px-1.5 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] aria-disabled:opacity-70 [@media(pointer:coarse)]:min-h-11"
+                                    onClick={() => {
+                                        if (checkingStatus) return
+                                        recoveryFocusedRef.current = document.activeElement === recoveryButtonRef.current
+                                        reopenFeedback.action?.onClick()
+                                    }}
+                                >
+                                    {checkingStatus ? <LoaderIcon className="h-4 w-4 motion-safe:animate-spin" /> : reopenFeedback.action.label}
+                                </button>
+                                {reopenFeedback.secondaryAction ? <button
+                                    type="button"
+                                    className="min-h-8 rounded px-1.5 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11"
+                                    onClick={event => {
+                                        recoveryFocusedRef.current = document.activeElement === event.currentTarget
+                                        reopenFeedback.secondaryAction?.onClick()
+                                    }}
+                                >{reopenFeedback.secondaryAction.label}</button> : null}
+                            </div>
+                        ) : null}
                     </div>
                 ) : null}
                 {groupSummary ? (
@@ -2326,6 +2340,7 @@ export function SessionList(props: {
             sessionLinkLabel: hasReplacementLink ? feedback.action?.label : undefined,
             url: '',
             action: hasReplacementLink ? undefined : feedback.action,
+            secondaryAction: feedback.secondaryAction,
             reopenFeedback: {
                 key: feedback.kind === 'success' ? feedback.sourceId : id,
                 checking: feedback.checking,

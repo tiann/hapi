@@ -15,6 +15,7 @@ export type Toast = {
     reopenFeedback?: { key: string; checking?: boolean; unconfirmed?: boolean }
     /** Optional inline action, e.g. reopening a just-archived session. */
     action?: { label: string; onClick: () => void }
+    secondaryAction?: { label: string; onClick: () => void }
 }
 
 export type ToastContextValue = {
@@ -101,10 +102,10 @@ export function ToastProvider({ children, connection }: { children: ReactNode; c
         if (!isCurrent()) return false
         const id = toast.reopenFeedback ? reopenToastId(toast.reopenFeedback.key) : createToastId()
         if (options?.replaceOnly && !activeToastsRef.current.has(id)) return false
-        const action = toast.action
-        const notice = { ...toast, id, action: action ? { ...action, onClick: () => {
+        const guardAction = (action: Toast['action']): Toast['action'] => action && { ...action, onClick: () => {
             if (isCurrent() && (!toast.reopenFeedback || activeToastsRef.current.get(id) === notice)) action.onClick()
-        } } : undefined }
+        } }
+        const notice = { ...toast, id, action: guardAction(toast.action), secondaryAction: guardAction(toast.secondaryAction) }
         activeToastsRef.current.set(id, notice)
         setState(previous => {
             const items = previous.scope === scope ? previous.toasts : EMPTY_TOASTS
