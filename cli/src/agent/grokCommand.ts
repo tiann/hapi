@@ -1,21 +1,20 @@
 import * as childProcess from 'node:child_process'
-import { resolve, win32 } from 'node:path'
+import { posix, win32 } from 'node:path'
 import crossSpawn from 'cross-spawn'
 import type { Metadata } from '@/api/types'
 import { resolveExecutable } from './agentLaunchCommand'
 
 export type GrokCommandAlias = NonNullable<Metadata['grokCommand']>
 
-function resolveGrokExecutable(command: string, env: NodeJS.ProcessEnv): string | null {
+export function resolveGrokExecutable(command: string, env: NodeJS.ProcessEnv): string | null {
     const windows = process.platform === 'win32'
     const pathExt = windows ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')
         .map(extension => extension.trim())
         .filter(extension => /^\.(com|exe|bat|cmd)$/i.test(extension))
         .join(';') : undefined
-    const pathValue = windows ? (env.PATH ?? '').split(';').filter(win32.isAbsolute).join(';') : env.PATH
-    const executable = resolveExecutable(command, { pathValue, pathExt })
-    if (!executable) return null
-    return windows ? win32.resolve(executable) : resolve(executable)
+    const path = windows ? win32 : posix
+    const pathValue = (env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute).join(path.delimiter)
+    return resolveExecutable(command, { pathValue, pathExt })
 }
 
 export function requireGrokExecutable(command: GrokCommandAlias | 'grok' = 'grok'): string {
@@ -51,11 +50,7 @@ function isUnifiedGrokCli(executable: string, env: NodeJS.ProcessEnv): boolean {
     }
 }
 
-/**
- * Unified Grok Build upgraded in place over Cursor may only be reachable as
- * `agent` or `cursor-agent`. For new chats only: existing chats stay on the
- * command they were created with. Only the alias is persisted.
- */
+/** Cursor upgrades can expose unified Grok as `agent` or `cursor-agent`. */
 export function resolveNewGrokCommand(env: NodeJS.ProcessEnv = process.env):
     { executable: string; alias?: GrokCommandAlias } | undefined {
     const grok = resolveGrokExecutable('grok', env)

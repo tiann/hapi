@@ -42,9 +42,11 @@ describe.skipIf(process.platform === 'win32')('new Grok chat command', () => {
         expect(resolveNewGrokCommand(await envWith(versions))?.alias).toBe(expected)
     })
 
-    it('offers Grok Build when only a unified alias is installed', async () => {
-        expect(getAgentAvailability('grok', await envWith({ agent: UNIFIED })))
-            .toEqual({ agent: 'grok', available: true })
+    it('finds the installed alias independently of relative PATH entries', async () => {
+        const { PATH } = await envWith({ agent: UNIFIED })
+        const resolve = vi.spyOn(launchCommand, 'resolveExecutable')
+        expect(getAgentAvailability('grok', { PATH: `./bin:${PATH}` })).toEqual({ agent: 'grok', available: true })
+        expect(resolve).toHaveBeenLastCalledWith('agent', { pathValue: PATH, pathExt: undefined })
     })
 })
 
