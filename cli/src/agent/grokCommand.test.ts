@@ -1,9 +1,9 @@
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { getAgentAvailability } from './agentAvailability'
-import { resolveNewGrokAlias } from './grokCommand'
+import { getAgentAvailability, getSpawnAvailability } from './agentAvailability'
+import { refreshGrokCommandCache, resolveGrokLaunchCommand, resolveNewGrokAlias } from './grokCommand'
 
 const UNIFIED = 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]'
 let directory: string | undefined
@@ -30,11 +30,37 @@ describe.skipIf(process.platform === 'win32')('new Grok chat command', () => {
         ['only a unified cursor-agent', { 'cursor-agent': UNIFIED }, 'cursor-agent'],
         ['legacy grok and legacy Cursor', { grok: 'grok 0.2.93', agent: '2026.03.20-abc' }, undefined]
     ])('%s', async (_name, versions, expected) => {
-        expect(resolveNewGrokAlias(await envWith(versions))).toBe(expected)
+        expect(await resolveNewGrokAlias(await envWith(versions))).toBe(expected)
     })
 
-    it('offers Grok Build when only a unified alias is installed', async () => {
-        expect(getAgentAvailability('grok', await envWith({ agent: UNIFIED })))
-            .toEqual({ agent: 'grok', available: true })
+    it('offers an alias-only Grok Build from the cache, without running it', async () => {
+        const env = await envWith({ agent: UNIFIED })
+        expect(getAgentAvailability('grok', env).available).toBe(false)
+        await refreshGrokCommandCache(env)
+        expect(getAgentAvailability('grok', env)).toEqual({ agent: 'grok', available: true })
+    })
+
+    it('forgets the classification when the executable changes', async () => {
+        const env = await envWith({ agent: UNIFIED })
+        await refreshGrokCommandCache(env)
+        await writeFile(join(env.PATH!, 'agent'), "#!/bin/sh\necho '2026.03.20-abc'\n")
+        expect(getAgentAvailability('grok', env).available).toBe(false)
+        expect(await resolveNewGrokAlias(env)).toBeUndefined()
+    })
+
+    it('launches the absolute path and ignores relative PATH entries', async () => {
+        const env = await envWith({ agent: UNIFIED })
+        expect(resolveGrokLaunchCommand('agent', env)).toBe(join(env.PATH!, 'agent'))
+        expect(resolveGrokLaunchCommand('agent', { PATH: relative(process.cwd(), env.PATH!) })).toBe('agent')
+    })
+
+    it.each([
+        ['a new chat may use the alias', {}, undefined, true],
+        ['a legacy row needs grok', { existingSessionId: 'row' }, undefined, false],
+        ['a saved alias is checked itself', { existingSessionId: 'row' }, 'agent' as const, true],
+        ['a native resume needs grok', { resumeSessionId: 'native' }, undefined, false]
+    ])('spawn preflight: %s', async (_name, spawn, saved, available) => {
+        const env = await envWith({ agent: UNIFIED })
+        expect((await getSpawnAvailability('grok', spawn, async () => saved, env)).available).toBe(available)
     })
 })

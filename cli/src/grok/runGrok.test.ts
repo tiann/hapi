@@ -31,7 +31,7 @@ function bootstrapResult(metadata: { grokCommand?: 'agent' } = {}) {
 describe('Grok command selection', () => {
     beforeEach(() => {
         vi.resetAllMocks()
-        vi.mocked(resolveNewGrokAlias).mockReturnValue('agent')
+        vi.mocked(resolveNewGrokAlias).mockResolvedValue('agent')
         vi.mocked(bootstrapSession).mockImplementation(async (options) =>
             bootstrapResult(options.metadataOverrides as { grokCommand?: 'agent' }))
     })

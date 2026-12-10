@@ -1,6 +1,5 @@
-import { spawn } from 'node:child_process'
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
-import { resolveNewGrokAlias } from '@/agent/grokCommand'
+import spawn from 'cross-spawn'
+import { needsWindowsShell, resolveGrokLaunchCommand, resolveNewGrokAlias } from '@/agent/grokCommand'
 import { asString, isObject } from '@hapi/protocol'
 import type { GrokModelSummary, GrokModelsResponse, GrokReasoningEffortOption } from '@hapi/protocol/apiTypes'
 import { AcpStdioTransport } from '@/agent/backends/acp/AcpStdioTransport'
@@ -25,8 +24,8 @@ const SETTINGS_PROBE_GRACE_MS = 300
 const cache = new Map<string, CacheEntry>()
 const inflight = new Map<string, Promise<ListGrokModelsForCwdResponse>>()
 
-export function buildGrokModelsArgs(cwd: string): string[] {
-    assertSafeWindowsShellArg(cwd, 'cwd')
+export function buildGrokModelsArgs(cwd: string, command = 'grok'): string[] {
+    if (needsWindowsShell(command)) assertSafeWindowsShellArg(cwd, 'cwd')
     return ['--cwd', cwd, 'models']
 }
 
@@ -109,10 +108,10 @@ export function parseGrokInitializeModels(response: unknown): {
 
 async function runGrokModelsCliProbe(cwd: string, command: string): Promise<ListGrokModelsForCwdResponse> {
     return await new Promise((resolve, reject) => {
-        const child = spawn(command, buildGrokModelsArgs(cwd), {
+        const child = spawn(command, buildGrokModelsArgs(cwd, command), {
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
-            shell: process.platform === 'win32',
+            shell: needsWindowsShell(command),
             windowsHide: process.platform === 'win32'
         })
         let stdout = ''
@@ -152,10 +151,9 @@ async function runGrokModelsCliProbe(cwd: string, command: string): Promise<List
 }
 
 async function runGrokModelsProbe(cwd: string): Promise<ListGrokModelsForCwdResponse> {
-    // The primary ACP probe also uses shell mode on Windows through AcpStdioTransport.
-    assertSafeWindowsShellArg(cwd, 'cwd')
     // The New Session picker lists models for the CLI a new chat would use.
-    const command = resolveNewGrokAlias() ?? getAgentLaunchCommand('grok')
+    const command = resolveGrokLaunchCommand(await resolveNewGrokAlias())
+    if (needsWindowsShell(command)) assertSafeWindowsShellArg(cwd, 'cwd')
     const transport = await AcpStdioTransport.create({
         command,
         args: ['--cwd', cwd, 'agent', '--reasoning-effort', 'low', 'stdio'],

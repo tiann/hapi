@@ -56,6 +56,8 @@ describe('buildGrokAgentArgs', () => {
         setWindowsPlatform()
 
         expect(() => buildGrokAgentArgs({ cwd: 'C:\\repo&whoami' })).toThrow('Invalid cwd')
+        // A resolved executable is spawned without a shell, so the path stays one argument.
+        expect(buildGrokAgentArgs({ cwd: 'C:\\repo&whoami', command: '/usr/bin/agent' })).toContain('C:\\repo&whoami')
         expect(() => buildGrokAgentArgs({
             cwd: 'C:\\repo',
             model: 'grok|whoami'

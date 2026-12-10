@@ -53,7 +53,7 @@ export async function runGrok(opts: {
             model: opts.model,
             effort: opts.effort,
             // A native chat resumed by id predates this HAPI row, so it stays on `grok`.
-            metadataOverrides: { grokCommand: opts.resumeSessionId ? undefined : resolveNewGrokAlias() },
+            metadataOverrides: { grokCommand: opts.resumeSessionId ? undefined : await resolveNewGrokAlias() },
             reservedSessionId: opts.reservedSessionId
         })
     const { api, session, sessionInfo } = bootstrap

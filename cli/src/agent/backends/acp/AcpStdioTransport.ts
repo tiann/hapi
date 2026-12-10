@@ -1,4 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import crossSpawn from 'cross-spawn';
 import {
     acquireAgentCliSpawnLease,
     releaseAgentCliSpawnLeaseFromAcpRegisterSync
@@ -65,14 +68,23 @@ export type AcpStderrError = {
 };
 
 /** @internal Exported for regression tests. */
-export function buildAcpStdioSpawnOptions(env?: Record<string, string>, cwd?: string): SpawnOptions {
+export function buildAcpStdioSpawnOptions(env?: Record<string, string>, cwd?: string, command?: string): SpawnOptions {
     return {
         env,
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        shell: process.platform === 'win32',
+        // An existing absolute executable needs no shell; one would split its
+        // path or arguments on spaces and metacharacters.
+        shell: process.platform === 'win32' && !(command && isAbsolute(command) && existsSync(command)),
         windowsHide: process.platform === 'win32'
     };
+}
+
+/** cross-spawn also runs `.cmd` shims without a shell, escaping their arguments. */
+function spawnAcp(command: string, args: string[], env?: Record<string, string>, cwd?: string): ChildProcessWithoutNullStreams {
+    const options = buildAcpStdioSpawnOptions(env, cwd, command);
+    const run = process.platform === 'win32' && !options.shell ? crossSpawn : spawn;
+    return run(command, args, options) as ChildProcessWithoutNullStreams;
 }
 
 export class AcpStdioTransport {
@@ -121,12 +133,8 @@ export class AcpStdioTransport {
             try {
                 registerActiveAcpTransport();
                 try {
-                    const process = spawn(
-                        options.command,
-                        options.args ?? [],
-                        buildAcpStdioSpawnOptions(options.env, options.cwd)
-                    ) as ChildProcessWithoutNullStreams;
-                    return new AcpStdioTransport(process, true, options.command);
+                    const child = spawnAcp(options.command, options.args ?? [], options.env, options.cwd);
+                    return new AcpStdioTransport(child, true, options.command);
                 } catch (error) {
                     unregisterActiveAcpTransport();
                     throw error;
@@ -136,12 +144,8 @@ export class AcpStdioTransport {
             }
         }
 
-        const process = spawn(
-            options.command,
-            options.args ?? [],
-            buildAcpStdioSpawnOptions(options.env, options.cwd)
-        ) as ChildProcessWithoutNullStreams;
-        return new AcpStdioTransport(process, false, options.command);
+        const child = spawnAcp(options.command, options.args ?? [], options.env, options.cwd);
+        return new AcpStdioTransport(child, false, options.command);
     }
 
     private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string) {
