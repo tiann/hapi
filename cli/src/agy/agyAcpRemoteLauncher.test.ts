@@ -19,7 +19,6 @@ import { RemoteLauncherBase, type RemoteLauncherTerminalHandlers } from '@/modul
 import type { AgyMode } from './types';
 import {
     AgyAcpRemoteLauncher,
-    AgyAcpStartError,
     addAgyUsage,
     agyAcpModeForPermission,
     agyRoundSummary,
@@ -640,7 +639,7 @@ describe('AgyAcpRemoteLauncher', () => {
                         modelChild.stdout.emit('data', Buffer.from('gemini-3.5-flash-medium'));
                         modelChild.emit('close', 0);
                         // Signed in: one fresh agy acp start, which fails as well
-                        // and asks agy again before the fallback.
+                        // and asks agy again before giving up.
                         await vi.waitFor(() => expect(modelCalls).toHaveLength(2));
                         expect(createBackend).toHaveBeenCalledTimes(2);
                         expect(signedIn.calls).toEqual(['initialize', 'newSession']);
@@ -648,7 +647,9 @@ describe('AgyAcpRemoteLauncher', () => {
                         modelChild.emit('close', 0);
                         expect(modelChild.kill).not.toHaveBeenCalled();
                     }
-                    await expect(outcome).resolves.toBeInstanceOf(AgyAcpStartError);
+                    await expect(outcome).resolves.toEqual(expect.objectContaining({
+                        message: expect.stringContaining('Failed to start agy acp')
+                    }));
                     expect(sessionEvents(client)).toContainEqual({
                         type: 'error',
                         message: expect.stringContaining('Failed to start agy acp')

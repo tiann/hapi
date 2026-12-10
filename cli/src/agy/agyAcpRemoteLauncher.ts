@@ -243,9 +243,6 @@ function asQuestionCard(message: AgentMessage): { message: AgentMessage; shownLa
     };
 }
 
-/** agy acp did not come up; the caller may fall back to another transport. */
-export class AgyAcpStartError extends Error {}
-
 class AgyAcpSignInError extends Error {}
 
 /** agy reports a signed-in account after a failed start, so one fresh start is due. */
@@ -546,14 +543,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     // A kill or terminal exit during start-up or retry is not a start failure.
                     if (this.shouldExit) return false;
                     if (!(error instanceof AgyAcpSignInError)) {
-                        // The stream-json fallback handles non-sign-in failures
-                        // with the queued messages preserved.
                         const message = describeAgyStartFailure(error);
                         this.reportTurnError(message);
-                        throw new AgyAcpStartError(message);
+                        throw new Error(message, { cause: error });
                     }
-                    // The stream-json transport needs the same sign-in, so
-                    // falling back would only hide the reason.
                     this.reportTurnError(error.message);
                 }
 
