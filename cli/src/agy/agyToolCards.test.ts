@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { AcpMessageHandler } from '@/agent/backends/acp/AcpMessageHandler';
+import { convertAgentMessage } from '@/agent/messageConverter';
 import type { AgentMessage } from '@/agent/types';
+import captured from './__fixtures__/agy-1.5.28-tool-updates.json';
 import { mapAgyToolCall, mapAgyToolResult, AGY_BACKGROUND_COMMAND_RESULT } from './agyToolCards';
 
 type ToolCall = Extract<AgentMessage, { type: 'tool_call' }>;
@@ -33,7 +36,7 @@ describe('mapAgyToolCall', () => {
 
     it('maps read_file to Read', () => {
         expect(mapAgyToolCall(call('read_file', { Path: '/a/b.md' }))).toMatchObject({
-            name: 'Read', input: { file_path: '/a/b.md' }
+            name: 'Read', input: { file_path: '/a/b.md' }, kind: 'agy-numbered-read'
         });
     });
 
@@ -194,7 +197,7 @@ describe('mapAgyToolCall', () => {
     });
 
     it('leaves unknown agy tools, ask_question and calls without a native name alone', () => {
-        const unknown = call('manage_task', { a: 1 });
+        const unknown = call('manage_task', { Action: 'update', TaskId: 'session/task-1' });
         expect(mapAgyToolCall(unknown)).toBe(unknown);
         const question = call('ask_question', { questions: [] });
         expect(mapAgyToolCall(question)).toBe(question);
@@ -203,8 +206,36 @@ describe('mapAgyToolCall', () => {
     });
 
     it('keeps id, status, title and kind of the mapped call', () => {
-        const mapped = mapAgyToolCall(call('read_file', { Path: '/a' }, { status: 'pending', kind: 'read' }));
-        expect(mapped).toMatchObject({ type: 'tool_call', id: 'call_1', status: 'pending', title: 'some title', kind: 'read' });
+        const mapped = mapAgyToolCall(call('edit_file', { Path: '/a' }, { status: 'pending', kind: 'edit' }));
+        expect(mapped).toMatchObject({ type: 'tool_call', id: 'call_1', status: 'pending', title: 'some title', kind: 'edit' });
+    });
+});
+
+describe('captured agy 1.5.28 ACP updates', () => {
+    it.each([
+        ['multiEdit', 'MultiEdit', {
+            file_path: '/workspace/sample.txt',
+            edits: [
+                { old_string: 'alpha', new_string: 'ALPHA' },
+                { old_string: 'gamma', new_string: 'GAMMA' }
+            ]
+        }, 'edit'],
+        ['singleEdit', 'Edit', {
+            file_path: '/workspace/sample.txt', old_string: 'GAMMA', new_string: 'GAMMA\ndelta'
+        }, 'edit'],
+        ['read', 'Read', { file_path: '/workspace/sample.txt' }, 'agy-numbered-read'],
+        ['taskStatus', 'Bash', { description: 'Check background task (task-10)', task_id: 'session/task-10' }, 'other'],
+        ['taskKill', 'Bash', { description: 'Stop background task (task-10)', task_id: 'session/task-10' }, 'other']
+    ] as const)('converts %s to a canonical wire card', async (key, name, input, nativeKind) => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message), { flavor: 'agy' });
+        const frame = captured[key].params.update;
+        await handler.handleUpdate(frame);
+        const call = messages.find((message) => message.type === 'tool_call');
+        if (!call) throw new Error('Missing tool call');
+        expect(convertAgentMessage(mapAgyToolCall(call))).toMatchObject({
+            type: 'tool-call', callId: frame.toolCallId, name, input, nativeKind, status: 'completed'
+        });
     });
 });
 

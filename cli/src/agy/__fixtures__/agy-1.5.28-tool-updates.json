@@ -1,0 +1,96 @@
+{
+    "multiEdit": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "session",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-multiEdit",
+                "name": "edit_file",
+                "args": {"Edits": [{"Replacement": "ALPHA", "Target": "alpha"}, {"Replacement": "GAMMA", "Target": "gamma"}], "Path": "/workspace/sample.txt"},
+                "status": "completed",
+                "kind": "edit",
+                "title": "File sample.txt",
+                "locations": [{"path": "/workspace/sample.txt"}],
+                "rawInput": {"Edits": [{"Replacement": "ALPHA", "Target": "alpha"}, {"Replacement": "GAMMA", "Target": "gamma"}], "Path": "/workspace/sample.txt"},
+                "rawOutput": {},
+                "content": [{"type": "diff", "path": "/workspace/sample.txt", "newText": "ALPHA\nbeta\nGAMMA\n", "oldText": "alpha\nbeta\ngamma\n"}]
+            }
+        }
+    },
+    "singleEdit": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "session",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-singleEdit",
+                "name": "edit_file",
+                "args": {"Edits": [{"Replacement": "GAMMA\ndelta", "Target": "GAMMA"}], "Path": "/workspace/sample.txt"},
+                "status": "completed",
+                "kind": "edit",
+                "title": "File sample.txt",
+                "locations": [{"path": "/workspace/sample.txt"}],
+                "rawInput": {"Edits": [{"Replacement": "GAMMA\ndelta", "Target": "GAMMA"}], "Path": "/workspace/sample.txt"},
+                "rawOutput": {},
+                "content": [{"type": "diff", "path": "/workspace/sample.txt", "newText": "ALPHA\nbeta\nGAMMA\ndelta\n", "oldText": "ALPHA\nbeta\nGAMMA\n"}]
+            }
+        }
+    },
+    "read": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "session",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-read",
+                "name": "read_file",
+                "args": {"Path": "/workspace/sample.txt"},
+                "status": "completed",
+                "kind": "read",
+                "title": "File sample.txt",
+                "locations": [{"path": "/workspace/sample.txt"}],
+                "rawInput": {"Path": "/workspace/sample.txt"},
+                "rawOutput": "Showing lines 1-3 of 3\n1: alpha\n2: BETA\n3: gamma",
+                "content": [{"type": "content", "content": {"type": "text", "text": "Showing lines 1-3 of 3\n1: alpha\n2: BETA\n3: gamma"}}]
+            }
+        }
+    },
+    "taskStatus": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "session",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-taskStatus",
+                "name": "manage_task",
+                "args": {"Action": "status", "TaskId": "session/task-10"},
+                "status": "completed",
+                "kind": "other",
+                "title": "Run manage_task",
+                "rawInput": {"Action": "status", "TaskId": "session/task-10"}
+            }
+        }
+    },
+    "taskKill": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "session",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-taskKill",
+                "name": "manage_task",
+                "args": {"Action": "kill", "TaskId": "session/task-10"},
+                "status": "completed",
+                "kind": "other",
+                "title": "Run manage_task",
+                "rawInput": {"Action": "kill", "TaskId": "session/task-10"}
+            }
+        }
+    }
+}
