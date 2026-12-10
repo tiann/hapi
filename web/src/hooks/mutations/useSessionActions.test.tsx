@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { useSessionActions } from './useSessionActions'
 import { ApiError, type ApiClient } from '@/api/client'
+import { queryKeys } from '@/lib/query-keys'
 
 function createWrapper(queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -58,6 +59,58 @@ describe('useSessionActions - local archive progress', () => {
 })
 
 describe('useSessionActions - reopenSession', () => {
+    it.each([
+        ['archive', 'session-A', false],
+        ['reopen', 'session-A', true],
+        ['reopen', 'session-B', true],
+    ] as const)('reflects confirmed %s on %s before refreshing active=%s', async (operation, targetId, active) => {
+        const client = new QueryClient()
+        const source = {
+            id: 'session-A', active: !active, activeAt: 1,
+            metadata: { lifecycleState: active ? 'archived' : 'running' },
+        }
+        const target = { ...source, id: targetId }
+        const summaries = targetId === source.id ? [source] : [source, target]
+        client.setQueryData(queryKeys.sessions, { sessions: summaries })
+        client.setQueryData(queryKeys.session(source.id), { session: source })
+        client.setQueryData(queryKeys.session(target.id), { session: target })
+        let finishRefresh!: () => void
+        const refresh = new Promise<void>(resolve => { finishRefresh = resolve })
+        vi.spyOn(client, 'invalidateQueries').mockImplementation(() => refresh)
+        let confirm!: () => void
+        const confirmation = new Promise<void>(resolve => { confirm = resolve })
+        const api = {
+            archiveSession: () => confirmation,
+            reopenSession: async () => {
+                await confirmation
+                return { ok: true, resumed: true, sessionId: target.id }
+            },
+        } as unknown as ApiClient
+        const { result } = renderHook(() => useSessionActions(api, source.id), { wrapper: createWrapper(client) })
+        const cachedDetail = () => client.getQueryData<{ session: typeof target }>(queryKeys.session(target.id))?.session
+        const cachedSummary = () => client.getQueryData<{ sessions: typeof summaries }>(queryKeys.sessions)?.sessions.find(row => row.id === target.id)
+        let operationResult!: Promise<unknown>
+        act(() => {
+            operationResult = operation === 'archive' ? result.current.archiveSession() : result.current.reopenSession()
+        })
+        await waitFor(() => expect(result.current.isPending).toBe(true))
+        expect(cachedDetail()?.active).toBe(!active)
+        expect(cachedSummary()?.active).toBe(!active)
+
+        try {
+            await act(async () => { confirm(); await operationResult })
+            expect(cachedDetail()?.active).toBe(active)
+            expect(cachedSummary()?.active).toBe(active)
+            expect(cachedDetail()?.metadata.lifecycleState).toBe(active ? undefined : 'archived')
+            expect(cachedSummary()?.metadata.lifecycleState).toBe(active ? undefined : 'archived')
+            if (target.id !== source.id) {
+                expect(client.getQueryData(queryKeys.session(source.id))).toEqual({ session: source })
+            }
+        } finally {
+            finishRefresh()
+        }
+    })
+
     it('invokes api.reopenSession with the session id and forwards the response', async () => {
         const reopen = vi.fn(async (_sessionId: string) => ({
             ok: true as const,

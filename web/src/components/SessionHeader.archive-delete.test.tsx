@@ -2,12 +2,52 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SessionHeader } from './SessionHeader'
-import { ToastProvider } from '@/lib/toast-context'
+import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
+import * as draftTransfer from '@/lib/composer-draft-transfer'
 
-afterEach(() => { cleanup(); localStorage.clear() })
+afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks() })
+
+it('shows reopen in progress in both headers and allows retry after failure', async () => {
+    let failReopen!: (error: Error) => void
+    const firstReopen = new Promise<never>((_resolve, reject) => { failReopen = reject })
+    const reopenSession = vi.fn()
+        .mockReturnValueOnce(firstReopen)
+        .mockResolvedValueOnce({ ok: true, sessionId: 'reopen-progress', resumed: true })
+    const api = { reopenSession, getMachines: vi.fn(async () => ({ machines: [] })),
+        getScratchlist: vi.fn(async () => ({ entries: [] })) } as unknown as ApiClient
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const session: Session = { id: 'reopen-progress', namespace: 'default', seq: 0, createdAt: 0, updatedAt: 0,
+        active: false, activeAt: 0, metadata: { flavor: 'codex', path: '/repo', host: 'test' }, metadataVersion: 0,
+        agentState: null, agentStateVersion: 0, thinking: false, thinkingAt: 0, model: null,
+        modelReasoningEffort: null, effort: null, serviceTier: null }
+    render(<QueryClientProvider client={client}><ToastProvider><I18nProvider>
+        <div data-testid="initiating-header"><SessionHeader session={session} api={api} onBack={vi.fn()} /></div>
+        <div data-testid="observing-header"><SessionHeader session={session} api={api} onBack={vi.fn()} /></div>
+    </I18nProvider></ToastProvider></QueryClientProvider>)
+    const initiator = within(screen.getByTestId('initiating-header'))
+    const observer = within(screen.getByTestId('observing-header'))
+
+    fireEvent.click(initiator.getByTitle('More actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    await waitFor(() => expect(initiator.getByText('Reopening…')).toBeVisible())
+    expect(observer.getByText('Reopening…')).toBeVisible()
+
+    fireEvent.click(observer.getByTitle('More actions'))
+    const pendingAction = screen.getByRole('menuitem', { name: 'Reopening…' })
+    expect(pendingAction).toBeDisabled()
+    fireEvent.click(pendingAction)
+    expect(reopenSession).toHaveBeenCalledOnce()
+
+    await act(async () => failReopen(new Error('Runner unavailable')))
+    await waitFor(() => expect(observer.queryByText('Reopening…')).not.toBeInTheDocument())
+    expect(await initiator.findByRole('alert')).toHaveTextContent('Wait a moment, then try reopening again.')
+    fireEvent.click(initiator.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(reopenSession).toHaveBeenCalledTimes(2))
+    expect(await initiator.findByText('Session reopened')).toBeVisible()
+})
 
 it('waits for archive confirmation before allowing an explicitly confirmed delete', async () => {
     let finishArchive!: () => void
@@ -50,4 +90,126 @@ it('waits for archive confirmation before allowing an explicitly confirmed delet
     expect(within(dialog).getByRole('button', { name: 'Deleting…' })).toBeDisabled()
     await act(async () => finishDelete())
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+})
+
+it('reopens the archived session from its notice after the operator switches chats', async () => {
+    let finishArchive!: () => void
+    const archiveSession = vi.fn(() => new Promise<void>(resolve => { finishArchive = resolve }))
+    const reopenSession = vi.fn(async () => ({ ok: true, sessionId: 'replacement', resumed: true }))
+    const api = { archiveSession, reopenSession, getMachines: vi.fn(async () => ({ machines: [] })),
+        getScratchlist: vi.fn(async () => ({ entries: [] })) } as unknown as ApiClient
+    const session: Session = { id: 'original', namespace: 'default', seq: 0, createdAt: 0, updatedAt: 0,
+        active: true, activeAt: 0, metadata: { flavor: 'codex', path: '/repo', host: 'test', name: 'Original chat' }, metadataVersion: 0,
+        agentState: null, agentStateVersion: 0, thinking: false, thinkingAt: 0, model: null,
+        modelReasoningEffort: null, effort: null, serviceTier: null }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const navigate = vi.fn()
+    let toasts: Toast[] = []
+    function ToastProbe() {
+        toasts = useToast().toasts
+        return null
+    }
+    const view = (current: Session) => <QueryClientProvider client={client}><ToastProvider><I18nProvider>
+        <SessionHeader key={current.id} session={current} api={api} onBack={vi.fn()} onSessionReopened={navigate} />
+        <ToastProbe />
+    </I18nProvider></ToastProvider></QueryClientProvider>
+    const rendered = render(view(session))
+    fireEvent.click(screen.getByTitle('More actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+    await waitFor(() => expect(archiveSession).toHaveBeenCalledExactlyOnceWith('original'))
+    rendered.rerender(view({ ...session, id: 'other' }))
+    expect(toasts).toHaveLength(0)
+    await act(async () => finishArchive())
+    expect(toasts).toMatchObject([{ title: 'Session archived', body: 'Original chat', action: { label: 'Reopen' } }])
+    act(() => toasts[0]?.action?.onClick())
+    await waitFor(() => expect(reopenSession).toHaveBeenCalledExactlyOnceWith('original'))
+    await waitFor(() => expect(toasts).toEqual(expect.arrayContaining([expect.objectContaining({
+        title: 'Session reopened', sessionId: 'replacement',
+    })])))
+    expect(navigate).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('keeps replacement recovery consistent with its entry point (from detail: %s)', async fromDetail => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const original: Session = { id: 'original', namespace: 'default', seq: 0, createdAt: 0, updatedAt: 0,
+        active: fromDetail ? false : true, activeAt: 0, metadata: { flavor: 'codex', path: '/repo', host: 'test', name: 'Original chat' }, metadataVersion: 0,
+        agentState: null, agentStateVersion: 0, thinking: false, thinkingAt: 0, model: null,
+        modelReasoningEffort: null, effort: null, serviceTier: null }
+    const archiveSession = vi.fn(async () => {})
+    const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+    let finishCheck!: (result: { session: Session }) => void
+    const getSession = vi.fn(() => new Promise<{ session: Session }>(resolve => { finishCheck = resolve }))
+    const api = { archiveSession, reopenSession, getSession, getMachines: vi.fn(async () => ({ machines: [] })),
+        getScratchlist: vi.fn(async () => ({ entries: [] })) } as unknown as ApiClient
+    const navigate = vi.fn()
+    let toasts: Toast[] = []
+    function ToastProbe() {
+        toasts = useToast().toasts
+        return null
+    }
+    const view = (session: Session) => <QueryClientProvider client={client}><ToastProvider><I18nProvider>
+        <div data-testid="initiator"><SessionHeader session={session} api={api} onBack={vi.fn()} onSessionReopened={navigate} /></div>
+        <div data-testid="observer"><SessionHeader session={{ ...session, active: false }} api={api} onBack={vi.fn()} /></div>
+        <ToastProbe />
+    </I18nProvider></ToastProvider></QueryClientProvider>
+    const rendered = render(view(original))
+    const initiator = within(screen.getByTestId('initiator'))
+    const observer = within(screen.getByTestId('observer'))
+    fireEvent.click(initiator.getByTitle('More actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: fromDetail ? 'Reopen' : 'Archive' }))
+    if (!fromDetail) {
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session archived' }]))
+        rendered.rerender(view({ ...original, active: false }))
+        act(() => toasts[0]?.action?.onClick())
+    }
+    fireEvent.click(await initiator.findByRole('button', { name: 'Check status' }))
+    await waitFor(() => expect(getSession).toHaveBeenCalledExactlyOnceWith('original', { signal: expect.any(AbortSignal) }))
+
+    fireEvent.click(observer.getByTitle('More actions'))
+    expect(screen.getByRole('menuitem', { name: 'Reopen' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    expect(reopenSession).toHaveBeenCalledOnce()
+
+    await act(async () => finishCheck({ session: { ...original, id: 'replacement', active: true } }))
+    await waitFor(() => expect(toasts).toEqual(expect.arrayContaining([expect.objectContaining({
+        title: 'Session reopened', sessionId: 'replacement',
+    })])))
+    if (fromDetail) expect(navigate).toHaveBeenCalledExactlyOnceWith('replacement')
+    else expect(navigate).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('waits for draft transfer and only follows a replacement if still viewing the source (%s)', async staysOnSource => {
+    let finishTransfer!: () => void
+    const transfer = vi.spyOn(draftTransfer, 'transferComposerDraft')
+        .mockReturnValue(new Promise<void>(resolve => { finishTransfer = resolve }))
+    const reopenSession = vi.fn(async () => ({ ok: true, sessionId: 'replacement', resumed: true }))
+    const api = { reopenSession, getMachines: vi.fn(async () => ({ machines: [] })),
+        getScratchlist: vi.fn(async () => ({ entries: [] })) } as unknown as ApiClient
+    const session: Session = { id: 'original', namespace: 'default', seq: 0, createdAt: 0, updatedAt: 0,
+        active: false, activeAt: 0, metadata: { flavor: 'codex', path: '/repo', host: 'test' }, metadataVersion: 0,
+        agentState: null, agentStateVersion: 0, thinking: false, thinkingAt: 0, model: null,
+        modelReasoningEffort: null, effort: null, serviceTier: null }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const navigate = vi.fn()
+    let toasts: Toast[] = []
+    function ToastProbe() {
+        toasts = useToast().toasts
+        return null
+    }
+    const view = (current: Session) => <QueryClientProvider client={client}><ToastProvider><I18nProvider>
+        <SessionHeader key={current.id} session={current} api={api} onBack={vi.fn()} onSessionReopened={navigate} />
+        <ToastProbe />
+    </I18nProvider></ToastProvider></QueryClientProvider>
+    const rendered = render(view(session))
+    fireEvent.click(screen.getByTitle('More actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith('original', 'replacement'))
+    expect(navigate).not.toHaveBeenCalled()
+    if (!staysOnSource) rendered.rerender(view({ ...session, id: 'other' }))
+    await act(async () => finishTransfer())
+    expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: 'replacement' }])
+    if (staysOnSource) expect(navigate).toHaveBeenCalledExactlyOnceWith('replacement')
+    else expect(navigate).not.toHaveBeenCalled()
 })

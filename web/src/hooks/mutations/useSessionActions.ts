@@ -10,7 +10,10 @@ import { isKnownFlavor } from '@hapi/protocol'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
+export const sessionReopenMutationKey = (sessionId: string | null) => ['session-reopen', sessionId] as const
+export const sessionReopenStatusMutationKey = (sessionId: string | null) => ['session-reopen-status', sessionId] as const
 export const sessionPinMutationKey = (sessionId: string | null) => ['session-pin', sessionId] as const
+const REOPEN_STATUS_TIMEOUT_MS = 15_000
 
 export function useSessionActions(
     api: ApiClient | null,
@@ -22,6 +25,8 @@ export function useSessionActions(
     isAborting: boolean
     archiveSession: () => Promise<void>
     reopenSession: () => Promise<ReopenSessionResponse>
+    checkReopenStatus: () => Promise<SessionResponse>
+    hasPendingLifecycleAction: () => boolean
     switchSession: () => Promise<void>
     setPermissionMode: (mode: PermissionMode) => Promise<void>
     setCollaborationMode: (mode: CodexCollaborationMode) => Promise<void>
@@ -42,17 +47,29 @@ export function useSessionActions(
 } {
     const queryClient = useQueryClient()
 
-    const markSessionActiveInCache = (targetSessionId: string) => {
-        // 中文注释：恢复/重开接口成功后，session-alive SSE 可能已经先到或稍后才到。
-        // 这里先乐观更新详情和侧边栏摘要，避免 UI 在下一次 SSE/REST 前仍显示离线。
+    const markConfirmedPresence = (targetSessionId: string, active: boolean) => {
+        const now = Date.now()
+        const stopped = active ? {} : { thinking: false, backgroundTaskCount: 0, derivedToolWork: false }
+        const confirmLifecycle = <T extends { lifecycleState?: string }>(metadata: T | null): T | null => {
+            if (!metadata) return metadata
+            const wasArchived = metadata.lifecycleState === 'archived'
+            if (active && wasArchived) return { ...metadata, lifecycleState: undefined }
+            if (!active && !wasArchived) return { ...metadata, lifecycleState: 'archived' }
+            return metadata
+        }
         queryClient.setQueryData<SessionResponse | undefined>(queryKeys.session(targetSessionId), (previous) => {
             if (!previous?.session) return previous
+            const metadata = confirmLifecycle(previous.session.metadata)
+            if (previous.session.active === active && metadata === previous.session.metadata) return previous
             return {
                 ...previous,
                 session: {
                     ...previous.session,
-                    active: true,
-                    activeAt: Math.max(previous.session.activeAt ?? 0, Date.now())
+                    active,
+                    activeAt: previous.session.active === active ? previous.session.activeAt : Math.max(previous.session.activeAt, now),
+                    metadata,
+                    ...stopped,
+                    ...(active ? {} : { activeTurnStartedAt: null, backgroundTasks: [] }),
                 }
             }
         })
@@ -61,15 +78,27 @@ export function useSessionActions(
             let changed = false
             const sessions = previous.sessions.map((summary) => {
                 if (summary.id !== targetSessionId) return summary
+                const metadata = confirmLifecycle(summary.metadata)
+                if (summary.active === active && metadata === summary.metadata) return summary
                 changed = true
                 return {
                     ...summary,
-                    active: true,
-                    activeAt: Math.max(summary.activeAt ?? 0, Date.now())
+                    active,
+                    activeAt: summary.active === active ? summary.activeAt : Math.max(summary.activeAt, now),
+                    metadata,
+                    ...stopped,
                 }
             })
             return changed ? { ...previous, sessions } : previous
         })
+    }
+
+    const refreshConfirmedSession = (targetSessionId: string, active: boolean) => {
+        // Apply the confirmation before either GET. If reopen merged the source
+        // away, leave its detail in place until the caller has handed off the draft.
+        markConfirmedPresence(targetSessionId, active)
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session(targetSessionId) })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
     }
 
     const invalidateSession = async () => {
@@ -102,28 +131,25 @@ export function useSessionActions(
             }
             await api.archiveSession(sessionId)
         },
-        onSuccess: () => void invalidateSession(),
+        onSuccess: () => { if (sessionId) refreshConfirmedSession(sessionId, false) },
     })
 
     const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({
+        mutationKey: sessionReopenMutationKey(sessionId),
         mutationFn: async () => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
             return await api.reopenSession(sessionId)
         },
-        onSuccess: (result) => {
-            void (async () => {
-                // When reopen merges into a different id, the source detail may
-                // already be gone. Invalidating it while still on the source
-                // route races with draft handoff and flashes "Session unavailable".
-                if (result.sessionId === sessionId) {
-                    await invalidateSession()
-                } else {
-                    await queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-                }
-                markSessionActiveInCache(result.sessionId)
-            })()
+        onSuccess: (result) => refreshConfirmedSession(result.sessionId, true),
+    })
+
+    const reopenStatusMutation = useMutation({
+        mutationKey: sessionReopenStatusMutationKey(sessionId),
+        mutationFn: async () => {
+            if (!api || !sessionId) throw new Error('Session unavailable')
+            return await api.getSession(sessionId, { signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS) })
         },
     })
 
@@ -333,6 +359,11 @@ export function useSessionActions(
         isAborting: abortMutation.isPending,
         archiveSession: archiveMutation.mutateAsync,
         reopenSession: reopenMutation.mutateAsync,
+        checkReopenStatus: reopenStatusMutation.mutateAsync,
+        hasPendingLifecycleAction: () =>
+            queryClient.isMutating({ mutationKey: sessionArchiveMutationKey(sessionId), exact: true }) > 0
+            || queryClient.isMutating({ mutationKey: sessionReopenMutationKey(sessionId), exact: true }) > 0
+            || queryClient.isMutating({ mutationKey: sessionReopenStatusMutationKey(sessionId), exact: true }) > 0,
         switchSession: switchMutation.mutateAsync,
         setPermissionMode: permissionMutation.mutateAsync,
         setCollaborationMode: collaborationMutation.mutateAsync,

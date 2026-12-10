@@ -1,8 +1,8 @@
 import { Component, createRef, type ReactNode } from 'react'
 import type { SessionSummary } from '@/types/api'
 
-type Props = { children: ReactNode; className: string; sessions: SessionSummary[] }
-type Snapshot = { scrollTop: number; anchors: { element: HTMLElement; top: number }[] }
+type Props = { children: ReactNode; className: string; sessions: SessionSummary[]; reopeningIds?: ReadonlySet<string> }
+type Snapshot = { scrollTop: number; anchors: { element: HTMLElement; top: number }[]; preferFirstRow: boolean }
 
 /** Read the old DOM at commit time, before rows move between pinned sections. */
 export class SessionListScrollAnchor extends Component<Props, object, Snapshot | null> {
@@ -15,17 +15,28 @@ export class SessionListScrollAnchor extends Component<Props, object, Snapshot |
         if (!content || !container || container.scrollTop <= 0) return null
         const viewport = container.getBoundingClientRect()
         const anchors: Snapshot['anchors'] = []
+        const changedReopens = new Set<string>()
+        for (const id of new Set([...(previousProps.reopeningIds ?? []), ...(this.props.reopeningIds ?? [])])) {
+            const previous = previousProps.sessions.find(session => session.id === id)
+            const current = this.props.sessions.find(session => session.id === id)
+            if (previous?.active !== current?.active) changedReopens.add(id)
+        }
+        const preferFirstRow = changedReopens.size > 0
         for (const element of content.querySelectorAll<HTMLElement>('[data-session-scroll-anchor]')) {
             if (element.closest('.collapsible-panel:not([data-open])')) continue
             const rect = element.getBoundingClientRect()
             if (rect.top >= viewport.bottom) break
             // A project's box can span the whole viewport; only anchor its visible header.
             const isRow = element.classList.contains('session-list-item')
+            if (preferFirstRow) {
+                const rowId = element.closest<HTMLElement>('[data-session-row-id]')?.dataset.sessionRowId
+                if (!isRow || !rowId || changedReopens.has(rowId)) continue
+            }
             if (rect.height > 0 && rect.bottom > viewport.top && (isRow || rect.top >= viewport.top)) {
                 anchors.push({ element, top: rect.top - viewport.top })
             }
         }
-        return { scrollTop: container.scrollTop, anchors }
+        return { scrollTop: container.scrollTop, anchors, preferFirstRow }
     }
 
     componentDidUpdate(_previousProps: Props, _previousState: object, snapshot: Snapshot | null) {
@@ -45,8 +56,8 @@ export class SessionListScrollAnchor extends Component<Props, object, Snapshot |
                 ...anchor,
                 shift: anchor.rect.top - viewportTop + container.scrollTop - anchor.top - snapshot.scrollTop,
             }))
-            .sort((a, b) => Math.abs(a.shift) - Math.abs(b.shift))
-        const anchor = candidates[0]
+        // Reopening promotes the target, so retain the first surviving visible row.
+        const anchor = snapshot.preferFirstRow ? candidates[0] : candidates.sort((a, b) => Math.abs(a.shift) - Math.abs(b.shift))[0]
         const scrollTop = anchor ? snapshot.scrollTop + anchor.shift : snapshot.scrollTop
         if (Math.abs(container.scrollTop - scrollTop) > 0.5) container.scrollTop = scrollTop
     }

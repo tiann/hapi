@@ -269,6 +269,7 @@ export function apiErrorMessage(error: unknown, fallback: string): string {
     if (!(error instanceof ApiError)) {
         return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback
     }
+    if (error.status === 401 && !error.body && !error.code) return error.message
     return parseErrorDisplay(error.body ?? '') ?? error.code?.trim() ?? fallback
 }
 
@@ -345,7 +346,7 @@ export class ApiClient {
                     return await this.request<T>(path, init, attempt + 1, refreshed)
                 }
             }
-            throw new Error('Session expired. Please sign in again.')
+            throw new ApiError('Session expired. Please sign in again.', res.status)
         }
 
         if (!res.ok) {
@@ -671,8 +672,8 @@ export class ApiClient {
         })
     }
 
-    async getSession(sessionId: string): Promise<SessionResponse> {
-        return await this.request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`)
+    async getSession(sessionId: string, options?: { signal?: AbortSignal }): Promise<SessionResponse> {
+        return await this.request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`, options)
     }
 
     async getSessionExport(

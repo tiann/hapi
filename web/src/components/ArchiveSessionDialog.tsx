@@ -1,6 +1,6 @@
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { useTranslation } from '@/lib/use-translation'
-import { useToast } from '@/lib/toast-context'
+import { useTranslation, type I18nContextValue } from '@/lib/use-translation'
+import { useAddToast, type Toast } from '@/lib/toast-context'
 
 type ArchiveSessionDialogProps = {
     isOpen: boolean
@@ -9,12 +9,25 @@ type ArchiveSessionDialogProps = {
     sessionName: string
     active: boolean
     onConfirm: () => Promise<void>
+    onReopen?: () => void
     isPending: boolean
+    isConfirmDisabled?: boolean
+}
+
+export function archiveSuccessToast(t: I18nContextValue['t'], sessionId: string, sessionName: string, onReopen?: () => void): Omit<Toast, 'id'> {
+    return {
+        title: t('session.archived.title'),
+        body: sessionName,
+        sessionId,
+        url: '',
+        explicitActions: true,
+        action: onReopen ? { label: t('session.action.reopen'), onClick: onReopen } : undefined,
+    }
 }
 
 export function ArchiveSessionDialog(props: ArchiveSessionDialogProps) {
     const { t } = useTranslation()
-    const { addToast } = useToast()
+    const addToast = useAddToast()
     // Inactive SSE can arrive before the archive request has finished its
     // process checks. It is progress, not proof that cleanup succeeded.
     const confirmingCleanup = props.isPending && !props.active
@@ -30,12 +43,16 @@ export function ArchiveSessionDialog(props: ArchiveSessionDialogProps) {
                     : t('dialog.archive.description', { name: props.sessionName })}
             confirmLabel={t('dialog.archive.confirm')}
             confirmingLabel={t(confirmingCleanup ? 'dialog.archive.cleaning' : 'dialog.archive.confirming')}
-            onConfirm={props.onConfirm}
+            onConfirm={async () => {
+                await props.onConfirm()
+                addToast(archiveSuccessToast(t, props.sessionId, props.sessionName, props.onReopen))
+            }}
             isPending={props.isPending}
+            isConfirmDisabled={props.isConfirmDisabled}
             allowDismissWhilePending
             onBackgroundError={(message) => addToast({
                 title: t('dialog.archive.error'), body: message,
-                sessionId: props.sessionId, url: `/sessions/${props.sessionId}`
+                sessionId: props.sessionId, url: '', explicitActions: true,
             })}
             destructive
             centerTitle

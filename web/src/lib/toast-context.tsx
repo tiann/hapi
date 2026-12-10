@@ -7,14 +7,19 @@ export type Toast = {
     body: string
     sessionId: string
     url: string
+    /** The notification text is informational. Only its controls are interactive. */
+    explicitActions?: boolean
+    /** Results for the same reopen replace one another as status is checked. */
+    reopenFeedback?: { key: string; checking?: boolean }
     /** Optional inline action, e.g. reopening a just-archived session. */
     action?: { label: string; onClick: () => void }
 }
 
 export type ToastContextValue = {
     toasts: Toast[]
-    addToast: (toast: Omit<Toast, 'id'>) => void
+    addToast: (toast: Omit<Toast, 'id'>, options?: { replaceOnly?: boolean }) => boolean
     removeToast: (id: string) => void
+    setToastPaused: (id: string, paused: boolean) => void
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null)
@@ -28,6 +33,9 @@ function createToastId(): string {
 export function ToastProvider({ children }: { children: ReactNode }) {
     const [toasts, setToasts] = useState<Toast[]>([])
     const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+    const pausedRef = useRef(new Set<string>())
+    const checkingRef = useRef(new Set<string>())
+    const currentIdsRef = useRef(new Set<string>())
 
     useEffect(() => {
         return () => {
@@ -35,11 +43,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 clearTimeout(timer)
             }
             timersRef.current.clear()
+            pausedRef.current.clear()
+            checkingRef.current.clear()
+            currentIdsRef.current.clear()
         }
     }, [])
 
     const removeToast = useCallback((id: string) => {
         setToasts((prev) => prev.filter((toast) => toast.id !== id))
+        pausedRef.current.delete(id)
+        checkingRef.current.delete(id)
+        currentIdsRef.current.delete(id)
         const timer = timersRef.current.get(id)
         if (timer) {
             clearTimeout(timer)
@@ -47,20 +61,37 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         }
     }, [])
 
-    const addToast = useCallback((toast: Omit<Toast, 'id'>) => {
-        const id = createToastId()
-        setToasts((prev) => [...prev, { id, ...toast }])
-        const timer = setTimeout(() => {
-            removeToast(id)
-        }, TOAST_DURATION_MS)
-        timersRef.current.set(id, timer)
+    const setToastPaused = useCallback((id: string, paused: boolean) => {
+        if (!currentIdsRef.current.has(id)) return
+        const timer = timersRef.current.get(id)
+        if (timer) clearTimeout(timer)
+        timersRef.current.delete(id)
+        if (paused) pausedRef.current.add(id)
+        else pausedRef.current.delete(id)
+        if (!paused && !checkingRef.current.has(id)) {
+            timersRef.current.set(id, setTimeout(() => removeToast(id), TOAST_DURATION_MS))
+        }
     }, [removeToast])
+
+    const addToast = useCallback((toast: Omit<Toast, 'id'>, options?: { replaceOnly?: boolean }) => {
+        const id = toast.reopenFeedback ? `reopen:${toast.reopenFeedback.key}` : createToastId()
+        if (options?.replaceOnly && !currentIdsRef.current.has(id)) return false
+        currentIdsRef.current.add(id)
+        setToasts((prev) => prev.some(item => item.id === id)
+            ? prev.map(item => item.id === id ? { id, ...toast } : item)
+            : [...prev, { id, ...toast }])
+        if (toast.reopenFeedback?.checking) checkingRef.current.add(id)
+        else checkingRef.current.delete(id)
+        setToastPaused(id, pausedRef.current.has(id))
+        return true
+    }, [setToastPaused])
 
     const value = useMemo<ToastContextValue>(() => ({
         toasts,
         addToast,
-        removeToast
-    }), [toasts, addToast, removeToast])
+        removeToast,
+        setToastPaused,
+    }), [toasts, addToast, removeToast, setToastPaused])
 
     return (
         <AddToastContext.Provider value={addToast}>

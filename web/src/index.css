@@ -658,6 +658,12 @@ html:has(.chat-scroll-y) #root {
     overflow-anchor: none;
 }
 
+/* Keep the composer clear when the chat is visible and the toolbar clear on the list. */
+body:has(.chat-scroll-y) .hapi-toast-stack {
+    top: calc(env(safe-area-inset-top) + 4.5rem);
+    bottom: auto;
+}
+
 /* Keep the message selected from a session-content search result identifiable
  * until the in-chat search navigation is dismissed or another match is chosen. */
 .hapi-message-search-target {

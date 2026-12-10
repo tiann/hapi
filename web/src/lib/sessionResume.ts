@@ -4,10 +4,10 @@ import type { Session } from '@/types/api'
 /** Transport liveness alone cannot tell whether the agent process has stopped. */
 export function inactiveSessionBannerKey(session: Pick<Session, 'active' | 'metadata'>, checking: boolean, resumable: boolean) {
     if (session.active) return null
-    if (checking) return 'session.inactive.checking'
     if (session.metadata?.lifecycleState === 'archived') {
         return resumable ? 'session.inactive.autoResume' : 'session.inactive.cannotResume'
     }
+    if (checking) return 'session.inactive.checking'
     return resumable ? 'session.inactive.disconnectedResume' : 'session.inactive.disconnected'
 }
 

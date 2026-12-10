@@ -1,0 +1,79 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useEffect } from 'react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { I18nProvider } from '@/lib/i18n-context'
+import { ToastProvider, useAddToast, type Toast } from '@/lib/toast-context'
+import { ToastContainer } from './ToastContainer'
+
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }))
+
+vi.mock('@tanstack/react-router', () => ({
+    Link: ({ to, params, children, ref }: { to: string; params: { sessionId: string }; children: React.ReactNode; ref: React.Ref<HTMLAnchorElement> }) =>
+        <a ref={ref} href={to.replace('$sessionId', params?.sessionId ?? '')}>{children}</a>,
+    useNavigate: () => navigate,
+}))
+
+afterEach(() => { cleanup(); navigate.mockClear(); vi.useRealTimers() })
+
+function Announce({ toast }: { toast: Omit<Toast, 'id'> }) {
+    const addToast = useAddToast()
+    useEffect(() => { addToast(toast) }, [addToast, toast])
+    return null
+}
+
+it('shows archive results as text and only reopens through the named action', () => {
+    const reopen = vi.fn()
+    render(<I18nProvider><ToastProvider>
+        <Announce toast={{ title: 'Session archived', body: 'My chat', sessionId: 'target', url: '/sessions/target',
+            explicitActions: true, action: { label: 'Reopen', onClick: reopen } }} />
+        <ToastContainer />
+    </ToastProvider></I18nProvider>)
+    fireEvent.click(screen.getByText('Session archived'))
+    expect(navigate).not.toHaveBeenCalled()
+    expect(screen.getByText('My chat')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen' }))
+    expect(reopen).toHaveBeenCalledOnce()
+    expect(navigate).not.toHaveBeenCalled()
+    expect(screen.queryByText('Session archived')).not.toBeInTheDocument()
+})
+
+it('keeps the reopen link available while hovered or focused', () => {
+    vi.useFakeTimers()
+    render(<I18nProvider><ToastProvider>
+        <Announce toast={{ title: 'Session reopened', body: 'Archived chat', sessionId: 'target', url: '', reopenFeedback: { key: 'target' } }} />
+        <button type="button">Continue reading</button>
+        <ToastContainer />
+    </ToastProvider></I18nProvider>)
+    const link = screen.getByRole('link', { name: 'Enter session' })
+    expect(link).toHaveAttribute('href', '/sessions/target')
+    const toast = screen.getByText('Session reopened').closest('[role="status"]')!
+    fireEvent.pointerEnter(toast, { pointerType: 'mouse' })
+    act(() => vi.advanceTimersByTime(7000))
+    expect(link).toBeInTheDocument()
+    act(() => link.focus())
+    fireEvent.pointerLeave(toast, { pointerType: 'mouse' })
+    act(() => vi.advanceTimersByTime(7000))
+    expect(link).toHaveFocus()
+    act(() => screen.getByRole('button', { name: 'Continue reading' }).focus())
+    act(() => vi.advanceTimersByTime(7000))
+    expect(link).not.toBeInTheDocument()
+})
+
+it('moves focus to the enter link when it replaces a focused checking action', () => {
+    function view(checking: boolean) {
+        return <I18nProvider><ToastProvider>
+            <Announce toast={checking
+                ? { title: 'Checking status…', body: 'My chat', sessionId: '', url: '', reopenFeedback: { key: 'source', checking: true },
+                    action: { label: 'Checking status…', onClick: vi.fn() } }
+                : { title: 'Session reopened', body: 'My chat', sessionId: 'target', url: '', reopenFeedback: { key: 'source' } }} />
+            <ToastContainer />
+        </ToastProvider></I18nProvider>
+    }
+    const { rerender } = render(view(true))
+    const checking = screen.getByRole('button', { name: 'Checking status…' })
+    act(() => checking.focus())
+    rerender(view(false))
+    const link = screen.getByRole('link', { name: 'Enter session' })
+    expect(link).toHaveAttribute('href', '/sessions/target')
+    expect(link).toHaveFocus()
+})

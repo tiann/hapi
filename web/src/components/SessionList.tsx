@@ -1,5 +1,5 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
@@ -16,14 +16,15 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
-import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating } from '@tanstack/react-query'
+import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
+import { ArchiveSessionDialog, archiveSuccessToast } from '@/components/ArchiveSessionDialog'
+import { SessionLifecycleProgress } from '@/components/SessionLifecycleProgress'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { ProjectGroupRow } from '@/components/ProjectGroupRow'
 import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, PinOffIcon } from '@/components/icons'
@@ -131,7 +132,8 @@ import {
     useSessionLastSeenVersion
 } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { formatReopenError } from '@/lib/reopenError'
+import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessageKey } from '@/lib/reopenError'
+import { queryKeys } from '@/lib/query-keys'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
@@ -161,8 +163,8 @@ import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/Sessi
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { Spinner } from '@/components/Spinner'
-import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
-import { useAddToast } from '@/lib/toast-context'
+import { transferComposerDraft } from '@/lib/composer-draft-transfer'
+import { useAddToast, type Toast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
     toolbarActionBudget,
@@ -1436,10 +1438,22 @@ function CollapsiblePanel(props: { open: boolean; children: ReactNode }) {
     )
 }
 
+type ReopenResultFeedback = {
+    title: string
+    sessionTitle: string
+    action?: NonNullable<Toast['action']>
+    checking?: boolean
+} & ({ kind: 'success'; targetId: string; sourceId: string } | { kind: 'error' | 'unconfirmed'; body?: string })
+type ReopenFeedback = { kind: 'pending' } | ReopenResultFeedback
+
+const REOPEN_SUCCESS_DURATION_MS = 6000
+
 type SessionItemProps = {
     onRequestDelete: (session: SessionSummary) => void
     session: SessionSummary
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
+    reopenFeedback?: ReopenFeedback
+    onReopenFeedback: (id: string, feedback: ReopenFeedback | null) => void
     showPath?: boolean
     api: ApiClient | null
     features: FeaturesResponse | null
@@ -1549,9 +1563,12 @@ function GroupSummaryLine(props: {
 const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const { t } = useTranslation()
     const addToast = useAddToast()
+    const queryClient = useQueryClient()
     const {
         session: s,
         onSelect,
+        reopenFeedback,
+        onReopenFeedback,
         showPath = true,
         api,
         features,
@@ -1591,6 +1608,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const pendingRequestPressedRef = useRef(false)
     const rowRef = useRef<HTMLDivElement>(null)
     const rowButtonRef = useRef<HTMLButtonElement>(null)
+    const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
+    const recoveryButtonRef = useRef<HTMLButtonElement>(null)
+    const recoveryFocusedRef = useRef(false)
+    const menuId = useId()
     const quickUnpinFocusRef = useContext(QuickUnpinFocusContext)
     const panelOpen = useContext(CollapsiblePanelOpenContext)
     const {
@@ -1617,15 +1638,23 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const cursorReopenUnverifiedHint = cursorReopenGate.probeUnverified
         ? t('session.action.reopenCursorUnverified')
         : undefined
+    const canReopenAfterArchive = Boolean(api && s.metadata?.path && !cursorReopenDisabledReason
+        && !(s.metadata.flavor === 'cursor' && !s.metadata.agentSessionId && s.hasConversationContent))
 
-    const { archiveSession, reopenSession, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, isPending } = useSessionActions(
+    const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, isPending } = useSessionActions(
         api,
         s.id,
         s.metadata?.flavor ?? null
     )
-    const [reopenError, setReopenError] = useState<string | null>(null)
+    const reopenInProgress = useRef(false)
+    const checkingStatus = reopenFeedback?.kind === 'unconfirmed' && reopenFeedback.checking
+    useLayoutEffect(() => {
+        if (reopenFeedback?.kind === 'unconfirmed' || !recoveryFocusedRef.current) return
+        recoveryFocusedRef.current = false
+        if (document.activeElement === document.body) rowButtonRef.current?.focus({ preventScroll: true })
+    }, [reopenFeedback])
     const holdPanel = useContext(CollapsiblePanelHoldContext)
-    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || reopenError !== null
+    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen
     useEffect(() => {
         if (!overlayOpen || !holdPanel) return
         holdPanel(true)
@@ -1645,22 +1674,80 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const handleReopen = async (onError: (message: string) => void = setReopenError) => {
-        setReopenError(null)
+    const reportReopenSuccess = async (sessionId: string) => {
+        // Preserve the draft even if the operator dismisses the notice or opens the new row directly.
+        if (sessionId !== s.id) {
+            retargetSharePendingTransfer(s.id, sessionId)
+            await transferComposerDraft(s.id, sessionId).catch((error: unknown) => {
+                console.warn('[composer-draft] transfer failed after reopen', error)
+            })
+        }
+        if (sessionId !== s.id) onReopenFeedback(s.id, null)
+        onReopenFeedback(sessionId, {
+            kind: 'success',
+            title: t('session.reopened.title'),
+            sessionTitle: getSessionTitle(s),
+            targetId: sessionId,
+            sourceId: s.id,
+            action: { label: t('session.action.enter'), onClick: () => onSelect(sessionId) },
+        })
+    }
+
+    const reportReopenFailure = (message: string, retry = true) => {
+        onReopenFeedback(s.id, {
+            kind: 'error',
+            title: t('dialog.reopen.errorTitle'),
+            body: message,
+            sessionTitle: getSessionTitle(s),
+            action: retry ? { label: t('button.retry'), onClick: () => void handleReopen() } : undefined,
+        })
+    }
+
+    const reportUnconfirmedReopen = (message = t('dialog.reopen.unconfirmedDescription')) => {
+        onReopenFeedback(s.id, {
+            kind: 'unconfirmed',
+            title: t('dialog.reopen.unconfirmed'),
+            body: message,
+            sessionTitle: getSessionTitle(s),
+            action: { label: t('dialog.reopen.checkStatus'), onClick: () => void checkReopenStatus() },
+        })
+    }
+
+    const checkReopenStatus = async () => {
+        if (!api || reopenInProgress.current || hasPendingLifecycleAction()) return
+        reopenInProgress.current = true
+        onReopenFeedback(s.id, {
+            kind: 'unconfirmed', checking: true,
+            title: t('dialog.reopen.checkingStatus'),
+            sessionTitle: getSessionTitle(s),
+            action: { label: t('dialog.reopen.checkingStatus'), onClick: () => {} },
+        })
         try {
-            const result = await reopenSession()
-            // resumeSession may merge the row into a freshly-spawned sessionId.
-            // Follow it so the operator lands on the live session.
-            if (result.sessionId && result.sessionId !== s.id) {
-                retargetSharePendingTransfer(s.id, result.sessionId)
-                await transferComposerDraftThenNavigate(
-                    s.id,
-                    result.sessionId,
-                    () => onSelect(result.sessionId),
-                )
-            }
+            const { session } = await readReopenStatus()
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.session(session.id) })
+            if (session.active) await reportReopenSuccess(session.id)
+            else reportReopenFailure(t('dialog.reopen.stillOffline'))
         } catch (error) {
-            onError(formatReopenError(error))
+            if (canRetryReopen(error)) reportUnconfirmedReopen(t('dialog.reopen.checkFailed'))
+            else reportReopenFailure(t(reopenErrorMessageKey(error)), false)
+        } finally {
+            reopenInProgress.current = false
+        }
+    }
+
+    const handleReopen = async () => {
+        if (reopenInProgress.current || hasPendingLifecycleAction()) return
+        reopenInProgress.current = true
+        onReopenFeedback(s.id, { kind: 'pending' })
+        try {
+            const { sessionId } = await reopenSession()
+            await reportReopenSuccess(sessionId)
+        } catch (error) {
+            if (isReopenUnconfirmed(error)) reportUnconfirmedReopen()
+            else reportReopenFailure(t(reopenErrorMessageKey(error)), canRetryReopen(error))
+        } finally {
+            reopenInProgress.current = false
         }
     }
 
@@ -1726,6 +1813,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // an archived session moves between sections (e.g. out of Active), and the
     // spinner must survive that until the request settles.
     const quickArchivePending = useIsMutating({ mutationKey: sessionArchiveMutationKey(s.id), exact: true }) > 0
+    const reopenPending = useIsMutating({ mutationKey: sessionReopenMutationKey(s.id), exact: true }) > 0
+    const reopenStatusPending = useIsMutating({ mutationKey: sessionReopenStatusMutationKey(s.id), exact: true }) > 0
     const archiveNeedsConfirmation = s.thinking || s.pendingRequestsCount > 0 || (s.backgroundTaskCount ?? 0) > 0
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
@@ -1733,34 +1822,34 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const showQuickArchive = s.active || quickArchivePending
     const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0
+    const showRowMenu = !s.active
+    const openRowMenu = (trigger: HTMLButtonElement, point?: { x: number; y: number }) => {
+        const bounds = trigger.getBoundingClientRect()
+        menuTriggerRef.current = trigger
+        setMenuAnchorPoint(point ?? { x: bounds.left + bounds.width / 2, y: bounds.bottom })
+        setMenuOpen(true)
+    }
+    const archiveWithFeedback = () => {
+        onReopenFeedback(s.id, null)
+        return archiveSession()
+    }
+    const reopenAfterArchive = canReopenAfterArchive ? () => void handleReopen() : undefined
     const handleQuickArchive = async () => {
+        if (hasPendingLifecycleAction()) return
         if (archiveNeedsConfirmation) {
             setArchiveOpen(true)
             return
         }
         try {
-            await archiveSession()
-            addToast({
-                title: t('session.archived.title'),
-                body: getSessionTitle(s),
-                sessionId: s.id,
-                url: `/sessions/${s.id}`,
-                action: {
-                    label: t('session.action.reopen'),
-                    onClick: () => void handleReopen((message) => addToast({
-                        title: t('dialog.reopen.errorTitle'),
-                        body: message,
-                        sessionId: s.id,
-                        url: `/sessions/${s.id}`
-                    }))
-                }
-            })
+            await archiveWithFeedback()
+            addToast(archiveSuccessToast(t, s.id, sessionName, reopenAfterArchive))
         } catch (error) {
             addToast({
                 title: t('dialog.archive.error'),
                 body: error instanceof Error ? error.message : t('dialog.error.default'),
                 sessionId: s.id,
-                url: `/sessions/${s.id}`
+                url: '',
+                explicitActions: true,
             })
         }
     }
@@ -1776,8 +1865,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const longPressHandlers = useLongPress({
         onLongPress: (point) => {
             haptic.impact('medium')
-            setMenuAnchorPoint(point)
-            setMenuOpen(true)
+            if (rowButtonRef.current) openRowMenu(rowButtonRef.current, point)
         },
         onClick: () => {
             if (!menuOpen) {
@@ -1796,7 +1884,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     })
 
     const handleRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-        if (event.target !== event.currentTarget || !selected) return
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+            event.preventDefault()
+            openRowMenu(event.currentTarget)
+            return
+        }
+        if (!selected) return
         const pendingRequestId = s.pendingRequests?.[0]?.id
         if (!pendingRequestId || (event.key !== 'Enter' && event.key !== ' ')) return
         event.preventDefault()
@@ -1834,11 +1928,14 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         Boolean(attention),
         hasScheduleTooltip
     )
+    const showReopenSuccess = !quickArchivePending && !reopenPending && reopenFeedback?.kind === 'success'
+    const showReopenError = !reopenPending && reopenFeedback && reopenFeedback.kind !== 'success' && reopenFeedback.kind !== 'pending'
+        && (!s.active || reopenFeedback.kind === 'unconfirmed')
     return (
         <>
             <div
                 ref={rowRef}
-                className={`session-list-row relative flex w-full items-start rounded-lg transition-colors${groupSummary ? ' flex-wrap' : ''}`}
+                className={`session-list-row relative flex w-full items-start rounded-lg transition-colors${groupSummary || showReopenError ? ' flex-wrap' : ''}`}
                 data-session-row-id={s.id}
                 data-quick-action-count={quickActionCount > 0 ? quickActionCount : undefined}
                 data-quick-action-pending={quickArchivePending || quickUnpinPending ? '' : undefined}
@@ -1879,6 +1976,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         trailingClassName={hasQuickAction ? 'session-row-trailing' : undefined}
                         showStoppedTime={showStoppedTime}
                     />
+                    <SessionLifecycleProgress active={s.active} archiving={quickArchivePending} reopening={reopenPending} />
+                    {showReopenSuccess ? (
+                        <span role="status" data-reopen-result className="flex items-center gap-1.5 text-xs text-[var(--app-badge-success-text)]">
+                            <CheckIcon aria-hidden="true" className="h-3 w-3 shrink-0" />
+                            {reopenFeedback.title}
+                        </span>
+                    ) : null}
                 </button>
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
@@ -1895,6 +1999,27 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                             interactive
                         />
                     </div>
+                ) : null}
+                {showRowMenu ? (
+                    <button
+                        type="button"
+                        aria-label={t('session.more')}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        aria-controls={menuOpen ? menuId : undefined}
+                        title={t('session.more')}
+                        className={`flex min-h-8 min-w-8 shrink-0 items-center justify-center self-start rounded-md text-[var(--app-hint)] hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${quickActionCount === 2 ? 'mr-16' : quickActionCount === 1 ? 'mr-8' : ''}`}
+                        onPointerDown={event => event.stopPropagation()}
+                        onClick={event => {
+                            if (menuOpen && menuTriggerRef.current === event.currentTarget) {
+                                setMenuOpen(false)
+                                event.currentTarget.focus({ preventScroll: true })
+                            }
+                            else openRowMenu(event.currentTarget)
+                        }}
+                    >
+                        <MoreHorizontalIcon className="h-4 w-4" />
+                    </button>
                 ) : null}
                 {hasQuickAction ? (
                     <div className="session-row-quick-action absolute right-1 top-1.5 items-center gap-0.5">
@@ -1918,7 +2043,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                                 className={QUICK_ACTION_BUTTON_CLASS_NAME}
                                 aria-label={t('session.action.archive')}
                                 title={t('session.action.archive')}
-                                disabled={quickArchivePending}
+                                disabled={quickArchivePending || reopenPending || reopenStatusPending}
                                 onClick={() => void handleQuickArchive()}
                             >
                                 {quickArchivePending
@@ -1926,6 +2051,28 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                                     : <ArchiveIcon className="h-4 w-4" />}
                             </button>
                         ) : null}
+                    </div>
+                ) : null}
+                {showReopenError ? (
+                    <div data-reopen-result className="flex w-full items-start justify-between gap-2 px-2.5 pb-2 text-xs">
+                        <p role={checkingStatus ? 'status' : 'alert'} className={`min-w-0 [overflow-wrap:anywhere] ${checkingStatus ? 'text-[var(--app-hint)]' : 'text-[var(--app-badge-error-text)]'}`}>
+                            <span className="font-medium">{reopenFeedback.title}</span>
+                            {reopenFeedback.body ? <><br />{reopenFeedback.body}</> : null}
+                        </p>
+                        {reopenFeedback.action ? <button
+                            ref={recoveryButtonRef}
+                            type="button"
+                            aria-disabled={checkingStatus || reopenStatusPending || quickArchivePending || undefined}
+                            aria-label={checkingStatus ? reopenFeedback.action.label : undefined}
+                            className="min-h-8 shrink-0 rounded px-1.5 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] aria-disabled:opacity-70 [@media(pointer:coarse)]:min-h-11"
+                            onClick={() => {
+                                if (checkingStatus) return
+                                recoveryFocusedRef.current = document.activeElement === recoveryButtonRef.current
+                                reopenFeedback.action?.onClick()
+                            }}
+                        >
+                            {checkingStatus ? <LoaderIcon className="h-4 w-4 motion-safe:animate-spin" /> : reopenFeedback.action.label}
+                        </button> : null}
                     </div>
                 ) : null}
                 {groupSummary ? (
@@ -1940,6 +2087,11 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             <SessionActionMenu
                 isOpen={menuOpen}
                 onClose={() => setMenuOpen(false)}
+                onEscape={() => {
+                    setMenuOpen(false)
+                    menuTriggerRef.current?.focus({ preventScroll: true })
+                }}
+                menuId={menuId}
                 sessionId={s.id}
                 sessionTitle={sessionName}
                 sessionActive={s.active}
@@ -1958,7 +2110,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 forkDisabledReason={forkDisabledReason}
                 onArchive={() => setArchiveOpen(true)}
                 onDissolveGroup={canDissolveGroup ? () => setDissolveOpen(true) : undefined}
-                onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
+                onReopen={cursorReopenDisabledReason ? undefined : () => {
+                    rowButtonRef.current?.focus({ preventScroll: true })
+                    void handleReopen()
+                }}
+                lifecycleActionPending={quickArchivePending || reopenPending || reopenStatusPending}
+                reopening={reopenPending}
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
                 onDelete={() => props.onRequestDelete(s)}
@@ -2011,20 +2168,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 />
             ) : null}
 
-            {reopenError ? (
-                <ConfirmDialog
-                    isOpen={true}
-                    onClose={() => setReopenError(null)}
-                    title={t('dialog.reopen.errorTitle')}
-                    description={reopenError}
-                    confirmLabel={t('dialog.reopen.dismiss')}
-                    confirmingLabel={t('dialog.reopen.dismiss')}
-                    onConfirm={async () => setReopenError(null)}
-                    isPending={false}
-                    centerTitle
-                />
-            ) : null}
-
             {renameOpen ? (
                 <RenameSessionDialog
                     isOpen={true}
@@ -2064,8 +2207,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     sessionId={s.id}
                     sessionName={sessionName}
                     active={s.active}
-                    onConfirm={archiveSession}
-                    isPending={isPending}
+                    onConfirm={archiveWithFeedback}
+                    onReopen={reopenAfterArchive}
+                    isPending={isPending || quickArchivePending || reopenPending}
+                    isConfirmDisabled={reopenStatusPending}
                 />
             ) : null}
 
@@ -2151,6 +2296,7 @@ export function SessionList(props: {
     selectedSessionId?: string | null
 }) {
     const { t } = useTranslation()
+    const addToast = useAddToast()
     const {
         renderHeader = true,
         api,
@@ -2160,6 +2306,106 @@ export function SessionList(props: {
         machinesById = {},
         onNewSessionInDirectory
     } = props
+    const [reopenFeedbackById, setReopenFeedbackById] = useState<ReadonlyMap<string, ReopenFeedback>>(() => new Map())
+    const reopenFeedbackTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+    const reopenToastsShown = useRef(new WeakSet<ReopenResultFeedback>())
+    const mountedList = useRef(true)
+    const reopeningIds = useMemo(() => {
+        const reopeningIds = new Set<string>()
+        for (const [id, feedback] of reopenFeedbackById) {
+            if (feedback.kind === 'pending' || feedback.kind === 'success') reopeningIds.add(id)
+        }
+        return reopeningIds
+    }, [reopenFeedbackById])
+    const scrollContainerRef = useRef<HTMLDivElement>(null)
+    const addReopenToast = useCallback((id: string, feedback: ReopenResultFeedback, replaceOnly = false) => {
+        return addToast({
+            title: feedback.title,
+            body: feedback.kind !== 'success' && feedback.body ? `${feedback.sessionTitle} · ${feedback.body}` : feedback.sessionTitle,
+            sessionId: feedback.kind === 'success' ? feedback.targetId : '',
+            url: '',
+            action: feedback.action,
+            reopenFeedback: { key: feedback.kind === 'success' ? feedback.sourceId : id, checking: feedback.checking },
+        }, { replaceOnly })
+    }, [addToast])
+    const setReopenFeedback = useCallback((id: string, feedback: ReopenFeedback | null) => {
+        if (!mountedList.current) {
+            if (feedback && feedback.kind !== 'pending') addReopenToast(id, feedback)
+            return
+        }
+        const timer = reopenFeedbackTimers.current.get(id)
+        if (timer !== undefined) {
+            clearTimeout(timer)
+            reopenFeedbackTimers.current.delete(id)
+        }
+        setReopenFeedbackById(previous => {
+            if (!feedback && !previous.has(id)) return previous
+            const next = new Map(previous)
+            if (feedback) next.set(id, feedback)
+            else next.delete(id)
+            return next
+        })
+        if (feedback?.kind === 'success') {
+            reopenFeedbackTimers.current.set(id, setTimeout(() => {
+                reopenFeedbackTimers.current.delete(id)
+                setReopenFeedbackById(previous => {
+                    const next = new Map(previous)
+                    next.delete(id)
+                    return next
+                })
+            }, REOPEN_SUCCESS_DURATION_MS))
+        }
+    }, [addReopenToast])
+    useLayoutEffect(() => {
+        mountedList.current = true
+        const timers = reopenFeedbackTimers.current
+        return () => {
+            mountedList.current = false
+            for (const timer of timers.values()) clearTimeout(timer)
+            timers.clear()
+        }
+    }, [])
+    useLayoutEffect(() => {
+        if (!reopenFeedbackById.size) return
+        const container = scrollContainerRef.current
+        let frame = 0
+        const announceClippedResults = () => {
+            const viewport = container?.getBoundingClientRect()
+            const top = Math.max(0, viewport?.top ?? 0)
+            const bottom = Math.min(window.innerHeight, viewport?.bottom ?? 0)
+            const results = Array.from(container?.querySelectorAll<HTMLElement>('[data-reopen-result]') ?? [])
+            for (const [id, feedback] of reopenFeedbackById) {
+                if (feedback.kind === 'pending' || reopenToastsShown.current.has(feedback)) continue
+                const visible = bottom > top && results.some(result => {
+                    if (result.closest<HTMLElement>('[data-session-row-id]')?.dataset.sessionRowId !== id
+                        || result.closest('.collapsible-panel:not([data-open])')) return false
+                    const bounds = result.getBoundingClientRect()
+                    if (bounds.height <= 0 || bounds.top < top || bounds.bottom > bottom) return false
+                    const hit = document.elementFromPoint?.(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+                    return !hit || result.contains(hit) || hit.contains(result)
+                })
+                if (visible) {
+                    if (addReopenToast(id, feedback, true)) reopenToastsShown.current.add(feedback)
+                    continue
+                }
+                reopenToastsShown.current.add(feedback)
+                addReopenToast(id, feedback)
+            }
+        }
+        const scheduleCheck = () => {
+            cancelAnimationFrame(frame)
+            frame = requestAnimationFrame(announceClippedResults)
+        }
+        // The scroll anchor layout update runs before this check.
+        announceClippedResults()
+        container?.addEventListener('scroll', scheduleCheck, { passive: true })
+        window.addEventListener('resize', scheduleCheck)
+        return () => {
+            cancelAnimationFrame(frame)
+            container?.removeEventListener('scroll', scheduleCheck)
+            window.removeEventListener('resize', scheduleCheck)
+        }
+    })
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
@@ -3007,6 +3253,8 @@ export function SessionList(props: {
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
                                             onSelect={props.onSelect}
+                                            reopenFeedback={reopenFeedbackById.get(s.id)}
+                                            onReopenFeedback={setReopenFeedback}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -3155,6 +3403,8 @@ export function SessionList(props: {
             onRequestDelete={setDeleteTarget}
             session={s}
             onSelect={props.onSelect}
+            reopenFeedback={reopenFeedbackById.get(s.id)}
+            onReopenFeedback={setReopenFeedback}
             showPath={false}
             api={api}
             features={features}
@@ -3620,7 +3870,6 @@ export function SessionList(props: {
     // Pull-to-refresh on the scrollable list. Touch-only gesture mirroring the
     // pull-to-load-older pattern in HappyThread; desktop has no overscroll
     // bounce to make a wheel pull feel right, so it stays on live updates.
-    const scrollContainerRef = useRef<HTMLDivElement>(null)
     useTransientScrollbar(scrollContainerRef, 'left')
     const [pullState, setPullState] = useState<PullToRefreshState>('idle')
     const pullStateRef = useRef<PullToRefreshState>('idle')
@@ -3953,7 +4202,7 @@ export function SessionList(props: {
             ) : null}
             <div ref={scrollContainerRef} className="app-scroll-y session-list-scrollbar-left scrollbar-auto-hide min-h-0 flex-1">
             <QuickUnpinFocusContext.Provider value={quickUnpinFocusRef}>
-            <SessionListScrollAnchor sessions={props.sessions} className="mx-auto flex w-full max-w-content flex-col gap-1 pl-1.5 pr-2 pb-2">
+            <SessionListScrollAnchor sessions={props.sessions} reopeningIds={reopeningIds} className="mx-auto flex w-full max-w-content flex-col gap-1 pl-1.5 pr-2 pb-2">
                 {props.sessions.length === 0 && !props.isLoading ? (
                     <SessionsEmptyState
                         onNewSession={props.onNewSession}
@@ -4052,6 +4301,8 @@ export function SessionList(props: {
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
                                             onSelect={props.onSelect}
+                                            reopenFeedback={reopenFeedbackById.get(s.id)}
+                                            onReopenFeedback={setReopenFeedback}
                                             showPath={false}
                                             api={api}
                                             features={features}

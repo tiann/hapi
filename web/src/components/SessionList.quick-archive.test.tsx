@@ -3,8 +3,10 @@ import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type ApiClient } from '@/api/client'
-import type { SessionSummary } from '@/types/api'
+import type { SessionsResponse, SessionSummary } from '@/types/api'
+import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { I18nProvider } from '@/lib/i18n-context'
+import { queryKeys } from '@/lib/query-keys'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
 import { SessionList } from './SessionList'
@@ -31,20 +33,24 @@ function ToastProbe() {
     return null
 }
 
-function renderList(sessions: SessionSummary[], api: Partial<ApiClient>) {
+function renderList(sessions: SessionSummary[], api: Partial<ApiClient>, selectedSessionId: string | null = null) {
     toasts = []
-    render(
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    const onSelect = vi.fn()
+    const view = (rows: SessionSummary[], selected: string | null) => (
+        <QueryClientProvider client={client}>
             <ToastProvider>
                 <I18nProvider>
                     <ToastProbe />
-                    <SessionList sessions={sessions} selectedSessionId={null} onSelect={vi.fn()}
+                    <SessionList sessions={rows} selectedSessionId={selected} onSelect={onSelect}
                         onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
                         api={api as ApiClient} />
                 </I18nProvider>
             </ToastProvider>
         </QueryClientProvider>
     )
+    const { container, rerender } = render(view(sessions, selectedSessionId))
+    return { client, container, onSelect, update: (rows: SessionSummary[], selected = selectedSessionId) => rerender(view(rows, selected)) }
 }
 
 function renderUpdatableRow(session: SessionSummary) {
@@ -139,6 +145,25 @@ describe('session row render isolation', () => {
 })
 
 describe('session row hover archive', () => {
+    it('shows reopening on the row when requested from the archive toast', async () => {
+        let finishReopen!: (result: { ok: true; sessionId: string; resumed: boolean }) => void
+        const reopen = new Promise<{ ok: true; sessionId: string; resumed: boolean }>(resolve => { finishReopen = resolve })
+        const reopenSession = vi.fn(() => reopen)
+        renderList([makeSession({ id: 'idle' })], { archiveSession: vi.fn(async () => {}), reopenSession })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Reopen'))
+        act(() => {
+            toasts[0]?.action?.onClick()
+            toasts[0]?.action?.onClick()
+        })
+        const row = screen.getByText('Title idle').closest<HTMLElement>('[data-session-row-id]')!
+        expect(await within(row).findByText('Reopening…')).toBeVisible()
+        expect(reopenSession).toHaveBeenCalledOnce()
+        await act(async () => finishReopen({ ok: true, sessionId: 'idle', resumed: true }))
+        await waitFor(() => expect(within(row).queryByText('Reopening…')).not.toBeInTheDocument())
+    })
+
     it('archives an idle session in one click and offers Reopen in the toast', async () => {
         const archiveSession = vi.fn(async () => {})
         const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: 'idle', resumed: true }))
@@ -148,6 +173,7 @@ describe('session row hover archive', () => {
         await waitFor(() => expect(archiveSession).toHaveBeenCalledWith('idle'))
         expect(screen.queryByRole('dialog')).toBeNull()
         await waitFor(() => expect(toasts.map(toast => toast.title)).toEqual(['Session archived']))
+        expect(toasts[0]).toMatchObject({ explicitActions: true })
         expect(toasts[0]?.action?.label).toBe('Reopen')
 
         await act(async () => toasts[0]?.action?.onClick())
@@ -180,6 +206,240 @@ describe('session row hover archive', () => {
     it('offers no hover archive for sessions that are already disconnected', () => {
         renderList([makeSession({ id: 'closed', active: false })], {})
         expect(screen.queryByRole('button', { name: 'Archive' })).toBeNull()
+    })
+})
+
+describe('reopen from the session list', () => {
+    const other = makeSession({ id: 'current-chat', lastUserMessageAt: 2 })
+    const archived = makeSession({ id: 'to-reopen', active: false, lastUserMessageAt: 3,
+        metadata: { path: '/work/app', name: 'Archived chat', lifecycleState: 'archived' } })
+
+    function startReopen() {
+        fireEvent.contextMenu(screen.getByRole('button', { name: /Archived chat/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    }
+
+    function mockResultVisibility(row: HTMLElement, viewport: HTMLElement) {
+        const measure = Element.prototype.getBoundingClientRect
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            if (this.hasAttribute('data-reopen-result') && row.contains(this)) return row.getBoundingClientRect()
+            return measure.call(this)
+        })
+        vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 200))
+    }
+
+    it('opens the row menu with Shift+F10 and returns focus to the trigger on Escape', async () => {
+        renderList([other, archived], {}, other.id)
+        const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
+        const main = within(row).getByRole('button', { name: /Archived chat/ })
+        main.focus()
+        fireEvent.keyDown(main, { key: 'F10', shiftKey: true })
+        const reopen = await screen.findByRole('menuitem', { name: 'Reopen' })
+        expect(reopen).toBeVisible()
+        reopen.focus()
+        fireEvent.keyDown(reopen, { key: 'Escape' })
+        expect(main).toHaveFocus()
+        const more = within(row).getByRole('button', { name: /More actions/ })
+        fireEvent.click(more)
+        expect(await screen.findByRole('menuitem', { name: 'Reopen' })).toBeVisible()
+    })
+
+    it('shows a toast when the row is partially visible and its success feedback is clipped', async () => {
+        const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: archived.id, resumed: true }))
+        const { container } = renderList([other, archived], { reopenSession }, other.id)
+        const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
+        const viewport = container.querySelector<HTMLElement>('.session-list-scrollbar-left')!
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            if (this === viewport) return new DOMRect(0, 0, 320, 200)
+            if (this === row) return new DOMRect(0, 188, 320, 50)
+            if (this.getAttribute('role') === 'status') return new DOMRect(0, 215, 240, 16)
+            return new DOMRect()
+        })
+        startReopen()
+        await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: archived.id }]))
+    })
+
+    it('reports same-id success on the visible row and keeps the current conversation', async () => {
+        let confirm!: (result: { ok: true; sessionId: string; resumed: boolean }) => void
+        const waiting = new Promise<{ ok: true; sessionId: string; resumed: boolean }>(resolve => { confirm = resolve })
+        const { client, container, onSelect, update } = renderList([other, archived], { reopenSession: () => waiting }, other.id)
+        client.setQueryData(queryKeys.sessions, { sessions: [other, archived] })
+        const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
+        const viewport = container.querySelector<HTMLElement>('.session-list-scrollbar-left')!
+        mockResultVisibility(row, viewport)
+        vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 70, 320, 50))
+        viewport.scrollTop = 123
+
+        startReopen()
+        expect(await within(row).findByText('Reopening…')).toBeVisible()
+        expect(onSelect).not.toHaveBeenCalled()
+
+        await act(async () => confirm({ ok: true, sessionId: archived.id, resumed: true }))
+        const sessions = client.getQueryData<SessionsResponse>(queryKeys.sessions)!.sessions
+        update(sessions)
+        expect(await within(row).findByText('Session reopened')).toBeVisible()
+        expect(within(row).getByRole('button', { name: 'Archive' })).toBeVisible()
+        expect(screen.getByRole('button', { name: /Title current-chat/ })).toHaveAttribute('aria-current', 'page')
+        expect(viewport.scrollTop).toBe(123)
+        expect(onSelect).not.toHaveBeenCalled()
+        expect(toasts).toEqual([])
+    })
+
+    it('offers the new id explicitly and transfers its draft even if the source row disappeared', async () => {
+        let confirm!: (result: { ok: true; sessionId: string; resumed: boolean }) => void
+        const waiting = new Promise<{ ok: true; sessionId: string; resumed: boolean }>(resolve => { confirm = resolve })
+        const target = makeSession({ id: 'reopened-chat' })
+        const { onSelect, update } = renderList([other, archived], { reopenSession: () => waiting }, other.id)
+        saveDraft(archived.id, 'Draft from the archived chat')
+        try {
+            startReopen()
+            await screen.findByText('Reopening…')
+            update([other, target])
+            await act(async () => confirm({ ok: true, sessionId: target.id, resumed: true }))
+
+            expect(onSelect).not.toHaveBeenCalled()
+            await waitFor(() => expect(toasts).toMatchObject([{
+                title: 'Session reopened', body: 'Archived chat', sessionId: target.id,
+                action: { label: 'Enter session' },
+            }]))
+            expect(getDraft(target.id)).toBe('Draft from the archived chat')
+            expect(onSelect).not.toHaveBeenCalled()
+            act(() => toasts[0]?.action?.onClick())
+            expect(onSelect).toHaveBeenCalledExactlyOnceWith(target.id)
+        } finally {
+            saveDraft(archived.id, '')
+            saveDraft(target.id, '')
+        }
+    })
+
+    it('reports a visible failure next to the row and retries there', async () => {
+        const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: archived.id, resumed: true }))
+            .mockRejectedValueOnce(new ApiError('Runner offline', 503, 'no_machine_online', '{"error":"Runner offline"}'))
+        const { container, onSelect } = renderList([other, archived], { reopenSession }, other.id)
+        const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
+        const viewport = container.querySelector<HTMLElement>('.session-list-scrollbar-left')!
+        mockResultVisibility(row, viewport)
+        vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 70, 320, 50))
+
+        startReopen()
+        expect(await within(row).findByRole('alert')).toHaveTextContent('Bring the HAPI runner online, then try again.')
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+        fireEvent.click(within(row).getByRole('button', { name: 'Retry' }))
+        await waitFor(() => expect(reopenSession).toHaveBeenCalledTimes(2))
+        expect(await within(row).findByText('Session reopened')).toBeVisible()
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('announces success if active-first sorting moves the row above the viewport', async () => {
+        const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: archived.id, resumed: true }))
+        const later = makeSession({ id: 'later-chat', active: false, activeAt: -100_000 })
+        const { container, onSelect, update } = renderList([other, archived, later], { reopenSession }, other.id)
+        const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
+        const viewport = container.querySelector<HTMLElement>('.session-list-scrollbar-left')!
+        const currentRow = screen.getByRole('button', { name: /Title current-chat/ })
+        const reopenedIsFirst = () => Boolean((container.querySelector(`[data-session-row-id="${archived.id}"]`)
+            ?.compareDocumentPosition(currentRow) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING)
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            if (this === viewport) return new DOMRect(0, 0, 320, 200)
+            const id = this.closest<HTMLElement>('[data-session-row-id]')?.dataset.sessionRowId
+            if (id === archived.id) return new DOMRect(0, reopenedIsFirst() ? -70 : 60, 320, 50)
+            if (id === other.id) return new DOMRect(0, reopenedIsFirst() ? 60 : 10, 320, 50)
+            if (id === later.id) return new DOMRect(0, 125, 320, 50)
+            return new DOMRect()
+        })
+        viewport.scrollTop = 120
+        expect(reopenedIsFirst()).toBe(false)
+
+        startReopen()
+        expect(await within(row).findByText('Session reopened')).toBeVisible()
+        update([other, { ...archived, active: true }, later])
+        await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: archived.id }]))
+        expect(viewport.scrollTop).toBe(170)
+        expect(onSelect).not.toHaveBeenCalled()
+        act(() => toasts[0]?.action?.onClick())
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith(archived.id)
+    })
+
+    it('checks the session instead of repeating a reopen with an unknown result', async () => {
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        let confirm!: (session: Awaited<ReturnType<ApiClient['getSession']>>) => void
+        const waiting = new Promise<Awaited<ReturnType<ApiClient['getSession']>>>(resolve => { confirm = resolve })
+        const getSession = vi.fn(() => waiting)
+        const { container, onSelect } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
+        const viewport = container.querySelector<HTMLElement>('.session-list-scrollbar-left')!
+        mockResultVisibility(row, viewport)
+        vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 70, 320, 50))
+
+        startReopen()
+        expect(await within(row).findByRole('alert')).toHaveTextContent('Reopen status unknown')
+        const check = within(row).getByRole('button', { name: 'Check status' })
+        check.focus()
+        fireEvent.click(check)
+        expect(check).toHaveAccessibleName('Checking status…')
+        expect(check).toHaveAttribute('aria-disabled', 'true')
+        expect(check).toHaveFocus()
+        expect(within(row).getByRole('status')).toHaveTextContent('Checking status…')
+        expect(within(row).queryByText('Check whether the session is online before trying again.')).not.toBeInTheDocument()
+        fireEvent.click(check)
+        await act(async () => confirm({ session: { id: archived.id, active: true } } as Awaited<ReturnType<ApiClient['getSession']>>))
+        expect(await within(row).findByText('Session reopened')).toBeVisible()
+        expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { signal: expect.any(AbortSignal) })
+        expect(reopenSession).toHaveBeenCalledOnce()
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('replaces the checking toast when the check finds a replacement session', async () => {
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        let confirm!: (session: Awaited<ReturnType<ApiClient['getSession']>>) => void
+        const getSession = vi.fn(() => new Promise<Awaited<ReturnType<ApiClient['getSession']>>>(resolve => { confirm = resolve }))
+        const { onSelect } = renderList([other, archived], { reopenSession, getSession }, other.id)
+
+        startReopen()
+        await waitFor(() => expect(toasts).toMatchObject([{ title: 'Reopen status unknown' }]))
+        const toastId = toasts[0]!.id
+        act(() => toasts[0]?.action?.onClick())
+        expect(toasts).toMatchObject([{ id: toastId, title: 'Checking status…', body: 'Archived chat' }])
+        await waitFor(() => expect(getSession).toHaveBeenCalledOnce())
+        await act(async () => confirm({ session: { id: 'replacement', active: true } } as Awaited<ReturnType<ApiClient['getSession']>>))
+
+        await waitFor(() => expect(toasts).toMatchObject([{ id: toastId, title: 'Session reopened', sessionId: 'replacement' }]))
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('can check again after a failed read without repeating the reopen request', async () => {
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        const getSession = vi.fn(async () => { throw new ApiError('Service unavailable', 503) })
+        renderList([other, archived], { reopenSession, getSession }, other.id)
+        startReopen()
+        const check = await screen.findByRole('button', { name: 'Check status' })
+        fireEvent.click(check)
+        await waitFor(() => expect(getSession).toHaveBeenCalledOnce())
+        const checkAgain = await screen.findByRole('button', { name: 'Check status' })
+        await waitFor(() => expect(checkAgain).not.toHaveAttribute('aria-disabled', 'true'))
+        expect(screen.getByRole('alert')).toHaveTextContent('Wait a moment, then check the status again.')
+        fireEvent.click(checkAgain)
+        await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2))
+        expect(reopenSession).toHaveBeenCalledOnce()
+    })
+
+    it('localizes missing resume information and does not offer a retry', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        try {
+            const reopenSession = vi.fn(async () => {
+                throw new ApiError('HTTP 422', 422, undefined, '{"error":"Cursor session ID missing","missing":["cursorSessionId"]}')
+            })
+            renderList([other, archived], { reopenSession }, other.id)
+            const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
+            fireEvent.contextMenu(within(row).getByRole('button', { name: /Archived chat/ }))
+            fireEvent.click(screen.getByRole('menuitem', { name: '重新打开' }))
+            const result = await within(row).findByRole('alert')
+            expect(result).toHaveTextContent('此会话缺少恢复所需的信息。你仍可以查看聊天记录，或新建会话继续工作。')
+            expect(result).not.toHaveTextContent('cursorSessionId')
+            expect(within(row).queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+        } finally {
+            localStorage.removeItem('hapi-lang')
+        }
     })
 })
 

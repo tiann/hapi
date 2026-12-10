@@ -27,6 +27,13 @@ describe('sessionResume', () => {
         expect(inactiveSessionBannerKey({ ...session, active: true }, true, true)).toBeNull()
         expect(inactiveSessionBannerKey(makeSession({ metadata: { path: '/', host: 'test', lifecycleState: 'archived' } }), false, true)).toBe('session.inactive.autoResume')
     })
+
+    it('keeps showing an archive while a background connection check is pending', () => {
+        const archived = makeSession({ metadata: { path: '/', host: 'test', lifecycleState: 'archived' } })
+        expect(inactiveSessionBannerKey(archived, true, true)).toBe('session.inactive.autoResume')
+        expect(inactiveSessionBannerKey(archived, true, false)).toBe('session.inactive.cannotResume')
+    })
+
     it('resolveAgentSessionIdFromMetadata picks the id matching the session flavor', () => {
         expect(resolveAgentSessionIdFromMetadata({
             path: '/p',

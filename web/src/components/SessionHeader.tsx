@@ -1,20 +1,24 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
-import { sessionArchiveMutationKey, sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
+import { SessionLifecycleProgress } from '@/components/SessionLifecycleProgress'
+import { LoaderIcon } from '@/components/icons'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
-import { formatReopenError } from '@/lib/reopenError'
+import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessageKey } from '@/lib/reopenError'
+import { inactiveSessionCanResume } from '@/lib/sessionResume'
+import { transferComposerDraft } from '@/lib/composer-draft-transfer'
 import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
@@ -187,8 +191,9 @@ export function SessionHeader(props: {
     canReopen?: boolean
     reopenDisabledReason?: string
     reopenHint?: string
+    reopenFeedbackTarget?: HTMLElement | null
     onSessionDeleted?: () => void
-    onSessionReopened?: (newSessionId: string) => void | Promise<void>
+    onSessionReopened?: (newSessionId: string) => void
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
@@ -282,14 +287,43 @@ export function SessionHeader(props: {
         }
     }, [githubPrAwarenessEnabled, primaryPrRef, prChipDisplay, prClockTick, t])
 
-    const { archiveSession, reopenSession, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
+    const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
         api,
         session.id,
         session.metadata?.flavor ?? null
     )
     const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
-    const isPending = isActionPending || isArchiving
-    const [reopenError, setReopenError] = useState<string | null>(null)
+    const isReopening = useIsMutating({ mutationKey: sessionReopenMutationKey(session.id), exact: true }) > 0
+    const isCheckingReopenStatus = useIsMutating({ mutationKey: sessionReopenStatusMutationKey(session.id), exact: true }) > 0
+    const isPending = isActionPending || isArchiving || isReopening
+    const [reopenFeedback, setReopenFeedback] = useState<{
+        sessionId: string
+        kind: 'success' | 'error' | 'unconfirmed' | 'checking'
+        body?: string
+        retry?: boolean
+    } | null>(null)
+    const reopenResult = reopenFeedback?.sessionId === session.id && !isArchiving ? reopenFeedback : null
+    const mountedSession = useRef<string | null>(null)
+    const reopenInProgress = useRef(false)
+    const followReopenReplacement = useRef(true)
+    const reopenRecoveryFocused = useRef(false)
+    useLayoutEffect(() => {
+        mountedSession.current = session.id
+        return () => { mountedSession.current = null }
+    }, [session.id])
+    useLayoutEffect(() => {
+        if (!reopenRecoveryFocused.current || (reopenResult && reopenResult.kind !== 'success' && !isReopening)) return
+        reopenRecoveryFocused.current = false
+        if (document.activeElement === document.body) menuAnchorRef.current?.focus({ preventScroll: true })
+    }, [reopenResult, isReopening])
+    useEffect(() => {
+        if (reopenResult?.kind !== 'success') return undefined
+        const timer = window.setTimeout(() => setReopenFeedback(current => current === reopenResult ? null : current), 6000)
+        return () => window.clearTimeout(timer)
+    }, [reopenResult])
+    useEffect(() => {
+        if (isArchiving) setReopenFeedback(null)
+    }, [isArchiving])
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
         try {
@@ -327,18 +361,115 @@ export function SessionHeader(props: {
         onSessionDeleted?.()
     }
 
-    const handleReopen = async () => {
-        setReopenError(null)
+    const reportReopenSuccess = async (targetId: string) => {
+        if (targetId !== session.id) {
+            retargetSharePendingTransfer(session.id, targetId)
+            await transferComposerDraft(session.id, targetId).catch((error: unknown) => {
+                console.warn('[composer-draft] transfer failed after reopen', error)
+            })
+            if (followReopenReplacement.current && mountedSession.current === session.id) onSessionReopened?.(targetId)
+        }
+        if (targetId !== session.id || mountedSession.current !== session.id) {
+            addToast({ title: t('session.reopened.title'), body: title, sessionId: targetId, url: '', reopenFeedback: { key: session.id } })
+        } else setReopenFeedback({ sessionId: session.id, kind: 'success' })
+    }
+
+    const reportReopenFailure = (body: string, retry: boolean, unconfirmed = false) => {
+        if (mountedSession.current === session.id) {
+            setReopenFeedback(unconfirmed ? { sessionId: session.id, kind: 'unconfirmed', body }
+                : { sessionId: session.id, kind: 'error', body, retry })
+            return
+        }
+        addToast({
+            title: t(unconfirmed ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle'),
+            body: `${title} · ${body}`,
+            sessionId: '', url: '', reopenFeedback: { key: session.id },
+            action: unconfirmed ? { label: t('dialog.reopen.checkStatus'), onClick: () => void checkReopenStatus() }
+                : retry ? { label: t('button.retry'), onClick: () => void handleReopen(false) } : undefined,
+        })
+    }
+
+    const reportReopenError = (error: unknown, fromStatusCheck = false) => {
+        const retry = canRetryReopen(error)
+        if (fromStatusCheck && retry) reportReopenFailure(t('dialog.reopen.checkFailed'), false, true)
+        else if (isReopenUnconfirmed(error)) reportReopenFailure(t('dialog.reopen.unconfirmedDescription'), false, true)
+        else reportReopenFailure(t(reopenErrorMessageKey(error)), retry)
+    }
+
+    const checkReopenStatus = async () => {
+        if (!api || reopenInProgress.current || hasPendingLifecycleAction()) return
+        reopenInProgress.current = true
+        const inDetail = mountedSession.current === session.id
+        if (inDetail) setReopenFeedback({ sessionId: session.id, kind: 'checking' })
+        else addToast({
+            title: t('dialog.reopen.checkingStatus'), body: title,
+            sessionId: '', url: '', reopenFeedback: { key: session.id, checking: true },
+            action: { label: t('dialog.reopen.checkingStatus'), onClick: () => {} },
+        })
         try {
-            const result = await reopenSession()
-            if (result.sessionId && result.sessionId !== session.id) {
-                retargetSharePendingTransfer(session.id, result.sessionId)
-                await onSessionReopened?.(result.sessionId)
-            }
+            const { session: checked } = await readReopenStatus()
+            void queryClient.invalidateQueries({ queryKey: queryKeys.session(checked.id) })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+            if (checked.active) await reportReopenSuccess(checked.id)
+            else reportReopenFailure(t('dialog.reopen.stillOffline'), true)
         } catch (error) {
-            setReopenError(formatReopenError(error))
+            reportReopenError(error, true)
+        } finally {
+            reopenInProgress.current = false
         }
     }
+
+    const handleReopen = async (followReplacement = true) => {
+        if (reopenInProgress.current || hasPendingLifecycleAction()) return
+        reopenInProgress.current = true
+        followReopenReplacement.current = followReplacement
+        if (mountedSession.current === session.id) setReopenFeedback(null)
+        try {
+            const result = await reopenSession()
+            await reportReopenSuccess(result.sessionId)
+        } catch (error) {
+            reportReopenError(error)
+        } finally {
+            reopenInProgress.current = false
+        }
+    }
+
+    const checkingStatus = reopenResult?.kind === 'checking'
+    const canCheckStatus = reopenResult?.kind === 'unconfirmed' || checkingStatus
+    const statusFeedback = reopenResult ? (
+        <div className="mx-auto flex w-full max-w-content items-center justify-between gap-2 px-3 py-2 text-sm">
+            <div className="min-w-0 [overflow-wrap:anywhere]" role={reopenResult.kind === 'error' ? 'alert' : 'status'}>
+                {reopenResult.kind === 'success' ? (
+                    <span className="text-[var(--app-badge-success-text)]">{t('session.reopened.title')}</span>
+                ) : (
+                    <>
+                        <div className={checkingStatus ? 'text-[var(--app-hint)]' : 'text-[var(--app-badge-error-text)]'}>
+                            {t(checkingStatus ? 'dialog.reopen.checkingStatus'
+                                : canCheckStatus ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle')}
+                        </div>
+                        {reopenResult.body || (canCheckStatus && !checkingStatus) ? (
+                            <div className="text-xs text-[var(--app-hint)]">{reopenResult.body ?? t('dialog.reopen.unconfirmedDescription')}</div>
+                        ) : null}
+                    </>
+                )}
+            </div>
+            {canCheckStatus || reopenResult.retry ? (
+                <button
+                    type="button"
+                    aria-disabled={checkingStatus || isCheckingReopenStatus || isReopening || undefined}
+                    aria-label={checkingStatus ? t('dialog.reopen.checkingStatus') : undefined}
+                    className="min-h-8 shrink-0 rounded px-2 text-xs font-medium text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] aria-disabled:opacity-70 [@media(pointer:coarse)]:min-h-11"
+                    onClick={event => {
+                        if (checkingStatus) return
+                        reopenRecoveryFocused.current = document.activeElement === event.currentTarget
+                        if (canCheckStatus) void checkReopenStatus()
+                        else void handleReopen(followReopenReplacement.current)
+                    }}
+                >{checkingStatus ? <LoaderIcon className="h-4 w-4 motion-safe:animate-spin" />
+                    : t(canCheckStatus ? 'dialog.reopen.checkStatus' : 'button.retry')}</button>
+            ) : null}
+        </div>
+    ) : null
 
     const handleSyncCodex = async () => {
         if (!api || !codexSessionId || isSyncingCodex || session.active) return
@@ -470,6 +601,7 @@ export function SessionHeader(props: {
                         <div className="truncate font-semibold">
                             {title}
                         </div>
+                        <SessionLifecycleProgress active={session.active} archiving={isArchiving} reopening={isReopening} />
                         {showMobileMetadata ? (
                             <div className="flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden text-xs text-[var(--app-hint)] sm:hidden">
                                 {headerMetadata.agent && agentLabel ? (
@@ -595,6 +727,7 @@ export function SessionHeader(props: {
                         onPointerDown={(e) => e.stopPropagation()}
                         ref={menuAnchorRef}
                         aria-haspopup="menu"
+                        aria-label={t('session.more')}
                         aria-expanded={menuOpen}
                         aria-controls={menuOpen ? menuId : undefined}
                         className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
@@ -608,6 +741,10 @@ export function SessionHeader(props: {
             <SessionActionMenu
                 isOpen={menuOpen}
                 onClose={() => setMenuOpen(false)}
+                onEscape={() => {
+                    setMenuOpen(false)
+                    menuAnchorRef.current?.focus({ preventScroll: true })
+                }}
                 sessionId={session.id}
                 sessionTitle={title}
                 sessionActive={session.active}
@@ -625,7 +762,12 @@ export function SessionHeader(props: {
                 onSyncCodex={api && codexSessionId && !session.active ? handleSyncCodex : undefined}
                 onSyncPi={api && piSessionId && !session.active ? handleSyncPi : undefined}
                 onArchive={() => setArchiveOpen(true)}
-                onReopen={props.canReopen === false ? undefined : handleReopen}
+                onReopen={props.canReopen === false ? undefined : () => {
+                    menuAnchorRef.current?.focus({ preventScroll: true })
+                    void handleReopen()
+                }}
+                lifecycleActionPending={isArchiving || isReopening || isCheckingReopenStatus}
+                reopening={isReopening}
                 reopenDisabledReason={props.reopenDisabledReason}
                 reopenHint={props.reopenHint}
                 onDelete={() => setDeleteOpen(true)}
@@ -633,19 +775,7 @@ export function SessionHeader(props: {
                 menuId={menuId}
             />
 
-            {reopenError ? (
-                <ConfirmDialog
-                    isOpen={true}
-                    onClose={() => setReopenError(null)}
-                    title={t('dialog.reopen.errorTitle')}
-                    description={reopenError}
-                    confirmLabel={t('dialog.reopen.dismiss')}
-                    confirmingLabel={t('dialog.reopen.dismiss')}
-                    onConfirm={async () => setReopenError(null)}
-                    isPending={false}
-                    centerTitle
-                />
-            ) : null}
+            {statusFeedback && props.reopenFeedbackTarget ? createPortal(statusFeedback, props.reopenFeedbackTarget) : statusFeedback}
 
             <RenameSessionDialog
                 isOpen={renameOpen}
@@ -682,7 +812,11 @@ export function SessionHeader(props: {
                 sessionName={title}
                 active={session.active}
                 onConfirm={archiveSession}
+                onReopen={api && props.canReopen !== false && !props.reopenDisabledReason
+                    && inactiveSessionCanResume({ ...session, active: false }, session.hasConversationContent ? 1 : 0)
+                    ? () => void handleReopen(false) : undefined}
                 isPending={isPending}
+                isConfirmDisabled={isCheckingReopenStatus}
             />
 
             <DeleteSessionDialog

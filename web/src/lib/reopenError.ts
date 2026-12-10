@@ -1,35 +1,24 @@
 import { ApiError } from '@/api/client'
 
-/**
- * Extract a human-readable message from a Reopen failure.
- *
- * The hub returns `{ error, missing: [...] }` on 422 when required metadata
- * is gone (e.g. Cursor session lacks `cursorSessionId`). For other errors the
- * body is `{ error, code? }`. Both shapes are surfaced verbatim; we fall back
- * to the raw `Error.message` when the body is unparseable or absent.
- */
-export function formatReopenError(error: unknown): string {
-    const fallback = error instanceof Error ? error.message : 'Failed to reopen session'
-
-    const body = error instanceof ApiError ? error.body : undefined
-    const source = body ?? extractJsonFromMessage(fallback)
-    if (!source) return fallback
-
-    try {
-        const parsed = JSON.parse(source) as { error?: string; missing?: string[] }
-        if (parsed.error && Array.isArray(parsed.missing) && parsed.missing.length > 0) {
-            return `${parsed.error} (missing: ${parsed.missing.join(', ')})`
-        }
-        if (parsed.error) {
-            return parsed.error
-        }
-    } catch {
-        // body was not JSON; fall through
-    }
-    return fallback
+export function isReopenUnconfirmed(error: unknown): boolean {
+    return error instanceof TypeError
+        || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+        || (error instanceof ApiError && (error.status === 502 || error.status === 504))
 }
 
-function extractJsonFromMessage(message: string): string | undefined {
-    const start = message.indexOf('{')
-    return start === -1 ? undefined : message.slice(start)
+export function canRetryReopen(error: unknown): boolean {
+    return !(error instanceof ApiError) || error.status >= 500 || error.status === 429 || error.code === 'metadata_conflict'
+}
+
+export function reopenErrorMessageKey(error: unknown): string {
+    if (error instanceof ApiError) {
+        if (error.code === 'no_machine_online') return 'dialog.reopen.error.runnerOffline'
+        if (error.status === 422) return 'dialog.reopen.error.missingResumeInfo'
+        if (error.code === 'resume_unavailable') return 'dialog.reopen.error.unavailable'
+        if (error.status === 401) return 'dialog.reopen.error.signIn'
+        if (error.status === 403) return 'dialog.reopen.error.accessDenied'
+        if (error.status === 404) return 'dialog.reopen.error.notFound'
+        if (error.status === 429) return 'dialog.reopen.error.rateLimited'
+    }
+    return canRetryReopen(error) ? 'dialog.reopen.error.tryAgain' : 'dialog.reopen.error.unavailable'
 }

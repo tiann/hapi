@@ -26,7 +26,6 @@ import {
 } from '@/lib/files-i18n'
 import { encodeBase64 } from '@/lib/utils'
 import { queryKeys } from '@/lib/query-keys'
-import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { formatFileMetadata } from '@/lib/file-metadata'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from '@/lib/use-translation'
@@ -552,6 +551,7 @@ export default function FilesPage() {
                 </div>
             ) : (
             <SessionHeader
+                key={session.id}
                 session={session}
                 onBack={goBack}
                 onToggleFiles={session.metadata?.path ? handleToggleFiles : undefined}
@@ -561,18 +561,12 @@ export default function FilesPage() {
                 api={api}
                 titleSuggestionAvailable={titleSuggestionAvailable}
                 onSessionDeleted={goBack}
-                onSessionReopened={async (newSessionId) => {
-                    await transferComposerDraftThenNavigate(
-                        session.id,
-                        newSessionId,
-                        () => navigate({
-                            to: '/sessions/$sessionId/files',
-                            params: { sessionId: newSessionId },
-                            replace: true,
-                            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                        }),
-                    )
-                }}
+                onSessionReopened={(newSessionId) => void navigate({
+                    to: '/sessions/$sessionId/files',
+                    params: { sessionId: newSessionId },
+                    replace: true,
+                    ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                })}
             />
             )}
 

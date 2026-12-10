@@ -4,7 +4,7 @@ import { safeCopyToClipboard } from '@/lib/clipboard'
 import { buildSessionReferenceText } from '@/lib/sessionReference'
 import { usePlatform } from '@/hooks/usePlatform'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
-import { ArchiveIcon, CheckIcon, CopyIcon, ForkIcon } from '@/components/icons'
+import { ArchiveIcon, CheckIcon, CopyIcon, ForkIcon, LoaderIcon } from '@/components/icons'
 import { buildSessionWindowPath } from '@/lib/sessionNavigation'
 import { getSessionManualUnreadAt, sessionNeedsReadAction, markListedSessionSeen, markSessionUnread, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
 import type { SessionSummary } from '@/types/api'
@@ -64,6 +64,7 @@ export type SessionActionMenuLinkedPr = {
 type SessionActionMenuProps = {
     isOpen: boolean
     onClose: () => void
+    onEscape?: () => void
     sessionId: string
     sessionTitle: string
     sessionActive: boolean
@@ -88,6 +89,8 @@ type SessionActionMenuProps = {
     /** Present on a group leader whose group still has sessions to archive. */
     onDissolveGroup?: () => void
     onReopen?: () => void
+    lifecycleActionPending?: boolean
+    reopening?: boolean
     reopenDisabledReason?: string
     /** Soft-fail tip when reopen is allowed but chat-store probe could not verify. */
     reopenHint?: string
@@ -291,13 +294,15 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         onArchive,
         onDissolveGroup,
         onReopen,
+        lifecycleActionPending = false,
+        reopening = false,
         reopenDisabledReason,
         reopenHint,
         onDelete,
         anchorPoint,
         menuId
     } = props
-    const { menuRef, menuStyle } = useAnchoredMenu({ isOpen, onClose, anchorPoint })
+    const { menuRef, menuStyle } = useAnchoredMenu({ isOpen, onClose, onEscape: props.onEscape, anchorPoint })
     const internalId = useId()
     const resolvedMenuId = menuId ?? `session-action-menu-${internalId}`
     const headingId = `${resolvedMenuId}-heading`
@@ -421,6 +426,17 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                 role="menu"
                 aria-labelledby={headingId}
                 className="flex flex-col gap-1"
+                onKeyDown={(event) => {
+                    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+                    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled):not([aria-disabled="true"])'))
+                    if (!items.length) return
+                    event.preventDefault()
+                    const current = items.indexOf(document.activeElement as HTMLElement)
+                    const next = event.key === 'Home' || (current === -1 && event.key === 'ArrowDown') ? 0
+                        : event.key === 'End' || current === -1 ? items.length - 1
+                        : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+                    items[next]?.focus()
+                }}
             >
                 <button
                     type="button"
@@ -578,6 +594,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                         type="button"
                         role="menuitem"
                         className={`${baseItemClassName} text-red-500 hover:bg-red-500/10`}
+                        disabled={lifecycleActionPending}
                         onClick={handleArchive}
                     >
                         <ArchiveIcon className="h-[18px] w-[18px] text-red-500" />
@@ -586,24 +603,26 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                 ) : null}
                 {!sessionActive && (
                     <>
-                        {onReopen || reopenDisabledReason || reopenHint ? (
+                        {onReopen || reopening || reopenDisabledReason || reopenHint ? (
                             <>
                                 <button
                                     type="button"
                                     role="menuitem"
+                                    disabled={lifecycleActionPending}
                                     aria-disabled={reopenDisabledReason ? true : undefined}
                                     aria-describedby={
                                         reopenDisabledReason || reopenHint
                                             ? `${resolvedMenuId}-reopen-hint`
                                             : undefined
                                     }
-                                    className={`${baseItemClassName} ${reopenDisabledReason
+                                    className={`${baseItemClassName} ${lifecycleActionPending || reopenDisabledReason
                                         ? 'cursor-not-allowed opacity-50'
                                         : 'hover:bg-[var(--app-subtle-bg)]'}`}
                                     onClick={reopenDisabledReason ? undefined : handleReopen}
                                 >
-                                    <ReopenIcon className="text-[var(--app-hint)]" />
-                                    {t('session.action.reopen')}
+                                    {reopening ? <LoaderIcon aria-hidden="true" className="h-[18px] w-[18px] motion-safe:animate-spin" />
+                                        : <ReopenIcon className="text-[var(--app-hint)]" />}
+                                    {t(reopening ? 'dialog.reopen.pending' : 'session.action.reopen')}
                                 </button>
                                 <MenuHint id={`${resolvedMenuId}-reopen-hint`} text={reopenDisabledReason ?? reopenHint} />
                             </>
