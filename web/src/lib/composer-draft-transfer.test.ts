@@ -8,6 +8,12 @@ const mocks = vi.hoisted(() => ({
     getDraftAttachments: vi.fn(),
     getRestoredUploadMetadata: vi.fn(),
     saveDraftAttachments: vi.fn(),
+    restoreDraftAttachmentMove: vi.fn(async (
+        _source: string,
+        _target: string,
+        readSource: () => readonly { id: string; file: File }[],
+        _savedTarget: readonly { id: string; file: File }[],
+    ) => readSource()),
     moveDraftAttachments: vi.fn(async (
         _source: string,
         _target: string,
@@ -25,6 +31,7 @@ vi.mock('@/lib/composer-attachment-drafts', () => ({
     getRestoredUploadMetadata: mocks.getRestoredUploadMetadata,
     saveDraftAttachments: mocks.saveDraftAttachments,
     moveDraftAttachments: mocks.moveDraftAttachments,
+    restoreDraftAttachmentMove: mocks.restoreDraftAttachmentMove,
     clearDraftAttachments: mocks.clearDraftAttachments,
 }))
 
@@ -99,7 +106,8 @@ describe('transferComposerDraft', () => {
         await expect(transferComposerDraft('source-a', 'target-a', [], { canCommit: () => targetAvailable }))
             .rejects.toThrow('Draft replacement is no longer available')
         expect(mocks.moveDraftAttachments).toHaveBeenNthCalledWith(1, 'source-a', 'target-a', expect.any(Function), expect.any(Function))
-        expectMovedAttachments('target-a', 'source-a', [{ id: 'source-file', file }])
+        expect(mocks.restoreDraftAttachmentMove).toHaveBeenCalledExactlyOnceWith('source-a', 'target-a', expect.any(Function), [])
+        expect(await mocks.restoreDraftAttachmentMove.mock.results[0]?.value).toEqual([{ id: 'source-file', file }])
         expect(mocks.saveDraft).toHaveBeenCalledWith('source-a', 'source text')
         expect(mocks.clearDraft).not.toHaveBeenCalled()
         expect(mocks.clearDraftAttachments).not.toHaveBeenCalled()
@@ -125,7 +133,7 @@ describe('transferComposerDraft', () => {
         await expect(transferComposerDraft('source-a', 'target-a', [], { canCommit: () => targetAvailable }))
             .rejects.toThrow('Draft replacement is no longer available')
 
-        expectMovedAttachments('target-a', 'source-a', [
+        expect(await mocks.restoreDraftAttachmentMove.mock.results[0]?.value).toEqual([
             expect.objectContaining({ id: hidden.name, file: hidden }),
             { id: added.name, file: added },
         ])

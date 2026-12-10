@@ -1074,7 +1074,7 @@ function SessionDetailRoute() {
     } | null>(null)
     const retainSource = retained?.session.id === sessionId && retained.connection === isCurrentConnection
     const resolvedId = getMergedSessionRedirectId(sessionId, session)
-    const replacementId = resolvedId ?? (retainSource ? retained.replacementId : undefined) ?? null
+    const replacementId = (retainSource ? retained.replacementId : undefined) ?? resolvedId
     const retainedView = retainSource && !sessionNotFound && (retained.removed || replacementId) ? retained : null
     const retainedSession = retainedView?.session ?? null
     const displayedSession = retainedSession ?? session

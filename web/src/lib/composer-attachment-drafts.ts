@@ -20,6 +20,8 @@ type StoredAttachmentDraft = {
     updatedAt: number
 }
 
+type DraftWrite = { sessionId: string; record: StoredAttachmentDraft | null }
+
 const cache = new Map<string, File[]>()
 const restoredUploadMetadata = new WeakMap<File, RestoredUploadMetadata>()
 const pendingWrites = new Map<string, Promise<void>>()
@@ -97,15 +99,18 @@ function toFile(file: StoredAttachment): File {
     return restored
 }
 
-async function writeDraft(record: StoredAttachmentDraft | null, sessionId: string): Promise<void> {
+async function writeDrafts(writes: readonly DraftWrite[], prune: boolean): Promise<void> {
     // No IndexedDB (tests / SSR): cache is already updated by the caller.
     if (typeof indexedDB === 'undefined') return
     const db = await openDb()
     await new Promise<void>((resolve, reject) => {
         const transaction = db.transaction(STORE, 'readwrite')
         const store = transaction.objectStore(STORE)
-        if (record) {
-            store.put(record)
+        for (const { record, sessionId } of writes) {
+            if (record) store.put(record)
+            else store.delete(sessionId)
+        }
+        if (prune) {
             const allRequest = store.getAll()
             allRequest.onsuccess = () => {
                 const drafts = (allRequest.result as StoredAttachmentDraft[])
@@ -114,8 +119,6 @@ async function writeDraft(record: StoredAttachmentDraft | null, sessionId: strin
                     store.delete(stale.sessionId)
                 }
             }
-        } else {
-            store.delete(sessionId)
         }
         transaction.oncomplete = () => {
             db.close()
@@ -131,11 +134,46 @@ async function writeDraft(record: StoredAttachmentDraft | null, sessionId: strin
 
 function queueWrite(record: StoredAttachmentDraft | null, sessionId: string): void {
     const previous = pendingWrites.get(sessionId) ?? Promise.resolve()
-    const next = previous.catch(() => {}).then(() => writeDraft(record, sessionId))
+    const next = previous.catch(() => {}).then(() => writeDrafts([{ record, sessionId }], record !== null))
     pendingWrites.set(sessionId, next)
     void next.catch(() => {}).finally(() => {
         if (pendingWrites.get(sessionId) === next) pendingWrites.delete(sessionId)
     })
+}
+
+/** Reverse an already committed handoff without pruning a third session's draft. */
+export async function restoreDraftAttachmentMove(
+    sourceSessionId: string,
+    targetSessionId: string,
+    readSourceAttachments: () => readonly AttachmentDraftInput[],
+    savedTargetAttachments: readonly AttachmentDraftInput[],
+): Promise<readonly AttachmentDraftInput[]> {
+    const sessionIds = [targetSessionId, sourceSessionId]
+    const previousSource = cache.get(sourceSessionId)
+    const previousTarget = cache.get(targetSessionId)
+    const restoring = awaitPendingWrites(...sessionIds).then(async () => {
+        const sourceAttachments = readSourceAttachments()
+        const entries = [
+            { sessionId: targetSessionId, files: savedTargetAttachments.map(toStoredFile), previous: previousTarget },
+            { sessionId: sourceSessionId, files: sourceAttachments.map(toStoredFile), previous: previousSource },
+        ]
+        const updatedAt = Date.now()
+        await writeDrafts(entries.map(({ sessionId, files }) => ({
+            sessionId, record: files.length ? { sessionId, files, updatedAt } : null,
+        })), false)
+        for (const { sessionId, files, previous } of entries) {
+            if (cache.get(sessionId) === previous) setCachedFiles(sessionId, files.map(toFile))
+        }
+        return sourceAttachments
+    })
+    const pending = restoring.then(() => {})
+    for (const id of sessionIds) pendingWrites.set(id, pending)
+    void pending.catch(() => {}).finally(() => {
+        for (const id of sessionIds) {
+            if (pendingWrites.get(id) === pending) pendingWrites.delete(id)
+        }
+    })
+    return restoring
 }
 
 async function awaitPendingWrites(...sessionIds: string[]): Promise<void> {

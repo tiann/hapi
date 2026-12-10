@@ -3,6 +3,7 @@ import {
     getDraftAttachments,
     getRestoredUploadMetadata,
     moveDraftAttachments,
+    restoreDraftAttachmentMove,
     saveDraftAttachments,
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
@@ -494,22 +495,11 @@ export async function transferComposerDraft(
                 if (canCommit && !canCommit()) {
                     const pending = pendingTransfers.get(sourceSessionId)
                     if (movedSource || pending?.latest || pending?.visibleEdit) {
-                        const attachments = readSourceAttachments()
+                        const attachments = movedSource
+                            ? await restoreDraftAttachmentMove(sourceSessionId, targetSessionId, readSourceAttachments, targetAttachments)
+                            : readSourceAttachments()
+                        if (!movedSource) saveDraftAttachments(sourceSessionId, attachments)
                         const text = samplePendingTransferText(sourceSessionId, getDraft(sourceSessionId))
-                        if (movedSource) {
-                            // When the target already had a draft, the move removed
-                            // one row. Restoring the source can reuse that slot.
-                            const targetDraft = liveSnapshots.get(targetSessionId)?.attachments ?? targetAttachments
-                            if (targetDraft.length) {
-                                await moveDraftAttachments(sourceSessionId, sourceSessionId, () => attachments)
-                                await moveDraftAttachments(targetSessionId, targetSessionId, () => targetDraft)
-                            } else {
-                                // Reverse the move atomically to stay within the cap.
-                                await moveDraftAttachments(targetSessionId, sourceSessionId, () => attachments)
-                            }
-                        } else {
-                            saveDraftAttachments(sourceSessionId, attachments)
-                        }
                         setComposerDraftSnapshot(sourceSessionId, text, attachments)
                     }
                     saveDraft(sourceSessionId, samplePendingTransferText(sourceSessionId, text))
