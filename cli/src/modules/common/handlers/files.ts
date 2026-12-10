@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger'
 import { readFile, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
-import { delimiter, isAbsolute, resolve } from 'path'
+import { delimiter, isAbsolute, resolve, sep } from 'path'
 import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
@@ -34,48 +34,81 @@ interface WriteFileResponse {
     error?: string
 }
 
-async function resolveReadablePath(path: string, workingDirectory: string, extraRoots: string[]): Promise<string> {
+async function readFileFromRoots(path: string, workingDirectory: string, extraRoots: string[], maxBytes?: number): Promise<ReadFileResponse> {
     const cwd = resolve(workingDirectory)
-    // The working directory is required. Only successfully resolved extra roots
-    // may contribute candidates or authorize a read.
-    const roots = [{ path: cwd, realPath: await realpath(workingDirectory) }]
-    for (const root of new Set(extraRoots.map(root => resolve(cwd, root)))) {
-        if (root === cwd) continue
+    const realCwd = await realpath(cwd)
+    if (!(await stat(realCwd)).isDirectory()) {
+        throw new Error('Working directory is not a directory (ENOTDIR)')
+    }
+    const roots: Array<{ path: string; realPath?: string | null }> = [...new Set([cwd, ...extraRoots.map(root => resolve(cwd, root))])]
+        .map(path => ({ path, realPath: path === cwd ? realCwd : undefined }))
+
+    // Resolve optional directories only when needed.
+    async function resolveRoot(root: typeof roots[number]): Promise<string | null> {
+        if (root.realPath !== undefined) return root.realPath
         try {
-            roots.push({ path: root, realPath: await realpath(root) })
+            const canonical = await realpath(root.path)
+            root.realPath = (await stat(canonical)).isDirectory() ? canonical : null
         } catch {
-            // Ignore unavailable optional roots.
+            root.realPath = null
         }
+        return root.realPath
     }
 
-    const candidates = isAbsolute(path) ? [resolve(cwd, path)] : [...new Set(roots.map(root => resolve(root.path, path)))]
     const attempted: string[] = []
     const fail = (reason: string): Error => new Error(`${reason}. Tried: ${attempted.map(p => JSON.stringify(p)).join(', ')}`)
     let permissionError: string | undefined
 
-    for (const candidate of candidates) {
+    for (const root of isAbsolute(path) ? [roots[0]] : roots) {
+        if (!await resolveRoot(root)) continue
+        const candidate = resolve(root.path, path)
+        if (attempted.includes(candidate)) continue
         attempted.push(candidate)
-        if (!roots.some(root => validatePath(candidate, root.path).valid)) {
+        let lexicalRootAllowed = false
+        for (const allowedRoot of roots) {
+            if (validatePath(candidate, allowedRoot.path).valid && await resolveRoot(allowedRoot)) {
+                lexicalRootAllowed = true
+                break
+            }
+        }
+        if (!lexicalRootAllowed) {
             throw fail('Access denied: path is outside the allowed read roots')
         }
-        let realPath: string
         try {
-            realPath = await realpath(candidate)
+            const realPath = await realpath(candidate)
+            let canonicalRootAllowed = false
+            for (const allowedRoot of roots) {
+                const canonicalRoot = await resolveRoot(allowedRoot)
+                // Canonical paths retain case distinctions, including in
+                // case-sensitive directories on Windows.
+                if (canonicalRoot && (realPath === canonicalRoot || realPath.startsWith(canonicalRoot.endsWith(sep) ? canonicalRoot : canonicalRoot + sep))) {
+                    canonicalRootAllowed = true
+                    break
+                }
+            }
+            if (!canonicalRootAllowed) {
+                throw new Error('Access denied: resolved path is outside the allowed read roots')
+            }
+            const stats = maxBytes === undefined ? await stat(realPath) : undefined
+            const buffer = maxBytes === undefined
+                ? await readFile(realPath)
+                : await readBoundedRegularFile(realPath, maxBytes)
+            const finalStats = maxBytes === undefined ? stats! : await stat(realPath)
+            return {
+                success: true,
+                content: buffer.toString('base64'),
+                size: finalStats.size,
+                modified: finalStats.mtime.getTime()
+            }
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code
             if (code === 'ENOENT' || code === 'ENOTDIR') continue
             if (code === 'EACCES' || code === 'EPERM') {
-                permissionError ??= getErrorMessage(error, 'Failed to resolve file')
+                permissionError ??= getErrorMessage(error, 'Failed to read file')
                 continue
             }
-            throw fail(getErrorMessage(error, 'Failed to resolve file'))
+            throw fail(getErrorMessage(error, 'Failed to read file'))
         }
-        // A canonical target must be inside a canonical root, not merely
-        // inside a configured root's original spelling.
-        if (!roots.some(root => validatePath(realPath, root.realPath).valid)) {
-            throw fail('Access denied: resolved path is outside the allowed read roots')
-        }
-        return realPath
     }
     throw fail(permissionError ?? 'File not found (ENOENT)')
 }
@@ -86,22 +119,10 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
 
         try {
             const extraRoots = (process.env.HAPI_READ_ROOTS ?? '').split(delimiter).filter(root => root.trim() !== '')
-            const resolvedPath = await resolveReadablePath(data.path, workingDirectory, extraRoots)
             const maxBytes = typeof data.maxBytes === 'number' && Number.isFinite(data.maxBytes) && data.maxBytes > 0
                 ? Math.min(Math.floor(data.maxBytes), 10 * 1024 * 1024)
                 : undefined
-            const stats = maxBytes === undefined ? await stat(resolvedPath) : undefined
-            const buffer = maxBytes === undefined
-                ? await readFile(resolvedPath)
-                : await readBoundedRegularFile(resolvedPath, maxBytes)
-            const finalStats = maxBytes === undefined ? stats! : await stat(resolvedPath)
-            const content = buffer.toString('base64')
-            return {
-                success: true,
-                content,
-                size: finalStats.size,
-                modified: finalStats.mtime.getTime()
-            }
+            return await readFileFromRoots(data.path, workingDirectory, extraRoots, maxBytes)
         } catch (error) {
             logger.debug('Failed to read file:', error)
             return rpcError(getErrorMessage(error, 'Failed to read file'))
