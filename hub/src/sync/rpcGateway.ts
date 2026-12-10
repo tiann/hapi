@@ -75,6 +75,8 @@ import type { Server } from 'socket.io'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
+// A session resume waits on this one: stay well inside client resume timeouts.
+const CURSOR_UPGRADE_RPC_TIMEOUT_MS = 15_000
 // Codex can spend 30s awaiting startup after preflight and process creation.
 const CODEX_SPAWN_RPC_TIMEOUT_MS = 60_000
 const UPLOAD_CHUNK_RPC_TIMEOUT_MS = 60_000
@@ -681,14 +683,15 @@ export class RpcGateway {
     async prepareCursorImportForMachine(
         machineId: string,
         uuid: string,
-        workspacePath?: string | null
+        workspacePath?: string | null,
+        upgrade?: { minBlobCount: number }
     ): Promise<PrepareCursorImportRpcResponse> {
         // ACP verify can take tens of seconds; reuse the long list timeout.
         const result = await this.machineRpc(
             machineId,
             RPC_METHODS.PrepareCursorImport,
-            { uuid, workspacePath: workspacePath ?? null },
-            MODEL_LIST_RPC_TIMEOUT_MS
+            { uuid, workspacePath: workspacePath ?? null, ...upgrade },
+            upgrade ? CURSOR_UPGRADE_RPC_TIMEOUT_MS : MODEL_LIST_RPC_TIMEOUT_MS
         )
         return PrepareCursorImportRpcResponseSchema.parse(result)
     }

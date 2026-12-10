@@ -3413,6 +3413,36 @@ describe('session model', () => {
         }
     })
 
+    it('does not spawn when the session became active during the auto-migrate step', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+
+        try {
+            const session = engine.getOrCreateSession(
+                'cursor-legacy-reopened-meanwhile',
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'cursor', cursorSessionId: 'legacy-csid', cursorSessionProtocol: 'stream-json' },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, null, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+            ;(engine as any).maybeAutoMigrateLegacyCursorSession = async (current: unknown) => {
+                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                return current
+            }
+            let spawned = false
+            ;(engine as any).rpcGateway.getCursorChatStoreStatus = async () => ({ onDisk: true, store: 'legacy' })
+            ;(engine as any).rpcGateway.spawnSession = async () => { spawned = true; return { type: 'success', sessionId: session.id } }
+
+            expect(await engine.resumeSession(session.id, 'default')).toEqual({ type: 'success', sessionId: session.id })
+            expect(spawned).toBe(false)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('resolves a local resume target for a Codex session', () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
