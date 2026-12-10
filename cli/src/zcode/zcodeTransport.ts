@@ -3,6 +3,22 @@ import { logger } from '@/ui/logger'
 import { JsonLineParser } from '@/utils/jsonLineParser'
 import type { ZCodeMessage } from './types'
 
+/**
+ * A rejected client → server request. Carries the protocol error code and data
+ * so callers can branch on specific failures — e.g. `-32004` / `runtimeNotReady`
+ * when the app-server has unloaded an idle session and needs a resume.
+ */
+export class ZCodeRpcError extends Error {
+    constructor(
+        message: string,
+        readonly rpcCode: number | undefined,
+        readonly data?: unknown,
+    ) {
+        super(message)
+        this.name = 'ZCodeRpcError'
+    }
+}
+
 export interface ZCodeTransportOptions {
     command: string
     args: string[]
@@ -200,13 +216,21 @@ export class ZCodeTransport extends JsonLineParser {
 
         if (hasId && ('result' in parsed || 'error' in parsed)) {
             // Response to a client request: { id, result } | { id, error }
-            const res = parsed as { id: string | number; result?: unknown; error?: { message?: string } }
+            const res = parsed as {
+                id: string | number
+                result?: unknown
+                error?: { code?: number; message?: string; data?: unknown }
+            }
             const pending = this.pending.get(Number(res.id))
             if (pending) {
                 clearTimeout(pending.timer)
                 this.pending.delete(Number(res.id))
                 if (res.error) {
-                    pending.reject(new Error(res.error.message ?? `ZCode RPC ${pending.method} failed`))
+                    pending.reject(new ZCodeRpcError(
+                        res.error.message ?? `ZCode RPC ${pending.method} failed`,
+                        res.error.code,
+                        res.error.data,
+                    ))
                 } else {
                     pending.resolve(res.result)
                 }

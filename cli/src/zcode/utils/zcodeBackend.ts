@@ -10,7 +10,7 @@ import type {
     PermissionResponse,
     PromptContent,
 } from '@/agent/types'
-import { ZCodeTransport } from '../zcodeTransport'
+import { ZCodeTransport, ZCodeRpcError } from '../zcodeTransport'
 import { convertZCodeEvent } from '../zcodeEventConverter'
 import {
     convertZCodePermissionRequest,
@@ -209,10 +209,6 @@ export class ZCodeSdkBackend implements AgentBackend {
         onUpdate: (msg: AgentMessage) => void,
     ): Promise<void> {
         this.onUpdate = onUpdate
-        await this.transport.request('session/subscribe', {
-            sessionId,
-            deliveryKind: 'web-remote-replayable',
-        })
 
         const text = content
             .map((block) => (block.type === 'text' ? block.text : ''))
@@ -224,12 +220,36 @@ export class ZCodeSdkBackend implements AgentBackend {
         })
 
         try {
-            await this.transport.request('session/send', { sessionId, content: text })
+            await this.subscribeAndSend(sessionId, text)
             await done
         } finally {
             this.turnDone = null
             this.onUpdate = null
         }
+    }
+
+    /**
+     * Subscribe + send. If the app-server unloaded this session while idle
+     * (`-32004 runtimeNotReady`), re-materialize it with `session/resume` and
+     * retry once.
+     */
+    private async subscribeAndSend(sessionId: string, text: string): Promise<void> {
+        try {
+            await this.sendOnce(sessionId, text)
+        } catch (error) {
+            if (!isRuntimeNotReady(error)) throw error
+            logger.debug(`[zcode] Session ${sessionId} runtime not ready (idle unload); resuming`)
+            await this.transport.request('session/resume', { sessionId })
+            await this.sendOnce(sessionId, text)
+        }
+    }
+
+    private async sendOnce(sessionId: string, text: string): Promise<void> {
+        await this.transport.request('session/subscribe', {
+            sessionId,
+            deliveryKind: 'web-remote-replayable',
+        })
+        await this.transport.request('session/send', { sessionId, content: text })
     }
 
     async cancelPrompt(sessionId: string): Promise<void> {
@@ -301,6 +321,16 @@ function toModelDescriptor(m: ZCodeModelDescriptor): AgentSessionModelDescriptor
         modelId,
         name: m.label ?? modelId,
     }
+}
+
+/** `-32004` / `runtimeNotReady`: the app-server unloaded this idle session. */
+function isRuntimeNotReady(error: unknown): boolean {
+    if (error instanceof ZCodeRpcError) {
+        if (error.rpcCode === -32004) return true
+        const data = error.data as { code?: string } | undefined
+        return data?.code === 'runtimeNotReady'
+    }
+    return false
 }
 
 export function createZcodeBackend(options: ZCodeSdkBackendOptions): ZCodeSdkBackend {
