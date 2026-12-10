@@ -62,20 +62,27 @@ function withPwaBanner(content: ReactNode) {
 }
 
 export function App() {
+    const server = useServerUrl()
+    const credentials = useAuthSource(server.baseUrl)
+    const auth = useAuth(credentials.authSource, server.baseUrl)
     return (
-        <ToastProvider>
+        <ToastProvider connection={auth.api}>
             <PwaUpdateProvider>
-                <AppInner />
+                <AppInner server={server} credentials={credentials} auth={auth} />
             </PwaUpdateProvider>
         </ToastProvider>
     )
 }
 
-function AppInner() {
+function AppInner({ server, credentials, auth }: {
+    server: ReturnType<typeof useServerUrl>
+    credentials: ReturnType<typeof useAuthSource>
+    auth: ReturnType<typeof useAuth>
+}) {
     const { t } = useTranslation()
-    const { serverUrl, baseUrl, setServerUrl, clearServerUrl } = useServerUrl()
-    const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
-    const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl)
+    const { serverUrl, baseUrl, setServerUrl, clearServerUrl } = server
+    const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = credentials
+    const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = auth
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)

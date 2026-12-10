@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session } from '@/types/api'
@@ -10,6 +10,7 @@ import { isKnownFlavor } from '@hapi/protocol'
 import { composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { transferReopenDraft } from '@/hooks/useComposerDraft'
+import { useIsCurrentToastConnection } from '@/lib/toast-context'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
@@ -28,6 +29,18 @@ function classifyReopenStatus(session: Session): ReopenStatus {
     if (piAttempt === 'quarantined' || ptyAttempt === 'quarantined') return 'quarantined'
     if (piAttempt || ptyAttempt || session.metadata?.codexResumePending) return 'pending'
     return session.active ? 'online' : 'offline'
+}
+
+export function subscribeToConfirmedReopens(queryClient: QueryClient, onConfirmed: (sessionId: string) => void) {
+    return queryClient.getMutationCache().subscribe(event => {
+        if (event.type !== 'updated' || event.action.type !== 'success') return
+        const [kind, sessionId] = event.mutation.options.mutationKey ?? []
+        if (typeof sessionId !== 'string') return
+        if (kind === sessionReopenMutationKey(null)[0]
+            || (kind === sessionReopenStatusMutationKey(null)[0] && event.mutation.state.data?.status === 'online')) {
+            onConfirmed(sessionId)
+        }
+    })
 }
 
 export function useSessionActions(
@@ -61,6 +74,7 @@ export function useSessionActions(
     isPending: boolean
 } {
     const queryClient = useQueryClient()
+    const isCurrentConnection = useIsCurrentToastConnection()
 
     const invalidateSession = async () => {
         if (!sessionId) return
@@ -83,6 +97,7 @@ export function useSessionActions(
     }
 
     const refreshReopenTarget = (targetId: string) => {
+        if (!isCurrentConnection()) return
         // Keep the source detail in place and let SSE or a refresh update presence.
         void queryClient.invalidateQueries({ queryKey: queryKeys.session(targetId) })
         void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
@@ -113,11 +128,13 @@ export function useSessionActions(
     const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({
         mutationKey: sessionReopenMutationKey(sessionId),
         mutationFn: async () => {
-            if (!api || !sessionId) {
+            if (!api || !sessionId || !isCurrentConnection()) {
                 throw new Error('Session unavailable')
             }
             const result = await api.reopenSession(sessionId)
+            if (!isCurrentConnection()) throw new Error('Connection changed')
             await preserveReplacementDraft(sessionId, result.sessionId)
+            if (!isCurrentConnection()) throw new Error('Connection changed')
             return result
         },
         onSuccess: ({ sessionId: targetId }) => refreshReopenTarget(targetId),
@@ -126,9 +143,11 @@ export function useSessionActions(
     const reopenStatusMutation = useMutation({
         mutationKey: sessionReopenStatusMutationKey(sessionId),
         mutationFn: async () => {
-            if (!api || !sessionId) throw new Error('Session unavailable')
+            if (!api || !sessionId || !isCurrentConnection()) throw new Error('Session unavailable')
             const { session } = await api.getSession(sessionId, { signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS) })
+            if (!isCurrentConnection()) throw new Error('Connection changed')
             await preserveReplacementDraft(sessionId, session.id)
+            if (!isCurrentConnection()) throw new Error('Connection changed')
             return { sessionId: session.id, status: classifyReopenStatus(session) }
         },
         onSuccess: ({ sessionId: targetId }) => refreshReopenTarget(targetId),

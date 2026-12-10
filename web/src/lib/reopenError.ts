@@ -1,10 +1,32 @@
-import { ApiError, ReopenResponseError } from '@/api/client'
+import { ApiError, ReopenResponseError, apiErrorMessage } from '@/api/client'
+
+// The current Hub sends a single resume_failed code for both refusals and
+// unconfirmed starts. Match only known messages from its structured response.
+const UNCONFIRMED_RESUME_MESSAGES = new Set([
+    'Codex resume startup is still unconfirmed',
+    'Pi resume is already in progress',
+    'PTY resume is already in progress',
+    'Pi resume failed and the child is still active',
+    'Pi native resume timed out and the child is still active',
+    'PTY resume failed and the child is still active',
+    'PTY resume timed out and the child is still active',
+    'PTY resume cleanup is incomplete',
+    'PTY resume failed and cleanup metadata could not be cleared',
+    'PTY resumed but cleanup metadata could not be cleared',
+])
+
+export function reopenErrorMessage(error: unknown, fallback: string): string {
+    if (!(error instanceof ApiError) || error.code !== 'resume_failed') return fallback
+    const message = apiErrorMessage(error, fallback)
+    return message === error.code ? fallback : message
+}
 
 export function isReopenUnconfirmed(error: unknown): boolean {
     return error instanceof ReopenResponseError
         || error instanceof TypeError
         || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
-        || (error instanceof ApiError && (error.status === 502 || error.status === 504 || error.status === 524))
+        || (error instanceof ApiError && (error.status === 502 || error.status === 504 || error.status === 524
+            || (error.status === 500 && UNCONFIRMED_RESUME_MESSAGES.has(reopenErrorMessage(error, '')))))
 }
 
 export function canRetryReopen(error: unknown): boolean {

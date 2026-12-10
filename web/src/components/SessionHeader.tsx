@@ -6,7 +6,7 @@ import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
-import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedReopens, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -16,7 +16,7 @@ import { SessionLifecycleProgress } from '@/components/SessionLifecycleProgress'
 import { LoaderIcon } from '@/components/icons'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
-import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessageKey } from '@/lib/reopenError'
+import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessage, reopenErrorMessageKey } from '@/lib/reopenError'
 import { inactiveSessionCanResume } from '@/lib/sessionResume'
 import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
@@ -25,7 +25,7 @@ import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
-import { useToast, type Toast } from '@/lib/toast-context'
+import { useAddToast, useIsCurrentToastConnection, useRemoveReopenToast, type Toast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useFeatures } from '@/hooks/queries/useFeatures'
@@ -195,7 +195,9 @@ export function SessionHeader(props: {
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
-    const { addToast } = useToast()
+    const addToast = useAddToast()
+    const removeReopenToast = useRemoveReopenToast()
+    const isCurrentConnection = useIsCurrentToastConnection()
     const { session, api, onSessionDeleted, onSessionReopened } = props
     const title = useMemo(() => getSessionTitle(session), [session])
     const projectPath = getSessionProjectPath(session.metadata)
@@ -308,6 +310,7 @@ export function SessionHeader(props: {
     const unconfirmedNotice = useRef<Omit<Toast, 'id'> | null>(null)
     useLayoutEffect(() => {
         mountedSession.current = session.id
+        setReopenFeedback(current => current?.sessionId === session.id ? null : current)
         return () => {
             mountedSession.current = null
             const notice = unconfirmedNotice.current
@@ -316,6 +319,11 @@ export function SessionHeader(props: {
             if (notice) addToast(notice)
         }
     }, [session.id, addToast])
+    useLayoutEffect(() => subscribeToConfirmedReopens(queryClient, id => {
+        if (id !== session.id || !unconfirmedNotice.current) return
+        unconfirmedNotice.current = null
+        setReopenFeedback(null)
+    }), [queryClient, session.id])
     useLayoutEffect(() => {
         if (!reopenRecoveryFocused.current || (reopenResult && reopenResult.kind !== 'success' && !isReopening)) return
         reopenRecoveryFocused.current = false
@@ -370,15 +378,20 @@ export function SessionHeader(props: {
     }
 
     const reportReopenSuccess = (targetId: string) => {
+        if (!isCurrentConnection()) return
         if (targetId !== session.id && followReopenReplacement.current && mountedSession.current === session.id) {
             onSessionReopened?.(targetId)
         }
         if (targetId !== session.id || mountedSession.current !== session.id) {
             addToast({ title: t('session.reopened.title'), body: title, sessionId: targetId, url: '', reopenFeedback: { key: session.id } })
-        } else setReopenFeedback({ sessionId: session.id, kind: 'success' })
+        } else {
+            removeReopenToast(session.id)
+            setReopenFeedback({ sessionId: session.id, kind: 'success' })
+        }
     }
 
     const reportReopenFailure = (body: string, retry: boolean, unconfirmed = false) => {
+        if (!isCurrentConnection()) return
         const notice: Omit<Toast, 'id'> = {
             title: t(unconfirmed ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle'),
             body: `${title} · ${body}`,
@@ -398,8 +411,8 @@ export function SessionHeader(props: {
     const reportReopenError = (error: unknown, fromStatusCheck = false) => {
         const retry = canRetryReopen(error)
         if (fromStatusCheck && retry) reportReopenFailure(t('dialog.reopen.checkFailed'), false, true)
-        else if (isReopenUnconfirmed(error)) reportReopenFailure(t('dialog.reopen.unconfirmedDescription'), false, true)
-        else reportReopenFailure(t(reopenErrorMessageKey(error)), retry)
+        else if (isReopenUnconfirmed(error)) reportReopenFailure(reopenErrorMessage(error, t('dialog.reopen.unconfirmedDescription')), false, true)
+        else reportReopenFailure(reopenErrorMessage(error, t(reopenErrorMessageKey(error))), retry)
     }
 
     const checkReopenStatus = async () => {
@@ -415,6 +428,7 @@ export function SessionHeader(props: {
         })
         try {
             const { sessionId: targetId, status } = await readReopenStatus()
+            if (!isCurrentConnection()) return
             if (status === 'online') reportReopenSuccess(targetId)
             else if (status === 'pending' || status === 'quarantined') {
                 reportReopenFailure(t(status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'), false, true)

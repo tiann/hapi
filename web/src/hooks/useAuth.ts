@@ -11,7 +11,7 @@ export type AuthSource =
     | { type: 'accessToken'; token: string }
     | { type: 'passkey'; session: string }
 
-function decodeJwtExpMs(token: string): number | null {
+function decodeJwtClaims(token: string): { exp?: unknown; ns?: unknown } | null {
     const parts = token.split('.')
     if (parts.length < 2) return null
 
@@ -23,12 +23,15 @@ function decodeJwtExpMs(token: string): number | null {
 
     try {
         const decoded = globalThis.atob(payloadBase64)
-        const payload = JSON.parse(decoded) as { exp?: unknown }
-        if (typeof payload.exp !== 'number') return null
-        return payload.exp * 1000
+        return JSON.parse(decoded) as { exp?: unknown; ns?: unknown } | null
     } catch {
         return null
     }
+}
+
+function decodeJwtExpMs(token: string): number | null {
+    const exp = decodeJwtClaims(token)?.exp
+    return typeof exp === 'number' ? exp * 1000 : null
 }
 
 function getAuthPayload(
@@ -305,21 +308,33 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
 
     // Keep the ApiClient referentially stable across token *refreshes*: the client always reads
     // the live token via getToken (tokenRef), so it never needs rebuilding when the token value
-    // changes — only when auth presence toggles (login/logout). Rebuilding on every refresh churns
+    // changes — only when the authenticated connection changes. Rebuilding on every refresh churns
     // `api`'s identity, which remounts everything keyed on it (VoiceBackendSession `[props.api]`,
     // GeneratedImageCard `[ctx.api, ...]`) and drives the remount/refetch storm. Issue #927.
     const hasToken = token !== null
+    const namespace = token ? decodeJwtClaims(token)?.ns : undefined
+    const userId = user?.id
+    const connection = useMemo(() => ({}), [baseUrl, hasToken, authSource, namespace, userId])
+    const currentConnectionRef = useRef(connection)
+    currentConnectionRef.current = connection
     const api = useMemo(() => {
         if (!hasToken) {
             return null
         }
         const clientEpoch = authEpochRef.current
+        const isCurrentConnection = () => currentConnectionRef.current === connection && authEpochRef.current === clientEpoch
         return new ApiClient(tokenRef.current ?? '', {
             baseUrl,
-            getToken: () => (authEpochRef.current === clientEpoch ? tokenRef.current : null),
-            onUnauthorized: () => refreshAuth({ force: true, expectedEpoch: clientEpoch })
+            getToken: () => (isCurrentConnection() ? tokenRef.current : null),
+            onUnauthorized: async () => {
+                if (!isCurrentConnection()) return null
+                const refreshed = await refreshAuth({ force: true, expectedEpoch: clientEpoch })
+                return isCurrentConnection() && refreshed && decodeJwtClaims(refreshed)?.ns === namespace
+                    ? refreshed
+                    : null
+            }
         })
-    }, [baseUrl, refreshAuth, hasToken])
+    }, [baseUrl, refreshAuth, hasToken, connection, namespace])
 
     useEffect(() => {
         authEpochRef.current += 1

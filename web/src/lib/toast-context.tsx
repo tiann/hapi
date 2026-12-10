@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { randomId } from '@/lib/randomId'
 
 export type Toast = {
@@ -26,21 +26,33 @@ export type ToastContextValue = {
 
 const ToastContext = createContext<ToastContextValue | null>(null)
 const AddToastContext = createContext<ToastContextValue['addToast'] | null>(null)
+const RemoveReopenToastContext = createContext<(sessionId: string) => void>(() => {})
+const IsCurrentToastConnection = createContext<() => boolean>(() => true)
 const TOAST_DURATION_MS = 6000
+const reopenToastId = (sessionId: string) => `reopen:${sessionId}`
+const EMPTY_TOASTS: Toast[] = []
 
 function createToastId(): string {
     return randomId()
 }
 
-export function ToastProvider({ children }: { children: ReactNode }) {
-    const [toasts, setToasts] = useState<Toast[]>([])
+/** The authenticated API client stays stable across token refreshes in the same scope. */
+export function ToastProvider({ children, connection }: { children: ReactNode; connection?: object | null }) {
+    const scope = useMemo(() => ({ enabled: connection !== null }), [connection])
+    const currentScope = useRef<typeof scope | null>(scope)
+    const isCurrent = useCallback(() => scope.enabled && currentScope.current === scope, [scope])
+    const [state, setState] = useState(() => ({ scope, toasts: EMPTY_TOASTS }))
+    const toasts = state.scope === scope ? state.toasts : EMPTY_TOASTS
     const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
     const pausedRef = useRef(new Set<string>())
     const persistentRef = useRef(new Set<string>())
     const currentIdsRef = useRef(new Set<string>())
 
-    useEffect(() => {
+    useLayoutEffect(() => {
+        currentScope.current = scope
+        setState(previous => previous.scope === scope ? previous : { scope, toasts: EMPTY_TOASTS })
         return () => {
+            currentScope.current = null
             for (const timer of timersRef.current.values()) {
                 clearTimeout(timer)
             }
@@ -49,10 +61,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             persistentRef.current.clear()
             currentIdsRef.current.clear()
         }
-    }, [])
+    }, [scope])
 
     const removeToast = useCallback((id: string) => {
-        setToasts((prev) => prev.filter((toast) => toast.id !== id))
+        if (!isCurrent()) return
+        setState(previous => ({ scope, toasts: previous.toasts.filter(toast => toast.id !== id) }))
         pausedRef.current.delete(id)
         persistentRef.current.delete(id)
         currentIdsRef.current.delete(id)
@@ -61,10 +74,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             clearTimeout(timer)
             timersRef.current.delete(id)
         }
-    }, [])
+    }, [isCurrent, scope])
+
+    const removeReopenToast = useCallback((sessionId: string) => {
+        const id = reopenToastId(sessionId)
+        if (currentIdsRef.current.has(id)) removeToast(id)
+    }, [removeToast])
 
     const setToastPaused = useCallback((id: string, paused: boolean) => {
-        if (!currentIdsRef.current.has(id)) return
+        if (!isCurrent() || !currentIdsRef.current.has(id)) return
         const timer = timersRef.current.get(id)
         if (timer) clearTimeout(timer)
         timersRef.current.delete(id)
@@ -73,20 +91,28 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         if (!paused && !persistentRef.current.has(id)) {
             timersRef.current.set(id, setTimeout(() => removeToast(id), TOAST_DURATION_MS))
         }
-    }, [removeToast])
+    }, [isCurrent, removeToast])
 
     const addToast = useCallback((toast: Omit<Toast, 'id'>, options?: { replaceOnly?: boolean }) => {
-        const id = toast.reopenFeedback ? `reopen:${toast.reopenFeedback.key}` : createToastId()
+        if (!isCurrent()) return false
+        const id = toast.reopenFeedback ? reopenToastId(toast.reopenFeedback.key) : createToastId()
         if (options?.replaceOnly && !currentIdsRef.current.has(id)) return false
         currentIdsRef.current.add(id)
-        setToasts((prev) => prev.some(item => item.id === id)
-            ? prev.map(item => item.id === id ? { id, ...toast } : item)
-            : [...prev, { id, ...toast }])
+        const action = toast.action
+        const notice = { ...toast, id, action: action ? { ...action, onClick: () => {
+            if (isCurrent()) action.onClick()
+        } } : undefined }
+        setState(previous => {
+            const items = previous.scope === scope ? previous.toasts : EMPTY_TOASTS
+            return { scope, toasts: items.some(item => item.id === id)
+                ? items.map(item => item.id === id ? notice : item)
+                : [...items, notice] }
+        })
         if (toast.reopenFeedback?.checking || toast.reopenFeedback?.unconfirmed) persistentRef.current.add(id)
         else persistentRef.current.delete(id)
         setToastPaused(id, pausedRef.current.has(id))
         return true
-    }, [setToastPaused])
+    }, [isCurrent, scope, setToastPaused])
 
     const value = useMemo<ToastContextValue>(() => ({
         toasts,
@@ -96,12 +122,24 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     }), [toasts, addToast, removeToast, setToastPaused])
 
     return (
-        <AddToastContext.Provider value={addToast}>
-            <ToastContext.Provider value={value}>
-                {children}
-            </ToastContext.Provider>
-        </AddToastContext.Provider>
+        <IsCurrentToastConnection.Provider value={isCurrent}>
+            <AddToastContext.Provider value={addToast}>
+                <RemoveReopenToastContext.Provider value={removeReopenToast}>
+                    <ToastContext.Provider value={value}>
+                        {children}
+                    </ToastContext.Provider>
+                </RemoveReopenToastContext.Provider>
+            </AddToastContext.Provider>
+        </IsCurrentToastConnection.Provider>
     )
+}
+
+export function useIsCurrentToastConnection(): () => boolean {
+    return useContext(IsCurrentToastConnection)
+}
+
+export function useRemoveReopenToast(): (sessionId: string) => void {
+    return useContext(RemoveReopenToastContext)
 }
 
 export function useToast(): ToastContextValue {

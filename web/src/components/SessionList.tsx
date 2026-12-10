@@ -16,8 +16,8 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
-import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating } from '@tanstack/react-query'
+import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedReopens, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -132,7 +132,7 @@ import {
     useSessionLastSeenVersion
 } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessageKey } from '@/lib/reopenError'
+import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessage, reopenErrorMessageKey } from '@/lib/reopenError'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
@@ -161,7 +161,7 @@ import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/Sessi
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { Spinner } from '@/components/Spinner'
-import { useAddToast, type Toast } from '@/lib/toast-context'
+import { useAddToast, useIsCurrentToastConnection, useRemoveReopenToast, type Toast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
     toolbarActionBudget,
@@ -1738,8 +1738,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             const { sessionId } = await reopenSession()
             reportReopenSuccess(sessionId)
         } catch (error) {
-            if (isReopenUnconfirmed(error)) reportUnconfirmedReopen()
-            else reportReopenFailure(t(reopenErrorMessageKey(error)), canRetryReopen(error))
+            if (isReopenUnconfirmed(error)) reportUnconfirmedReopen(reopenErrorMessage(error, t('dialog.reopen.unconfirmedDescription')))
+            else reportReopenFailure(reopenErrorMessage(error, t(reopenErrorMessageKey(error))), canRetryReopen(error))
         } finally {
             reopenInProgress.current = false
         }
@@ -2286,6 +2286,9 @@ export function SessionList(props: {
 }) {
     const { t } = useTranslation()
     const addToast = useAddToast()
+    const queryClient = useQueryClient()
+    const isCurrentConnection = useIsCurrentToastConnection()
+    const removeReopenToast = useRemoveReopenToast()
     const {
         renderHeader = true,
         api,
@@ -2296,6 +2299,7 @@ export function SessionList(props: {
         onNewSessionInDirectory
     } = props
     const [reopenFeedbackById, setReopenFeedbackById] = useState<ReadonlyMap<string, ReopenFeedback>>(() => new Map())
+    const unresolvedReopens = useRef(new Map<string, ReopenResultFeedback>())
     const reopenFeedbackTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
     const reopenToastsShown = useRef(new WeakSet<ReopenResultFeedback>())
     const mountedList = useRef(true)
@@ -2324,10 +2328,15 @@ export function SessionList(props: {
         }, { replaceOnly })
     }, [addToast])
     const setReopenFeedback = useCallback((id: string, feedback: ReopenFeedback | null) => {
+        if (!isCurrentConnection()) return
         if (!mountedList.current) {
             if (feedback && feedback.kind !== 'pending') addReopenToast(id, feedback)
+            else if (feedback?.kind === 'pending') removeReopenToast(id)
             return
         }
+        if (feedback?.kind === 'unconfirmed') unresolvedReopens.current.set(id, feedback)
+        else unresolvedReopens.current.delete(id)
+        if (feedback?.kind === 'pending') removeReopenToast(id)
         const timer = reopenFeedbackTimers.current.get(id)
         if (timer !== undefined) {
             clearTimeout(timer)
@@ -2350,16 +2359,27 @@ export function SessionList(props: {
                 })
             }, REOPEN_SUCCESS_DURATION_MS))
         }
-    }, [addReopenToast])
+    }, [addReopenToast, isCurrentConnection, removeReopenToast])
+    useLayoutEffect(() => subscribeToConfirmedReopens(queryClient, id => {
+        if (unresolvedReopens.current.has(id)) setReopenFeedback(id, null)
+    }), [queryClient, setReopenFeedback])
     useLayoutEffect(() => {
         mountedList.current = true
+        setReopenFeedbackById(previous => previous.size ? new Map() : previous)
         const timers = reopenFeedbackTimers.current
+        const unresolved = unresolvedReopens.current
         return () => {
             mountedList.current = false
             for (const timer of timers.values()) clearTimeout(timer)
             timers.clear()
+            for (const [id, feedback] of unresolved) {
+                if (!reopenToastsShown.current.has(feedback)) {
+                    addReopenToast(id, feedback)
+                }
+            }
+            unresolved.clear()
         }
-    }, [])
+    }, [addReopenToast])
     useLayoutEffect(() => {
         if (!reopenFeedbackById.size) return
         const container = scrollContainerRef.current

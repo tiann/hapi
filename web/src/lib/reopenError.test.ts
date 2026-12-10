@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiClient, ApiError, apiErrorMessage } from '@/api/client'
-import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessageKey } from './reopenError'
+import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessage, reopenErrorMessageKey } from './reopenError'
 
 describe('reopen failure feedback', () => {
+    it('preserves a specific failure reason from the Hub', () => {
+        const error = new ApiError('HTTP 500', 500, 'resume_failed', JSON.stringify({ error: 'Pi resume requires an upgraded runner' }))
+        expect(isReopenUnconfirmed(error)).toBe(false)
+        expect(reopenErrorMessage(error, 'Try again')).toBe('Pi resume requires an upgraded runner')
+    })
     it('asks for sign-in instead of retry when the reopen request exhausts auth refresh', async () => {
         const response = vi.fn(async () => new Response('', { status: 401 }))
         vi.stubGlobal('fetch', response)

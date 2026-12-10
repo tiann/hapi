@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useSessionActions } from './useSessionActions'
 import { ApiError, type ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
+import { ToastProvider } from '@/lib/toast-context'
+import * as composerDraft from '@/hooks/useComposerDraft'
 
 function createWrapper(queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -59,6 +61,40 @@ describe('useSessionActions - local archive progress', () => {
 })
 
 describe('useSessionActions - reopenSession', () => {
+    it('discards a replacement returned after changing the authenticated connection', async () => {
+        const client = new QueryClient()
+        const invalidate = vi.spyOn(client, 'invalidateQueries')
+        const transfer = vi.spyOn(composerDraft, 'transferReopenDraft').mockResolvedValue(undefined)
+        let confirm!: () => void
+        const pending = new Promise<void>(resolve => { confirm = resolve })
+        const reopen = vi.fn(async () => {
+            await pending
+            return { ok: true as const, sessionId: 'old-connection-replacement', resumed: true }
+        })
+        const api = createMockApi(reopen)
+        const useTestOperation = () => useSessionActions(api, 'shared-id')
+        // Keep the provider mounted, as App does when the user signs in again.
+        const first = {}
+        const second = {}
+        let setConnection!: (connection: object) => void
+        function Wrapper({ children }: { children: ReactNode }) {
+            const [connection, updateConnection] = useState(first)
+            setConnection = updateConnection
+            return <QueryClientProvider client={client}><ToastProvider connection={connection}>{children}</ToastProvider></QueryClientProvider>
+        }
+        const { result } = renderHook(useTestOperation, { wrapper: Wrapper })
+        let operation!: Promise<unknown>
+        act(() => { operation = result.current.reopenSession().catch(error => error) })
+        await waitFor(() => expect(reopen).toHaveBeenCalledOnce())
+        act(() => setConnection(second))
+        await act(async () => {
+            confirm()
+            await expect(operation).resolves.toMatchObject({ message: 'Connection changed' })
+        })
+        expect(transfer).not.toHaveBeenCalled()
+        expect(invalidate).not.toHaveBeenCalled()
+    })
+
     it.each(['session-A', 'session-B'])('preserves a newer archive while refreshing reopen target %s', async targetId => {
         const client = new QueryClient()
         const source = {

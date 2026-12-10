@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient, ApiError } from '@/api/client'
-import type { SessionSummary } from '@/types/api'
+import type { Session, SessionSummary } from '@/types/api'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { clearDraftAttachments, getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { forgetComposerDraftHandoff } from '@/lib/composer-draft-transfer'
@@ -12,6 +12,7 @@ import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
 import { getLiveComposerDraft, useComposerDraft } from '@/hooks/useComposerDraft'
 import { SessionList } from './SessionList'
+import { SessionHeader } from './SessionHeader'
 
 afterEach(() => {
     cleanup()
@@ -36,24 +37,25 @@ function ToastProbe() {
     return null
 }
 
-function renderList(sessions: SessionSummary[], api: Partial<ApiClient>, selectedSessionId: string | null = null) {
+function renderList(sessions: SessionSummary[], api: Partial<ApiClient>, selectedSessionId: string | null = null, header?: Session) {
     toasts = []
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
     const onSelect = vi.fn()
-    const view = (rows: SessionSummary[], selected: string | null) => (
+    const view = (rows: SessionSummary[] | null, selected: string | null) => (
         <QueryClientProvider client={client}>
             <ToastProvider>
                 <I18nProvider>
                     <ToastProbe />
-                    <SessionList sessions={rows} selectedSessionId={selected} onSelect={onSelect}
+                    {header ? <div data-testid="detail"><SessionHeader session={header} api={api as ApiClient} onBack={vi.fn()} /></div> : null}
+                    {rows ? <SessionList sessions={rows} selectedSessionId={selected} onSelect={onSelect}
                         onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
-                        api={api as ApiClient} />
+                        api={api as ApiClient} /> : <h1>Settings</h1>}
                 </I18nProvider>
             </ToastProvider>
         </QueryClientProvider>
     )
     const { container, rerender } = render(view(sessions, selectedSessionId))
-    return { client, container, onSelect, update: (rows: SessionSummary[], selected = selectedSessionId) => rerender(view(rows, selected)) }
+    return { client, container, onSelect, update: (rows: SessionSummary[] | null, selected = selectedSessionId) => rerender(view(rows, selected)) }
 }
 
 function renderUpdatableRow(session: SessionSummary) {
@@ -289,6 +291,47 @@ describe('reopen from the session list', () => {
         expect(toasts).toEqual([])
     })
 
+    it('keeps an inline Check status action after leaving the list for Settings', async () => {
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        const targetId = 'recovered-from-settings'
+        const getSession = vi.fn(async () => ({ session: { id: targetId, active: true } } as Awaited<ReturnType<ApiClient['getSession']>>))
+        const { container, update, onSelect } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
+        mockResultVisibility(row, container.querySelector<HTMLElement>('.session-list-scrollbar-left')!)
+        vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 70, 320, 50))
+        clearDraftAttachments(archived.id)
+        clearDraftAttachments(targetId)
+        startReopen()
+        expect(await within(row).findByRole('button', { name: 'Check status' })).toBeVisible()
+        expect(toasts).toEqual([])
+        update(null)
+        expect(screen.getByRole('heading', { name: 'Settings' })).toBeVisible()
+        expect(toasts).toMatchObject([{ action: { label: 'Check status' } }])
+        update([other, makeSession({ id: targetId })])
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: targetId }]))
+        expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { signal: expect.any(AbortSignal) })
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('clears a sidebar recovery action when the header confirms a same-id reopen', async () => {
+        const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+            .mockResolvedValueOnce({ ok: true, sessionId: archived.id, resumed: true })
+        const headerSession = { ...archived, namespace: 'default', seq: 0, createdAt: 0, agentState: null,
+            thinkingAt: 0, modelReasoningEffort: null, serviceTier: null } as Session
+        const { container } = renderList([other, archived], { reopenSession }, archived.id, headerSession)
+        const row = container.querySelector<HTMLElement>(`[data-session-row-id="${archived.id}"]`)!
+        startReopen()
+        await waitFor(() => expect(toasts).toMatchObject([{ action: { label: 'Check status' } }]))
+        const detail = within(screen.getByTestId('detail'))
+        fireEvent.click(detail.getByTitle('More actions'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+        expect(await detail.findByText('Session reopened')).toBeVisible()
+        expect(within(row).queryByRole('button', { name: 'Check status' })).not.toBeInTheDocument()
+        expect(toasts).toEqual([])
+    })
+
     it('offers the new id explicitly and transfers its draft even if the source row disappeared', async () => {
         let confirm!: (result: { ok: true; sessionId: string; resumed: boolean }) => void
         const waiting = new Promise<{ ok: true; sessionId: string; resumed: boolean }>(resolve => { confirm = resolve })
@@ -393,7 +436,10 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it.each([[200, ''], [200, '{"ok":'], [200, '{"ok":true}'], [524, 'Gateway timeout']])('checks the session after HTTP %i with body %j', async (status, body) => {
+    it.each([
+        [200, ''], [200, '{"ok":'], [200, '{"ok":true}'], [524, 'Gateway timeout'],
+        [500, JSON.stringify({ code: 'resume_failed', error: 'Codex resume startup is still unconfirmed' })],
+    ])('checks the session after HTTP %i with body %j', async (status, body) => {
         const fetch = vi.fn(async (url: string, init?: RequestInit) => {
             if (url === '/api/features') return Response.json({ githubPrAwareness: { enabled: false } })
             if (init?.method === 'POST') return new Response(body, { status })

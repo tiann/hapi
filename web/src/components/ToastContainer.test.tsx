@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
-import { ToastProvider, useAddToast, type Toast } from '@/lib/toast-context'
+import { ToastProvider, useAddToast, useToast, type Toast } from '@/lib/toast-context'
 import { ToastContainer } from './ToastContainer'
 
 const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }))
@@ -87,4 +87,42 @@ it('moves focus to the enter link when it replaces a focused checking action', (
     const link = screen.getByRole('link', { name: 'Enter session' })
     expect(link).toHaveAttribute('href', '/sessions/target')
     expect(link).toHaveFocus()
+})
+
+it('clears notices on a connection change and rejects notices published by the old connection', () => {
+    const connectionA = {}
+    const connectionB = {}
+    let publish!: ReturnType<typeof useAddToast>
+    let notices: Toast[] = []
+    const check = vi.fn()
+    function Probe() {
+        const toast = useToast()
+        publish = toast.addToast
+        notices = toast.toasts
+        return null
+    }
+    const view = (connection: object | null) => <I18nProvider><ToastProvider connection={connection}>
+        <Probe />
+        <ToastContainer />
+    </ToastProvider></I18nProvider>
+    const { rerender } = render(view(connectionA))
+    const oldPublish = publish
+    const notice = {
+        title: 'Reopen status unknown', body: 'Chat on the old connection', sessionId: '', url: '',
+        reopenFeedback: { key: 'same-id', unconfirmed: true }, action: { label: 'Check status', onClick: check },
+    }
+    act(() => { oldPublish(notice) })
+    expect(screen.getByRole('button', { name: 'Check status' })).toBeVisible()
+    const oldAction = notices[0]?.action?.onClick
+    rerender(view(null))
+    rerender(view(connectionB))
+    expect(screen.queryByText(notice.body)).not.toBeInTheDocument()
+    act(() => {
+        oldAction?.()
+        expect(oldPublish(notice)).toBe(false)
+    })
+    expect(check).not.toHaveBeenCalled()
+    expect(screen.queryByText(notice.body)).not.toBeInTheDocument()
+    act(() => { publish({ ...notice, body: 'Chat on the current connection' }) })
+    expect(screen.getByText('Chat on the current connection')).toBeVisible()
 })
