@@ -177,7 +177,12 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         const bootIdentity = identityKeyFromStoredCredentials(baseUrl)
         if (bootIdentity !== undefined) {
             bootReconciledRef.current = true
-            reconcileIdentityOnBoot(baseUrl, bootIdentity, queryClient, clearAudienceForBoot)
+            // Stored credentials are only a claim until the hub validates
+            // them: this reconciliation drops the identity-scoped stores, but
+            // the shared push audience is cleared only by the settled boot
+            // reconciliation below, after the hub proves the identity or a
+            // proven sign-out.
+            reconcileIdentityOnBoot(baseUrl, bootIdentity, queryClient)
         }
     }
 

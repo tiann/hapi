@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
-import { writeTabIdentityKey } from '@/lib/identity-switch'
+import { writeLastIdentityKey } from '@/lib/identity-switch'
 
 vi.mock('@/lib/identity-switch', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
@@ -111,5 +111,35 @@ describe('App — push audience waits for proven boot states', () => {
 
         renderApp()
         await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith(null), { timeout: 5_000 })
+    })
+
+    it('does not clear a healthy audience before a stored credential is validated', async () => {
+        writeLastIdentityKey(HUB, ALICE_KEY)
+        localStorage.setItem(`hapi_access_token::${HUB}`, fakeJwt('bob', 'work'))
+
+        let failAuth!: (response: Response) => void
+        const pendingAuth = new Promise<Response>((resolve) => { failAuth = resolve })
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth') return pendingAuth
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await Promise.resolve() })
+
+        // The stored credential is only a claim while the exchange is pending,
+        // so the shared audience for the marker identity must stay untouched.
+        expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
+
+        // The hub rejects the stored credential: still no proven identity or
+        // sign-out in this document, so the audience remains intact.
+        await act(async () => {
+            failAuth(jsonResponse({ error: 'Invalid token' }, 401))
+            await pendingAuth.catch(() => {})
+        })
+        await screen.findByPlaceholderText('Access token')
+        expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
     })
 })
