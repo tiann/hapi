@@ -413,6 +413,9 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             return
         }
         baseUrlRef.current = baseUrl
+        // Token history proves sign-out only for the hub that issued the
+        // token: this hub's first failed exchange must not count as one.
+        everHadTokenRef.current = false
         clearUserCaches()
         onToastIdentityChange()
     }, [baseUrl, clearUserCaches, onToastIdentityChange])

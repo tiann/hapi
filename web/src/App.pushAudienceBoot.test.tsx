@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
-import { writeLastIdentityKey } from '@/lib/identity-switch'
+import { writeLastIdentityKey, writeTabIdentityKey } from '@/lib/identity-switch'
 
 vi.mock('@/lib/identity-switch', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
@@ -140,6 +140,60 @@ describe('App — push audience waits for proven boot states', () => {
             await pendingAuth.catch(() => {})
         })
         await screen.findByPlaceholderText('Access token')
+        expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
+    })
+
+    it('does not treat hub B\'s first failed exchange as a proven sign-out', async () => {
+        // The boot markers already name hub A's identity, so hub A's boot
+        // clears nothing; discovery stays failed on hub A, so the revocation
+        // below cannot settle the audience either. The only remaining null
+        // poster is a settled state on hub B.
+        writeLastIdentityKey(HUB, ALICE_KEY)
+        writeTabIdentityKey(HUB, ALICE_KEY)
+        localStorage.setItem('hapi_access_token::http://hub-b.test', fakeJwt('bob', 'work'))
+        let revoked = false
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const url = new URL(String(input), window.location.href)
+            if (url.pathname === '/api/auth/methods') throw new TypeError('Network request failed')
+            if (url.pathname === '/api/auth') {
+                if (url.host === 'hub-b.test') return jsonResponse({ error: 'Invalid token' }, 401)
+                if (revoked) return jsonResponse({ error: 'Session revoked' }, 401)
+                return jsonResponse({ token: ALICE_JWT, user: { id: 1, firstName: 'Alice' } })
+            }
+            if (url.pathname === '/api/sessions') {
+                if (revoked) return jsonResponse({ error: 'Session revoked' }, 401)
+                return jsonResponse({ sessions: [] })
+            }
+            if (url.pathname === '/health') return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        renderApp()
+
+        // Discovery failed, so hub A's session starts from the manual login.
+        fireEvent.change(await screen.findByPlaceholderText('Access token'), {
+            target: { value: ALICE_JWT }
+        })
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign In' })) })
+        await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
+
+        revoked = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+        await screen.findByText(/Session revoked/)
+
+        pushAudienceMocks.post.mockClear()
+
+        // Switching to hub B runs that hub's first exchange with its stored
+        // credential. Its failure proves nothing about this document, so the
+        // shared audience must not be cleared.
+        fireEvent.click(screen.getByRole('button', { name: /Hub \(/ }))
+        fireEvent.change(await screen.findByPlaceholderText('https://hapi.example.com'), {
+            target: { value: 'http://hub-b.test' }
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Save hub' }))
+
+        await screen.findByText(/Invalid token/)
+        await act(async () => { await Promise.resolve() })
         expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
     })
 })
