@@ -9,10 +9,9 @@ import type { AttachmentMetadata, DecryptedMessage, Metadata, Session } from '@h
 import {
     isClaudeChatVisibleMessage,
     isRedundantGoalStatusEventContent,
-    isRoleWrappedRecord,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from '@hapi/protocol'
+import { isObject } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -25,6 +24,7 @@ import type { Store, CancelQueuedMessageResult } from '../store'
 import { EventPublisher } from './eventPublisher'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import type { InputTranslationService } from './inputTranslation'
+import { toolCallBlocks } from '../store/toolCallBlocks'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
@@ -64,44 +64,8 @@ function comparePosition(a: MessagePosition, b: MessagePosition): number {
 const TOOL_CALL_ID_FIELDS = ['id', 'callId', 'toolCallId', 'toolUseId', 'tool_use_id'] as const
 const TOOL_RESULT_CALL_FIELDS = ['callId', 'tool_use_id', 'toolCallId'] as const
 
-/**
- * The blocks a stored row's own content carries, where a tool call and its
- * result live: the Claude message content blocks (`data.message.content`),
- * the typed agent payload (`data.type` `tool-call` / `tool-call-result`),
- * and the call/result a Codex `agent-run-trace` event carries in its
- * `message` (a child thread's blocking question arrives wrapped in one).
- *
- * Only these are read. The rest of a row's content is output, and an output
- * that embeds a record shaped like a tool call (`data.toolUseResult`) is
- * what a tool returned, not a call the transcript made: counting it as the
- * call hides the real one from the page extension.
- */
-function toolLinkBlocks(content: unknown): unknown[] {
-    const payload = isRoleWrappedRecord(content) ? content.content : content
-    if (Array.isArray(payload)) return payload
-    if (!isObject(payload)) return []
-    if (payload.type === 'output') {
-        const data = isObject(payload.data) ? payload.data : null
-        const message = data && isObject(data.message) ? data.message : null
-        return message && Array.isArray(message.content) ? message.content : []
-    }
-    if (payload.type === AGENT_MESSAGE_PAYLOAD_TYPE) {
-        const data = isObject(payload.data) ? payload.data : null
-        if (!data) return []
-        if (data.type === 'agent-run-trace') {
-            // The event's own `message` is the child's call or result block;
-            // its input and output stay opaque.
-            const message = data.message
-            if (Array.isArray(message)) return message
-            return isObject(message) ? [message] : []
-        }
-        return [data]
-    }
-    return []
-}
-
 function contentContainsToolCallId(value: unknown, targetId: string): boolean {
-    return toolLinkBlocks(value).some((block) => {
+    return toolCallBlocks(value).some((block) => {
         if (!isObject(block)) return false
         if (block.type !== 'tool-call' && block.type !== 'tool_use') return false
         return TOOL_CALL_ID_FIELDS.some((field) => block[field] === targetId)
@@ -115,7 +79,7 @@ type ToolCallLinks = { calls: Set<string>; results: Set<string> }
  *  ACP `tool-call-result`). A matched block is not searched further: tool
  *  input and output are arbitrary payloads. */
 function collectToolCallLinks(value: unknown, links: ToolCallLinks): void {
-    for (const block of toolLinkBlocks(value)) {
+    for (const block of toolCallBlocks(value)) {
         if (!isObject(block)) continue
         if (block.type === 'tool-call' || block.type === 'tool_use') {
             for (const field of TOOL_CALL_ID_FIELDS) {
