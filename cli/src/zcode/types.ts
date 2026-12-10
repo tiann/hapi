@@ -1,0 +1,265 @@
+/**
+ * ZCode Protocol type definitions.
+ *
+ * `zcode app-server` speaks a bidirectional JSON-RPC-like protocol over stdio:
+ * newline-delimited JSON, one message per line, WITHOUT the `jsonrpc` field.
+ *
+ *   client → server request:  { id: number,  method, params }
+ *   server → client request:  { id: string,  method, params }   (id like "server-1")
+ *   response:                 { id, result } | { id, error: { code, message, data } }
+ *   notification (event):     { method, params }                (no id)
+ *
+ * Verified against ZCode 0.18.4 (protocol version 1). See ZCODE_FLAVOR_PLAN.md
+ * appendix A for the full method/event catalog and probe transcripts.
+ */
+
+import { z } from 'zod'
+
+// ============================================================================
+// Framing
+// ============================================================================
+
+export interface ZCodeErrorBody {
+    code: number
+    message: string
+    data?: unknown
+}
+
+/** A parsed stdout line: request, response, or notification. */
+export type ZCodeMessage =
+    | { id: number | string; method: string; params?: Record<string, unknown> }
+    | { id: number | string; result?: unknown; error?: ZCodeErrorBody }
+    | { method: string; params?: Record<string, unknown> }
+
+// ============================================================================
+// Permission (server → client request: interaction/requestPermission)
+// ============================================================================
+
+/**
+ * One approval option. ZCode embeds the exact response body the client must
+ * send back — `respondToPermission` looks the option up by optionId and echoes
+ * `option.response` verbatim. Replying with `{ optionId }` instead fails with
+ * "Permission request failed" (verified by probe).
+ */
+export const ZCodePermissionOptionSchema = z.object({
+    kind: z.string(), // allow_once | allow_always | deny (hapi-compatible)
+    name: z.string(),
+    optionId: z.string(), // allow_once | allow_project | deny
+    description: z.string().optional(),
+    response: z.record(z.string(), z.unknown()),
+})
+
+export const ZCodePermissionRequestParamsSchema = z.object({
+    requestId: z.string(),
+    sessionId: z.string(),
+    toolCallId: z.string(),
+    toolName: z.string(),
+    input: z.unknown(),
+    reason: z.string().optional(),
+    riskLevel: z.string().optional(), // low | medium | high
+    turnId: z.string().optional(),
+    options: z.array(ZCodePermissionOptionSchema),
+    sensitive: z.boolean().optional(),
+})
+
+export type ZCodePermissionOption = z.infer<typeof ZCodePermissionOptionSchema>
+export type ZCodePermissionRequestParams = z.infer<typeof ZCodePermissionRequestParamsSchema>
+
+/** The `response` body echoed back to the server when approving/denying. */
+export interface ZCodePermissionResponse {
+    decision: 'allow' | 'deny'
+    reason?: string
+    permissionUpdates?: Array<{
+        type: string
+        behavior?: string
+        rules?: Array<{ toolName: string; ruleContent?: string }>
+    }>
+}
+
+// ============================================================================
+// Runtime preferences (server → client request: session/requestRuntimePreferences)
+// ============================================================================
+
+/**
+ * Response body for `session/requestRuntimePreferences`. Only
+ * `nativeSearchEnhancementsEnabled` is required; the rest have server defaults.
+ * Sent twice per session: scope "runtime-materialization" (at create) and
+ * "user-execution" (at first prompt).
+ */
+export const ZCodeRuntimePreferencesSchema = z.object({
+    nativeSearchEnhancementsEnabled: z.boolean(),
+    toolSearchMode: z.string().optional(),
+    totalTokensReminderEnabled: z.boolean().optional(),
+    agentAlwaysBackgroundEnabled: z.boolean().optional(),
+    memoryEnabled: z.boolean().optional(),
+    replyLanguage: z.string().optional(),
+})
+
+export type ZCodeRuntimePreferences = z.infer<typeof ZCodeRuntimePreferencesSchema>
+
+// ============================================================================
+// Session events (notification: session/event)
+// ============================================================================
+
+/**
+ * `session/event` payload. Two families:
+ *  - discriminated by `kind`: reasoning_delta / text_delta / tool_* / result / ...
+ *  - kindless: title, turn-start, turn-end (stopReason), turn-summary (response),
+ *    context info, model-request telemetry.
+ * The converter narrows on `kind` first, then on field presence.
+ */
+export interface ZCodeSessionEventPayload {
+    kind?: string
+    // deltas
+    delta?: string
+    done?: boolean
+    assistantMessageId?: string
+    // tool lifecycle
+    toolCallId?: string
+    toolName?: string
+    input?: unknown
+    result?: unknown
+    startedAt?: number
+    toolCallIds?: string[]
+    successCount?: number
+    errorCount?: number
+    // turn-end / summary
+    content?: string
+    stopReason?: string
+    response?: string
+    tokenCount?: number
+    usage?: ZCodeUsage
+    // title
+    title?: string
+    previousTitle?: string
+    source?: string
+    // context info
+    messageCount?: number
+    providerId?: string
+    modelId?: string
+    toolCount?: number
+    iteration?: number
+    [key: string]: unknown
+}
+
+export interface ZCodeUsage {
+    inputTokens?: number
+    outputTokens?: number
+    totalTokens?: number
+    cacheReadTokens?: number
+    cacheCreationTokens?: number
+    reasoningTokens?: number
+    [key: string]: unknown
+}
+
+export interface ZCodeSessionEvent {
+    deliveryKind?: string
+    eventId?: string
+    seq?: number
+    sessionId?: string
+    payload: ZCodeSessionEventPayload
+}
+
+// ============================================================================
+// state.updated (notification) — config snapshot
+// ============================================================================
+
+export interface ZCodeModelDescriptor {
+    ref?: { providerId: string; modelId: string }
+    label?: string
+    providerLabel?: string
+    contextWindow?: number
+    maxOutputTokens?: number
+    [key: string]: unknown
+}
+
+export interface ZCodeStatePatch {
+    status?: 'running' | 'idle' | string
+    mode?: { current?: string; [key: string]: unknown }
+    model?: { available?: ZCodeModelDescriptor[]; current?: string; [key: string]: unknown }
+    permission?: { [key: string]: unknown }
+    thoughtLevel?: { [key: string]: unknown }
+    [key: string]: unknown
+}
+
+// ============================================================================
+// Result shapes (client → server request responses)
+// ============================================================================
+
+export interface ZCodeSessionInfo {
+    sessionId: string
+    createdAt?: number
+    mode?: string
+    status?: string
+    title?: string
+    titleSource?: string
+    sessionKind?: string
+    workspace?: { workspaceKey?: string; workspacePath?: string }
+    [key: string]: unknown
+}
+
+export interface ZCodeCreateSessionResult {
+    messages?: unknown[]
+    projection?: {
+        mode?: string
+        status?: string
+        contextWindow?: number
+        [key: string]: unknown
+    }
+    protocol?: { name: string; version: number }
+    runtime?: { eventSeq?: number; stateRevision?: number; [key: string]: unknown }
+    session: ZCodeSessionInfo
+    [key: string]: unknown
+}
+
+export interface ZCodeSendResult {
+    accepted: boolean
+    sessionId: string
+    stateRevision?: number
+}
+
+export interface ZCodeSubscribeResult {
+    eventSeq: number
+    events: unknown[]
+    sessionId: string
+}
+
+export interface ZCodeUsageResult {
+    sessionId: string
+    totalTokens?: number
+    inputTokens?: number
+    outputTokens?: number
+    reasoningTokens?: number
+    cacheCreationTokens?: number
+    cacheReadTokens?: number
+    modelRequestCount?: number
+    modelErrorCount?: number
+    [key: string]: unknown
+}
+
+// ============================================================================
+// Lifecycle event (notification: session/lifecycle/changed)
+// ============================================================================
+
+export type ZCodeLifecycleState = 'starting' | 'ready' | 'stopping' | 'unloaded'
+
+export interface ZCodeLifecycleEvent {
+    sessionId: string
+    state: ZCodeLifecycleState
+    generation?: number
+    revision?: number
+    lastError?: { operation?: string; code?: string; message?: string } | null
+}
+
+// ============================================================================
+// computer-use operation event (notification) — turn lifecycle
+// ============================================================================
+
+export interface ZCodeOperationEvent {
+    eventId?: string
+    sequenceNumber?: number
+    sessionId?: string
+    timestamp?: number
+    kind: 'turn-started' | 'turn-completed' | 'tool-scheduled' | 'tool-started' | string
+    turnId?: string
+}
