@@ -106,6 +106,23 @@ struct ComposerMentionSuggestionsTests {
         #expect(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current", limit: 2).count == 2)
     }
 
+    private func piSession(_ id: String, updated: Int, content: Bool, flavor: String?) -> SessionSummary {
+        let metadata = SessionMetadata(path: "/work/project", host: "h", machineId: "machine-1", flavor: flavor, piSessionId: "pi-1")
+        return SessionSummary(hasConversationContent: content, id: id, active: false, thinking: false,
+            activeAt: 0, updatedAt: updated,
+            metadata: .init(name: "Pi history", path: "/work/project", machineId: "machine-1", flavor: flavor,
+                agentSessionId: flavor == "pi" ? "pi-1" : nil, nativeIdDedup: NativeIdDedup.resolve(metadata)),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0)
+    }
+
+    @Test func mentionPoolKeepsPiHistoryWhenFlavorlessEmptyStubWins() {
+        let pool = [piSession("pi-history", updated: 100, content: true, flavor: "pi"),
+                    piSession("flavorless-stub", updated: 200, content: false, flavor: nil)]
+        #expect(NativeIdDedup.key(pool[0].metadata?.nativeIdDedup) == NativeIdDedup.key(pool[1].metadata?.nativeIdDedup))
+        #expect(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current").map(\.id)
+            == ["session:pi-history"])
+    }
+
     @Test func deduplicationPrefersLiveSessionAndScopesNativeIdsByFlavor() {
         let pool = [session("old", title: "Old", updated: 99, agentId: "native"),
                     session("live", title: "Live", active: true, agentId: "native"),

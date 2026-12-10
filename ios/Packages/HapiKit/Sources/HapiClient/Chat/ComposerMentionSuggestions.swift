@@ -89,9 +89,11 @@ public enum ComposerMentionSuggestions {
     ) -> [ComposerMentionSuggestion] {
         // Same native-session deduplication as web prepareSidebarSessions:
         // active → selected → global/project pin → updatedAt. Dedup BEFORE
-        // content filtering so an empty live replacement hides its stale twin.
+        // content filtering, but let an inactive empty stub fall back to a
+        // matching row that can be mentioned.
         var keys: [NativeIdDedupIdentity: Int] = [:]
         var candidates: [SessionSummary] = []
+        var groups: [[SessionSummary]] = []
         func preferred(_ a: SessionSummary, to b: SessionSummary) -> Bool {
             if a.active != b.active { return a.active }
             if (a.id == sessionId) != (b.id == sessionId) { return a.id == sessionId }
@@ -102,13 +104,26 @@ public enum ComposerMentionSuggestions {
         for session in sessions {
             // Keyed by the hub-resolved identity, compared as the hub compares it.
             guard let key = NativeIdDedup.key(session.metadata?.nativeIdDedup) else {
-                candidates.append(session); continue
+                candidates.append(session)
+                groups.append([session])
+                continue
             }
             if let index = keys[key] {
+                groups[index].append(session)
                 if preferred(session, to: candidates[index]) { candidates[index] = session }
             } else {
                 keys[key] = candidates.count
                 candidates.append(session)
+                groups.append([session])
+            }
+        }
+        for index in candidates.indices {
+            let candidate = candidates[index]
+            guard !candidate.active, candidate.hasConversationContent != true else { continue }
+            if let fallback = groups[index].first(where: {
+                $0.id != sessionId && $0.hasConversationContent == true
+            }) {
+                candidates[index] = fallback
             }
         }
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

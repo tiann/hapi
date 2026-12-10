@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.chat.composer
 
 import app.hapi.protocol.wire.FileSearchItem
+import app.hapi.protocol.wire.NativeIdDedup
 import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
@@ -541,6 +542,36 @@ class MentionsTest {
         val hits = Mentions.matchSessionsForMention(pool, "dedup")
         // One representative per agent thread: active wins over newer-but-idle.
         assertEquals(listOf("active-representative", "other-thread"), hits.map { it.id })
+    }
+
+    @Test
+    fun `matchSessionsForMention keeps Pi history when a flavorless empty stub wins`() {
+        fun piMetadata(flavor: String?): SessionSummaryMetadata? {
+            val full = SessionMetadata(
+                path = "/w/x",
+                host = "h",
+                flavor = flavor,
+                machineId = "m1",
+                piSessionId = "pi-1",
+            )
+            return SummaryPatching.toSessionSummaryMetadata(full)
+        }
+
+        val history = makeSession(id = "pi-history", updatedAt = 100, metadata = piMetadata("pi"))
+        val stub = makeSession(
+            id = "flavorless-stub",
+            updatedAt = 200,
+            hasConversationContent = false,
+            metadata = piMetadata(null),
+        )
+        assertEquals(
+            NativeIdDedup.key(history.metadata?.nativeIdDedup),
+            NativeIdDedup.key(stub.metadata?.nativeIdDedup),
+        )
+        assertEquals(
+            listOf("pi-history"),
+            Mentions.matchSessionsForMention(listOf(history, stub), "").map { it.id },
+        )
     }
 
     @Test

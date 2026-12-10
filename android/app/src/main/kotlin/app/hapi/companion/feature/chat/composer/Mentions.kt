@@ -408,7 +408,15 @@ object Mentions {
             .thenByDescending { it.updatedAt }
         for (group in byAgentId.values) {
             group.sortWith(comparator)
-            result += group.first()
+            val preferred = group.first()
+            // An inactive preferred row without content must not hide its
+            // mentionable twin.
+            val candidate = if (!preferred.active && preferred.hasConversationContent != true) {
+                group.firstOrNull { it.id != selectedSessionId && it.hasConversationContent == true } ?: preferred
+            } else {
+                preferred
+            }
+            result += candidate
         }
         return result
     }
