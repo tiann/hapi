@@ -9,6 +9,8 @@ export type Toast = {
     url: string
     /** The notification text is informational. Only its controls are interactive. */
     explicitActions?: boolean
+    /** Optional explicit link to the session identified by sessionId. */
+    sessionLinkLabel?: string
     /** Results for the same reopen replace one another as status is checked. */
     reopenFeedback?: { key: string; checking?: boolean }
     /** Optional inline action, e.g. reopening a just-archived session. */

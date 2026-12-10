@@ -23,7 +23,7 @@ import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { ArchiveSessionDialog, archiveSuccessToast } from '@/components/ArchiveSessionDialog'
+import { ArchiveSessionDialog, archiveFailureToast, archiveSuccessToast } from '@/components/ArchiveSessionDialog'
 import { SessionLifecycleProgress } from '@/components/SessionLifecycleProgress'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { ProjectGroupRow } from '@/components/ProjectGroupRow'
@@ -163,7 +163,7 @@ import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/Sessi
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { Spinner } from '@/components/Spinner'
-import { transferComposerDraft } from '@/lib/composer-draft-transfer'
+import { transferReopenDraft } from '@/hooks/useComposerDraft'
 import { useAddToast, type Toast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
@@ -1678,7 +1678,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         // Preserve the draft even if the operator dismisses the notice or opens the new row directly.
         if (sessionId !== s.id) {
             retargetSharePendingTransfer(s.id, sessionId)
-            await transferComposerDraft(s.id, sessionId).catch((error: unknown) => {
+            await transferReopenDraft(s.id, sessionId).catch((error: unknown) => {
                 console.warn('[composer-draft] transfer failed after reopen', error)
             })
         }
@@ -1844,13 +1844,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             await archiveWithFeedback()
             addToast(archiveSuccessToast(t, s.id, sessionName, reopenAfterArchive))
         } catch (error) {
-            addToast({
-                title: t('dialog.archive.error'),
-                body: error instanceof Error ? error.message : t('dialog.error.default'),
-                sessionId: s.id,
-                url: '',
-                explicitActions: true,
-            })
+            const message = error instanceof Error ? error.message : t('dialog.error.default')
+            addToast(archiveFailureToast(t, s.id, sessionName, message))
         }
     }
 

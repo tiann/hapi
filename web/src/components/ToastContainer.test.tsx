@@ -59,6 +59,17 @@ it('keeps the reopen link available while hovered or focused', () => {
     expect(link).not.toBeInTheDocument()
 })
 
+it('gives an archive failure an explicit link to the affected session', () => {
+    render(<I18nProvider><ToastProvider>
+        <Announce toast={{ title: 'Archive could not be confirmed', body: 'My chat · Cleanup failed',
+            sessionId: 'target', url: '', sessionLinkLabel: 'View session' }} />
+        <ToastContainer />
+    </ToastProvider></I18nProvider>)
+    fireEvent.click(screen.getByText('My chat · Cleanup failed'))
+    expect(navigate).not.toHaveBeenCalled()
+    expect(screen.getByRole('link', { name: 'View session' })).toHaveAttribute('href', '/sessions/target')
+})
+
 it('moves focus to the enter link when it replaces a focused checking action', () => {
     function view(checking: boolean) {
         return <I18nProvider><ToastProvider>

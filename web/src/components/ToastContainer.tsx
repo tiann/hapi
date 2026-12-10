@@ -13,8 +13,8 @@ function ToastItem({ toast }: { toast: ToastData }) {
     const focused = useRef(false)
     const actionLinkRef = useRef<HTMLAnchorElement>(null)
     const checking = Boolean(toast.reopenFeedback?.checking)
-    const explicitActions = Boolean(toast.explicitActions || toast.reopenFeedback)
-    const hasActionLink = Boolean(toast.reopenFeedback && toast.sessionId)
+    const linkLabel = toast.sessionLinkLabel ?? (toast.reopenFeedback ? t('session.action.enter') : undefined)
+    const explicitActions = Boolean(toast.explicitActions || toast.reopenFeedback || linkLabel)
     useLayoutEffect(() => {
         if (!focused.current || document.activeElement !== document.body) return
         if (actionLinkRef.current) actionLinkRef.current.focus({ preventScroll: true })
@@ -46,7 +46,7 @@ function ToastItem({ toast }: { toast: ToastData }) {
                 },
             } : undefined}
             actionDisabled={checking}
-            actionLink={hasActionLink ? (
+            actionLink={toast.sessionId && linkLabel ? (
                 <Link
                     ref={actionLinkRef}
                     to="/sessions/$sessionId"
@@ -56,7 +56,7 @@ function ToastItem({ toast }: { toast: ToastData }) {
                     onClick={event => {
                         if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) close()
                     }}
-                >{t('session.action.enter')}</Link>
+                >{linkLabel}</Link>
             ) : undefined}
             className={explicitActions ? undefined : 'cursor-pointer'}
             onClick={explicitActions ? undefined : openLegacyToast}

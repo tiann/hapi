@@ -6,7 +6,7 @@ import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
-import * as draftTransfer from '@/lib/composer-draft-transfer'
+import * as composerDraft from '@/hooks/useComposerDraft'
 
 afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks() })
 
@@ -182,7 +182,7 @@ it.each([true, false])('keeps replacement recovery consistent with its entry poi
 
 it.each([true, false])('waits for draft transfer and only follows a replacement if still viewing the source (%s)', async staysOnSource => {
     let finishTransfer!: () => void
-    const transfer = vi.spyOn(draftTransfer, 'transferComposerDraft')
+    const transfer = vi.spyOn(composerDraft, 'transferReopenDraft')
         .mockReturnValue(new Promise<void>(resolve => { finishTransfer = resolve }))
     const reopenSession = vi.fn(async () => ({ ok: true, sessionId: 'replacement', resumed: true }))
     const api = { reopenSession, getMachines: vi.fn(async () => ({ machines: [] })),

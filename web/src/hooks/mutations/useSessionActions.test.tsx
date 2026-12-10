@@ -59,15 +59,11 @@ describe('useSessionActions - local archive progress', () => {
 })
 
 describe('useSessionActions - reopenSession', () => {
-    it.each([
-        ['archive', 'session-A', false],
-        ['reopen', 'session-A', true],
-        ['reopen', 'session-B', true],
-    ] as const)('reflects confirmed %s on %s before refreshing active=%s', async (operation, targetId, active) => {
+    it.each(['session-A', 'session-B'])('reflects confirmed reopen on %s before refreshing', async targetId => {
         const client = new QueryClient()
         const source = {
-            id: 'session-A', active: !active, activeAt: 1,
-            metadata: { lifecycleState: active ? 'archived' : 'running' },
+            id: 'session-A', active: false, activeAt: 1,
+            metadata: { lifecycleState: 'archived' },
         }
         const target = { ...source, id: targetId }
         const summaries = targetId === source.id ? [source] : [source, target]
@@ -80,7 +76,6 @@ describe('useSessionActions - reopenSession', () => {
         let confirm!: () => void
         const confirmation = new Promise<void>(resolve => { confirm = resolve })
         const api = {
-            archiveSession: () => confirmation,
             reopenSession: async () => {
                 await confirmation
                 return { ok: true, resumed: true, sessionId: target.id }
@@ -91,24 +86,47 @@ describe('useSessionActions - reopenSession', () => {
         const cachedSummary = () => client.getQueryData<{ sessions: typeof summaries }>(queryKeys.sessions)?.sessions.find(row => row.id === target.id)
         let operationResult!: Promise<unknown>
         act(() => {
-            operationResult = operation === 'archive' ? result.current.archiveSession() : result.current.reopenSession()
+            operationResult = result.current.reopenSession()
         })
         await waitFor(() => expect(result.current.isPending).toBe(true))
-        expect(cachedDetail()?.active).toBe(!active)
-        expect(cachedSummary()?.active).toBe(!active)
+        expect(cachedDetail()?.active).toBe(false)
+        expect(cachedSummary()?.active).toBe(false)
 
         try {
             await act(async () => { confirm(); await operationResult })
-            expect(cachedDetail()?.active).toBe(active)
-            expect(cachedSummary()?.active).toBe(active)
-            expect(cachedDetail()?.metadata.lifecycleState).toBe(active ? undefined : 'archived')
-            expect(cachedSummary()?.metadata.lifecycleState).toBe(active ? undefined : 'archived')
+            expect(cachedDetail()?.active).toBe(true)
+            expect(cachedSummary()?.active).toBe(true)
+            expect(cachedDetail()?.metadata.lifecycleState).toBeUndefined()
+            expect(cachedSummary()?.metadata.lifecycleState).toBeUndefined()
             if (target.id !== source.id) {
                 expect(client.getQueryData(queryKeys.session(source.id))).toEqual({ session: source })
             }
         } finally {
             finishRefresh()
         }
+    })
+
+    it('does not replace newer session presence when an archive response arrives late', async () => {
+        const client = new QueryClient()
+        const archived = { id: 'session-A', active: false, activeAt: 1, metadata: { lifecycleState: 'archived' } }
+        const reopened = { ...archived, active: true, activeAt: 2, thinking: true, metadata: { lifecycleState: 'running' } }
+        client.setQueryData(queryKeys.sessions, { sessions: [archived] })
+        client.setQueryData(queryKeys.session(archived.id), { session: archived })
+        let confirm!: () => void
+        const archiveSession = vi.fn(() => new Promise<void>(resolve => { confirm = resolve }))
+        const api = { archiveSession } as unknown as ApiClient
+        const refresh = vi.spyOn(client, 'invalidateQueries')
+        const { result } = renderHook(() => useSessionActions(api, archived.id), { wrapper: createWrapper(client) })
+        let operation!: Promise<void>
+        act(() => { operation = result.current.archiveSession() })
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledOnce())
+        client.setQueryData(queryKeys.sessions, { sessions: [reopened] })
+        client.setQueryData(queryKeys.session(archived.id), { session: reopened })
+        await act(async () => { confirm(); await operation })
+        expect(client.getQueryData(queryKeys.sessions)).toEqual({ sessions: [reopened] })
+        expect(client.getQueryData(queryKeys.session(archived.id))).toEqual({ session: reopened })
+        expect(refresh).toHaveBeenCalledWith({ queryKey: queryKeys.session(archived.id) })
+        expect(refresh).toHaveBeenCalledWith({ queryKey: queryKeys.sessions })
     })
 
     it('invokes api.reopenSession with the session id and forwards the response', async () => {

@@ -30,6 +30,7 @@ function Harness(props: { active: boolean; confirm: () => Promise<void>; unmount
         /> : null}
         {toasts.map(toast => <div key={toast.id} role="status">
             {toast.title}: {toast.body}
+            {toast.sessionLinkLabel ? <a href={`/sessions/${toast.sessionId}`}>{toast.sessionLinkLabel}</a> : null}
             {toast.action ? <button type="button" onClick={toast.action.onClick}>{toast.action.label}</button> : null}
         </div>)}
     </>
@@ -77,7 +78,8 @@ describe('ArchiveSessionDialog', () => {
         fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' })[0]!)
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
         await act(async () => archive.reject(new Error('Session process is still running')))
-        expect(await screen.findByRole('status')).toHaveTextContent('Archive could not be confirmed: Session process is still running')
+        expect(await screen.findByRole('status')).toHaveTextContent('Archive could not be confirmed: My session · Session process is still running')
+        expect(screen.getByRole('link', { name: 'View session' })).toHaveAttribute('href', '/sessions/session-1')
         expect(confirm).toHaveBeenCalledTimes(1)
     })
 

@@ -47,29 +47,22 @@ export function useSessionActions(
 } {
     const queryClient = useQueryClient()
 
-    const markConfirmedPresence = (targetSessionId: string, active: boolean) => {
+    const markReopenedPresence = (targetSessionId: string) => {
         const now = Date.now()
-        const stopped = active ? {} : { thinking: false, backgroundTaskCount: 0, derivedToolWork: false }
         const confirmLifecycle = <T extends { lifecycleState?: string }>(metadata: T | null): T | null => {
-            if (!metadata) return metadata
-            const wasArchived = metadata.lifecycleState === 'archived'
-            if (active && wasArchived) return { ...metadata, lifecycleState: undefined }
-            if (!active && !wasArchived) return { ...metadata, lifecycleState: 'archived' }
-            return metadata
+            return metadata?.lifecycleState === 'archived' ? { ...metadata, lifecycleState: undefined } : metadata
         }
         queryClient.setQueryData<SessionResponse | undefined>(queryKeys.session(targetSessionId), (previous) => {
             if (!previous?.session) return previous
             const metadata = confirmLifecycle(previous.session.metadata)
-            if (previous.session.active === active && metadata === previous.session.metadata) return previous
+            if (previous.session.active && metadata === previous.session.metadata) return previous
             return {
                 ...previous,
                 session: {
                     ...previous.session,
-                    active,
-                    activeAt: previous.session.active === active ? previous.session.activeAt : Math.max(previous.session.activeAt, now),
+                    active: true,
+                    activeAt: previous.session.active ? previous.session.activeAt : Math.max(previous.session.activeAt, now),
                     metadata,
-                    ...stopped,
-                    ...(active ? {} : { activeTurnStartedAt: null, backgroundTasks: [] }),
                 }
             }
         })
@@ -79,26 +72,17 @@ export function useSessionActions(
             const sessions = previous.sessions.map((summary) => {
                 if (summary.id !== targetSessionId) return summary
                 const metadata = confirmLifecycle(summary.metadata)
-                if (summary.active === active && metadata === summary.metadata) return summary
+                if (summary.active && metadata === summary.metadata) return summary
                 changed = true
                 return {
                     ...summary,
-                    active,
-                    activeAt: summary.active === active ? summary.activeAt : Math.max(summary.activeAt, now),
+                    active: true,
+                    activeAt: summary.active ? summary.activeAt : Math.max(summary.activeAt, now),
                     metadata,
-                    ...stopped,
                 }
             })
             return changed ? { ...previous, sessions } : previous
         })
-    }
-
-    const refreshConfirmedSession = (targetSessionId: string, active: boolean) => {
-        // Apply the confirmation before either GET. If reopen merged the source
-        // away, leave its detail in place until the caller has handed off the draft.
-        markConfirmedPresence(targetSessionId, active)
-        void queryClient.invalidateQueries({ queryKey: queryKeys.session(targetSessionId) })
-        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
     }
 
     const invalidateSession = async () => {
@@ -131,7 +115,8 @@ export function useSessionActions(
             }
             await api.archiveSession(sessionId)
         },
-        onSuccess: () => { if (sessionId) refreshConfirmedSession(sessionId, false) },
+        // Archive confirms cleanup, while SSE and refresh determine current presence.
+        onSuccess: () => void invalidateSession(),
     })
 
     const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({
@@ -142,7 +127,12 @@ export function useSessionActions(
             }
             return await api.reopenSession(sessionId)
         },
-        onSuccess: (result) => refreshConfirmedSession(result.sessionId, true),
+        onSuccess: (result) => {
+            // Leave the source detail in place until a replacement draft is handed off.
+            markReopenedPresence(result.sessionId)
+            void queryClient.invalidateQueries({ queryKey: queryKeys.session(result.sessionId) })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+        },
     })
 
     const reopenStatusMutation = useMutation({

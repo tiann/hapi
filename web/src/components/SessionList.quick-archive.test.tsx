@@ -1,14 +1,16 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionsResponse, SessionSummary } from '@/types/api'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
+import { clearDraftAttachments, getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { I18nProvider } from '@/lib/i18n-context'
 import { queryKeys } from '@/lib/query-keys'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
+import { getLiveComposerDraft, useComposerDraft } from '@/hooks/useComposerDraft'
 import { SessionList } from './SessionList'
 
 afterEach(() => {
@@ -199,8 +201,9 @@ describe('session row hover archive', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(toasts.map(toast => [toast.title, toast.body])).toEqual([
-            ['Archive could not be confirmed', 'runner offline']
+            ['Archive could not be confirmed', 'Title idle · runner offline']
         ]))
+        expect(toasts[0]).toMatchObject({ sessionId: 'idle', sessionLinkLabel: 'View session' })
     })
 
     it('offers no hover archive for sessions that are already disconnected', () => {
@@ -405,6 +408,72 @@ describe('reopen from the session list', () => {
 
         await waitFor(() => expect(toasts).toMatchObject([{ id: toastId, title: 'Session reopened', sessionId: 'replacement' }]))
         expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it.each(['', 'Source draft'])('keeps the replacement draft when recovering an uncertain reopen (source: %s)', async sourceDraft => {
+        const targetId = 'draft-survivor'
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        let confirm!: (result: Awaited<ReturnType<ApiClient['getSession']>>) => void
+        const getSession = vi.fn(() => new Promise<Awaited<ReturnType<ApiClient['getSession']>>>(resolve => { confirm = resolve }))
+        renderList([other, archived], { reopenSession, getSession }, other.id)
+        try {
+            saveDraft(archived.id, sourceDraft)
+            saveDraftAttachments(archived.id, [{ id: 'source-file', file: new File(['source'], 'source.txt') }])
+            startReopen()
+            await waitFor(() => expect(toasts[0]?.title).toBe('Reopen status unknown'))
+            saveDraft(targetId, 'Replacement draft')
+            saveDraftAttachments(targetId, [{ id: 'target-file', file: new File(['target'], 'target.txt') }])
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(() => expect(getSession).toHaveBeenCalledOnce())
+            await act(async () => confirm({ session: { id: targetId, active: true } } as Awaited<ReturnType<ApiClient['getSession']>>))
+
+            await waitFor(() => expect(toasts[0]?.sessionId).toBe(targetId))
+            expect(getDraft(targetId)).toBe(sourceDraft ? `Replacement draft\n\n${sourceDraft}` : 'Replacement draft')
+            expect((await getDraftAttachments(targetId)).map(file => file.name)).toEqual(['target.txt', 'source.txt'])
+            expect(getDraft(archived.id)).toBe('')
+        } finally {
+            saveDraft(archived.id, '')
+            saveDraft(targetId, '')
+            clearDraftAttachments(archived.id)
+            clearDraftAttachments(targetId)
+        }
+    })
+
+    it('merges the latest edits into a replacement composer that is already open', async () => {
+        const targetId = 'open-survivor'
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        let confirm!: (result: Awaited<ReturnType<ApiClient['getSession']>>) => void
+        const getSession = vi.fn(() => new Promise<Awaited<ReturnType<ApiClient['getSession']>>>(resolve => { confirm = resolve }))
+        renderList([other, archived], { reopenSession, getSession }, other.id)
+        const ownedFile = { id: 'open-target-file', file: new File(['target'], 'target.txt') }
+        const setText = vi.fn()
+        const addAttachment = vi.fn(async (_file: File) => {})
+        const composer = renderHook(({ text }) => useComposerDraft(targetId, text, [ownedFile], true, setText, addAttachment),
+            { initialProps: { text: 'First target draft' } })
+        try {
+            await waitFor(() => expect(composer.result.current.complete).toBe(true))
+            saveDraft(archived.id, 'Source draft')
+            saveDraftAttachments(archived.id, [{ id: 'open-source-file', file: new File(['source'], 'source.txt') }])
+            saveDraftAttachments(targetId, [ownedFile])
+            startReopen()
+            await waitFor(() => expect(toasts[0]?.title).toBe('Reopen status unknown'))
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(() => expect(getSession).toHaveBeenCalledOnce())
+            composer.rerender({ text: 'Edited during status check' })
+            await act(async () => confirm({ session: { id: targetId, active: true } } as Awaited<ReturnType<ApiClient['getSession']>>))
+
+            await waitFor(() => expect(toasts[0]?.sessionId).toBe(targetId))
+            expect(setText).toHaveBeenCalledExactlyOnceWith('Edited during status check\n\nSource draft')
+            expect(getLiveComposerDraft(targetId)?.getText()).toBe('Edited during status check\n\nSource draft')
+            expect(addAttachment).toHaveBeenCalledOnce()
+            expect(addAttachment.mock.calls[0]?.[0]).toMatchObject({ name: 'source.txt' })
+        } finally {
+            composer.unmount()
+            saveDraft(archived.id, '')
+            saveDraft(targetId, '')
+            clearDraftAttachments(archived.id)
+            clearDraftAttachments(targetId)
+        }
     })
 
     it('can check again after a failed read without repeating the reopen request', async () => {

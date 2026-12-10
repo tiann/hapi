@@ -18,7 +18,7 @@ import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
 import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessageKey } from '@/lib/reopenError'
 import { inactiveSessionCanResume } from '@/lib/sessionResume'
-import { transferComposerDraft } from '@/lib/composer-draft-transfer'
+import { transferReopenDraft } from '@/hooks/useComposerDraft'
 import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
@@ -364,7 +364,7 @@ export function SessionHeader(props: {
     const reportReopenSuccess = async (targetId: string) => {
         if (targetId !== session.id) {
             retargetSharePendingTransfer(session.id, targetId)
-            await transferComposerDraft(session.id, targetId).catch((error: unknown) => {
+            await transferReopenDraft(session.id, targetId).catch((error: unknown) => {
                 console.warn('[composer-draft] transfer failed after reopen', error)
             })
             if (followReopenReplacement.current && mountedSession.current === session.id) onSessionReopened?.(targetId)

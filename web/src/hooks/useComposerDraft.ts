@@ -6,12 +6,37 @@ import {
     saveDraftAttachments,
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
-import { persistInactiveComposerAttachments, composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
+import { persistInactiveComposerAttachments, composerDraftWasHandedOff, transferComposerDraft } from '@/lib/composer-draft-transfer'
 
-const liveComposers = new Map<string, { getText: () => string; setText: (text: string) => void }>()
+const liveComposers = new Map<string, {
+    getText: () => string
+    setText: (text: string) => void
+    restoreMissingAttachments: (files: File[]) => Promise<void>
+}>()
 
 export function getLiveComposerDraft(sessionId: string) {
     return liveComposers.get(sessionId)
+}
+
+export async function transferReopenDraft(sourceId: string, targetId: string): Promise<void> {
+    try {
+        await transferComposerDraft(sourceId, targetId, [], {
+            preserveTargetAttachments: true,
+            // Sample at commit time. The replacement may already have a live composer.
+            textOverride: source => {
+                const target = getLiveComposerDraft(targetId)?.getText() ?? getDraft(targetId)
+                if (!source || source === target) return target
+                return target ? `${target}\n\n${source}` : source
+            },
+        })
+    } finally {
+        const composer = getLiveComposerDraft(targetId)
+        if (composer) {
+            composer.setText(getDraft(targetId))
+            const files = await getDraftAttachments(targetId)
+            if (getLiveComposerDraft(targetId) === composer) await composer.restoreMissingAttachments(files)
+        }
+    }
 }
 
 export type ComposerDraftHydration = {
@@ -55,6 +80,10 @@ export function useComposerDraft(
     composerTextRef.current = composerText
     const setTextRef = useRef(setText)
     setTextRef.current = setText
+    const addAttachmentRef = useRef(addAttachment)
+    addAttachmentRef.current = addAttachment
+    const attachmentsRef = useRef(attachments)
+    attachmentsRef.current = attachments
     useEffect(() => {
         if (!sessionId) return
         const composer = {
@@ -63,14 +92,21 @@ export function useComposerDraft(
                 composerTextRef.current = text
                 setTextRef.current(text)
             },
+            restoreMissingAttachments: async (files: File[]) => {
+                if (!canRestoreAttachments) return
+                for (const file of files) {
+                    if (liveComposers.get(sessionId) !== composer) return
+                    const id = getRestoredUploadMetadata(file)?.id
+                    if (id && attachmentsRef.current.some(attachment => attachment.id === id)) continue
+                    await addAttachmentRef.current(file).catch(() => {})
+                }
+            },
         }
         liveComposers.set(sessionId, composer)
         return () => {
             if (liveComposers.get(sessionId) === composer) liveComposers.delete(sessionId)
         }
-    }, [sessionId])
-    const attachmentsRef = useRef(attachments)
-    attachmentsRef.current = attachments
+    }, [sessionId, canRestoreAttachments])
 
     const draftReadyRef = useRef(false)
     const attachmentsReadyRef = useRef(false)

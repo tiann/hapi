@@ -25,6 +25,16 @@ export function archiveSuccessToast(t: I18nContextValue['t'], sessionId: string,
     }
 }
 
+export function archiveFailureToast(t: I18nContextValue['t'], sessionId: string, sessionName: string, message: string): Omit<Toast, 'id'> {
+    return {
+        title: t('dialog.archive.error'),
+        body: `${sessionName} · ${message}`,
+        sessionId,
+        url: '',
+        sessionLinkLabel: t('session.action.view'),
+    }
+}
+
 export function ArchiveSessionDialog(props: ArchiveSessionDialogProps) {
     const { t } = useTranslation()
     const addToast = useAddToast()
@@ -50,10 +60,7 @@ export function ArchiveSessionDialog(props: ArchiveSessionDialogProps) {
             isPending={props.isPending}
             isConfirmDisabled={props.isConfirmDisabled}
             allowDismissWhilePending
-            onBackgroundError={(message) => addToast({
-                title: t('dialog.archive.error'), body: message,
-                sessionId: props.sessionId, url: '', explicitActions: true,
-            })}
+            onBackgroundError={(message) => addToast(archiveFailureToast(t, props.sessionId, props.sessionName, message))}
             destructive
             centerTitle
         />

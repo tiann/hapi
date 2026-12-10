@@ -467,6 +467,7 @@ export default {
   'session.archived.title': '会话已归档',
   'session.reopened.title': '会话已重新打开',
   'session.action.enter': '进入会话',
+  'session.action.view': '查看会话',
   'session.action.reopen': '重新打开',
   'session.action.reopenCursorChecking': '正在检查记录设备上的 Cursor 聊天数据是否仍然可用。',
   'session.action.reopenCursorMissing': '记录设备上的 Cursor 聊天数据已不可用。',
