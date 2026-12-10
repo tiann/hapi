@@ -60,6 +60,63 @@ test('merges a replacement draft saved in another tab after the destination was 
     expect(stored).toEqual({ source: [], destination: ['local-pick.txt', 'newer.txt', 'source.txt'] })
 })
 
+for (const outcome of ['commit', 'rollback'] as const) {
+    test(`keeps newer source attachments across tabs during reopen (${outcome})`, async ({ page, context }) => {
+        const fixture = '/e2e-fixtures/scratchlist-fixture.html'
+        await page.goto(fixture)
+        const otherTab = await context.newPage()
+        await otherTab.goto(fixture)
+        const attachmentModule = '/src/lib/composer-attachment-drafts.ts'
+        const transferModule = '/src/lib/composer-draft-transfer.ts'
+        const saveSource = (ids: string[]) => otherTab.evaluate(async ({ attachmentModule, ids }) => {
+            const { moveDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+            await moveDraftAttachments('source', 'source', () => ids.map(id => ({
+                id, file: new File([id], `${id}.txt`), path: `/uploads/${id}`, uploadSessionId: 'source',
+            })))
+        }, { attachmentModule, ids })
+        await saveSource(['retained', 'removed-elsewhere', 'removed-here'])
+        const cached = await page.evaluate(async attachmentModule => {
+            const { getDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+            return (await getDraftAttachments('source')).map(file => file.name)
+        }, attachmentModule)
+        expect(cached).toEqual(['retained.txt', 'removed-elsewhere.txt', 'removed-here.txt'])
+        await saveSource(['retained', 'removed-here', 'newer'])
+
+        await page.evaluate(async ({ transferModule, outcome }) => {
+            const { transferComposerDraft } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
+            let checks = 0
+            const move = transferComposerDraft('source', 'replacement', [], {
+                preserveTargetAttachments: true,
+                canCommit: () => outcome === 'commit' || ++checks < 5,
+                readSourceAttachmentEdit: () => ({
+                    attachments: [{ id: 'local', file: new File(['local'], 'local.txt') }],
+                    removedIds: new Set(['removed-here']),
+                }),
+            })
+            await move.then(
+                () => { if (outcome === 'rollback') throw new Error('Expected the draft move to roll back') },
+                error => { if (outcome !== 'rollback' || error.message !== 'Draft replacement is no longer available') throw error },
+            )
+        }, { transferModule, outcome })
+
+        await otherTab.reload()
+        const stored = await otherTab.evaluate(async attachmentModule => {
+            const { getDraftAttachments, getRestoredUploadMetadata } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+            const read = async (id: string) => (await getDraftAttachments(id)).map(file => ({
+                name: file.name, uploadSessionId: getRestoredUploadMetadata(file)?.uploadSessionId ?? null,
+            })).sort((a, b) => a.name.localeCompare(b.name))
+            return { source: await read('source'), replacement: await read('replacement') }
+        }, attachmentModule)
+        const retainedUploadSession = outcome === 'rollback' ? 'source' : null
+        expect(stored[outcome === 'rollback' ? 'source' : 'replacement']).toEqual([
+            { name: 'local.txt', uploadSessionId: null },
+            { name: 'newer.txt', uploadSessionId: retainedUploadSession },
+            { name: 'retained.txt', uploadSessionId: retainedUploadSession },
+        ])
+        expect(stored[outcome === 'rollback' ? 'replacement' : 'source']).toEqual([])
+    })
+}
+
 for (const outcome of [
     'commit', 'abort', 'remove after commit', 'unsaved replacement file', 'saved replacement draft',
     'replacement edited during handoff', 'replacement saved before commit', 'inactive replacement saved before commit',

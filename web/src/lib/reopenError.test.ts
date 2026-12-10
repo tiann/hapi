@@ -42,7 +42,7 @@ describe('reopen failure feedback', () => {
         expect(isReopenUnconfirmed(error)).toBe(false)
     })
 
-    it.each([new TypeError('Failed to fetch'), new ApiError('Bad gateway', 502), new ApiError('Gateway timeout', 504)])(
+    it.each([new TypeError('Failed to fetch'), new ApiError('Bad gateway', 502), new ApiError('Service unavailable', 503), new ApiError('Gateway timeout', 504)])(
         'requires checking the session after %s', error => {
             expect(isReopenUnconfirmed(error)).toBe(true)
         },

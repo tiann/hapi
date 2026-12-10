@@ -26,6 +26,7 @@ export async function transferReopenDraft(sourceId: string, targetId: string, ca
         await transferComposerDraft(sourceId, targetId, [], {
             preserveTargetAttachments: true,
             canCommit,
+            readSourceAttachmentEdit: () => getLiveComposerDraft(sourceId)?.readAttachmentEdit(),
             readTargetAttachmentEdit: () => getLiveComposerDraft(targetId)?.readAttachmentEdit(),
             // Sample at commit time. The replacement may already have a live composer.
             textOverride: source => {

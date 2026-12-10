@@ -3,6 +3,7 @@ import {
     createAttachmentMoveRollback,
     getDraftAttachments,
     getRestoredUploadMetadata,
+    isUnchangedRestoredAttachment,
     moveDraftAttachments,
     restoreDraftAttachmentMove,
     saveDraftAttachments,
@@ -294,6 +295,7 @@ async function awaitInactivePersist(sessionId: string): Promise<void> {
 
 export type TransferComposerDraftOptions = {
     preserveTargetAttachments?: boolean
+    readSourceAttachmentEdit?: () => AttachmentDraftEdit | undefined
     readTargetAttachmentEdit?: () => AttachmentDraftEdit | undefined
     /** Keep the source until a status check can still commit to the target. */
     canCommit?: () => boolean
@@ -394,14 +396,35 @@ export async function transferComposerDraft(
             }
         }
 
-        const readSourceAttachments = () => {
+        const readSourceEdit = (): AttachmentDraftEdit => {
+            const visible = transfer?.visibleEdit
+            if (visible) {
+                const present = new Set(visible.attachments.map(file => file.id))
+                return {
+                    attachments: visible.attachments.filter(file => !isUnchangedRestoredAttachment(file)),
+                    removedIds: new Set([...visible.previousIds].filter(id => !present.has(id))),
+                }
+            }
+            return options?.readSourceAttachmentEdit?.() ?? {
+                attachments: (transfer?.latest?.attachments ?? liveSnapshots.get(sourceSessionId)?.attachments ?? [])
+                    .filter(file => !isUnchangedRestoredAttachment(file)),
+                removedIds: new Set(),
+            }
+        }
+
+        const readSourceAttachments = (stored?: readonly AttachmentDraftInput[]) => {
+            if (stored) {
+                const edit = readSourceEdit()
+                return mergeAttachmentsById(stored.filter(file => !edit.removedIds.has(file.id)), edit.attachments)
+            }
             const current = transfer?.latest?.attachments ?? liveSnapshots.get(sourceSessionId)?.attachments ?? baseAttachments
             return transfer?.visibleEdit ? applyVisibleAttachmentEdit(current, transfer.visibleEdit) : current
         }
 
         const rollback = canCommit ? createAttachmentMoveRollback() : undefined
+        if (rollback && options?.preserveTargetAttachments) rollback.reconcileSource = true
         const cachedTargetIds = new Set(targetAttachments.map(file => file.id))
-        const buildTransferredAttachments = (): AttachmentDraftInput[] => {
+        const buildTransferredAttachments = (stored?: readonly AttachmentDraftInput[]): AttachmentDraftInput[] => {
             // Sample cancellation at write time (after any awaited IDB drain inside
             // moveDraftAttachments) so a remove() during the wait still drops the file.
             const cancelledIds = new Set<string>()
@@ -411,7 +434,7 @@ export async function transferComposerDraft(
 
             // Prefer edits recorded while the move was in flight over the snapshot
             // captured at transfer start.
-            const currentBase = readSourceAttachments()
+            const currentBase = readSourceAttachments(stored)
 
             // Cross-session reopen cannot reuse source-authorized upload paths.
             // Same-target staggered appends must keep path/uploadSessionId already
@@ -510,10 +533,16 @@ export async function transferComposerDraft(
                 if (canCommit && !canCommit()) {
                     const pending = pendingTransfers.get(sourceSessionId)
                     if (movedSource || pending?.latest || pending?.visibleEdit) {
-                        const attachments = movedSource && rollback
+                        let attachments = movedSource && rollback
                             ? await restoreDraftAttachmentMove(sourceSessionId, targetSessionId, readSourceAttachments, rollback)
                             : readSourceAttachments()
-                        if (!movedSource) saveDraftAttachments(sourceSessionId, attachments)
+                        if (!movedSource) {
+                            if (rollback?.reconcileSource) {
+                                const edit = readSourceEdit()
+                                saveDraftAttachments(sourceSessionId, edit.attachments, { observedIds: edit.removedIds })
+                                attachments = await loadPersistedAttachments(sourceSessionId)
+                            } else saveDraftAttachments(sourceSessionId, attachments)
+                        }
                         const text = samplePendingTransferText(sourceSessionId, getDraft(sourceSessionId))
                         setComposerDraftSnapshot(sourceSessionId, text, attachments)
                     }
