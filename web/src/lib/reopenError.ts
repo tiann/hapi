@@ -5,6 +5,7 @@ import { ApiError, ReopenResponseError, apiErrorMessage } from '@/api/client'
 const UNCONFIRMED_RESUME_MESSAGES = new Set([
     'Codex resume startup is still unconfirmed',
     'operation has timed out', // Socket.IO Runner acknowledgement timeout.
+    'Session failed to become active',
     'Pi resume is already in progress',
     'PTY resume is already in progress',
     'Pi resume failed and the child is still active',

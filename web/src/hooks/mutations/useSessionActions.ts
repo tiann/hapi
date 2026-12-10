@@ -22,7 +22,8 @@ const REOPEN_STATUS_TIMEOUT_MS = 15_000
 
 type ReopenStatus = 'online' | 'offline' | 'archived' | 'pending' | 'quarantined'
 type ReopenStatusResult = { sessionId: string; status: ReopenStatus; canRetryOffline: boolean }
-type ReopenOptions = { followReplacement?: boolean; retryOffline?: boolean }
+type ReopenOrigin = { fromDetail?: boolean }
+type ReopenOptions = ReopenOrigin & { followReplacement?: boolean; retryOffline?: boolean }
 type UnconfirmedReopen = { followReplacement: boolean; canRetryOffline: boolean }
 
 // A dismissed toast or an unmounted list does not resolve the Hub operation.
@@ -85,6 +86,16 @@ export function subscribeToConfirmedSessionLifecycle(queryClient: QueryClient, o
     })
 }
 
+export function subscribeToDetailReopen(queryClient: QueryClient, onStart: (sessionId: string) => void) {
+    return queryClient.getMutationCache().subscribe(event => {
+        if (event.type !== 'updated' || event.action.type !== 'pending') return
+        const [kind, sessionId] = event.mutation.options.mutationKey ?? []
+        if (typeof sessionId !== 'string' || (kind !== 'session-reopen' && kind !== 'session-reopen-status')) return
+        const options = event.action.variables as ReopenOrigin | undefined
+        if (options?.fromDetail) onStart(sessionId)
+    })
+}
+
 export function useSessionActions(
     api: ApiClient | null,
     sessionId: string | null,
@@ -95,7 +106,7 @@ export function useSessionActions(
     isAborting: boolean
     archiveSession: () => Promise<void>
     reopenSession: (options?: ReopenOptions) => Promise<ReopenSessionResponse | null>
-    checkReopenStatus: () => Promise<ReopenStatusResult | null>
+    checkReopenStatus: (origin?: ReopenOrigin) => Promise<ReopenStatusResult | null>
     hasUnconfirmedReopen: () => boolean
     shouldFollowUnconfirmedReopen: () => boolean
     hasPendingLifecycleAction: () => boolean
@@ -225,7 +236,7 @@ export function useSessionActions(
         onSuccess: result => { if (result) refreshReopenTarget(result.sessionId) },
     })
 
-    const reopenStatusMutation = useMutation({
+    const reopenStatusMutation = useMutation<ReopenStatusResult | null, Error, ReopenOrigin | undefined>({
         mutationKey: sessionReopenStatusMutationKey(sessionId),
         mutationFn: () => withArchiveTracking(async archives => {
             if (!api || !sessionId || !isCurrentConnection()) throw new Error('Session unavailable')

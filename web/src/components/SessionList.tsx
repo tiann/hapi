@@ -16,7 +16,7 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
-import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedSessionLifecycle, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedSessionLifecycle, subscribeToDetailReopen, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
@@ -2329,7 +2329,7 @@ export function SessionList(props: {
     const reopeningIds = useMemo(() => {
         const reopeningIds = new Set<string>()
         for (const [id, feedback] of reopenFeedbackById) {
-            if (feedback.kind === 'pending' || feedback.kind === 'success') reopeningIds.add(id)
+            if (feedback.kind !== 'error') reopeningIds.add(id)
         }
         return reopeningIds
     }, [reopenFeedbackById])
@@ -2386,6 +2386,9 @@ export function SessionList(props: {
     }, [addReopenToast, isCurrentConnection, removeReopenToast])
     useLayoutEffect(() => subscribeToConfirmedSessionLifecycle(queryClient, (id, action) => {
         if (action === 'archive' || unresolvedReopens.current.has(id)) setReopenFeedback(id, null)
+    }), [queryClient, setReopenFeedback])
+    useLayoutEffect(() => subscribeToDetailReopen(queryClient, id => {
+        if (unresolvedReopens.current.has(id)) setReopenFeedback(id, null)
     }), [queryClient, setReopenFeedback])
     useLayoutEffect(() => {
         mountedList.current = true

@@ -430,7 +430,7 @@ export function SessionHeader(props: {
             })
         }
         try {
-            const result = await readReopenStatus()
+            const result = await readReopenStatus({ fromDetail: true })
             if (!isCurrentConnection()) return
             if (!result) {
                 if (mountedSession.current === session.id) setReopenFeedback(null)
@@ -468,7 +468,7 @@ export function SessionHeader(props: {
             setReopenFeedback(null)
         }
         try {
-            const result = await reopenSession({ followReplacement, retryOffline })
+            const result = await reopenSession({ followReplacement, retryOffline, fromDetail: true })
             if (result) reportReopenSuccess(result.sessionId)
         } catch (error) {
             reportReopenError(error)

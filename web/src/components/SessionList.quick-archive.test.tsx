@@ -336,7 +336,7 @@ describe('reopen from the session list', () => {
         if (entry === 'header') expect(toasts).toEqual([])
     })
 
-    it('removes the clipped sidebar notice when the detail header takes over recovery', async () => {
+    it.each(['clipped', 'inline'])('clears the %s sidebar feedback when the detail header takes over recovery', async surface => {
         const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
             .mockRejectedValueOnce(new TypeError('Connection lost'))
             .mockRejectedValueOnce(new ApiError('Runner offline', 503, 'no_machine_online', '{"error":"Runner offline"}'))
@@ -347,9 +347,19 @@ describe('reopen from the session list', () => {
             metadata: { path: '/work/app', host: 'runner', name: 'Archived chat' },
         }
         const getSession = vi.fn(async () => ({ session: headerSession }))
-        renderList([other, archived], { reopenSession, getSession }, archived.id, headerSession)
+        const { container, update } = renderList([other, archived], { reopenSession, getSession }, archived.id, headerSession)
+        const row = container.querySelector<HTMLElement>(`[data-session-row-id="${archived.id}"]`)!
+        if (surface === 'inline') {
+            mockResultVisibility(row, container.querySelector<HTMLElement>('.session-list-scrollbar-left')!)
+            vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 70, 320, 50))
+        }
         startReopen()
-        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        if (surface === 'inline') {
+            expect(await within(row).findByRole('button', { name: 'Check status' })).toBeVisible()
+            expect(toasts).toEqual([])
+        } else {
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        }
         const oldCheck = toasts[0]?.action?.onClick
         const detail = within(screen.getByTestId('detail'))
         fireEvent.click(detail.getByTitle('More actions'))
@@ -358,6 +368,8 @@ describe('reopen from the session list', () => {
         expect(toasts).toEqual([])
         fireEvent.click(retry)
         expect(await detail.findByRole('alert')).toHaveTextContent('Bring the HAPI runner online, then try again.')
+        expect(within(row).queryByRole('button', { name: 'Check status' })).not.toBeInTheDocument()
+        update(null)
         expect(toasts).toEqual([])
         act(() => oldCheck?.())
         expect(getSession).toHaveBeenCalledOnce()
@@ -657,13 +669,17 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it('announces success if active-first sorting moves the row above the viewport', async () => {
-        const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: archived.id, resumed: true }))
+    it.each(['confirmed response', 'lost response'])('keeps the viewport when active-first sorting moves the reopened row after a %s', async outcome => {
+        const reopenSession = vi.fn(async () => {
+            if (outcome === 'lost response') throw new TypeError('Connection lost')
+            return { ok: true as const, sessionId: archived.id, resumed: true }
+        })
         const later = makeSession({ id: 'later-chat', active: false, activeAt: -100_000 })
         const { container, onSelect, update } = renderList([other, archived, later], { reopenSession }, other.id)
         const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
         const viewport = container.querySelector<HTMLElement>('.session-list-scrollbar-left')!
         const currentRow = screen.getByRole('button', { name: /Title current-chat/ })
+        mockResultVisibility(row, viewport)
         const reopenedIsFirst = () => Boolean((container.querySelector(`[data-session-row-id="${archived.id}"]`)
             ?.compareDocumentPosition(currentRow) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING)
         vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
@@ -678,13 +694,18 @@ describe('reopen from the session list', () => {
         expect(reopenedIsFirst()).toBe(false)
 
         startReopen()
-        expect(await within(row).findByText('Session reopened')).toBeVisible()
+        expect(await within(row).findByText(outcome === 'lost response' ? 'Reopen status unknown' : 'Session reopened')).toBeVisible()
         update([other, { ...archived, active: true }, later])
-        await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: archived.id }]))
         expect(viewport.scrollTop).toBe(170)
         expect(onSelect).not.toHaveBeenCalled()
-        act(() => toasts[0]?.action?.onClick())
-        expect(onSelect).toHaveBeenCalledExactlyOnceWith(archived.id)
+        if (outcome === 'confirmed response') {
+            await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: archived.id }]))
+            act(() => toasts[0]?.action?.onClick())
+            expect(onSelect).toHaveBeenCalledExactlyOnceWith(archived.id)
+        } else {
+            await waitFor(() => expect(toasts).toMatchObject([{ action: { label: 'Check status' } }]))
+            expect(reopenSession).toHaveBeenCalledOnce()
+        }
     })
 
     it('anchors to a surviving collapsed project header when an active project moves above it', async () => {
@@ -759,6 +780,7 @@ describe('reopen from the session list', () => {
         [200, ''], [200, '{"ok":'], [200, '{"ok":true}'], [524, 'Gateway timeout'],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Codex resume startup is still unconfirmed' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'operation has timed out' })],
+        [500, JSON.stringify({ code: 'resume_failed', error: 'Session failed to become active' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Unexpected spawn result: undefined' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Codex startup is still unconfirmed for PID 1234; the process remains tracked. Wait for the existing session instead of creating another, or stop it explicitly.' })],
     ])('checks the session after HTTP %i with body %j', async (status, body) => {
