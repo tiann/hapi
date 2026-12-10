@@ -22,6 +22,7 @@ import {
     type ListSlashCommandsResponse,
     type SlashCommand
 } from '@/modules/common/slashCommands';
+import { reserveQueuedSteer } from '@/modules/common/remote/reserveQueuedSteer';
 import {
     RemoteLauncherBase,
     type RemoteLauncherDisplayContext,
@@ -1727,19 +1728,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (this.permissionHandler?.hasPendingRequests()) {
             return { steered: false, error: 'Antigravity is waiting for your approval or answer; respond to it, then steer' };
         }
-        const taken = session.queue.takeByLocalId(localId);
-        if (!taken) return { steered: false, error: 'Message not in queue' };
-        if (taken.item.isolate) {
-            session.queue.restoreReservation(taken);
-            return { steered: false, error: 'Control commands cannot be steered' };
-        }
-        if (agyTurnConfigKey(taken.item.mode) !== turn.steerConfigKey) {
-            session.queue.restoreReservation(taken);
-            return { steered: false, error: 'Queued message mode differs from the active turn' };
-        }
-        if (!session.queue.beginReservationDispatch(taken)) {
-            return { steered: false, error: 'Steer cancelled' };
-        }
+        const reserved = reserveQueuedSteer(session.queue, localId, (item) => agyTurnConfigKey(item.mode) === turn.steerConfigKey);
+        if ('error' in reserved) return reserved;
+        const { reservation: taken } = reserved;
         if (!await session.client.setSteerDeliveryState([localId], 'dispatching')) {
             session.queue.markReservationIndeterminate(taken);
             session.client.emitSteerIndeterminate([localId]);
