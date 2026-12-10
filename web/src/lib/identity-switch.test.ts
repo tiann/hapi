@@ -7,8 +7,16 @@ import {
     identityChangeNeedsReload,
     reconcileIdentityOnBoot,
     readLastIdentityKey,
+    readTabIdentityKey,
     writeLastIdentityKey,
+    writeTabIdentityKey,
 } from '@/lib/identity-switch'
+
+const swCachePolicyMocks = vi.hoisted(() => ({ clearAuthenticatedApiCaches: vi.fn() }))
+vi.mock('@/lib/swCachePolicy', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/swCachePolicy')>()
+    return { ...actual, clearAuthenticatedApiCaches: swCachePolicyMocks.clearAuthenticatedApiCaches }
+})
 
 const HUB = 'http://hub.test'
 const ALICE = JSON.stringify(['cloudflareAccess', 'default', 'alice-sub', 'alice@example.com', '1'])
@@ -37,10 +45,12 @@ describe('identity switch boot reconciliation', () => {
         localStorage.clear()
         sessionStorage.clear()
         queryClient.clear()
+        swCachePolicyMocks.clearAuthenticatedApiCaches.mockClear()
     })
 
     it('clears stores written by the previous identity before the next boot mounts', () => {
         writeLastIdentityKey(HUB, ALICE)
+        writeTabIdentityKey(HUB, ALICE)
         seedOutgoingStores()
 
         // A late writer from the outgoing identity lands after the detection.
@@ -58,8 +68,8 @@ describe('identity switch boot reconciliation', () => {
             pendingScheduleAtEdit: null,
         })
 
-        const onCleared = vi.fn()
-        const cleared = reconcileIdentityOnBoot(HUB, BOB, queryClient, onCleared)
+        const onSharedClear = vi.fn()
+        const cleared = reconcileIdentityOnBoot(HUB, BOB, queryClient, onSharedClear)
 
         expect(cleared).toBe(true)
         expect(getAskUserQuestionDraft('shared:tool-1')).toBeNull()
@@ -69,20 +79,40 @@ describe('identity switch boot reconciliation', () => {
         expect(sessionStorage.getItem('hapi:message-window:v2:alice-window')).toBeNull()
         expect(queryClient.getQueryData(['alice-only'])).toBeUndefined()
         expect(readLastIdentityKey(HUB)).toBe(BOB)
-        expect(onCleared).toHaveBeenCalledTimes(1)
+        expect(readTabIdentityKey(HUB)).toBe(BOB)
+        expect(swCachePolicyMocks.clearAuthenticatedApiCaches).toHaveBeenCalledTimes(1)
+        expect(onSharedClear).toHaveBeenCalledTimes(1)
     })
 
-    it('does not clear again when the boot identity matches the marker', () => {
+    it('clears this tab\'s stores without the shared cache when a sibling tab already switched', () => {
         writeLastIdentityKey(HUB, BOB)
+        writeTabIdentityKey(HUB, ALICE)
         seedOutgoingStores()
 
-        const onCleared = vi.fn()
-        const cleared = reconcileIdentityOnBoot(HUB, BOB, queryClient, onCleared)
+        const onSharedClear = vi.fn()
+        const cleared = reconcileIdentityOnBoot(HUB, BOB, queryClient, onSharedClear)
+
+        expect(cleared).toBe(true)
+        expect(getAskUserQuestionDraft('shared:tool-1')).toBeNull()
+        expect(getQueuedEditRecovery('shared')).toBeNull()
+        expect(queryClient.getQueryData(['alice-only'])).toBeUndefined()
+        expect(readLastIdentityKey(HUB)).toBe(BOB)
+        expect(readTabIdentityKey(HUB)).toBe(BOB)
+        expect(swCachePolicyMocks.clearAuthenticatedApiCaches).not.toHaveBeenCalled()
+        expect(onSharedClear).not.toHaveBeenCalled()
+    })
+
+    it('does not clear again when both markers already name the boot identity', () => {
+        writeLastIdentityKey(HUB, BOB)
+        writeTabIdentityKey(HUB, BOB)
+        seedOutgoingStores()
+
+        const cleared = reconcileIdentityOnBoot(HUB, BOB, queryClient)
 
         expect(cleared).toBe(false)
         expect(getAskUserQuestionDraft('shared:tool-1')).not.toBeNull()
         expect(queryClient.getQueryData(['alice-only'])).toEqual({ owner: 'alice' })
-        expect(onCleared).not.toHaveBeenCalled()
+        expect(swCachePolicyMocks.clearAuthenticatedApiCaches).not.toHaveBeenCalled()
     })
 
     it('defers clearing until an identity is actually known', () => {
@@ -95,7 +125,7 @@ describe('identity switch boot reconciliation', () => {
     })
 
     it('guards the reload so one detected switch navigates at most once', () => {
-        writeLastIdentityKey(HUB, ALICE)
+        writeTabIdentityKey(HUB, ALICE)
         expect(identityChangeNeedsReload(HUB, BOB)).toBe(true)
 
         reconcileIdentityOnBoot(HUB, BOB, queryClient)
