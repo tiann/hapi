@@ -1,4 +1,5 @@
-import { CREATABLE_AGENT_FLAVORS, getAgyModelChoices, type AgentFlavor } from '@hapi/protocol'
+import { useState } from 'react'
+import { CREATABLE_AGENT_FLAVORS, type AgentFlavor } from '@hapi/protocol'
 import { STOCK_PEER_SPAWN_DEFAULTS, type PeerSpawnModels } from '@hapi/protocol/peerSpawnDefaults'
 import type { ApiClient } from '@/api/client'
 import { getClaudeLaunchModelOptions } from '@/components/AssistantChat/modelOptions'
@@ -18,7 +19,11 @@ import { useMachines } from '@/hooks/queries/useMachines'
 import { useOpencodeModelsForCwd } from '@/hooks/queries/useOpencodeModelsForCwd'
 import { usePiModelsForMachine } from '@/hooks/queries/usePiModelsForMachine'
 import { useRecentPaths } from '@/hooks/useRecentPaths'
-import { resolveCursorVariantOptions } from '@/lib/cursorModelOptions'
+import {
+    formatCursorModelPickerLabel,
+    isCursorAcpWireModelId,
+    resolveCursorVariantOptions
+} from '@/lib/cursorModelOptions'
 import { useTranslation } from '@/lib/use-translation'
 
 type Option = { value: string; label: string; group?: string }
@@ -36,6 +41,8 @@ export function PeerDefaultModels(props: {
 }) {
     const { t } = useTranslation()
     const { api } = props
+    // A catalog arriving mid-typing must not swap the input out and drop the draft.
+    const [editing, setEditing] = useState<AgentFlavor | null>(null)
     const { machines } = useMachines(api, true)
     const lastMachineId = useRecentPaths().getLastUsedMachineId()
     // Hub defaults are machine-independent but catalogs are not: list the models
@@ -59,21 +66,25 @@ export function PeerDefaultModels(props: {
 
     const cursorCatalog = buildNewSessionCursorModelCatalog(cursor.availableModels, 'auto', cursor.cliModelSkus)
     const catalogs: Partial<Record<AgentFlavor, Option[]>> = {
-        claude: getClaudeLaunchModelOptions(
+        // Built-in presets alone would hide the text input needed for a custom id.
+        claude: claude.availableModels.length > 0 ? getClaudeLaunchModelOptions(
             claude.availableModels,
             props.models.claude ?? 'auto',
             t('newSession.claudeModel.notListed'),
             t('misc.otherModels')
-        ).filter((option) => option.value !== 'auto'),
+        ).filter((option) => option.value !== 'auto') : [],
         codex: codex.models.map((model) => ({ value: model.id, label: model.displayName })),
         cursor: cursorCatalog.baseOptions.flatMap((base) =>
             resolveCursorVariantOptions(base.value, cursorCatalog).map((variant) => ({
                 value: variant.wireId,
-                label: variant.label,
+                // Raw wire labels (`effort=high`) lose the model name in a closed select.
+                label: isCursorAcpWireModelId(variant.wireId)
+                    ? formatCursorModelPickerLabel(variant.wireId)
+                    : variant.label,
                 group: base.label
             }))
         ),
-        agy: fromSummaries(getAgyModelChoices(agy.availableModels)),
+        agy: fromSummaries(agy.availableModels),
         dsh: fromSummaries(dsh.availableModels),
         pi: groupModelsByProvider(pi.availableModels).flatMap((group) => group.models.map((model) => ({
             value: `${model.provider || 'unknown'}/${model.modelId}`,
@@ -94,7 +105,7 @@ export function PeerDefaultModels(props: {
             <SettingsRow
                 key={flavor}
                 label={flavor}
-                trailing={catalog.length > 0 ? (
+                trailing={catalog.length > 0 && editing !== flavor ? (
                     <ModelSelect
                         label={label}
                         value={value}
@@ -111,7 +122,9 @@ export function PeerDefaultModels(props: {
                         aria-label={label}
                         placeholder={t('newSession.model.default')}
                         defaultValue={value}
+                        onFocus={() => setEditing(flavor)}
                         onBlur={(event) => {
+                            setEditing(null)
                             const model = event.target.value.trim()
                             // Empty string is the clear sentinel for this flavor override.
                             if (model !== value) props.onChange(flavor, model)

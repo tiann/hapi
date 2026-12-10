@@ -62,6 +62,8 @@ export default function SettingsGeneralPage() {
     })
 
     const hubSettingsMutation = useMutation({
+        // Each response is a full snapshot, so PUTs run one at a time in edit order.
+        scope: { id: 'hub-settings' },
         mutationFn: async (patch: UpdateHubSettingsRequest) => {
             if (!api) throw new Error('API unavailable')
             return await api.updateHubSettings(patch)

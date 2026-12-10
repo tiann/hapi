@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
 import { CHAT_SHORTCUTS_STORAGE_KEY } from '@/lib/chatShortcuts'
@@ -465,6 +465,27 @@ describe('responsive settings pages', () => {
         await waitFor(() => {
             expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryInChat: true })
         })
+    })
+
+    it('sends hub settings saves one at a time, in edit order', async () => {
+        let resolveFirst!: (value: unknown) => void
+        updateHubSettings.mockReset()
+        updateHubSettings.mockImplementationOnce(() => new Promise((done) => { resolveFirst = done }))
+        updateHubSettings.mockResolvedValue(hubSettingsFixture)
+
+        renderPage(<SettingsGeneralPage />)
+        for (const flavor of ['codex', 'grok']) {
+            const input = await screen.findByRole('textbox', { name: `Default models: ${flavor}` })
+            fireEvent.focus(input)
+            fireEvent.change(input, { target: { value: `${flavor}-next` } })
+            fireEvent.blur(input)
+        }
+
+        // Give an unqueued second PUT the chance to start before counting.
+        await act(() => new Promise((done) => setTimeout(done, 20)))
+        expect(updateHubSettings).toHaveBeenCalledTimes(1)
+        await act(async () => { resolveFirst(hubSettingsFixture) })
+        await waitFor(() => expect(updateHubSettings).toHaveBeenLastCalledWith({ peerSpawnDefaults: { models: { grok: 'grok-next' } } }))
     })
 
     it('renders compact display controls without dropdown popovers', () => {
