@@ -56,10 +56,35 @@ public enum ClaudeEfforts {
 public struct CatalogOption: Equatable, Hashable, Sendable {
     public let value: String?
     public let label: String
+    /// Cursor only: a base with several variants. The row itself is not
+    /// selectable; `value` is the base id and each variant is an exact id.
+    public let variants: [CatalogOption]
 
-    public init(value: String?, label: String) {
+    public init(value: String?, label: String, variants: [CatalogOption] = []) {
         self.value = value
         self.label = label
+        self.variants = variants
+    }
+}
+
+extension Sequence<CatalogOption> {
+    /// The selectable rows: a group contributes its variants, not itself.
+    public var selectable: [CatalogOption] {
+        flatMap { $0.variants.isEmpty ? [$0] : $0.variants }
+    }
+
+    /// Names a selectable value outside its menu. A variant labelled by its
+    /// params alone (`fast=true`) keeps its group's name in front.
+    public func selectionLabel(for value: String?) -> String? {
+        for option in self {
+            if option.variants.isEmpty {
+                if option.value == value { return option.label }
+            } else if let variant = option.variants.first(where: { $0.value == value }) {
+                return variant.label == option.label || variant.label == variant.value
+                    ? variant.label : "\(option.label) · \(variant.label)"
+            }
+        }
+        return nil
     }
 }
 

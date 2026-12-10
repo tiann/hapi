@@ -244,6 +244,9 @@ final class TranscriptTypographyTests: XCTestCase {
                 elapsedMilliseconds: elapsedMilliseconds(since: elapsedStart)
             ))
         }
+        // An invalidation can move contentOffset before visible cells receive their new
+        // attributes; the next display pass applies both, so measure after that pass.
+        view.layoutIfNeeded()
         let grown = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 25, section: 0)))
         let assertionOffset = view.contentOffset.y - grown.frame.minY
         diagnostics.append(diagnosticSample(
