@@ -30,8 +30,10 @@ function emphasisType(delimiter: string | undefined): 'strong' | 'emphasis' | 'd
 }
 
 function punctuationBoundary(url: string): number {
+    const hostnameEnd = /^[a-z][a-z\d+.-]*:\/\/[\p{L}\p{N}-]+(?:[.。．｡][\p{L}\p{N}-]+)*/iu.exec(url)?.[0].length ?? 0
     for (let i = 0; i < url.length; i++) {
         if (!CJK_PUNCT.test(url[i])) continue
+        if (i < hostnameEnd && /[。．｡]/u.test(url[i])) continue
         const closer = BRACKET_PAIRS[url[i]]
         if (closer) {
             let depth = 1
@@ -40,7 +42,7 @@ function punctuationBoundary(url: string): number {
                 if (url[end] === url[i]) depth++
                 if (url[end] === closer && --depth === 0) break
             }
-            if (depth === 0 && /^(?:[/?#]|\.[\p{L}\p{N}])/u.test(url.slice(end + 1))) {
+            if (depth === 0 && /^(?:[/?#]|(?:[-_][\p{L}\p{N}._-]+)?\.[\p{L}\p{N}])/u.test(url.slice(end + 1))) {
                 i = end
                 continue
             }
@@ -95,27 +97,21 @@ function visitLinks(node: MdastNode, source?: string): void {
         if (boundary === -1) continue
 
         const custom = !/^https?:\/\//i.test(url)
-        let trimmed = url.slice(0, boundary).replace(custom ? TRAILING_CUSTOM_PUNCT : TRAILING_ASCII_PUNCT, '')
-        const candidateTail = url.slice(0, boundary).match(/([*_~])\1*$/)?.[0]
-        let tail = url.slice(trimmed.length)
+        const candidate = url.slice(0, boundary).replace(TRAILING_CUSTOM_PUNCT, '')
+        const closing = candidate.match(/([*_~])\1*$/)?.[0]
 
         // Only pair entire, identical delimiter runs in adjacent siblings.
         const previous = children[i - 1]
         const previousText = previous?.type === 'text' ? previous.value : undefined
         const opening = previousText?.match(/([*_~])\1*$/)?.[0]
-        const closing = custom ? candidateTail : tail.match(/^([*_~])\1*/)?.[0]
         const sourceStart = linkStart ?? child.data?.autolinkStart
         const wrapper = opening === closing && opening
             && (source === undefined || canOpenEmphasis(source, sourceStart, opening))
             ? emphasisType(opening) : undefined
-        if (!wrapper && candidateTail?.startsWith('_')) {
-            trimmed = url.slice(0, boundary).replace(TRAILING_CUSTOM_PUNCT, '')
-            tail = url.slice(trimmed.length)
-        }
-        if (custom && wrapper && closing) {
-            trimmed = trimmed.slice(0, -closing.length)
-            tail = url.slice(trimmed.length)
-        }
+        const trimmed = wrapper && closing
+            ? candidate.slice(0, -closing.length)
+            : url.slice(0, boundary).replace(custom || closing?.startsWith('_') ? TRAILING_CUSTOM_PUNCT : TRAILING_ASCII_PUNCT, '')
+        let tail = url.slice(trimmed.length)
 
         if (BRACKETS_ONLY.test(url.slice(boundary)) && !wrapper) continue
 

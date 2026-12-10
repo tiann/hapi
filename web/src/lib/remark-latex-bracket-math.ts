@@ -516,6 +516,7 @@ export default function remarkLatexBracketMath(this: Processor) {
 
         const reparsedTree = processor.parse(prepared.source) as MarkdownNode
         transformContainer(reparsedTree, prepared.placeholders)
+        file.value = prepared.source
         Object.assign(tree, reparsedTree)
     }
 }

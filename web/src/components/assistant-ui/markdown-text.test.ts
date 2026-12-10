@@ -65,17 +65,55 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
     })
 
+    it.each(['。', '．', '｡'])('preserves %s between hostname labels', (separator) => {
+        const url = `https://example${separator}com/docs`
+        expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
+        expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
+    })
+
     it.each([
         'https://example.com/資料（改訂版）.pdf',
+        'https://example.com/資料（改訂版）-final.pdf',
+        'https://example.com/資料（改訂版）_v2.pdf',
         'https://example.com/files/設計－改訂.pdf',
     ])('preserves filename punctuation in the complete destination: %s', (url) => {
         expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
+        expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
+    })
+
+    it.each([
+        'https://example.com/reports/summary_',
+        'http://example.com/reports/summary_',
+        'editor://open?file=Summary_',
+    ])('preserves a URL underscore before closing bold markers: %s', (url) => {
+        expect(render(`**${url}**，后续`)).toBe(
+            `<p><strong><a href="${url}">${url}</a></strong>，后续</p>`
+        )
+        expect(render(`**${url}**.，后续`)).toBe(
+            `<p><strong><a href="${url}">${url}</a></strong>.，后续</p>`
+        )
     })
 
     it('repairs emphasis after a table separator has been padded', () => {
         const markdown = '| A | B |\n| --- |\n| one | two |\n\n预览 **https://example.com/preview**，后续'
         expect(render(markdown)).toContain(
             '<p>预览 <strong><a href="https://example.com/preview">https://example.com/preview</a></strong>，后续</p>'
+        )
+    })
+
+    it.each(['https://example.com/preview', 'editor://open?file=Note'])(
+        'repairs emphasis after display math with an empty line: %s', (url) => {
+            const markdown = ['\\[', 'a', '', '+ b', '\\]', '', `预览 **${url}**，后续`].join('\n')
+            const html = render(markdown)
+            expect(html).toContain('class="katex-display"')
+            expect(html).toContain(`<p>预览 <strong><a href="${url}">${url}</a></strong>，后续</p>`)
+        }
+    )
+
+    it('keeps escaped delimiters literal after display math with an empty line', () => {
+        const markdown = ['\\[', 'a', '', '+ b', '\\]', '', String.raw`\*\*editor://open?file=Note**，后续`].join('\n')
+        expect(render(markdown)).toContain(
+            '<p>**<a href="editor://open?file=Note**">editor://open?file=Note**</a>，后续</p>'
         )
     })
 
