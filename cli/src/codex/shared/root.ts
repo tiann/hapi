@@ -45,6 +45,8 @@ type ReadyCheck = {
     retried?: boolean;
     retryTimer?: ReturnType<typeof setTimeout>;
 };
+/** Why a readiness drain ended: announced, no longer current, queue still holds input, or history unproven. */
+type DrainOutcome = 'announced' | 'stale' | 'holding' | 'inconclusive';
 const READY_HISTORY_RETRY_MS = 250;
 function isTerminalTurnStatus(status: unknown): boolean {
     return status === 'completed' || status === 'interrupted' || status === 'failed';
@@ -458,31 +460,56 @@ export class SharedCodexRoot {
         }
         clearTimeout(check.retryTimer);
         check.checking = true;
-        void this.checkReadinessDrain(check).then(inconclusive => {
+        void this.checkReadinessDrain(check).then(outcome => {
             check.checking = false;
             if (!this.isReadyCheckCurrent(check)) return;
             if (check.checkAgain) {
                 check.checkAgain = false;
                 this.checkDeferredCompletion();
-            } else if (inconclusive && !check.retried) {
+            } else if (outcome === 'inconclusive' && !check.retried) {
                 // The terminal notification can precede the native history flush.
                 check.retried = true;
                 check.retryTimer = setTimeout(() => this.checkDeferredCompletion(), READY_HISTORY_RETRY_MS);
                 check.retryTimer.unref();
+            } else if (outcome === 'inconclusive') {
+                // The retry budget is spent: fail open, because a missing push is worse than
+                // an early one, and an early one matches main's push on every completion.
+                void this.failOpenReady(check);
             }
         });
     }
 
-    private async checkReadinessDrain(check: ReadyCheck): Promise<boolean> {
+    /** Fail open for the owed push after the drain stayed inconclusive: announce
+     * unless the check went stale, a destination turn is pending, the native
+     * queue read proves it still holds input, or the ledger still holds queued
+     * input. An unreadable queue counts as an unconfirmed history and fails open
+     * the same way. */
+    private async failOpenReady(check: ReadyCheck): Promise<void> {
+        try {
+            if (!this.isReadyCheckCurrent(check) || this.pendingDestinations.size > 0
+                || this.queue.hasQueuedInput()) return;
+            if (!await this.queue.nativeQueueEmpty()) return;
+            if (!this.isReadyCheckCurrent(check) || this.pendingDestinations.size > 0
+                || this.queue.hasQueuedInput()) return;
+            this.announceReady();
+        } catch (error) {
+            logger.debug('[Codex shared] readiness fail-open unavailable', error);
+            if (this.isReadyCheckCurrent(check) && this.pendingDestinations.size === 0
+                && !this.queue.hasQueuedInput()) this.announceReady();
+        }
+    }
+
+    private async checkReadinessDrain(check: ReadyCheck): Promise<DrainOutcome> {
         try {
             for (;;) {
                 const releaseQueueHolds = await this.queue.sampleReadinessDrain();
-                if (!releaseQueueHolds || !this.isReadyCheckCurrent(check)) return false;
+                if (!releaseQueueHolds) return 'holding';
+                if (!this.isReadyCheckCurrent(check)) return 'stale';
                 const destinations = new Set(this.pendingDestinations);
                 const settledTurn = await this.readIdleHistoryTurn();
-                if (!settledTurn || (check.liveTurnId && settledTurn !== check.liveTurnId)) return true;
-                if (!this.isReadyCheckCurrent(check)) return false;
-                if ([...this.pendingDestinations].some(id => !destinations.has(id))) return true;
+                if (!settledTurn || (check.liveTurnId && settledTurn !== check.liveTurnId)) return 'inconclusive';
+                if (!this.isReadyCheckCurrent(check)) return 'stale';
+                if ([...this.pendingDestinations].some(id => !destinations.has(id))) return 'inconclusive';
                 // A queue operation after the sample means the queue was never
                 // observed for this history read. Resample rather than spend the
                 // single history-lag retry on a changed queue.
@@ -490,11 +517,11 @@ export class SharedCodexRoot {
                 this.pendingDestinations.clear();
                 this.rememberCompletedTurn(settledTurn);
                 this.announceReady();
-                return false;
+                return 'announced';
             }
         } catch (error) {
             logger.debug('[Codex shared] readiness drain unavailable', error);
-            return true;
+            return 'inconclusive';
         }
     }
 

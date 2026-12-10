@@ -125,13 +125,27 @@ export class SharedCodexQueue {
         return Object.values(this.entries).some(entry => entry.state === 'queued' || this.confirmedUnknown.has(entry));
     }
 
+    /** A ledger entry still holds input the native queue has not settled. */
+    hasQueuedInput(): boolean {
+        return Object.values(this.entries).some(entry => entry.state === 'queued');
+    }
+
+    /** The native queue holds no submission. */
+    private async listEmpty(): Promise<boolean> {
+        return (await this.list()).length === 0;
+    }
+
+    /** True when the native queue holds no submission, ordered against queue writes. */
+    nativeQueueEmpty(): Promise<boolean> {
+        return this.serial(() => this.listEmpty());
+    }
+
     sampleReadinessDrain(): Promise<(() => boolean) | undefined> {
         const sample: Promise<(() => boolean) | undefined> = this.serial(async () => {
-            const items = await this.list();
-            if (items.length > 0) return;
+            if (!await this.listEmpty()) return;
             // A read-only sample must not move queued entries to unknown; a live
             // reconcile records the transition so compaction status stays visible.
-            if (Object.values(this.entries).some(entry => entry.state === 'queued')) return;
+            if (this.hasQueuedInput()) return;
             return () => {
                 // The history read runs outside the queue lock, so intervening work invalidates the sample.
                 if (this.operations !== sample) return false;
