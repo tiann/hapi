@@ -84,12 +84,19 @@ it.each(['confirmed', 'disconnect', 'restart', 'stop', 'retry'] as const)(
             }
             const boundary = now + 1
             if (outcome !== 'confirmed') now += 10
+            const epochBefore = latest.page.epoch
             socket.trigger('messages-consumed', ack)
             const confirmedAt = outcome === 'confirmed' ? boundary : now
+            const epochAfter = store.messages.getMessageEpoch(sid)
             expect(store.messages.getMessageById(sid, row.id)?.invokedAt).toBe(confirmedAt)
             expect(events.filter(event => event.type === ('agy-steer-placement' as string) && 'placed' in event && event.placed))
                 .toEqual([{ type: 'agy-steer-placement', sessionId: sid, localId: 'steer', dispatchId: 'dispatch', messageId: row.id, placed: true }])
-            expect(events).toContainEqual({ type: 'messages-consumed', sessionId: sid, localIds: ['steer'], invokedAt: confirmedAt, steered: true })
+            // A reordering confirmation carries the exact epoch transition it
+            // made; a confirmation at the head emits none.
+            expect(events).toContainEqual({
+                type: 'messages-consumed', sessionId: sid, localIds: ['steer'], invokedAt: confirmedAt, steered: true,
+                ...(epochAfter > epochBefore ? { epoch: epochAfter, previousEpoch: epochBefore } : {})
+            })
             if (outcome === 'confirmed') {
                 output('same-tick tail')
                 const cursor = { at: latest.page.snapshotHeadAt!, seq: latest.page.snapshotHeadSeq! }
@@ -195,7 +202,10 @@ it('reconciles a late steered confirmation through the epoch bump without an inv
         // Confirmed at the placed position, not re-stamped at the late
         // confirmation time.
         expect(store.messages.getMessageById(sid, row.id)?.invokedAt).toBe(placedAt)
-        expect(events).toContainEqual({ type: 'messages-consumed', sessionId: sid, localIds: ['steer'], invokedAt: placedAt, steered: true })
+        expect(events).toContainEqual({
+            type: 'messages-consumed', sessionId: sid, localIds: ['steer'], invokedAt: placedAt, steered: true,
+            epoch: store.messages.getMessageEpoch(sid), previousEpoch: latest.page.epoch
+        })
         // The reorder reconciles through the epoch bump alone: page readers
         // get the reset verdict, open clients re-sort on the consumed event.
         expect(events.some(event => event.type === 'messages-invalidated')).toBe(false)
@@ -244,6 +254,66 @@ it('bumps the epoch when a newer queued row is the cursor head at steer confirma
         const refreshed = page().getMessagesPage(sid, { limit: 20, after: cursor, epoch: latest.page.epoch })
         expect(refreshed.page.reset).toBe(true)
         expect(refreshed.page.epoch).toBeGreaterThan(latest.page.epoch)
+    } finally {
+        socket.trigger('disconnect', undefined)
+        store.close()
+        Date.now = originalNow
+        rmSync(folder, { recursive: true, force: true })
+    }
+})
+
+it('carries the bumped epoch on a steered late consumed event and omits it when the epoch does not bump', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-epoch-'))
+    const store = new Store(join(folder, 'hub.db'))
+    let now = Date.now()
+    const originalNow = Date.now
+    Date.now = () => now
+    const sid = store.sessions.getOrCreateSession('agy-steer-epoch', { flavor: 'agy' }, null, 'default').id
+    const socket = new FakeSocket()
+    const events: SyncEvent[] = []
+    const page = () => new MessageService(store, {} as Server, {} as EventPublisher)
+    try {
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+            emitAccessError() {}, onWebappEvent: event => events.push(event)
+        })
+        store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'before' } })
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer', dispatchId: 'dispatch', placed: true })
+
+        // A newer row becomes the cursor head after the placement, so the
+        // late confirmation reorders already-delivered rows and the
+        // transaction bumps the message epoch.
+        now += 1
+        store.messages.addMessage(sid, { role: 'user', text: 'queued after placement' }, 'queued-after')
+        const epochBefore = store.messages.getMessageEpoch(sid)
+
+        now += 50
+        socket.trigger('messages-consumed', ack)
+
+        const epochAfter = store.messages.getMessageEpoch(sid)
+        expect(epochAfter).toBe(epochBefore + 1)
+        expect(page().getMessagesPage(sid, { limit: 20 }).page.epoch).toBe(epochAfter)
+        expect(events.find(event => event.type === 'messages-consumed')).toEqual({
+            type: 'messages-consumed',
+            sessionId: sid,
+            localIds: ['steer'],
+            invokedAt: expect.any(Number),
+            steered: true,
+            epoch: epochAfter,
+            previousEpoch: epochBefore
+        })
+
+        // A consume that does not reorder delivered rows emits no epoch.
+        now += 1
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'tail' } })
+        now += 50
+        socket.trigger('messages-consumed', { sid, localIds: ['queued-after'] })
+        const plain = events.filter(event => event.type === 'messages-consumed').at(-1)
+        expect(plain).not.toHaveProperty('epoch')
+        expect(plain).not.toHaveProperty('previousEpoch')
     } finally {
         socket.trigger('disconnect', undefined)
         store.close()

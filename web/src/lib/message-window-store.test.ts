@@ -2788,6 +2788,105 @@ describe('optimistic and queued-message operations', () => {
         expect(getMessageWindowState(id).messages.find(message => message.id === 'opt-1')).toBeDefined()
     })
 
+    it('keeps loaded older history when a steered consumed event adopts the bumped epoch', async () => {
+        const id = sessionId('steered-epoch-adopt')
+        const olderRows = Array.from({ length: 24 }, (_, index) =>
+            makeAgentMessage({ id: `old-${index}`, seq: index + 1, at: (index + 1) * 100 }))
+        const queuedSteerRow = (): DecryptedMessage => ({
+            id: 'stored-steer',
+            seq: 5,
+            localId: 'steer-1',
+            content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+            createdAt: 2_500,
+            invokedAt: null,
+            deliveryState: 'indeterminate',
+            deliveryPending: true
+        } as DecryptedMessage)
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse([
+                queuedSteerRow(),
+                makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+                makeAgentMessage({ id: 'before-2', seq: 7, at: 4_000 }),
+                makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+            ], { epoch: 7, hasMore: true, nextBeforeAt: 2_500, nextBeforeSeq: 5 }))
+            .mockResolvedValueOnce(beforeResponse(olderRows, {
+                epoch: 7,
+                hasMore: true,
+                nextBeforeAt: 100,
+                nextBeforeSeq: 1
+            }))
+            // The next older page answers under the bumped epoch: with the
+            // adopted epoch it applies as a normal page; without it the
+            // window resets and the loaded history is discarded.
+            .mockResolvedValueOnce(beforeResponse([], {
+                epoch: 8,
+                hasMore: false,
+                nextBeforeAt: null,
+                nextBeforeSeq: null
+            }))
+            .mockResolvedValueOnce(latestResponse([
+                makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+                makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+            ], { epoch: 8 }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        await fetchOlderMessages(api, id)
+        const loadedIds = getMessageWindowState(id).messages.map(message => message.id)
+        expect(loadedIds).toContain('old-0')
+        expect(getMessageWindowState(id).epoch).toBe(7)
+
+        // The hub carried the bumped epoch on the steered ack: the window
+        // adopts it in place instead of learning it from an epoch-mismatched
+        // page read that would reset the window.
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+
+        expect(getMessageWindowState(id).epoch).toBe(8)
+        const outcome = await fetchOlderMessages(api, id)
+        expect(outcome.kind).toBe('applied')
+        const survivingIds = getMessageWindowState(id).messages.map(message => message.id)
+        expect(survivingIds).toContain('old-0')
+        expect(survivingIds).toContain('stored-steer')
+        expect(survivingIds).toContain('reply')
+    })
+
+    it('ignores epoch adoption when a steered consumed event does not match the cached epoch', async () => {
+        const id = sessionId('steered-epoch-stale')
+        const queuedSteerRow = (localId: string, id: string, seq: number): DecryptedMessage => ({
+            id,
+            seq,
+            localId,
+            content: { role: 'user', content: { type: 'text', text: id } },
+            createdAt: seq * 100,
+            invokedAt: null,
+            deliveryState: 'indeterminate',
+            deliveryPending: true
+        } as DecryptedMessage)
+        await syncTailMessages(createApi(vi.fn(async () => latestResponse([
+            queuedSteerRow('steer-1', 'steer-row-1', 2),
+            queuedSteerRow('steer-2', 'steer-row-2', 3),
+            makeAgentMessage({ id: 'before-1', seq: 4, at: 3_000 }),
+            makeAgentMessage({ id: 'reply', seq: 5, at: 5_000 })
+        ], { epoch: 7 }))), id)
+
+        // Each steered confirmation carries the exact epoch transition it
+        // made, and the window adopts it in place.
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+        markMessagesConsumed(id, ['steer-2'], 5_200, true, 9, 8)
+        expect(getMessageWindowState(id).epoch).toBe(9)
+
+        // The first event replays out of order (the global and session
+        // streams deliver independently): its previousEpoch no longer
+        // matches the cached epoch, so the epoch must not regress to 8.
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+
+        expect(getMessageWindowState(id).epoch).toBe(9)
+        // The reorder itself is event-driven and still applies.
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toEqual([
+            'before-1', 'steer-row-1', 'reply', 'steer-row-2'
+        ])
+    })
+
     it('drops a steered row omitted by an authoritative rewind refresh', async () => {
         const id = sessionId('steered-rewind-refresh')
         const old = makeAgentMessage({ id: 'old', seq: 1, at: 1_000 })

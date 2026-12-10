@@ -1619,6 +1619,11 @@ export async function fetchOlderMessages(
             if (current.olderGeneration !== generation) {
                 return { kind: 'stopped', reason: 'invalidated' }
             }
+            // The epoch was read before the request, so a bump that lands
+            // while the page is in flight — even one already adopted in
+            // place from a steered consumed event — still mismatches here
+            // and resets once; the next older page answers under the new
+            // epoch and applies normally.
             markMessageWindowForLatestReset(sessionId, current.messages)
             await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
             return { kind: 'stopped', reason: 'epoch-reset' }
@@ -2280,7 +2285,9 @@ export function markMessagesConsumed(
     sessionId: string,
     localIds: string[],
     invokedAt: number,
-    steered?: boolean
+    steered?: boolean,
+    epoch?: number,
+    previousEpoch?: number
 ): void {
     if (localIds.length === 0) return
     const idSet = new Set(localIds)
@@ -2306,10 +2313,23 @@ export function markMessagesConsumed(
                 ...(needsSteered ? { steered: true } : {})
             }
         })
-        if (!changed) return previous
+        // A steered confirmation that bumped the server epoch carries the
+        // exact transition (`previousEpoch` → `epoch`). Adopt it in place so
+        // the next page read answers under the new epoch instead of an
+        // epoch-mismatch reset that discards loaded older history. Adopt
+        // only the transition the window actually observed: a mismatching
+        // `previousEpoch` marks a stale or out-of-order event (the global
+        // and session SSE streams deliver independently), and a window that
+        // missed an intermediate bump keeps the epoch-mismatch reset as its
+        // safety net.
+        const adoptEpoch = typeof epoch === 'number'
+            && typeof previousEpoch === 'number'
+            && previous.epoch === previousEpoch
+        if (!changed && !adoptEpoch) return previous
         return buildState(previous, {
-            messages: mergeMessages([], updated),
-            tailRevision: previous.tailRevision + 1
+            messages: changed ? mergeMessages([], updated) : previous.messages,
+            tailRevision: previous.tailRevision + 1,
+            ...(adoptEpoch ? { epoch } : {})
         })
     })
 }

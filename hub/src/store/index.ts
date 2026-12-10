@@ -164,9 +164,13 @@ export class Store {
 
     /**
      * Atomically records a CLI prompt-consumption acknowledgement and returns
-     * the persisted session activity timestamp. A duplicate or sibling-stamped
-     * acknowledgement leaves the session untouched while returning its existing
-     * timestamp for replay-safe in-memory cache synchronization.
+     * the persisted session activity timestamp plus the message epoch state:
+     * `messageEpoch` is the epoch after the transition (bumped or current),
+     * and `previousEpoch` is set only when this transaction bumped the epoch,
+     * pairing the exact transition for consumers that adopt it. A duplicate or
+     * sibling-stamped acknowledgement leaves the session untouched while
+     * returning its existing timestamp for replay-safe in-memory cache
+     * synchronization.
      */
     recordMessagesConsumed(
         sessionId: string,
@@ -174,12 +178,18 @@ export class Store {
         invokedAt: number,
         namespace: string,
         invalidatePosition = false
-    ): number {
+    ): { sessionUpdatedAt: number; messageEpoch: number; previousEpoch?: number } {
         return this.db.transaction(() => {
             const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt)
+            let bumpedFromEpoch: number | undefined
             if (changes > 0) {
                 this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
-                if (invalidatePosition) this.messages.bumpMessageEpoch(sessionId)
+                if (invalidatePosition) {
+                    // Read-then-bump inside the same transaction pairs the
+                    // exact epoch transition this acknowledgement made.
+                    bumpedFromEpoch = this.messages.getMessageEpoch(sessionId)
+                    this.messages.bumpMessageEpoch(sessionId)
+                }
             }
 
             const session = this.sessions.getSessionByNamespace(sessionId, namespace)
@@ -190,7 +200,11 @@ export class Store {
                 throw new Error('session activity was not persisted after messages-consumed transition')
             }
 
-            return session.updatedAt
+            return {
+                sessionUpdatedAt: session.updatedAt,
+                messageEpoch: this.messages.getMessageEpoch(sessionId),
+                ...(bumpedFromEpoch !== undefined ? { previousEpoch: bumpedFromEpoch } : {})
+            }
         })()
     }
 

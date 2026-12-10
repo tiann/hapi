@@ -567,9 +567,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // Cursor readers paginate from the full head, including queued rows.
         const head = row ? store.messages.getNewestMessagePosition(data.sid) : null
         const invalidate = Boolean(row && head && (invokedAt < head.at || (invokedAt === head.at && row.seq < head.seq)))
-        let sessionUpdatedAt: number
+        let consumed: { sessionUpdatedAt: number; messageEpoch: number; previousEpoch?: number }
         try {
-            sessionUpdatedAt = store.recordMessagesConsumed(
+            consumed = store.recordMessagesConsumed(
                 data.sid,
                 localIds,
                 invokedAt,
@@ -582,7 +582,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
 
         try {
-            onSessionActivity?.(data.sid, sessionUpdatedAt)
+            onSessionActivity?.(data.sid, consumed.sessionUpdatedAt)
         } catch (err) {
             console.error('onSessionActivity failed', err)
         }
@@ -604,12 +604,23 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const stored = data.steered && data.dispatchId && localIds.length === 1
             ? store.messages.lookupQueuedMessage(data.sid, localIds[0]) : null
         const publishedAt = stored?.status === 'invoked' ? stored.message.invokedAt ?? invokedAt : invokedAt
-        onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt: publishedAt, ...(data.steered === true ? { steered: true } : {}) })
-        // A steered late confirmation reorders already-delivered rows, but the
-        // consumed event above carries the placed position and clients re-sort
-        // on it in place. The epoch bump (via `invalidate` in the transaction)
-        // reconciles every page reader; no `messages-invalidated` push is
-        // needed, and one would discard the window the ack just updated.
+        // A steered late confirmation reorders already-delivered rows: carry
+        // the exact epoch transition the transaction made so an open client
+        // adopts the new epoch in place instead of rediscovering it through
+        // an epoch-mismatched page read, which resets the window and
+        // discards its loaded older history. Clients that miss the event
+        // keep the epoch-mismatch reset as the safety net.
+        const steerEpoch = data.steered === true && consumed.previousEpoch !== undefined
+            ? { epoch: consumed.messageEpoch, previousEpoch: consumed.previousEpoch }
+            : {}
+        onWebappEvent?.({
+            type: 'messages-consumed',
+            sessionId: data.sid,
+            localIds,
+            invokedAt: publishedAt,
+            ...(data.steered === true ? { steered: true } : {}),
+            ...steerEpoch
+        })
     })
 
     socket.on('messages-indeterminate', (data: { sid: string; localIds: string[] }) => {
