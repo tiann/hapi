@@ -505,6 +505,23 @@ describe('cli session handlers', () => {
             }
         })
         const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }, { label: 'B' }] }] }
+        // The transcript carries the same inputs, so both copied inputs are
+        // provably duplicated; the async question is always kept.
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [
+                            { type: 'tool_use', id: 'call-answered', name: 'AskUserQuestion', input: question },
+                            { type: 'tool_use', id: 'call-bash', name: 'Bash', input: { command: 'npm test' } }
+                        ]
+                    }
+                }
+            }
+        })
         const acks: unknown[] = []
 
         socket.trigger('update-state', {

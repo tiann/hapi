@@ -3,23 +3,41 @@ import { Store } from '../store'
 import type { EventPublisher } from './eventPublisher'
 import { SessionCache } from './sessionCache'
 
+type RawDb = {
+    run: (sql: string, ...params: unknown[]) => void
+    prepare: (sql: string) => { get: (...params: unknown[]) => unknown }
+}
+
+function claudeCall(id: string, input: unknown): unknown {
+    return {
+        role: 'agent',
+        content: {
+            type: 'output',
+            data: { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }] } }
+        }
+    }
+}
+
 describe('SessionCache answered request inputs', () => {
-    it('serves a legacy Claude session with synchronous inputs cleared and async-question inputs kept', () => {
+    it('serves a legacy row compacted only where the matching call carries the input', () => {
         const store = new Store(':memory:')
         const stored = store.sessions.getOrCreateSession('legacy-answered', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
         const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
-        // A row written before the hub compacted these inputs on update.
-        ;(store as unknown as { db: { run: (sql: string, ...params: unknown[]) => void } }).db.run(
+        // A row written before the hub compacted answered inputs on update.
+        const db = (store as unknown as { db: RawDb }).db
+        db.run(
             'UPDATE sessions SET agent_state = ? WHERE id = ?',
             JSON.stringify({
                 requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, createdAt: 2 } },
                 completedRequests: {
                     'call-async': { tool: 'request_user_input', arguments: { ...question, isBlocking: false }, createdAt: 1, completedAt: 2, status: 'approved' },
-                    'call-answered': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                    'call-answered': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-uncertain': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
                 }
             }),
             stored.id
         )
+        store.messages.addMessage(stored.id, claudeCall('call-answered', question))
 
         const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
 
@@ -29,17 +47,61 @@ describe('SessionCache answered request inputs', () => {
             requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, createdAt: 2 } },
             completedRequests: {
                 'call-async': { tool: 'request_user_input', arguments: { ...question, isBlocking: false }, createdAt: 1, completedAt: 2, status: 'approved' },
-                'call-answered': { tool: 'AskUserQuestion', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+                'call-answered': { tool: 'AskUserQuestion', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-uncertain': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
             }
+        })
+        // Reading never writes the compact form back to the row.
+        expect(db.prepare('SELECT agent_state FROM sessions WHERE id = ?').get(stored.id) as { agent_state: string }).toMatchObject({
+            agent_state: expect.stringContaining('npm test')
         })
         store.close()
     })
 
-    it('serves a legacy non-Claude session with every copied input kept', () => {
+    it('does not build the tool-call input index when no stored entry carries a copied input', () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('cache-index-skip', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        // The transcript has call rows to index, and the row's answers are
+        // all already compacted: there is nothing left to verify.
+        store.messages.addMessage(stored.id, claudeCall('call-1', question))
+        const db = (store as unknown as { db: RawDb }).db
+        db.run(
+            'UPDATE sessions SET agent_state = ? WHERE id = ?',
+            JSON.stringify({
+                requests: {},
+                completedRequests: {
+                    'call-1': { tool: 'AskUserQuestion', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }),
+            stored.id
+        )
+
+        // A refresh must not scan the transcript for call inputs when the
+        // stored state has no copied input to verify.
+        let indexBuilds = 0
+        const realGetToolCallInputIndex = store.messages.getToolCallInputIndex.bind(store.messages)
+        store.messages.getToolCallInputIndex = (sessionId: string) => {
+            indexBuilds += 1
+            return realGetToolCallInputIndex(sessionId)
+        }
+        try {
+            const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+            const access = cache.resolveSessionAccess(stored.id, 'default')
+            expect(access.ok).toBe(true)
+            expect(indexBuilds).toBe(0)
+        } finally {
+            delete (store.messages as { getToolCallInputIndex?: unknown }).getToolCallInputIndex
+        }
+        store.close()
+    })
+
+    it('serves every copied input of a legacy agy session that has no matching call', () => {
         const store = new Store(':memory:')
         const stored = store.sessions.getOrCreateSession('legacy-answered-agy', { path: '/tmp', host: 'h', flavor: 'agy' }, null, 'default')
         const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
-        ;(store as unknown as { db: { run: (sql: string, ...params: unknown[]) => void } }).db.run(
+        const db = (store as unknown as { db: RawDb }).db
+        db.run(
             'UPDATE sessions SET agent_state = ? WHERE id = ?',
             JSON.stringify({
                 requests: {},
@@ -54,9 +116,9 @@ describe('SessionCache answered request inputs', () => {
 
         const access = cache.resolveSessionAccess(stored.id, 'default')
 
-        // agy asks through its extension form and the row may predate the
-        // toolCallId-carrying form, so the copied input is the only place the
-        // questions live; the read path compacts by the session's flavor.
+        // agy asks through its extension form; with no transcript call the
+        // copied input is the only place the questions live, whatever the
+        // session's flavor says.
         expect(access.ok ? access.session.agentState : null).toEqual({
             requests: {},
             completedRequests: {

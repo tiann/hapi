@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store } from './index'
+import type { VersionedUpdateResult } from './types'
 import { getToolCallInputIndex, transcriptCarriesInput } from './toolCallInputIndex'
 
 function claudeCall(id: string, input: unknown): unknown {
@@ -24,6 +25,15 @@ function acpCall(callId: string, input: unknown, name = 'shell'): unknown {
             data: { type: 'tool-call', callId, name, input }
         }
     }
+}
+
+function completedMap(state: unknown): Record<string, Record<string, unknown>> {
+    const value = state as { completedRequests: Record<string, Record<string, unknown>> }
+    return value.completedRequests
+}
+
+function ackedState(result: VersionedUpdateResult<unknown>): unknown {
+    return result.result === 'success' || result.result === 'version-mismatch' ? result.value : null
 }
 
 describe('tool call input index', () => {
@@ -105,6 +115,71 @@ describe('tool call input index', () => {
         expect(transcriptCarriesInput(
             { tool: 'CodexBash', toolCallId: 'child-question', arguments: question }, 'other-id', index
         )).toBe(true)
+        store.close()
+    })
+
+    it('keeps a copied input when its call row is edited in place after the index was built', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('index-inplace-edit', { path: '/tmp' }, null, 'default')
+        const first = { command: 'echo first' }
+        const second = { command: 'echo second' }
+        store.messages.addMessage(session.id, acpCall('call-1', first))
+        // Building the index caches the map while the live row still carries
+        // the first input.
+        const built = store.messages.getToolCallInputIndex(session.id)
+        expect(built.get('call-1')?.input).toEqual(first)
+
+        // The same live call is re-emitted with a different non-null input:
+        // the row content changes in place, leaving its seq and message
+        // epoch untouched.
+        const upserted = store.messages.upsertToolCallMessage(session.id, acpCall('call-1', second), 'call-1')
+        expect(upserted.updated).toBe(true)
+
+        // A completed entry still carrying the first input keeps it: the
+        // transcript no longer carries that input, so it cannot prove the
+        // copy.
+        const stored = { tool: 'shell', toolCallId: 'call-1', arguments: first, createdAt: 1, completedAt: 2, status: 'approved' }
+        const written = store.sessions.updateSessionAgentState(session.id, {
+            requests: {}, completedRequests: { 'req-1': stored }
+        }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+        expect(written.result).toBe('success')
+        expect(completedMap(ackedState(written))['req-1']?.arguments).toEqual(first)
+
+        // The index must have been rebuilt from the edited row.
+        const rebuilt = store.messages.getToolCallInputIndex(session.id)
+        expect(rebuilt).not.toBe(built)
+        expect(rebuilt.get('call-1')?.input).toEqual(second)
+        store.close()
+    })
+
+    it('does not reuse a deleted session\'s cached index when a session is recreated with the same head and epoch', () => {
+        const store = new Store(':memory:')
+        const question = { questions: [{ question: 'Pick one' }] }
+        const original = store.sessions.getOrCreateSession('index-reincarnate', { path: '/tmp' }, null, 'default')
+        store.messages.addMessage(original.id, claudeCall('call-1', question))
+        // Build and cache the map for the original row.
+        store.messages.getToolCallInputIndex(original.id)
+
+        expect(store.sessions.deleteSession(original.id, 'default')).toBe(true)
+
+        // A direct store caller recreates the same session id with one
+        // unrelated message: head sequence and message epoch return to the
+        // values the deleted row had.
+        const recreated = store.sessions.getOrCreateSession(
+            'index-reincarnate', { path: '/tmp' }, null, 'default',
+            undefined, undefined, undefined, original.id
+        )
+        expect(recreated.id).toBe(original.id)
+        store.messages.addMessage(recreated.id, { role: 'user', content: { type: 'text', text: 'a new conversation' } })
+
+        // The old call id is gone from the transcript: a write carrying it
+        // must keep its copied input.
+        const stored = { tool: 'AskUserQuestion', toolCallId: 'call-1', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+        const written = store.sessions.updateSessionAgentState(recreated.id, {
+            requests: {}, completedRequests: { 'req-1': stored }
+        }, store.sessions.getSession(recreated.id)?.agentStateVersion ?? 0, 'default')
+        expect(written.result).toBe('success')
+        expect(completedMap(ackedState(written))['req-1']?.arguments).toEqual(question)
         store.close()
     })
 

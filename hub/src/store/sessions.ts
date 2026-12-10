@@ -5,11 +5,13 @@ import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
 import { preserveSessionTitle } from './sessionTitleLock'
 
-import { stripFunctionsPrefix } from '../utils/toolName'
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
+import { evictToolCallInputIndex, getToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
+
+export const EMPTY_CALL_INDEX: ToolCallInputIndex = new Map()
 
 function runInTransaction<T>(db: Database, operation: () => T): T {
     return db.inTransaction ? operation() : db.transaction(operation)()
@@ -360,11 +362,11 @@ export function getOrCreateSession(
     }
 
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
-    // Entries supplied with the row are new to it, so they compact under the
-    // flavor written in this same statement, like any other write.
+    // Entries supplied with the row are new to it: clear a copied input only
+    // when the transcript already proves it duplicated.
     const agentStateJson = agentState === null || agentState === undefined
         ? null
-        : JSON.stringify(compactAnsweredRequestInputs(agentState, storedSessionFlavor(metadataJson)))
+        : JSON.stringify(compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id)))
 
     prepareCached(db, `
         INSERT INTO sessions (
@@ -507,11 +509,11 @@ export function adoptPreallocatedSession(
         const metadataJson = JSON.stringify(preserveSessionTitle(existing.metadata, mergeSessionMetadata(existing.metadata, metadata)))
         // The preallocated stub carries no agent state (the syncEngine
         // preallocation paths create it with null), so every supplied entry
-        // is new to the row: compact it under the flavor written in this
-        // same statement, like any other write.
+        // is new to the row: clear a copied input only when the transcript
+        // already proves it duplicated.
         const agentStateJson = agentState === null || agentState === undefined
             ? null
-            : JSON.stringify(compactAnsweredRequestInputs(agentState, storedSessionFlavor(metadataJson)))
+            : JSON.stringify(compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id)))
         const stubTag = machineSpawnPreallocTag(id)
 
         // CAS on the stub tag — concurrent adopt / metadata release cannot win a race.
@@ -673,9 +675,15 @@ export function updateSessionAgentState(
     const now = Date.now()
     const prior = prepareCached(db, 'SELECT agent_state, metadata FROM sessions WHERE id = ? AND namespace = ?')
         .get(id, namespace) as { agent_state: string | null, metadata: string | null } | undefined
-    const flavor = storedSessionFlavor(prior?.metadata)
-    const storedCompleted = storedCompletedRequests(safeJsonParse(prior?.agent_state ?? null))
-    const normalized = mergeStoredCompletedRequests(agentState ?? null, flavor, storedCompleted)
+    const storedState = safeJsonParse(prior?.agent_state ?? null)
+    const storedCompleted = storedCompletedRequests(storedState)
+    // The map is memoized per message head/epoch, so this is two cheap reads
+    // on a write that does not add messages. Skip it when no completed input
+    // could need verification on either side of the merge.
+    const index = hasCopiedInputs(agentState) || hasCopiedInputs(storedState)
+        ? getToolCallInputIndex(db, id)
+        : EMPTY_CALL_INDEX
+    const normalized = mergeStoredCompletedRequests(agentState ?? null, storedCompleted, index)
 
     const result = updateVersionedField({
         db,
@@ -698,80 +706,10 @@ export function updateSessionAgentState(
         }
     })
     // On a version mismatch the value is the stored row's state as another
-    // writer left it. That writer compacted the entries it added, and an
-    // entry the row already had kept its stored arguments, so the stored
-    // state is already consistent with the write rules: hand it back
-    // unchanged; the caller re-applies its own update against it.
+    // writer left it: verified compactions are already persisted there, and
+    // an uncertain input is still full. Hand it back unchanged so the caller
+    // retries its own update against the row's true state.
     return result
-}
-
-/**
- * Tools whose transcript tool call always carries the input the permission
- * request stored, so the copied input can be cleared, keyed by the flavor
- * whose writer is verified to duplicate it.
- *
- * Claude: the permission handler correlates every request with the transcript
- * tool_use by deep-equal input before storing it, and the SDK assistant
- * message carrying that tool_use is the transcript. A Claude session's Edit
- * and Write calls come from tool_use too, so they clear here even though ACP
- * flavors emit the same names.
- * Codex: the projection synthesizes the call row from the same item the
- * approval came from, and that row is where the web gets what it renders for
- * these cards: the command for an exec approval, the patch diff from the
- * row's changes. The approval-only fields the state copy held (message, cwd,
- * grantRoot) are not rendered from it, so clearing them loses nothing
- * visible; approvals for mcp__-named tools carry the same arguments the row
- * does.
- *
- * Every other flavor keeps its copied input: ACP-family agents (cursor, agy,
- * dsh, kimi, opencode, grok, copilot) can omit the input from the tool call
- * and its terminal update while the permission or extension request carried
- * it, so the state copy is the only place the card's content lives — a
- * completed Cursor plan, or an agy extension form without a toolCallId,
- * would otherwise lose its text.
- */
-const TRANSCRIPT_DUPLICATED_TOOLS: Record<'claude' | 'codex', ReadonlySet<string>> = {
-    claude: new Set([
-        'AskUserQuestion',
-        'ExitPlanMode',
-        'exit_plan_mode',
-        'Bash',
-        'Edit',
-        'Write',
-        'Read',
-        'Grep',
-        'Glob',
-        'WebFetch',
-        'WebSearch',
-        'TodoWrite',
-        'MultiEdit',
-        'NotebookEdit',
-        'Task',
-        'Skill',
-        'SlashCommand',
-        'ListMcpResources',
-        'ReadMcpResource'
-    ]),
-    codex: new Set([
-        'CodexBash',
-        'CodexPatch'
-    ])
-}
-
-/**
- * The flavor stored in a session's metadata row, or null when the row has
- * none or carries an unparsable blob. Normal resume paths keep the creation
- * flavor: `hapi claude --resume` rejects a session of another flavor, `hapi
- * resume` launches the target's own flavor, and hub reopen preserves the
- * stored metadata. A CLI reopen with --existing-session-id does write its
- * launch flavor though (the hub metadata merge adopts it), so after such a
- * reopen a whole-state write compacts the entries that are new to the row
- * under the new flavor; the entries the row already stored keep the shape
- * they got when written.
- */
-function storedSessionFlavor(metadataJson: string | null | undefined): string | null {
-    const metadata = safeJsonParse(metadataJson ?? null)
-    return isPlainObject(metadata) && typeof metadata.flavor === 'string' ? metadata.flavor : null
 }
 
 /**
@@ -782,48 +720,46 @@ function storedCompletedRequests(storedAgentState: unknown): Record<string, unkn
     return storedAgentState.completedRequests
 }
 
-/**
- * Whether an answered request's copied input must survive compaction.
- *
- * An async question stays open while the agent keeps working, across turns,
- * so its call message can sit beyond every page and lookback the clients
- * reach; the state copy is then the only place its questions live, whatever
- * the flavor. Beyond that, only the flavors whose writer is verified to
- * always duplicate the copied input in the transcript clear their verified
- * tool names; a session whose flavor is missing or unknown keeps every
- * entry. See `TRANSCRIPT_DUPLICATED_TOOLS`.
- */
-function inputSurvivesCompaction(tool: string, flavor: string | null): boolean {
-    const name = stripFunctionsPrefix(tool)
-    if (name === 'request_user_input') return true
-    if (flavor !== 'claude' && flavor !== 'codex') return true
-    if (name.startsWith('mcp__')) return false
-    return !TRANSCRIPT_DUPLICATED_TOOLS[flavor].has(name)
+/** Whether any answered entry in the state carries a copied input: the only
+ *  state a verification can clear, so no index is needed without it. */
+export function hasCopiedInputs(agentState: unknown): boolean {
+    if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return false
+    return Object.values(agentState.completedRequests)
+        .some((entry) => isPlainObject(entry) && entry.arguments != null)
 }
 
 /**
- * The copied input of one answered request, cleared when the session's
- * flavor allows it.
+ * The copied input of one answered request, cleared only when the transcript
+ * call with the same id carries that exact input. Flavor and tool name never
+ * decide: an ACP writer may omit the input from its call, a reopened session
+ * may change its flavor, and a Codex approval may carry fields the rendered
+ * call does not. Every one of those keeps the copy.
  */
-function compactAnsweredEntry(entry: unknown, flavor: string | null): unknown {
+function compactAnsweredEntry(entry: unknown, requestId: string, index: ToolCallInputIndex): unknown {
     if (!isPlainObject(entry) || entry.arguments == null) return entry
-    if (typeof entry.tool !== 'string' || inputSurvivesCompaction(entry.tool, flavor)) return entry
+    if (!transcriptCarriesInput(entry, requestId, index)) return entry
     return { ...entry, arguments: null }
 }
 
 /**
  * An entry the row already stored: the incoming entry decides what the
  * answer holds now — a dismissed Codex question can later be resolved with
- * answers — but the stored `arguments` are kept whatever they are,
- * compacted `null` or full, so a resend cannot bring a cleared input back.
- * The merged entry must be a valid completed request under the shared
- * schema; an incomplete incoming entry keeps the stored entry whole, so a
- * lagging or malformed write cannot turn the served state into null.
+ * answers — but the stored `arguments` are kept unless the transcript proves
+ * them duplicated. A resend therefore cannot bring a cleared input back,
+ * while a legacy row full of inputs is compacted by the first successful
+ * write. The merged entry must be a valid completed request under the shared
+ * schema; an incomplete incoming entry keeps the stored entry whole.
  */
-function mergeExistingCompletedEntry(incoming: unknown, stored: unknown): unknown {
+function mergeExistingCompletedEntry(
+    incoming: unknown,
+    stored: unknown,
+    requestId: string,
+    index: ToolCallInputIndex
+): unknown {
     if (!isPlainObject(incoming) || !isPlainObject(stored)) return stored
     const merged = { ...incoming, arguments: stored.arguments }
-    return AgentStateCompletedRequestSchema.safeParse(merged).success ? merged : stored
+    if (!AgentStateCompletedRequestSchema.safeParse(merged).success) return stored
+    return compactAnsweredEntry(merged, requestId, index)
 }
 
 /**
@@ -833,25 +769,24 @@ function mergeExistingCompletedEntry(incoming: unknown, stored: unknown): unknow
  * life of the session, and the agent state is stored, acknowledged and
  * broadcast whole on every change. Most copied inputs duplicate the tool call
  * message, which is where clients render them from, so a long session would
- * otherwise resend the same inputs on every update; they are cleared (the key
- * stays, as `null`, because the shared schema requires it). What gets cleared
- * is decided per the session's flavor: see `inputSurvivesCompaction`. Pending
- * requests always keep their input: clients build the answer form from it.
+ * otherwise resend the same inputs on every update; a verified duplicate is
+ * cleared (the key stays, as `null`, because the shared schema requires it).
+ * Pending requests always keep their input: clients build the answer form
+ * from it.
  *
- * This compacts every answered entry it is given, under the flavor passed
- * in. Each caller relies on that: the write paths call it only on entries
- * new to the row — the initial state at create/adopt, and new keys through
- * `mergeStoredCompletedRequests` — while the session cache applies it to
- * what it serves, including entries the stored row already has, leaving
- * the stored row unchanged.
+ * The read path applies this to the state it serves without writing it back;
+ * the write paths persist it in the versioned write, for entries new to the
+ * row (create, adopt, new keys in a merge) and — through
+ * `mergeExistingCompletedEntry` — for entries the row already stores, whose
+ * kept input is re-verified against the transcript.
  */
-export function compactAnsweredRequestInputs(agentState: unknown, flavor: string | null): unknown {
+export function compactAnsweredRequestInputs(agentState: unknown, index: ToolCallInputIndex): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
     const completed = agentState.completedRequests
     if (!Object.values(completed).some((entry) => isPlainObject(entry) && entry.arguments != null)) return agentState
     const compacted = Object.fromEntries(Object.entries(completed).map(([id, entry]) => [
         id,
-        compactAnsweredEntry(entry, flavor)
+        compactAnsweredEntry(entry, id, index)
     ]))
     return { ...agentState, completedRequests: compacted }
 }
@@ -861,22 +796,18 @@ export function compactAnsweredRequestInputs(agentState: unknown, flavor: string
  * already has.
  *
  * An entry the row already stored takes the incoming entry — its status,
- * decision, answers and every other field — but keeps the stored
- * `arguments` whatever they are, compacted `null` or full: a dismissed
- * Codex question can later be resolved with answers, and that update must
- * reach the row, while a resend must not decide again what input an answer
- * holds (a flavor rewrite would otherwise apply the new flavor's rule to
- * the older entries and clear an input only the stored row still has).
- * An incoming entry that is not a valid completed request under the shared
- * schema keeps the stored entry whole.
- *
- * Only the entries that are new to `completedRequests` are compacted, under
- * the session's current flavor: see `inputSurvivesCompaction`.
+ * decision, answers and every other field — but keeps the stored `arguments`
+ * unless the matching transcript call proves they are duplicated. A
+ * dismissed Codex question can still be resolved with answers, a resend
+ * cannot decide again what input an answer holds, and a legacy row's full
+ * inputs are compacted once the transcript catches up. An incoming entry
+ * that is not a valid completed request under the shared schema keeps the
+ * stored entry whole.
  */
 function mergeStoredCompletedRequests(
     agentState: unknown,
-    flavor: string | null,
-    storedCompleted: Record<string, unknown> | null
+    storedCompleted: Record<string, unknown> | null,
+    index: ToolCallInputIndex
 ): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
     const completed = agentState.completedRequests
@@ -888,8 +819,8 @@ function mergeStoredCompletedRequests(
     const merged = Object.fromEntries(entries.map(([id, entry]) => [
         id,
         storedCompleted !== null && Object.hasOwn(storedCompleted, id)
-            ? mergeExistingCompletedEntry(entry, storedCompleted[id])
-            : compactAnsweredEntry(entry, flavor)
+            ? mergeExistingCompletedEntry(entry, storedCompleted[id], id, index)
+            : compactAnsweredEntry(entry, id, index)
     ]))
     return { ...agentState, completedRequests: merged }
 }
@@ -1272,6 +1203,10 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
             // bumping makes their next event re-resolve instead of serving a
             // grant for a row that no longer exists.
             bumpSessionDeletionEpoch()
+            // The memoized call-input index would outlive the row: drop it and
+            // age its generation, so a session recreated with the same id,
+            // head and epoch cannot reuse the old map.
+            evictToolCallInputIndex(db, id)
         }
         return result.changes > 0
     })

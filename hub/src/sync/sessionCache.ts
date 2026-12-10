@@ -4,7 +4,7 @@ import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchem
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
-import { compactAnsweredRequestInputs } from '../store/sessions'
+import { compactAnsweredRequestInputs, EMPTY_CALL_INDEX, hasCopiedInputs } from '../store/sessions'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
@@ -445,10 +445,17 @@ export class SessionCache {
 
         const agentState = (() => {
             // Rows written before the hub compacted answered inputs on update
-            // still carry them, and a write now leaves the entries a row
-            // already has alone: serve them compacted, by this session's
-            // flavor.
-            const parsed = AgentStateSchema.safeParse(compactAnsweredRequestInputs(stored.agentState, metadata?.flavor ?? null))
+            // still carry them. Serve the verified compact form only: the
+            // matching transcript call must carry the exact input. A read
+            // never writes the compacted state back to the row. When no
+            // stored entry carries a copied input there is nothing to
+            // verify: skip the transcript scan the index would cost.
+            const parsed = AgentStateSchema.safeParse(compactAnsweredRequestInputs(
+                stored.agentState,
+                hasCopiedInputs(stored.agentState)
+                    ? this.store.messages.getToolCallInputIndex(sessionId)
+                    : EMPTY_CALL_INDEX
+            ))
             return parsed.success ? parsed.data : null
         })()
 

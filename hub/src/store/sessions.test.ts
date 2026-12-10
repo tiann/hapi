@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { AgentStateSchema } from '@hapi/protocol/schemas'
 import { Store } from './index'
 import { randomUUID } from 'node:crypto'
@@ -7,6 +8,26 @@ import { mergeSessionMetadata, SessionIdentityConflictError } from './sessions'
 
 function makeStore(): Store {
     return new Store(':memory:')
+}
+
+function claudeToolUse(id: string, name: string, input: unknown): unknown {
+    return {
+        role: 'agent',
+        content: {
+            type: 'output',
+            data: { type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } }
+        }
+    }
+}
+
+function acpToolCall(callId: string, name: string, input: unknown): unknown {
+    return {
+        role: 'agent',
+        content: {
+            type: AGENT_MESSAGE_PAYLOAD_TYPE,
+            data: { type: 'tool-call', callId, name, input }
+        }
+    }
 }
 
 function getMetadata(store: Store, id: string): Record<string, unknown> | null {
@@ -1725,17 +1746,23 @@ describe('replaceSessionTodos: watermark ratchet (PR #897 rewind race)', () => {
     })
 })
 
-describe('updateSessionAgentState: flavor-aware input compaction', () => {
+describe('updateSessionAgentState: transcript-verified input compaction', () => {
     const asyncQuestion = {
         questions: [{ id: 'q1', question: 'Which database?', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }],
         isBlocking: false
     }
 
-    const expectCompaction = (flavor: string | null, entries: Record<string, unknown>, expected: Record<string, unknown>): void => {
+    const expectCompaction = (
+        entries: Record<string, unknown>,
+        expected: Record<string, unknown>,
+        callRows: unknown[] = [],
+        flavor: string | null = null
+    ): void => {
         const store = makeStore()
         const metadata: Record<string, unknown> = { path: '/tmp/p', host: 'h' }
         if (flavor !== null) metadata.flavor = flavor
         const session = store.sessions.getOrCreateSession(`compaction-${flavor ?? 'none'}`, metadata, null, 'default')
+        for (const row of callRows) store.messages.addMessage(session.id, row)
         const result = store.sessions.updateSessionAgentState(session.id, {
             requests: {},
             completedRequests: entries
@@ -1748,99 +1775,129 @@ describe('updateSessionAgentState: flavor-aware input compaction', () => {
         store.close()
     }
 
-    it('keeps a Codex async request_user_input entry the page cannot reach and clears Bash in a Claude session', () => {
+    it('keeps a Codex async request_user_input entry the page cannot reach and clears Bash when its call carries it', () => {
         // An async question stays open across turns, so its call message can
         // sit beyond every page and lookback; this copy is then the only
         // input the clients get.
         const kept = { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' }
-        expectCompaction('claude', {
+        const bashInput = { command: 'npm test' }
+        expectCompaction({
             'call-async': kept,
-            'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+            'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' }
         }, {
             'call-async': kept,
             'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
-        })
+        }, [claudeToolUse('call-bash', 'Bash', bashInput), claudeToolUse('call-async', 'request_user_input', asyncQuestion)], 'claude')
     })
 
-    it('clears Claude AskUserQuestion, Bash, Edit, Write and ExitPlanMode entries in a Claude session', () => {
-        // A Claude session's Edit and Write come from tool_use, which the
-        // permission input is deep-equal-matched against, so they clear here
-        // even though ACP flavors emit the same names.
+    it('clears Claude answered entries whose tool_use calls carry the same input', () => {
         const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
-        expectCompaction('claude', {
+        const editInput = { file_path: '/a.ts', old_string: 'a', new_string: 'b' }
+        const writeInput = { file_path: '/b.ts', content: 'x' }
+        const planInput = { plan: '## Steps\n1. Ship it' }
+        const bashInput = { command: 'npm test' }
+        expectCompaction({
             'call-asked': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' },
-            'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' },
-            'call-edit': { tool: 'Edit', arguments: { file_path: '/a.ts', old_string: 'a', new_string: 'b' }, createdAt: 1, completedAt: 2, status: 'approved' },
-            'call-write': { tool: 'Write', arguments: { file_path: '/b.ts', content: 'x' }, createdAt: 1, completedAt: 2, status: 'approved' },
-            'call-plan': { tool: 'ExitPlanMode', arguments: { plan: '## Steps\n1. Ship it' }, createdAt: 1, completedAt: 2, status: 'approved' }
+            'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-edit': { tool: 'Edit', arguments: editInput, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-write': { tool: 'Write', arguments: writeInput, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-plan': { tool: 'ExitPlanMode', arguments: planInput, createdAt: 1, completedAt: 2, status: 'approved' }
         }, {
             'call-asked': { tool: 'AskUserQuestion', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
             'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
             'call-edit': { tool: 'Edit', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
             'call-write': { tool: 'Write', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
             'call-plan': { tool: 'ExitPlanMode', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
-        })
+        }, [
+            claudeToolUse('call-asked', 'AskUserQuestion', question),
+            claudeToolUse('call-bash', 'Bash', bashInput),
+            claudeToolUse('call-edit', 'Edit', editInput),
+            claudeToolUse('call-write', 'Write', writeInput),
+            claudeToolUse('call-plan', 'ExitPlanMode', planInput)
+        ], 'claude')
     })
 
-    it('keeps an agy session form-only AskUserQuestion', () => {
+    it('keeps an agy session form-only AskUserQuestion with no matching call', () => {
         // agy asks through its extension form; a form without a toolCallId
         // never produces a transcript row, so the state copy is the only
         // place the questions live.
         const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
-        expectCompaction('agy', {
+        expectCompaction({
             'call-form': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
         }, {
             'call-form': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
-        })
+        }, [], 'agy')
     })
 
-    it('keeps every entry when the flavor is missing or unknown', () => {
+    it('decides by the transcript, not by the flavor', () => {
         const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
+        const bashInput = { command: 'npm test' }
         const entries = {
-            'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' },
             'call-asked': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
         }
-        // Missing flavor.
-        expectCompaction(null, entries, entries)
-        // Unknown flavor string.
-        expectCompaction('mystery', entries, entries)
+        const verified = {
+            'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-asked': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+        }
+        const calls = [claudeToolUse('call-bash', 'Bash', bashInput)]
+        expectCompaction(entries, verified, calls, null)
+        expectCompaction(entries, verified, calls, 'mystery')
+        expectCompaction(entries, verified, calls, 'claude')
+        // No call row for the Bash answer: uncertain, so keep it even in a
+        // flavor whose writer usually duplicates the input.
+        expectCompaction(entries, entries, [], 'claude')
     })
 
     it('keeps a completed Cursor plan whose transcript call carries no input', () => {
         const plan = { plan: '## Steps\n1. Inspect\n2. Implement', overview: 'Refactor the module' }
-        expectCompaction('cursor', {
-            'plan-req': { tool: 'CursorCreatePlan', toolCallId: 'plan-call', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' }
-        }, {
-            'plan-req': { tool: 'CursorCreatePlan', toolCallId: 'plan-call', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' }
-        })
+        const answered = { tool: 'CursorCreatePlan', toolCallId: 'plan-call', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' }
+        const result = {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call-result', callId: 'plan-call', output: 'ok' } }
+        }
+        expectCompaction({ 'plan-req': answered }, { 'plan-req': answered }, [
+            acpToolCall('plan-call', 'create_plan', null), result
+        ], 'cursor')
+    })
+
+    it('keeps an entry whose call carries a different input', () => {
+        const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
+        const answered = { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+        const edited = { questions: [{ id: 'q1', question: 'Pick another', options: [{ label: 'A' }] }] }
+        expectCompaction({ 'call-asked': answered }, { 'call-asked': answered }, [
+            claudeToolUse('call-asked', 'AskUserQuestion', edited)
+        ], 'claude')
     })
 
     it('keeps an async question whose name arrives under the functions. wrapper', () => {
-        expectCompaction('claude', {
+        expectCompaction({
             'call-async': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' }
         }, {
             'call-async': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' }
-        })
+        }, [claudeToolUse('call-async', 'request_user_input', asyncQuestion)], 'claude')
     })
 
-    it('clears CodexBash in a Codex session and mcp__ entries only in verified flavors', () => {
-        expectCompaction('codex', {
-            'call-exec': { tool: 'CodexBash', arguments: { message: 'approve', command: ['npm', 'test'], cwd: '/repo' }, createdAt: 1, completedAt: 2, status: 'approved' }
-        }, {
-            'call-exec': { tool: 'CodexBash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
-        })
-        expectCompaction('claude', {
-            'call-mcp': { tool: 'mcp__hapi__change_title', arguments: { title: 'x' }, createdAt: 1, completedAt: 2, status: 'approved' }
-        }, {
-            'call-mcp': { tool: 'mcp__hapi__change_title', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
-        })
-        // ACP-family flavors keep mcp__ entries too: their transcript rows
-        // can omit the input.
-        expectCompaction('agy', {
-            'call-mcp': { tool: 'mcp__hapi__change_title', arguments: { title: 'x' }, createdAt: 1, completedAt: 2, status: 'approved' }
-        }, {
-            'call-mcp': { tool: 'mcp__hapi__change_title', arguments: { title: 'x' }, createdAt: 1, completedAt: 2, status: 'approved' }
-        })
+    it('clears a call whose input matches exactly, including Codex and mcp__ tools', () => {
+        const execInput = { message: 'approve', command: ['npm', 'test'], cwd: '/repo' }
+        const execAnswered = { tool: 'CodexBash', arguments: execInput, createdAt: 1, completedAt: 2, status: 'approved' }
+        expectCompaction({ 'call-exec': execAnswered }, {
+            'call-exec': { ...execAnswered, arguments: null }
+        }, [acpToolCall('call-exec', 'CodexBash', execInput)], 'codex')
+
+        // A rendered Codex call omits the approval-only fields. The inputs
+        // are not equal, so the copied input stays.
+        const rendered = { command: ['npm', 'test'], cwd: '/repo' }
+        expectCompaction({ 'call-exec': execAnswered }, { 'call-exec': execAnswered }, [
+            acpToolCall('call-exec', 'CodexBash', rendered)
+        ], 'codex')
+
+        const titleInput = { title: 'x' }
+        const mcpAnswered = { tool: 'mcp__hapi__change_title', arguments: titleInput, createdAt: 1, completedAt: 2, status: 'approved' }
+        expectCompaction({ 'call-mcp': mcpAnswered }, {
+            'call-mcp': { ...mcpAnswered, arguments: null }
+        }, [claudeToolUse('call-mcp', 'mcp__hapi__change_title', titleInput)], 'claude')
+        expectCompaction({ 'call-mcp': mcpAnswered }, { 'call-mcp': mcpAnswered }, [], 'agy')
     })
 })
 
@@ -1905,13 +1962,15 @@ describe('updateSessionAgentState: answered inputs the stored row already has', 
             session.metadataVersion,
             'default'
         )
+        const bashInput = { command: 'npm test' }
+        store.messages.addMessage(session.id, claudeToolUse('call-bash', 'Bash', bashInput))
 
         const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
         const result = store.sessions.updateSessionAgentState(session.id, {
             requests: {},
             completedRequests: {
                 'call-form': answered,
-                'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+                'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' }
             }
         }, version, 'default')
 
@@ -1934,10 +1993,12 @@ describe('updateSessionAgentState: answered inputs the stored row already has', 
             null,
             'default'
         )
+        const bashInput = { command: 'npm test' }
+        store.messages.addMessage(session.id, claudeToolUse('call-bash', 'Bash', bashInput))
         store.sessions.updateSessionAgentState(session.id, {
             requests: {},
             completedRequests: {
-                'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+                'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' }
             }
         }, session.agentStateVersion, 'default')
 
@@ -1945,7 +2006,7 @@ describe('updateSessionAgentState: answered inputs the stored row already has', 
         const result = store.sessions.updateSessionAgentState(session.id, {
             requests: {},
             completedRequests: {
-                'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+                'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' }
             }
         }, version, 'default')
 
@@ -2002,16 +2063,18 @@ describe('updateSessionAgentState: answered inputs the stored row already has', 
             null,
             'default'
         )
+        const bashInput = { command: 'npm test' }
+        store.messages.addMessage(session.id, claudeToolUse('call-bash', 'Bash', bashInput))
         store.sessions.updateSessionAgentState(session.id, {
             requests: {},
-            completedRequests: { 'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'canceled', decision: 'abort' } }
+            completedRequests: { 'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'canceled', decision: 'abort' } }
         }, session.agentStateVersion, 'default')
 
         const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
         const result = store.sessions.updateSessionAgentState(session.id, {
             requests: {},
             completedRequests: {
-                'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 3, status: 'approved', decision: 'approved_for_session' }
+                'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 3, status: 'approved', decision: 'approved_for_session' }
             }
         }, version, 'default')
 
@@ -2060,24 +2123,19 @@ describe('session creation and adopt: answered inputs supplied as initial agent 
     const bashEntry = { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
     const initialState = { requests: {}, completedRequests: { 'call-bash': bashEntry } }
 
-    it('compacts a Claude-flavor answered entry supplied at session creation', () => {
+    it('keeps an answered entry supplied at session creation until the transcript proves it duplicated', () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(
-            'created-compacts-initial-state',
+            'created-keeps-unverified-state',
             { path: '/tmp/p', host: 'h', flavor: 'claude' },
             initialState,
             'default'
         )
-        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
-            requests: {},
-            completedRequests: {
-                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
-            }
-        })
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual(initialState)
         store.close()
     })
 
-    it('compacts a Claude-flavor answered entry supplied at adopt', () => {
+    it('keeps an answered entry supplied at adopt until the transcript proves it duplicated', () => {
         const store = makeStore()
         const allocatedId = randomUUID()
         store.sessions.getOrCreateSession(
@@ -2097,12 +2155,7 @@ describe('session creation and adopt: answered inputs supplied as initial agent 
             initialState,
             'default'
         )
-        expect(adopted.agentState).toEqual({
-            requests: {},
-            completedRequests: {
-                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
-            }
-        })
+        expect(adopted.agentState).toEqual(initialState)
         store.close()
     })
 
