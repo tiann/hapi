@@ -132,43 +132,14 @@ export function useAuth(
     const applyAuthenticatedSession = useCallback((auth: AuthResponse, source: AuthSource) => {
         const nextIdentity = decodeJwtIdentityKey(auth.token)
         const previousIdentity = activeIdentityRef.current.key
-        // Replace the identity handle before exposing the new token. Comparing handles
-        // also keeps old clients retired if the user later switches back.
+        // Replace the identity handle before exposing the new token. Any proven
+        // identity change is a boundary; same-identity refresh is not.
         const identityChanged = crossesIdentity(previousIdentity, nextIdentity)
         if (identityChanged) {
             activeIdentityRef.current = { key: nextIdentity }
         }
         if (previousIdentity !== null && identityChanged) {
-            const decodeIdentity = (identity: string | null): { authMethod: string; ns: string; sub: string; email: string; uid: string } | null => {
-                if (!identity) return null
-                try {
-                    const parsed = JSON.parse(identity)
-                    if (!Array.isArray(parsed)) return null
-                    return {
-                        authMethod: typeof parsed[0] === 'string' ? parsed[0] : '',
-                        ns: typeof parsed[1] === 'string' ? parsed[1] : '',
-                        sub: typeof parsed[2] === 'string' ? parsed[2] : '',
-                        email: typeof parsed[3] === 'string' ? parsed[3] : '',
-                        uid: typeof parsed[4] === 'string' ? parsed[4] : ''
-                    }
-                } catch {
-                    return null
-                }
-            }
-            const previous = decodeIdentity(previousIdentity)
-            const next = decodeIdentity(nextIdentity)
-            const sameNamespaceUser = previous !== null
-                && next !== null
-                && previous.ns === next.ns
-                && previous.uid === next.uid
-                && (
-                    (previous.sub === next.sub && previous.email === next.email)
-                    || (!previous.sub && !previous.email)
-                    || (!next.sub && !next.email)
-                )
-            if (!sameNamespaceUser) {
-                onIdentityChangeRef.current?.(nextIdentity)
-            }
+            onIdentityChangeRef.current?.(nextIdentity)
         }
         tokenRef.current = auth.token
         setSession({ token: auth.token, user: auth.user, authSource: source, baseUrl })

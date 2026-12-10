@@ -609,7 +609,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(getMessageWindowState('alice-session').messages).toEqual([])
     })
 
-    it('keeps user caches when Access rejection falls back to token sign-in in the same namespace', async () => {
+    it('reloads and clears on Access rejection fallback to token sign-in in the same namespace', async () => {
         const exp = Math.floor(Date.now() / 1000) + 3600
         const aliceCfJwt = fakeJwt({
             uid: 1,
@@ -671,8 +671,15 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         })
 
         await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', sameNsTokenJwt))
+        expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
         expect(queryClient.getQueryData(['machines'])).toEqual([{ id: 'alice-machine' }])
-        expect(getMessageWindowState('alice-session').messages).toHaveLength(1)
+
+        cleanup()
+        localStorage.setItem('hapi_access_token::http://hub.test', sameNsTokenJwt)
+        renderApp(queryClient)
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', sameNsTokenJwt))
+        expect(queryClient.getQueryData(['machines'])).toBeUndefined()
+        expect(getMessageWindowState('alice-session').messages).toEqual([])
     })
 
     it('shows the passkey button after a 403 Access fallback', async () => {

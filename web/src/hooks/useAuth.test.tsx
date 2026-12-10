@@ -504,6 +504,50 @@ describe('useAuth — authenticated identity change detection', () => {
             spy.mockRestore()
         }
     })
+
+    it('treats Access-to-manual switch in same namespace as identity change', async () => {
+        const { MockApiClient: MockClient } = h
+        const nowSec = Math.floor(Date.now() / 1000)
+        const accessJwt = fakeJwt({
+            uid: 1,
+            ns: 'default',
+            authMethod: 'cloudflareAccess',
+            cfAccessSub: 'alice-sub',
+            cfAccessEmail: 'alice@example.com',
+            exp: nowSec + 3600
+        })
+        const manualJwt = fakeJwt({
+            uid: 1,
+            ns: 'default',
+            authMethod: 'accessToken',
+            exp: nowSec + 3600
+        })
+
+        const cfSpy = vi.spyOn(MockClient.prototype, 'authenticateWithCloudflare')
+            .mockResolvedValueOnce({ token: accessJwt, user: { id: 'u1' } })
+        const manualSpy = vi.spyOn(MockClient.prototype, 'authenticate')
+            .mockResolvedValueOnce({ token: manualJwt, user: { id: 'u1' } })
+
+        const onIdentityChange = vi.fn()
+        try {
+            type TestSource = { type: 'cloudflareAccess' } | { type: 'accessToken'; token: string }
+            const { result, rerender } = renderHook(
+                ({ source }) => useAuth(source, 'http://hub.test', { onIdentityChange }),
+                { initialProps: { source: { type: 'cloudflareAccess' } as TestSource } }
+            )
+
+            await waitFor(() => expect(result.current.token).toBe(accessJwt))
+            expect(onIdentityChange).not.toHaveBeenCalled()
+
+            rerender({ source: { type: 'accessToken', token: 'cli-token' } })
+
+            await waitFor(() => expect(result.current.token).toBe(manualJwt))
+            expect(onIdentityChange).toHaveBeenCalledTimes(1)
+        } finally {
+            cfSpy.mockRestore()
+            manualSpy.mockRestore()
+        }
+    })
 })
 
 describe('useAuth — weak-network and JWT expiry resilience', () => {
