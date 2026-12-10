@@ -12,6 +12,8 @@ import app.hapi.protocol.wire.SessionSummaryMetadata
  */
 object SessionListFilters {
 
+    private const val CLAUDE_SESSION_ID_FIELD = "claudeSessionId"
+
     /**
      * Dedup key from the hub-resolved identity (`nativeIdDedup`), compared
      * exactly as the hub compares it ([NativeIdDedup.key]). The flattened
@@ -45,11 +47,22 @@ object SessionListFilters {
         // A preferred inactive row the sidebar would hide as an empty stub must
         // not hide a visible member of its group: the hub keeps both rows, and
         // the list would otherwise show neither.
-        val winners = byAgentId.values.map { group ->
+        val result = mutableListOf<SessionSummary>()
+        for (group in byAgentId.values) {
             val sorted = group.sortedWith(winnerOrder(selectedSessionId))
-            sorted.firstOrNull { shouldShowSessionInSidebar(it, selectedSessionId) } ?: sorted.first()
+            val winner = sorted.firstOrNull { shouldShowSessionInSidebar(it, selectedSessionId) } ?: sorted.first()
+            result += winner
+            // The hub does not merge two live Claude sessions. Keep the active
+            // loser reachable, including a flavorless row whose resolved id
+            // still came from the Claude field.
+            for (duplicate in sorted) {
+                if (duplicate === winner) continue
+                if (duplicate.active && duplicate.metadata?.nativeIdDedup?.field == CLAUDE_SESSION_ID_FIELD) {
+                    result += duplicate
+                }
+            }
         }
-        return passthrough + winners
+        return passthrough + result
     }
 
     private fun winnerOrder(selectedSessionId: String?): Comparator<SessionSummary> = compareBy(

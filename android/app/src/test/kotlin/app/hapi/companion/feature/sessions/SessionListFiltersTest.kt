@@ -138,6 +138,39 @@ class SessionListFiltersTest {
     }
 
     @Test
+    fun `keeps a live flavorless Claude row beside a live labeled duplicate`() {
+        val labeled = summary(
+            id = "labeled",
+            updatedAt = 200,
+            active = true,
+            flavor = "claude",
+            agentSessionId = "claude-1",
+        )
+        val flavorless = summary(id = "flavorless", updatedAt = 100, active = true, flavor = null)
+            .let { row ->
+                val identity = NativeIdDedup.resolve(
+                    SessionMetadata(
+                        path = "/repo/app",
+                        host = "h",
+                        flavor = null,
+                        machineId = "m1",
+                        claudeSessionId = "claude-1",
+                    ),
+                )
+                row.copy(metadata = row.metadata?.copy(nativeIdDedup = identity))
+            }
+
+        assertEquals(
+            SessionListFilters.getSessionDedupKey(labeled),
+            SessionListFilters.getSessionDedupKey(flavorless),
+        )
+        assertEquals(
+            listOf("labeled", "flavorless"),
+            SessionListFilters.prepareSidebarSessions(listOf(labeled, flavorless)).map { it.id },
+        )
+    }
+
+    @Test
     fun `same agent id under different flavors does not collapse`() {
         val claudeView = summary("claude", updatedAt = 900, flavor = "claude", agentSessionId = "shared")
         val codexView = summary("codex", updatedAt = 800, flavor = "codex", agentSessionId = "shared")
