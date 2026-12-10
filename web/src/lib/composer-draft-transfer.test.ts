@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
     getDraft: vi.fn(),
     saveDraft: vi.fn(),
     clearDraft: vi.fn(),
+    clearDraftAttachments: vi.fn(),
     getDraftAttachments: vi.fn(),
     getRestoredUploadMetadata: vi.fn(),
     saveDraftAttachments: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('@/lib/composer-attachment-drafts', () => ({
     getRestoredUploadMetadata: mocks.getRestoredUploadMetadata,
     saveDraftAttachments: mocks.saveDraftAttachments,
     moveDraftAttachments: mocks.moveDraftAttachments,
+    clearDraftAttachments: mocks.clearDraftAttachments,
 }))
 
 import {
@@ -83,6 +85,24 @@ describe('transferComposerDraft', () => {
         resetSession('new-pending')
         resetSession('source-a')
         resetSession('target-a')
+    })
+
+    it('keeps the source draft if a status check loses the target during the attachment write', async () => {
+        const file = new File(['source'], 'source.txt')
+        setComposerDraftSnapshot('source-a', 'source text', [{ id: 'source-file', file }])
+        let targetAvailable = true
+        mocks.moveDraftAttachments.mockImplementationOnce(async (_source, _target, resolve) => {
+            targetAvailable = false
+            return resolve()
+        })
+
+        await expect(transferComposerDraft('source-a', 'target-a', [], { canCommit: () => targetAvailable }))
+            .rejects.toThrow('Draft replacement is no longer available')
+        expect(mocks.moveDraftAttachments).toHaveBeenCalledExactlyOnceWith('target-a', 'target-a', expect.any(Function))
+        expect(mocks.saveDraft).toHaveBeenCalledWith('source-a', 'source text')
+        expect(mocks.clearDraft).not.toHaveBeenCalled()
+        expect(mocks.clearDraftAttachments).not.toHaveBeenCalled()
+        expect(composerDraftWasHandedOff('source-a')).toBe(false)
     })
 
     it('preserves target upload metadata while transferring source attachments', async () => {

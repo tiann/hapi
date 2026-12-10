@@ -31,13 +31,16 @@ function subscribe(client: QueryClient, id: string | null, observe: Observer): (
     }
 }
 
-type ReopenLiveUpdate = Pick<SessionPatch, 'active' | 'activeAt' | 'metadata'>
+type ReopenLiveUpdate = Pick<SessionPatch, 'active' | 'activeAt' | 'metadata'> & { removal?: symbol }
 
 // The resolved ID may be unknown until the Hub responds.
 export async function withReopenLiveUpdates<T>(client: QueryClient, operation: (updates: ReadonlyMap<string, ReopenLiveUpdate>) => Promise<T>): Promise<T> {
     const updates = new Map<string, ReopenLiveUpdate>()
     const unsubscribe = subscribe(client, null, (event, id) => {
-        if (!event) return
+        if (!event) {
+            updates.set(id, { removal: Symbol() })
+            return
+        }
         const metadata = 'id' in event ? { version: event.metadataVersion, value: event.metadata } : event.metadata
         const { active, activeAt } = event
         if (!metadata && (active === undefined || activeAt === undefined)) return
@@ -57,9 +60,12 @@ export async function withReopenLiveUpdates<T>(client: QueryClient, operation: (
     }
 }
 
-export async function readReopenWithLiveUpdates<T extends { session: Session }>(client: QueryClient, read: () => Promise<T>): Promise<T> {
+export async function readReopenWithLiveUpdates<T extends { session: Session }>(
+    client: QueryClient,
+    read: (updates: ReadonlyMap<string, ReopenLiveUpdate>) => Promise<T>,
+): Promise<T> {
     return await withReopenLiveUpdates(client, async updates => {
-        const result = await read()
+        const result = await read(updates)
         const latest = updates.get(result.session.id)
         if (!latest) return result
         const session = { ...result.session }

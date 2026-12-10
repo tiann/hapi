@@ -18,10 +18,11 @@ export function getLiveComposerDraft(sessionId: string) {
     return liveComposers.get(sessionId)
 }
 
-export async function transferReopenDraft(sourceId: string, targetId: string): Promise<void> {
+export async function transferReopenDraft(sourceId: string, targetId: string, canCommit?: () => boolean): Promise<void> {
     try {
         await transferComposerDraft(sourceId, targetId, [], {
             preserveTargetAttachments: true,
+            canCommit,
             // Sample at commit time. The replacement may already have a live composer.
             textOverride: source => {
                 const target = getLiveComposerDraft(targetId)?.getText() ?? getDraft(targetId)
@@ -31,7 +32,7 @@ export async function transferReopenDraft(sourceId: string, targetId: string): P
         })
     } finally {
         const composer = getLiveComposerDraft(targetId)
-        if (composer) {
+        if (composer && (!canCommit || canCommit())) {
             composer.setText(getDraft(targetId))
             const files = await getDraftAttachments(targetId)
             if (getLiveComposerDraft(targetId) === composer) {

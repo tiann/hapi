@@ -1,5 +1,6 @@
 import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
 import {
+    clearDraftAttachments,
     getDraftAttachments,
     getRestoredUploadMetadata,
     moveDraftAttachments,
@@ -287,6 +288,8 @@ async function awaitInactivePersist(sessionId: string): Promise<void> {
 
 export type TransferComposerDraftOptions = {
     preserveTargetAttachments?: boolean
+    /** Keep the source until a status check can still commit to the target. */
+    canCommit?: () => boolean
     /**
      * Text captured at send/resume time, or a resolver sampled before saving.
      * The resolver can preserve destination edits made during attachment transfer.
@@ -328,6 +331,10 @@ export async function transferComposerDraft(
     }
 
     const crossSession = sourceSessionId !== targetSessionId
+    const canCommit = options?.canCommit
+    const assertCanCommit = () => {
+        if (canCommit && !canCommit()) throw new Error('Draft replacement is no longer available')
+    }
     // Install the barrier before any await so a concurrent inactive persist
     // cannot recreate the source or miss recording latest onto the transfer.
     if (crossSession) {
@@ -360,6 +367,7 @@ export async function transferComposerDraft(
                 // Resume already resolved a new id; keep the independently readable
                 // text under the target even when attachment storage aborts.
                 if (crossSession) {
+                    assertCanCommit()
                     saveDraft(targetSessionId, resolveTransferredText(text, options))
                 }
                 throw error
@@ -372,6 +380,7 @@ export async function transferComposerDraft(
                 await awaitInactivePersist(targetSessionId)
                 targetAttachments = await loadPersistedAttachments(targetSessionId, { throwOnError: true })
             } catch (error) {
+                assertCanCommit()
                 saveDraft(targetSessionId, resolveTransferredText(text, options))
                 throw error
             }
@@ -418,18 +427,13 @@ export async function transferComposerDraft(
         let attachments: AttachmentDraftInput[]
         let transferredText = text
         if (crossSession) {
-            // Durable move: await target put + source delete before navigation so a
-            // reload cannot lose the draft, and tombstone the source so unmount
-            // cleanup cannot recreate it under the obsolete id.
             try {
-                attachments = await moveDraftAttachments(
-                    sourceSessionId,
-                    targetSessionId,
-                    buildTransferredAttachments,
-                )
-                // Always rewrite the target at least once after the durable move so
-                // isCancelled flips during the IDB commit window still prune the file.
-                // Repeat until pending edits and the cancellation set are stable.
+                // A guarded status check keeps the source until the target write
+                // settles and the replacement is still available.
+                if (!canCommit) {
+                    await moveDraftAttachments(sourceSessionId, targetSessionId, buildTransferredAttachments)
+                }
+                // Repeat writes until pending edits and cancellations are stable.
                 const cancellationRevision = () => JSON.stringify(
                     pendingAttachments
                         .filter((item) => item.isCancelled?.())
@@ -437,6 +441,7 @@ export async function transferComposerDraft(
                         .sort(),
                 )
                 for (;;) {
+                    assertCanCommit()
                     const pendingState = pendingTransfers.get(sourceSessionId)
                     const latest = pendingState?.latest
                     const textMarker = pendingState?.latestText
@@ -462,6 +467,7 @@ export async function transferComposerDraft(
                         break
                     }
                 }
+                assertCanCommit()
                 transferredText = resolveTransferredText(
                     samplePendingTransferText(
                         sourceSessionId,
@@ -470,11 +476,18 @@ export async function transferComposerDraft(
                     options,
                 )
                 saveDraft(targetSessionId, transferredText)
+                if (canCommit) clearDraftAttachments(sourceSessionId)
                 clearDraft(sourceSessionId)
                 completedHandoffs.set(sourceSessionId, targetSessionId)
                 liveSnapshots.delete(sourceSessionId)
                 inactiveVisibleIds.delete(sourceSessionId)
             } catch (error) {
+                if (canCommit && !canCommit()) {
+                    const latest = pendingTransfers.get(sourceSessionId)?.latest
+                    if (latest) saveDraftAttachments(sourceSessionId, latest.attachments)
+                    saveDraft(sourceSessionId, samplePendingTransferText(sourceSessionId, text))
+                    throw error
+                }
                 // Hub resume already succeeded; keep navigating. Copy text + in-memory
                 // attachments to the target without claiming a durable handoff so the
                 // source IndexedDB row remains if the operator reloads the old id.

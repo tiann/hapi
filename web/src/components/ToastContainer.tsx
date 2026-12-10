@@ -1,6 +1,6 @@
 import { Link, useLocation, useNavigate } from '@tanstack/react-router'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
+import { getSessionReplacementNavigation, PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { Toast } from '@/components/ui/Toast'
 import { useToast, type Toast as ToastData } from '@/lib/toast-context'
 import { useTranslation } from '@/lib/use-translation'
@@ -20,9 +20,8 @@ function ToastItem({ toast }: { toast: ToastData }) {
     const showCompact = collapsed && canCollapse
     const linkLabel = toast.sessionLinkLabel ?? (toast.reopenFeedback ? t('session.action.enter') : undefined)
     const explicitActions = Boolean(toast.explicitActions || toast.reopenFeedback || linkLabel)
-    const sourceFilesPath = toast.reopenFeedback ? `/sessions/${toast.reopenFeedback.key}/files` : null
-    const fromSourceFiles = useLocation({ select: ({ pathname }) => sourceFilesPath !== null
-        && (pathname === sourceFilesPath || pathname === `${sourceFilesPath}/`) })
+    const pathname = useLocation({ select: location => location.pathname })
+    const targetNavigation = getSessionReplacementNavigation(toast.reopenFeedback?.key ?? '', pathname)
     useLayoutEffect(() => {
         if (!focused.current || document.activeElement !== document.body) return
         const target = actionLinkRef.current ?? compactRef.current ?? actionRef.current
@@ -70,7 +69,7 @@ function ToastItem({ toast }: { toast: ToastData }) {
             actionLink={toast.sessionId && linkLabel ? (
                 <Link
                     ref={actionLinkRef}
-                    to={fromSourceFiles ? '/sessions/$sessionId/files' : '/sessions/$sessionId'}
+                    {...targetNavigation}
                     params={{ sessionId: toast.sessionId }}
                     {...PRESERVE_SESSION_SIDEBAR_SCROLL}
                     className="inline-flex min-h-8 shrink-0 items-center rounded-md px-2 py-1 text-xs font-semibold text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11"

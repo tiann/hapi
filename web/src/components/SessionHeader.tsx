@@ -1,8 +1,8 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Link } from '@tanstack/react-router'
-import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
+import { Link, useLocation } from '@tanstack/react-router'
+import { getSessionReplacementNavigation, PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
@@ -45,6 +45,18 @@ import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { selectMobileSessionHeaderSecondary } from '@/lib/sessionHeaderMobileMetadata'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
+
+function EnterReplacementLink({ sourceId, targetId, linkRef }: {
+    sourceId: string; targetId: string; linkRef: React.Ref<HTMLAnchorElement>
+}) {
+    const { t } = useTranslation()
+    const pathname = useLocation({ select: location => location.pathname })
+    return <Link ref={linkRef} {...getSessionReplacementNavigation(sourceId, pathname)}
+        params={{ sessionId: targetId }} {...PRESERVE_SESSION_SIDEBAR_SCROLL}
+        className="rounded-md px-2 py-2 text-sm font-medium text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]">
+        {t('session.action.enter')}
+    </Link>
+}
 
 /** Same preference order as session-list chips: display label → host → short id. */
 export function resolveSessionHeaderMachineLabel(
@@ -196,7 +208,6 @@ export function SessionHeader(props: {
     onSessionReopened?: (newSessionId: string) => void
     readOnly?: boolean
     replacementId?: string | null
-    replacementRoute?: '/sessions/$sessionId/files'
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
@@ -812,10 +823,7 @@ export function SessionHeader(props: {
                     ) : null}
 
                     {props.readOnly ? (enterReplacementId ? (
-                        <Link ref={replacementLinkRef} to={props.replacementRoute ?? '/sessions/$sessionId'} params={{ sessionId: enterReplacementId }} {...PRESERVE_SESSION_SIDEBAR_SCROLL}
-                            className="rounded-md px-2 py-2 text-sm font-medium text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]">
-                            {t('session.action.enter')}
-                        </Link>
+                        <EnterReplacementLink sourceId={session.id} targetId={enterReplacementId} linkRef={replacementLinkRef} />
                     ) : null) : <>
                     <NativeAppPromoButton className="hidden split:block" />
                     <button

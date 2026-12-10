@@ -463,6 +463,48 @@ describe('reopen from the session list', () => {
         expect(reopenSession).toHaveBeenCalledOnce()
     })
 
+    it('keeps the source draft when the resolved replacement is deleted before the status response', async () => {
+        const targetId = 'deleted-status-replacement'
+        const survivingId = 'surviving-status-replacement'
+        const offline: Session = {
+            ...archived, id: targetId, namespace: 'default', seq: 0, createdAt: 0, agentState: null,
+            thinkingAt: 0, serviceTier: null, modelReasoningEffort: null, metadata: { path: '/work/app', host: 'runner' },
+        }
+        let finishRead!: (result: { session: Session }) => void
+        const getSession = vi.fn<ApiClient['getSession']>()
+            .mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve }))
+            .mockRejectedValueOnce(new ApiError('Session not found', 404))
+            .mockResolvedValueOnce({ session: { ...offline, id: survivingId, active: true } })
+        const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+        const { client } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(archived.id, 'Unsent source draft')
+        saveDraftAttachments(archived.id, [{ id: 'source-draft-file', file: new File(['draft'], 'draft.txt') }])
+        clearDraftAttachments(targetId)
+        clearDraftAttachments(survivingId)
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(getSession).toHaveBeenCalledOnce())
+        observeSessionDetail(client, targetId, null)
+        await act(async () => finishRead({ session: offline }))
+        await waitFor(() => expect(client.isMutating()).toBe(0))
+
+        expect(getDraft(archived.id)).toBe('Unsent source draft')
+        expect((await getDraftAttachments(archived.id)).map(file => file.name)).toEqual(['draft.txt'])
+        expect(toasts[0]).toMatchObject({ sessionId: '', action: { label: 'Check status' } })
+        expect(getSession).toHaveBeenCalledTimes(2)
+
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Session reopened', sessionId: survivingId }))
+        expect(getDraft(survivingId)).toBe('Unsent source draft')
+        expect((await getDraftAttachments(survivingId)).map(file => file.name)).toEqual(['draft.txt'])
+        expect(reopenSession).toHaveBeenCalledOnce()
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(survivingId, '')
+        clearDraftAttachments(survivingId)
+    })
+
     it('keeps checking the original offline session until the Hub resolves a replacement', async () => {
         const targetId = 'late-cursor-replacement'
         const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })

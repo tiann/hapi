@@ -557,7 +557,6 @@ export default function FilesPage() {
                 session={session}
                 readOnly={Boolean(reopenSource)}
                 replacementId={reopenSource?.replacementId}
-                replacementRoute="/sessions/$sessionId/files"
                 onBack={goBack}
                 onToggleFiles={session.metadata?.path ? handleToggleFiles : undefined}
                 filesActive={true}

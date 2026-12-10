@@ -209,7 +209,7 @@ it.each([false, true])('links to the stopped replacement after moving the draft 
         title: archived ? 'Session is archived' : 'Replacement session is offline',
         sessionId: 'header-offline-target', sessionLinkLabel: 'View session',
     }]))
-    expect(transfer).toHaveBeenCalledExactlyOnceWith('header-offline-source', 'header-offline-target')
+    expect(transfer).toHaveBeenCalledExactlyOnceWith('header-offline-source', 'header-offline-target', expect.any(Function))
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
     expect(navigate).not.toHaveBeenCalled()
     expect(reopenSession).toHaveBeenCalledOnce()

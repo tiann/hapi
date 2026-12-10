@@ -7,6 +7,7 @@ for (const scenario of [
     'unconfirmed reopen then deletion', 'removal before lost response', 'retained search',
     'dismissed sidebar recovery', 'retained archive guidance', 'full-pane Files reopen', 'full-pane Files recovery',
     'unselected sidebar recovery', 'background reopen in full-pane Files', 'background reopen in split Files',
+    'select source during sidebar reopen', 'background reopen in file preview',
 ] as const) {
     test(`keeps the selected view during reopen (${scenario})`, async ({ page }) => {
         const sourceId = 'original-chat'
@@ -28,13 +29,15 @@ for (const scenario of [
         let contextReads = 0
         let aliasReads = 0
         const unselectedRecovery = scenario === 'unselected sidebar recovery'
-        const sidebarRecovery = scenario === 'dismissed sidebar recovery' || unselectedRecovery
-        const lostResponse = scenario === 'removal before lost response' || sidebarRecovery
+        const selectDuringReopen = scenario === 'select source during sidebar reopen'
+        const sidebarRecovery = scenario === 'dismissed sidebar recovery' || unselectedRecovery || selectDuringReopen
+        const lostResponse = scenario === 'removal before lost response' || (sidebarRecovery && !selectDuringReopen)
         const retainedSearch = scenario === 'retained search'
         const filesRecovery = scenario === 'full-pane Files recovery'
         const filesReopen = scenario === 'full-pane Files reopen' || filesRecovery
-        const backgroundFiles = scenario === 'background reopen in full-pane Files' || scenario === 'background reopen in split Files'
-        const removeBeforeResponse = scenario === 'removal before response' || lostResponse || filesReopen
+        const filePreview = scenario === 'background reopen in file preview'
+        const backgroundFiles = scenario === 'background reopen in full-pane Files' || scenario === 'background reopen in split Files' || filePreview
+        const removeBeforeResponse = scenario === 'removal before response' || lostResponse || filesReopen || selectDuringReopen
         const isMerge = removeBeforeResponse || retainedSearch || backgroundFiles || scenario === 'retained archive guidance'
             || scenario === 'response without removal' || scenario === 'status check without removal'
         if (filesReopen) {
@@ -79,7 +82,8 @@ for (const scenario of [
             if (path === '/api/auth') return route.fulfill({ json: { token: `fixture.${payload}.signature`, user: { id: 'fixture' } } })
             if (path === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
             if (path === '/api/sessions') return route.fulfill({ json: {
-                sessions: deleted ? [] : [merged ? replacement : source, ...(unselectedRecovery ? [other] : [])],
+                sessions: deleted ? [] : [merged && !selectDuringReopen ? replacement : source,
+                    ...(unselectedRecovery || selectDuringReopen ? [other] : [])],
             } })
             if (path === `/api/sessions/${sourceId}/archive`) {
                 source.active = false
@@ -89,7 +93,7 @@ for (const scenario of [
             }
             if (path === `/api/sessions/${sourceId}/reopen`) {
                 reopenRequests += 1
-                merged = isMerge
+                merged = isMerge && !selectDuringReopen
                 await reopenResponse
                 if (lostResponse || filesRecovery || scenario === 'unconfirmed reopen then deletion' || scenario === 'status check without removal') return route.abort('failed')
                 return route.fulfill({ json: { ok: true, resumed: true, sessionId: isMerge ? targetId : sourceId } })
@@ -102,6 +106,16 @@ for (const scenario of [
             }
             if (path === `/api/sessions/${targetId}`) return route.fulfill({ json: { session: replacement } })
             if (path === `/api/sessions/${other.id}`) return route.fulfill({ json: { session: other } })
+            if (filePreview && path.endsWith('/git-status')) return route.fulfill({ json: {
+                success: true, stdout: '# branch.head main\n1 M. N... 100644 100644 100644 abc def example.txt\n',
+            } })
+            if (filePreview && path.endsWith('/git-diff-numstat')) return route.fulfill({ json: {
+                success: true, stdout: searchParams.get('staged') === 'true' ? '1\t1\texample.txt\n' : '',
+            } })
+            if (filePreview && path.endsWith('/git-diff-file')) return route.fulfill({ json: {
+                success: true, stdout: 'diff --git a/example.txt b/example.txt\n--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-old\n+preview text\n', stderr: '',
+            } })
+            if (filePreview && path.endsWith('/file')) return route.fulfill({ json: { success: true, content: 'preview text' } })
             if (path === `/api/sessions/${sourceId}/content-search`) return route.fulfill({ json: {
                 matches: [firstMatch, 'older-message-outside-window', secondMatch].map((messageId, index) => ({
                     messageId, seq: index + 1, role: 'user', createdAt: now, snippet: 'Transcript', truncated: false,
@@ -173,6 +187,27 @@ for (const scenario of [
             await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}/files$`))
             const filesSearch = page.getByPlaceholder('Search files')
             await expect(filesSearch).toBeVisible()
+            if (filePreview) {
+                await expect(page.getByText('example.txt', { exact: true })).toBeVisible()
+                await page.getByText('example.txt', { exact: true }).click()
+                await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}/file\\?`))
+                const search = new URL(page.url()).searchParams
+                const diff = page.getByText(/\+preview text/)
+                await expect(diff).toBeVisible()
+                await toasts.getByRole('button', { name: 'Reopen', exact: true }).click()
+                await expect.poll(() => reopenRequests).toBe(1)
+                finishReopen()
+                const enter = toasts.getByRole('link', { name: 'Enter session', exact: true })
+                await expect(enter).toBeVisible()
+                await expect(diff).toBeVisible()
+                await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}/file\\?`))
+                await enter.click()
+                await expect(page).toHaveURL(new RegExp(`/sessions/${targetId}/file\\?`))
+                expect(new URL(page.url()).searchParams.get('path')).toBe(search.get('path'))
+                expect(new URL(page.url()).searchParams.get('staged')).toBe('true')
+                await expect(diff).toBeVisible()
+                return
+            }
             await toasts.getByRole('button', { name: 'Reopen', exact: true }).click()
             await expect.poll(() => reopenRequests).toBe(1)
             finishReopen()
@@ -193,13 +228,18 @@ for (const scenario of [
         }
         const sourceRow = page.locator(`[data-session-row-id="${sourceId}"]`)
         if (sidebarRecovery) {
-            if (unselectedRecovery) await page.getByRole('button', { name: /Other chat/ }).click()
+            if (unselectedRecovery || selectDuringReopen) await page.getByRole('button', { name: /Other chat/ }).click()
             await sourceRow.getByRole('button', { name: /Original chat/ }).click({ button: 'right' })
             await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click()
         } else {
             await toasts.getByRole('button', { name: 'Reopen', exact: true }).click()
         }
         await expect.poll(() => reopenRequests).toBe(1)
+        if (selectDuringReopen) {
+            await sourceRow.getByRole('button', { name: /Original chat/ }).click()
+            await expect(page.getByText(`Transcript for ${sourceId}, message 24`, { exact: true })).toBeVisible()
+            merged = true
+        }
         if (unselectedRecovery) {
             await removeSource()
             finishReopen()

@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useMutation, useMutationState, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import { ReopenResponseError, type ApiClient } from '@/api/client'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session } from '@/types/api'
@@ -106,6 +106,22 @@ export function subscribeToReopenStart(queryClient: QueryClient, onStart: (sessi
     })
 }
 
+export function useBackgroundReopenPending(sessionId: string): boolean {
+    const connection = useIsCurrentToastConnection()
+    const pending = useMutationState({
+        filters: {
+            status: 'pending',
+            predicate: mutation => {
+                const [action] = mutation.options.mutationKey ?? []
+                const origin = mutation.state.variables as ReopenOrigin | undefined
+                return (action === 'session-reopen' || action === 'session-reopen-status') && !origin?.followReplacement
+            },
+        },
+        select: mutation => ({ id: mutation.options.mutationKey?.[1], connection: mutation.meta?.reopenConnection }),
+    })
+    return pending.some(attempt => attempt.id === sessionId && attempt.connection === connection)
+}
+
 export function useSessionActions(
     api: ApiClient | null,
     sessionId: string | null,
@@ -172,12 +188,15 @@ export function useSessionActions(
         }
     }
 
-    const preserveReplacementDraft = async (sourceId: string, targetId: string, archives: ReadonlySet<string>) => {
+    const preserveReplacementDraft = async (sourceId: string, targetId: string, archives: ReadonlySet<string>, canCommit?: () => boolean) => {
         if (sourceId !== targetId && !composerDraftWasHandedOff(sourceId)) {
-            retargetSharePendingTransfer(sourceId, targetId)
-            await transferReopenDraft(sourceId, targetId).catch((error: unknown) => {
+            if (!canCommit) retargetSharePendingTransfer(sourceId, targetId)
+            const transfer = canCommit ? transferReopenDraft(sourceId, targetId, canCommit) : transferReopenDraft(sourceId, targetId)
+            await transfer.catch((error: unknown) => {
+                if (canCommit && !canCommit()) throw new ReopenResponseError(error)
                 console.warn('[composer-draft] transfer failed after reopen', error)
             })
+            if (canCommit?.()) retargetSharePendingTransfer(sourceId, targetId)
         }
         if (!isCurrentConnection()) throw new Error('Connection changed')
         if (!archives.has(targetId)) return true
@@ -219,6 +238,7 @@ export function useSessionActions(
 
     const reopenMutation = useMutation<ReopenResult | null, Error, ReopenOptions | undefined>({
         mutationKey: sessionReopenMutationKey(sessionId),
+        meta: { reopenConnection: isCurrentConnection },
         mutationFn: options => withArchiveTracking(archives => withReopenLiveUpdates(queryClient, async updates => {
             if (!api || !sessionId || !isCurrentConnection()) {
                 throw new Error('Session unavailable')
@@ -280,26 +300,47 @@ export function useSessionActions(
 
     const reopenStatusMutation = useMutation<ReopenStatusResult | null, Error, ReopenOrigin | undefined>({
         mutationKey: sessionReopenStatusMutationKey(sessionId),
+        meta: { reopenConnection: isCurrentConnection },
         mutationFn: () => withArchiveTracking(async archives => {
             if (!api || !sessionId || !isCurrentConnection()) throw new Error('Session unavailable')
             const attempt = unconfirmed.get(sessionId)
             if (attempt) attempt.canRetryOffline = false
             let statusRead: { session: Session; canAnnounce: boolean }
             try {
-                statusRead = await readReopenWithLiveUpdates(queryClient, async () => {
-                    const { session } = await api.getSession(sessionId, {
+                statusRead = await readReopenWithLiveUpdates(queryClient, async updates => {
+                    const read = () => api.getSession(sessionId, {
                         fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
                     })
+                    let { session } = await read()
+                    const removedId = session.id
+                    const removal = updates.get(removedId)?.removal
+                    if (removal) {
+                        try {
+                            ({ session } = await read())
+                        } catch (error) {
+                            throw new ReopenResponseError(error)
+                        }
+                    }
+                    const canCommit = () => {
+                        const latestRemoval = updates.get(session.id)?.removal
+                        return isCurrentConnection() && (!latestRemoval || (session.id === removedId && latestRemoval === removal))
+                    }
                     if (!isCurrentConnection()) throw new Error('Connection changed')
-                    if (session.id !== sessionId) resolveReopenRoute(sessionId, session.id)
-                    return { session, canAnnounce: await preserveReplacementDraft(sessionId, session.id, archives) }
+                    if (!canCommit()) throw new ReopenResponseError(new Error('Replacement removed during status check'))
+                    const canAnnounce = await preserveReplacementDraft(sessionId, session.id, archives, canCommit)
+                    if (!canCommit()) throw new ReopenResponseError(new Error('Replacement removed during status check'))
+                    return { session, canAnnounce }
                 })
             } catch (error) {
                 if (archives.has(sessionId)) return null
+                if (isCurrentConnection() && isReopenUnconfirmed(error) && !unconfirmed.has(sessionId)) {
+                    unconfirmed.set(sessionId, { followReplacement: attempt?.followReplacement ?? false, canRetryOffline: false })
+                }
                 throw error
             }
             if (!isCurrentConnection()) throw new Error('Connection changed')
             const { session, canAnnounce } = statusRead
+            if (session.id !== sessionId) resolveReopenRoute(sessionId, session.id)
             if (!canAnnounce) {
                 unconfirmed.delete(sessionId)
                 return null
