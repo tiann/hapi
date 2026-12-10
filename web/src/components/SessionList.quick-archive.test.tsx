@@ -42,12 +42,12 @@ function renderList(sessions: SessionSummary[], api: Partial<ApiClient>, selecte
     toasts = []
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
     const onSelect = vi.fn()
-    const view = (rows: SessionSummary[] | null, selected: string | null) => (
+    const view = (rows: SessionSummary[] | null, selected: string | null, showDetail = true) => (
         <QueryClientProvider client={client}>
             <ToastProvider>
                 <I18nProvider>
                     <ToastProbe />
-                    {header ? <div data-testid="detail"><SessionHeader session={header} api={api as ApiClient} onBack={vi.fn()} /></div> : null}
+                    {header && showDetail ? <div data-testid="detail"><SessionHeader session={header} api={api as ApiClient} onBack={vi.fn()} /></div> : null}
                     {rows ? <SessionList sessions={rows} selectedSessionId={selected} onSelect={onSelect}
                         onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
                         api={api as ApiClient} /> : <h1>Settings</h1>}
@@ -56,7 +56,7 @@ function renderList(sessions: SessionSummary[], api: Partial<ApiClient>, selecte
         </QueryClientProvider>
     )
     const { container, rerender } = render(view(sessions, selectedSessionId))
-    return { client, container, onSelect, update: (rows: SessionSummary[] | null, selected = selectedSessionId) => rerender(view(rows, selected)) }
+    return { client, container, onSelect, update: (rows: SessionSummary[] | null, selected = selectedSessionId, showDetail = true) => rerender(view(rows, selected, showDetail)) }
 }
 
 function renderUpdatableRow(session: SessionSummary) {
@@ -376,6 +376,33 @@ describe('reopen from the session list', () => {
         expect(reopenSession).toHaveBeenCalledTimes(2)
     })
 
+    it('clears detail recovery when the sidebar takes it over', async () => {
+        const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
+            .mockRejectedValueOnce(new TypeError('Connection lost'))
+            .mockRejectedValueOnce(new ApiError('Runner offline', 503, 'no_machine_online', '{"error":"Runner offline"}'))
+        const session: Session = {
+            ...archived,
+            namespace: 'default', seq: 0, createdAt: 0, agentState: null, thinkingAt: 0,
+            modelReasoningEffort: null, serviceTier: null,
+            metadata: { path: '/work/app', host: 'runner', name: 'Archived chat' },
+        }
+        const getSession = vi.fn(async () => ({ session }))
+        const { container, update } = renderList([other, archived], { reopenSession, getSession }, archived.id, session)
+        const detail = within(screen.getByTestId('detail'))
+        fireEvent.click(detail.getByTitle('More actions'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+        expect(await detail.findByRole('button', { name: 'Check status' })).toBeVisible()
+
+        const row = container.querySelector<HTMLElement>(`[data-session-row-id="${archived.id}"]`)!
+        fireEvent.contextMenu(within(row).getByRole('button', { name: /Archived chat/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Check status' }))
+        fireEvent.click(await within(row).findByRole('button', { name: 'Retry' }))
+        expect(await within(row).findByRole('alert')).toHaveTextContent('Bring the HAPI runner online, then try again.')
+        expect(detail.queryByRole('button', { name: 'Check status' })).not.toBeInTheDocument()
+        update([other, archived], other.id, false)
+        expect(toasts.some(toast => toast.action?.label === 'Check status')).toBe(false)
+    })
+
     it('keeps checking the original offline session until the Hub resolves a replacement', async () => {
         const targetId = 'late-cursor-replacement'
         const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
@@ -669,17 +696,24 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it.each(['confirmed response', 'lost response'])('keeps the viewport when active-first sorting moves the reopened row after a %s', async outcome => {
+    it.each(['confirmed response', 'lost response', 'handoff to detail'])('keeps the viewport when active-first sorting moves the reopened row after %s', async outcome => {
         const reopenSession = vi.fn(async () => {
-            if (outcome === 'lost response') throw new TypeError('Connection lost')
+            if (outcome !== 'confirmed response') throw new TypeError('Connection lost')
             return { ok: true as const, sessionId: archived.id, resumed: true }
         })
         const later = makeSession({ id: 'later-chat', active: false, activeAt: -100_000 })
-        const { container, onSelect, update } = renderList([other, archived, later], { reopenSession }, other.id)
-        const row = screen.getByText('Archived chat').closest<HTMLElement>('[data-session-row-id]')!
+        const header: Session = {
+            ...archived,
+            namespace: 'default', seq: 0, createdAt: 0, agentState: null, thinkingAt: 0,
+            modelReasoningEffort: null, serviceTier: null,
+            metadata: { path: '/work/app', host: 'runner', name: 'Archived chat' },
+        }
+        const getSession = vi.fn(async () => ({ session: header }))
+        const { container, onSelect, update } = renderList([other, archived, later], { reopenSession, getSession }, other.id,
+            outcome === 'handoff to detail' ? header : undefined)
+        const row = container.querySelector<HTMLElement>(`[data-session-row-id="${archived.id}"]`)!
         const viewport = container.querySelector<HTMLElement>('.session-list-scrollbar-left')!
         const currentRow = screen.getByRole('button', { name: /Title current-chat/ })
-        mockResultVisibility(row, viewport)
         const reopenedIsFirst = () => Boolean((container.querySelector(`[data-session-row-id="${archived.id}"]`)
             ?.compareDocumentPosition(currentRow) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING)
         vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
@@ -694,7 +728,14 @@ describe('reopen from the session list', () => {
         expect(reopenedIsFirst()).toBe(false)
 
         startReopen()
-        expect(await within(row).findByText(outcome === 'lost response' ? 'Reopen status unknown' : 'Session reopened')).toBeVisible()
+        expect(await within(row).findByText(outcome === 'confirmed response' ? 'Session reopened' : 'Reopen status unknown')).toBeVisible()
+        if (outcome === 'handoff to detail') {
+            const detail = within(screen.getByTestId('detail'))
+            fireEvent.click(detail.getByTitle('More actions'))
+            fireEvent.click(screen.getByRole('menuitem', { name: 'Check status' }))
+            expect(await detail.findByRole('button', { name: 'Retry' })).toBeVisible()
+            expect(within(row).queryByRole('button', { name: 'Check status' })).not.toBeInTheDocument()
+        }
         update([other, { ...archived, active: true }, later])
         expect(viewport.scrollTop).toBe(170)
         expect(onSelect).not.toHaveBeenCalled()
@@ -702,7 +743,7 @@ describe('reopen from the session list', () => {
             await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: archived.id }]))
             act(() => toasts[0]?.action?.onClick())
             expect(onSelect).toHaveBeenCalledExactlyOnceWith(archived.id)
-        } else {
+        } else if (outcome === 'lost response') {
             await waitFor(() => expect(toasts).toMatchObject([{ action: { label: 'Check status' } }]))
             expect(reopenSession).toHaveBeenCalledOnce()
         }
@@ -921,6 +962,36 @@ describe('reopen from the session list', () => {
             vi.useRealTimers()
             saveDraft(archived.id, '')
             saveDraft(targetId, '')
+            clearDraftAttachments(archived.id)
+            clearDraftAttachments(targetId)
+        }
+    })
+
+    it('publishes stored files to an open offline replacement and uploads only after activation', async () => {
+        const targetId = 'open-offline-survivor'
+        clearDraftAttachments(targetId)
+        const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+        const getSession = vi.fn(async () => ({ session: { id: targetId, active: false } } as Awaited<ReturnType<ApiClient['getSession']>>))
+        renderList([other, archived], { reopenSession, getSession }, targetId)
+        const addAttachment = vi.fn(async (_file: File) => {})
+        const composer = renderHook(({ active }) => useComposerDraft(targetId, '', [], active, vi.fn(), addAttachment),
+            { initialProps: { active: false } })
+        saveDraftAttachments(archived.id, [{ id: 'offline-file', file: new File(['source'], 'source.txt') }])
+        try {
+            await waitFor(() => expect(composer.result.current.complete).toBe(true))
+            expect(composer.result.current.hasStoredAttachments).toBe(false)
+            startReopen()
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(() => expect(toasts[0]?.title).toBe('Replacement session is offline'))
+            await waitFor(() => expect(composer.result.current.hasStoredAttachments).toBe(true))
+            expect(addAttachment).not.toHaveBeenCalled()
+
+            composer.rerender({ active: true })
+            await waitFor(() => expect(addAttachment).toHaveBeenCalledOnce())
+            expect(addAttachment.mock.calls[0]?.[0].name).toBe('source.txt')
+        } finally {
+            composer.unmount()
             clearDraftAttachments(archived.id)
             clearDraftAttachments(targetId)
         }

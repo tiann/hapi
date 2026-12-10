@@ -6,7 +6,7 @@ import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
-import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedSessionLifecycle, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedSessionLifecycle, subscribeToReopenStart, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -324,6 +324,11 @@ export function SessionHeader(props: {
     useLayoutEffect(() => subscribeToConfirmedSessionLifecycle(queryClient, (id, action) => {
         if (id !== session.id || (action === 'reopen' && !unconfirmedNotice.current)) return
         if (!isCurrentConnection()) return
+        unconfirmedNotice.current = null
+        setReopenFeedback(null)
+    }), [isCurrentConnection, queryClient, session.id])
+    useLayoutEffect(() => subscribeToReopenStart(queryClient, (id, fromDetail) => {
+        if (fromDetail || id !== session.id || !isCurrentConnection()) return
         unconfirmedNotice.current = null
         setReopenFeedback(null)
     }), [isCurrentConnection, queryClient, session.id])

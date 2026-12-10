@@ -107,7 +107,14 @@ export function useComposerDraft(
                 setTextRef.current(text)
             },
             restoreMissingAttachments: async (files: File[]) => {
-                if (!canRestoreAttachments) return false
+                if (!canRestoreAttachments) {
+                    if (files.length > 0) {
+                        setHydration(current => current.sessionId === sessionId
+                            ? { ...current, hasStoredAttachments: true }
+                            : current)
+                    }
+                    return false
+                }
                 const visibleIds = new Set(attachmentsRef.current.map(attachment => attachment.id))
                 const pending = pendingAttachmentsRef.current
                 const missing = files.filter(file => {
@@ -189,20 +196,15 @@ export function useComposerDraft(
                 // adapter so schedule/exclusion UI still knows they exist.
                 void getDraftAttachments(sessionId).then((files) => {
                     if (disposed) return
-                    setHydration({
+                    setHydration(current => ({
                         sessionId,
                         complete: true,
                         restoredAny: restoreText,
-                        hasStoredAttachments: files.length > 0,
-                    })
+                        hasStoredAttachments: current.hasStoredAttachments || files.length > 0,
+                    }))
                 }).catch(() => {
                     if (disposed) return
-                    setHydration({
-                        sessionId,
-                        complete: true,
-                        restoredAny: restoreText,
-                        hasStoredAttachments: false,
-                    })
+                    setHydration(current => ({ ...current, complete: true, restoredAny: restoreText }))
                 })
                 return
             }

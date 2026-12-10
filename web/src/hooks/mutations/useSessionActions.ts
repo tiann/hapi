@@ -86,13 +86,14 @@ export function subscribeToConfirmedSessionLifecycle(queryClient: QueryClient, o
     })
 }
 
-export function subscribeToDetailReopen(queryClient: QueryClient, onStart: (sessionId: string) => void) {
+export function subscribeToReopenStart(queryClient: QueryClient, onStart: (sessionId: string, fromDetail: boolean) => void) {
     return queryClient.getMutationCache().subscribe(event => {
         if (event.type !== 'updated' || event.action.type !== 'pending') return
         const [kind, sessionId] = event.mutation.options.mutationKey ?? []
-        if (typeof sessionId !== 'string' || (kind !== 'session-reopen' && kind !== 'session-reopen-status')) return
+        if (typeof sessionId !== 'string'
+            || (kind !== sessionReopenMutationKey(null)[0] && kind !== sessionReopenStatusMutationKey(null)[0])) return
         const options = event.action.variables as ReopenOrigin | undefined
-        if (options?.fromDetail) onStart(sessionId)
+        onStart(sessionId, options?.fromDetail === true)
     })
 }
 

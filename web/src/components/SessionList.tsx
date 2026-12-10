@@ -16,7 +16,7 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
-import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedSessionLifecycle, subscribeToDetailReopen, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedSessionLifecycle, subscribeToReopenStart, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
@@ -2326,13 +2326,7 @@ export function SessionList(props: {
     const reopenFeedbackTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
     const reopenToastsShown = useRef(new WeakSet<ReopenResultFeedback>())
     const mountedList = useRef(true)
-    const reopeningIds = useMemo(() => {
-        const reopeningIds = new Set<string>()
-        for (const [id, feedback] of reopenFeedbackById) {
-            if (feedback.kind !== 'error') reopeningIds.add(id)
-        }
-        return reopeningIds
-    }, [reopenFeedbackById])
+    const reopeningIds = useMemo(() => new Set<string>(), [isCurrentConnection])
     const scrollContainerRef = useRef<HTMLDivElement>(null)
     const addReopenToast = useCallback((id: string, feedback: ReopenResultFeedback, replaceOnly = false) => {
         const hasReplacementLink = feedback.kind === 'error' && feedback.targetId !== undefined
@@ -2374,6 +2368,7 @@ export function SessionList(props: {
             return next
         })
         if (feedback?.kind === 'success') {
+            reopeningIds.add(id)
             reopenFeedbackTimers.current.set(id, setTimeout(() => {
                 reopenFeedbackTimers.current.delete(id)
                 setReopenFeedbackById(previous => {
@@ -2383,13 +2378,24 @@ export function SessionList(props: {
                 })
             }, REOPEN_SUCCESS_DURATION_MS))
         }
-    }, [addReopenToast, isCurrentConnection, removeReopenToast])
+    }, [addReopenToast, isCurrentConnection, removeReopenToast, reopeningIds])
     useLayoutEffect(() => subscribeToConfirmedSessionLifecycle(queryClient, (id, action) => {
+        if (!isCurrentConnection()) return
+        if (action === 'archive') reopeningIds.delete(id)
         if (action === 'archive' || unresolvedReopens.current.has(id)) setReopenFeedback(id, null)
-    }), [queryClient, setReopenFeedback])
-    useLayoutEffect(() => subscribeToDetailReopen(queryClient, id => {
-        if (unresolvedReopens.current.has(id)) setReopenFeedback(id, null)
-    }), [queryClient, setReopenFeedback])
+    }), [isCurrentConnection, queryClient, reopeningIds, setReopenFeedback])
+    useLayoutEffect(() => subscribeToReopenStart(queryClient, (id, fromDetail) => {
+        if (!isCurrentConnection()) return
+        reopeningIds.add(id)
+        if (fromDetail && unresolvedReopens.current.has(id)) setReopenFeedback(id, null)
+    }), [isCurrentConnection, queryClient, reopeningIds, setReopenFeedback])
+    useLayoutEffect(() => {
+        // The child scroll anchor sees the presence change before this cleanup.
+        for (const id of reopeningIds) {
+            const session = props.sessions.find(row => row.id === id)
+            if (!session || session.active) reopeningIds.delete(id)
+        }
+    }, [props.sessions, reopeningIds])
     useLayoutEffect(() => {
         mountedList.current = true
         setReopenFeedbackById(previous => previous.size ? new Map() : previous)
