@@ -56,7 +56,7 @@ import { ApiError } from '@/api/client'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { queryKeys } from '@/lib/query-keys'
 import { useAddToast, useIsCurrentToastConnection } from '@/lib/toast-context'
-import { subscribeToReopenResolution, subscribeToReopenStart, useBackgroundReopenPending } from '@/hooks/mutations/useSessionActions'
+import { subscribeToDefinitiveReopenFailure, subscribeToReopenResolution, subscribeToReopenStart, useBackgroundReopenPending } from '@/hooks/mutations/useSessionActions'
 import { subscribeToSessionRemoval } from '@/lib/sessionDetailRead'
 import type { Session } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
@@ -1103,6 +1103,11 @@ function SessionDetailRoute() {
             retainTranscript(session)
         }
     }), [isCurrentConnection, queryClient, retainSource, retainTranscript, session, sessionId])
+    useLayoutEffect(() => subscribeToDefinitiveReopenFailure(queryClient, isCurrentConnection, id => {
+        if (id !== sessionId || !isCurrentConnection()) return
+        setRetained(current => current?.session.id === id && current.connection === isCurrentConnection && !current.replacementId
+            ? null : current)
+    }), [isCurrentConnection, queryClient, sessionId])
     const updateRetained = useCallback((replacement?: string) => {
         const snapshot = captureTranscript()
         setRetained(current => {

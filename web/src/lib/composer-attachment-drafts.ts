@@ -1,3 +1,5 @@
+import { randomId } from '@/lib/randomId'
+
 const DB_NAME = 'hapi-composer-drafts'
 const DB_VERSION = 1
 const STORE = 'attachments'
@@ -12,18 +14,26 @@ type StoredAttachment = {
     path?: string
     previewUrl?: string
     uploadSessionId?: string
+    moveId?: string
 }
 
 type StoredAttachmentDraft = {
     sessionId: string
     files: StoredAttachment[]
     updatedAt: number
+    moveId?: string
 }
 
-type DraftWrite = { sessionId: string; record: StoredAttachmentDraft | null }
+export type AttachmentMoveRollback = {
+    id: string
+    savedTarget?: StoredAttachmentDraft
+    movedFileIds: ReadonlySet<string>
+    committed?: boolean
+}
 
-const cache = new Map<string, File[]>()
+const cache = new Map<string, StoredAttachmentDraft>()
 const restoredUploadMetadata = new WeakMap<File, RestoredUploadMetadata>()
+const attachmentMoves = new WeakMap<File, string>()
 const pendingWrites = new Map<string, Promise<void>>()
 
 export type AttachmentDraftInput = {
@@ -59,16 +69,6 @@ function openDb(): Promise<IDBDatabase> {
     })
 }
 
-function copyFile(file: File): File {
-    const copy = new File([file], file.name, {
-        type: file.type,
-        lastModified: file.lastModified,
-    })
-    const metadata = restoredUploadMetadata.get(file)
-    if (metadata) restoredUploadMetadata.set(copy, metadata)
-    return copy
-}
-
 function toStoredFile(attachment: AttachmentDraftInput): StoredAttachment {
     const file = attachment.file
     return {
@@ -80,6 +80,7 @@ function toStoredFile(attachment: AttachmentDraftInput): StoredAttachment {
         path: attachment.path,
         previewUrl: attachment.previewUrl,
         uploadSessionId: attachment.uploadSessionId,
+        moveId: attachmentMoves.get(file),
     }
 }
 
@@ -96,30 +97,30 @@ function toFile(file: StoredAttachment): File {
         previewUrl: file.previewUrl,
         uploadSessionId: file.uploadSessionId,
     })
+    if (file.moveId) attachmentMoves.set(restored, file.moveId)
     return restored
 }
 
-async function writeDrafts(writes: readonly DraftWrite[], prune: boolean): Promise<void> {
+function toDraftInput(file: StoredAttachment): AttachmentDraftInput {
+    const { id, path, previewUrl, uploadSessionId } = file
+    return { id, file: toFile(file), path, previewUrl, uploadSessionId }
+}
+
+function draftRecord(sessionId: string, files: StoredAttachment[]): StoredAttachmentDraft {
+    return { sessionId, files, updatedAt: Date.now() }
+}
+
+export function createAttachmentMoveRollback(): AttachmentMoveRollback {
+    return { id: randomId(), movedFileIds: new Set() }
+}
+
+async function writeDrafts(write: (store: IDBObjectStore) => void): Promise<void> {
     // No IndexedDB (tests / SSR): cache is already updated by the caller.
     if (typeof indexedDB === 'undefined') return
     const db = await openDb()
     await new Promise<void>((resolve, reject) => {
         const transaction = db.transaction(STORE, 'readwrite')
         const store = transaction.objectStore(STORE)
-        for (const { record, sessionId } of writes) {
-            if (record) store.put(record)
-            else store.delete(sessionId)
-        }
-        if (prune) {
-            const allRequest = store.getAll()
-            allRequest.onsuccess = () => {
-                const drafts = (allRequest.result as StoredAttachmentDraft[])
-                    .sort((a, b) => b.updatedAt - a.updatedAt)
-                for (const stale of drafts.slice(MAX_DRAFTS)) {
-                    store.delete(stale.sessionId)
-                }
-            }
-        }
         transaction.oncomplete = () => {
             db.close()
             resolve()
@@ -129,16 +130,52 @@ async function writeDrafts(writes: readonly DraftWrite[], prune: boolean): Promi
             reject(transaction.error ?? new Error('Composer draft transaction failed'))
         }
         transaction.onabort = transaction.onerror
+        write(store)
     })
 }
 
-function queueWrite(record: StoredAttachmentDraft | null, sessionId: string): void {
+function putDraft(store: IDBObjectStore, sessionId: string, record: StoredAttachmentDraft | undefined): void {
+    if (record) store.put(record)
+    else store.delete(sessionId)
+}
+
+function pruneDrafts(store: IDBObjectStore, shouldPrune: () => boolean = () => true, keepSessionId?: string): void {
+    const all = store.getAll()
+    all.onsuccess = () => {
+        if (!shouldPrune()) return
+        const drafts = (all.result as StoredAttachmentDraft[])
+            .filter(draft => draft.files.length)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+        for (const stale of drafts.slice(MAX_DRAFTS)) {
+            if (stale.sessionId !== keepSessionId) store.delete(stale.sessionId)
+        }
+    }
+}
+
+function queueWrite(record: StoredAttachmentDraft | undefined, sessionId: string): void {
     const previous = pendingWrites.get(sessionId) ?? Promise.resolve()
-    const next = previous.catch(() => {}).then(() => writeDrafts([{ record, sessionId }], record !== null))
+    const next = previous.catch(() => {}).then(() => writeDrafts(store => {
+        putDraft(store, sessionId, record)
+        if (record) pruneDrafts(store)
+    }))
     pendingWrites.set(sessionId, next)
     void next.catch(() => {}).finally(() => {
         if (pendingWrites.get(sessionId) === next) pendingWrites.delete(sessionId)
     })
+}
+
+function targetBeforeMove(current: StoredAttachmentDraft | undefined, move: AttachmentMoveRollback): StoredAttachmentDraft | undefined {
+    if (!current) return undefined
+    if (current.moveId === move.id) return move.savedTarget
+    // A later composer save can carry forward files it has yet to display.
+    // Only those files still carry the move ID.
+    const before = new Map(move.savedTarget?.files.map(file => [file.id, file]))
+    const files = current.files.flatMap(file => {
+        if (file.moveId !== move.id) return [file]
+        const original = before.get(file.id)
+        return original ? [original] : []
+    })
+    return files.length ? { ...current, files } : undefined
 }
 
 /** Reverse an already committed handoff without pruning a third session's draft. */
@@ -146,24 +183,28 @@ export async function restoreDraftAttachmentMove(
     sourceSessionId: string,
     targetSessionId: string,
     readSourceAttachments: () => readonly AttachmentDraftInput[],
-    savedTargetAttachments: readonly AttachmentDraftInput[],
+    rollback: AttachmentMoveRollback,
 ): Promise<readonly AttachmentDraftInput[]> {
     const sessionIds = [targetSessionId, sourceSessionId]
     const previousSource = cache.get(sourceSessionId)
     const previousTarget = cache.get(targetSessionId)
-    const restoring = awaitPendingWrites(...sessionIds).then(async () => {
+    const restoring = awaitPendingWrites(...sessionIds).catch(() => {}).then(async () => {
         const sourceAttachments = readSourceAttachments()
-        const entries = [
-            { sessionId: targetSessionId, files: savedTargetAttachments.map(toStoredFile), previous: previousTarget },
-            { sessionId: sourceSessionId, files: sourceAttachments.map(toStoredFile), previous: previousSource },
-        ]
-        const updatedAt = Date.now()
-        await writeDrafts(entries.map(({ sessionId, files }) => ({
-            sessionId, record: files.length ? { sessionId, files, updatedAt } : null,
-        })), false)
-        for (const { sessionId, files, previous } of entries) {
-            if (cache.get(sessionId) === previous) setCachedFiles(sessionId, files.map(toFile))
-        }
+        const source = draftRecord(sourceSessionId, sourceAttachments.map(toStoredFile))
+        const cachedTarget = targetBeforeMove(cache.get(targetSessionId), rollback)
+        if (cache.get(sourceSessionId) === previousSource) cacheDraft(source)
+        const restoredTarget = cachedTarget ?? draftRecord(targetSessionId, [])
+        if (cache.get(targetSessionId) === previousTarget) cacheDraft(restoredTarget)
+        await writeDrafts(store => {
+            const request = store.get(targetSessionId)
+            request.onsuccess = () => {
+                const current = request.result as StoredAttachmentDraft | undefined
+                const target = targetBeforeMove(current, rollback)
+                putDraft(store, targetSessionId, target)
+                putDraft(store, sourceSessionId, source.files.length ? source : undefined)
+                if (cache.get(targetSessionId) === restoredTarget) cacheDraft(target ?? draftRecord(targetSessionId, []))
+            }
+        })
         return sourceAttachments
     })
     const pending = restoring.then(() => {})
@@ -178,17 +219,21 @@ export async function restoreDraftAttachmentMove(
 
 async function awaitPendingWrites(...sessionIds: string[]): Promise<void> {
     const unique = [...new Set(sessionIds)]
-    await Promise.all(unique.map(async (sessionId) => {
+    const results = await Promise.allSettled(unique.map(async (sessionId) => {
         const pending = pendingWrites.get(sessionId)
         // Propagate IndexedDB failures — same-target corrective writes must not
         // look durable when the queued transaction rejected.
         if (pending) await pending
     }))
+    for (const result of results) {
+        if (result.status === 'rejected') throw result.reason
+    }
 }
 
-function setCachedFiles(sessionId: string, files: File[]): void {
+function cacheDraft(record: StoredAttachmentDraft): void {
+    const { sessionId } = record
     cache.delete(sessionId)
-    cache.set(sessionId, files)
+    cache.set(sessionId, record)
     while (cache.size > MAX_DRAFTS) {
         const oldest = cache.keys().next().value as string | undefined
         if (!oldest) break
@@ -201,7 +246,7 @@ export async function getDraftAttachments(
     options: { throwOnError?: boolean } = {},
 ): Promise<File[]> {
     const cached = cache.get(sessionId)
-    if (cached) return cached.map(copyFile)
+    if (cached) return cached.files.map(toFile)
 
     try {
         const db = await openDb()
@@ -217,9 +262,8 @@ export async function getDraftAttachments(
                 reject(transaction.error ?? new Error('Composer draft transaction failed'))
             }
         })
-        const files = record?.files.map(toFile) ?? []
-        if (files.length > 0) setCachedFiles(sessionId, files)
-        return files
+        if (record && !cache.has(sessionId)) cacheDraft(record)
+        return (cache.get(sessionId) ?? record)?.files.map(toFile) ?? []
     } catch (error) {
         if (options.throwOnError) throw error
         return []
@@ -236,28 +280,16 @@ export function saveDraftAttachments(
         const savingIds = new Set(attachments.map(attachment => attachment.id))
         // A move publishes its files to the cache before the transaction settles.
         // Preserve files the composer has yet to see, while honoring removals.
-        for (const file of cache.get(sessionId) ?? []) {
-            const metadata = getRestoredUploadMetadata(file)
-            if (metadata && !options.observedIds.has(metadata.id) && !savingIds.has(metadata.id)) {
-                storedFiles.push(toStoredFile({ ...metadata, file }))
+        for (const file of cache.get(sessionId)?.files ?? []) {
+            if (!options.observedIds.has(file.id) && !savingIds.has(file.id)) {
+                storedFiles.push(file)
             }
         }
     }
-    if (storedFiles.length === 0) {
-        // Keep an empty cache entry as a tombstone until the queued IndexedDB
-        // delete completes, so a fast remount cannot read and restore stale files.
-        setCachedFiles(sessionId, [])
-        queueWrite(null, sessionId)
-        return
-    }
-
-    const copies = storedFiles.map(toFile)
-    setCachedFiles(sessionId, copies)
-    queueWrite({
-        sessionId,
-        files: storedFiles,
-        updatedAt: Date.now(),
-    }, sessionId)
+    // Cache an empty record until the queued delete completes.
+    const record = draftRecord(sessionId, storedFiles)
+    cacheDraft(record)
+    queueWrite(storedFiles.length ? record : undefined, sessionId)
 }
 
 /**
@@ -271,6 +303,7 @@ export async function moveDraftAttachments(
     targetSessionId: string,
     resolveAttachments: () => AttachmentDraftInput[],
     canCommit?: () => boolean,
+    rollback?: AttachmentMoveRollback,
 ): Promise<AttachmentDraftInput[]> {
     if (sourceSessionId === targetSessionId) {
         const attachments = resolveAttachments()
@@ -285,36 +318,60 @@ export async function moveDraftAttachments(
     const attachments = resolveAttachments()
     if (canCommit && !canCommit()) throw new Error('Draft replacement is no longer available')
     const storedFiles = attachments.map(toStoredFile)
-    const copies = storedFiles.map(toFile)
+    const previousSource = cache.get(sourceSessionId)
+    const previousTarget = cache.get(targetSessionId)
+    const sourceTombstone = draftRecord(sourceSessionId, [])
+    const stagedTarget = draftRecord(targetSessionId, storedFiles)
+    let publishedTarget = stagedTarget
+    const targetRecord = (current?: StoredAttachmentDraft): StoredAttachmentDraft => {
+        let files = storedFiles
+        if (rollback) {
+            if (current?.moveId !== rollback.id) {
+                const saved = targetBeforeMove(current, rollback)
+                // Keep a replacement save made during a prior write, including removals.
+                if (rollback.committed) {
+                    const latest = new Map(saved?.files.map(file => [file.id, file]))
+                    for (const file of files) {
+                        if (rollback.movedFileIds.has(file.id)) latest.set(file.id, file)
+                    }
+                    files = [...latest.values()]
+                }
+                rollback.savedTarget = saved
+            }
+            const savedIds = new Set(rollback.savedTarget?.files.map(file => file.id))
+            // Track both transferred source files and any unsaved target picks
+            // introduced by this write. A later explicit save can keep those picks.
+            files = files.map(file => rollback.movedFileIds.has(file.id) || !savedIds.has(file.id)
+                ? { ...file, moveId: rollback.id } : file)
+        }
+        return { ...stagedTarget, files, moveId: rollback?.id }
+    }
 
-    const previousSource = cache.has(sourceSessionId)
-        ? (cache.get(sourceSessionId) ?? []).map(copyFile)
-        : null
-    const previousTarget = cache.has(targetSessionId)
-        ? (cache.get(targetSessionId) ?? []).map(copyFile)
-        : null
-
-    setCachedFiles(targetSessionId, copies)
+    if (!rollback) cacheDraft(stagedTarget)
     // Tombstone the source immediately so unmount cleanup / remount cannot
     // re-read and re-persist the obsolete session id while the commit runs.
-    setCachedFiles(sourceSessionId, [])
+    cacheDraft(sourceTombstone)
 
     // Environments without IndexedDB (tests / SSR) stay memory-only, matching
     // saveDraftAttachments. Real IDB open/transaction failures must not look durable.
     if (typeof indexedDB === 'undefined') {
+        if (rollback) {
+            const record = targetRecord(previousTarget)
+            rollback.committed = true
+            cacheDraft(record)
+            return record.files.map(toDraftInput)
+        }
         return attachments
     }
 
     const restoreCaches = () => {
-        if (previousSource === null) {
-            cache.delete(sourceSessionId)
-        } else {
-            setCachedFiles(sourceSessionId, previousSource)
+        if (cache.get(sourceSessionId) === sourceTombstone) {
+            if (previousSource) cacheDraft(previousSource)
+            else cache.delete(sourceSessionId)
         }
-        if (previousTarget === null) {
-            cache.delete(targetSessionId)
-        } else {
-            setCachedFiles(targetSessionId, previousTarget)
+        if (cache.get(targetSessionId) === publishedTarget) {
+            if (previousTarget) cacheDraft(previousTarget)
+            else cache.delete(targetSessionId)
         }
     }
 
@@ -324,35 +381,35 @@ export async function moveDraftAttachments(
             db.close()
             throw new Error('Draft replacement is no longer available')
         }
+        let record = stagedTarget
+        const savedTarget = rollback?.savedTarget
         await new Promise<void>((resolve, reject) => {
             const transaction = db.transaction(STORE, 'readwrite')
             const store = transaction.objectStore(STORE)
-            // Delete the source before put/prune so a full 50-draft store does not
-            // briefly look like 51 rows and evict an unrelated session.
-            store.delete(sourceSessionId)
-            if (attachments.length === 0) {
-                store.delete(targetSessionId)
-            } else {
-                store.put({
-                    sessionId: targetSessionId,
-                    files: storedFiles,
-                    updatedAt: Date.now(),
-                })
-            }
-            if (storedFiles.length || canCommit) {
-                const allRequest = store.getAll()
-                allRequest.onsuccess = () => {
+            const move = (current?: StoredAttachmentDraft) => {
+                // Count the source deletion before applying retention to the target.
+                record = targetRecord(current)
+                store.delete(sourceSessionId)
+                // Keep the move marker when it replaced a saved draft with an empty one.
+                putDraft(store, targetSessionId, record.files.length || (rollback && current) ? record : undefined)
+                if (!record.files.length && !canCommit) return
+                pruneDrafts(store, () => {
                     if (canCommit && !canCommit()) {
                         transaction.abort()
-                        return
+                        return false
                     }
-                    const drafts = (allRequest.result as StoredAttachmentDraft[])
-                        .sort((a, b) => b.updatedAt - a.updatedAt)
-                    for (const stale of drafts.slice(MAX_DRAFTS)) {
-                        if (stale.sessionId === targetSessionId) continue
-                        store.delete(stale.sessionId)
+                    if (rollback && cache.get(targetSessionId) === previousTarget) {
+                        publishedTarget = record
+                        cacheDraft(record)
                     }
-                }
+                    return true
+                }, targetSessionId)
+            }
+            if (rollback) {
+                const previous = store.get(targetSessionId)
+                previous.onsuccess = () => move(previous.result)
+            } else {
+                move()
             }
             transaction.oncomplete = () => {
                 db.close()
@@ -363,8 +420,14 @@ export async function moveDraftAttachments(
                 reject(transaction.error ?? new Error('Composer draft move failed'))
             }
             transaction.onabort = transaction.onerror
+        }).catch(error => {
+            if (rollback) rollback.savedTarget = savedTarget
+            throw error
         })
-        return attachments
+        if (!rollback) return attachments
+        rollback.committed = true
+        if (cache.get(targetSessionId) === previousTarget) cacheDraft(record)
+        return record.files.map(toDraftInput)
     } catch (error) {
         restoreCaches()
         if (canCommit && !canCommit()) throw new Error('Draft replacement is no longer available')

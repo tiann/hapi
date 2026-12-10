@@ -505,6 +505,77 @@ describe('reopen from the session list', () => {
         clearDraftAttachments(survivingId)
     })
 
+    it.each(['resuming', 'quarantined'] as const)('keeps a draft on the source while a replacement is %s', async state => {
+        const targetId = 'unconfirmed-replacement'
+        const finalId = 'final-ready-replacement'
+        const target: Session = { ...makeSession({ id: targetId }), namespace: 'default', seq: 0,
+            createdAt: 0, agentState: null, thinkingAt: 0, serviceTier: null, modelReasoningEffort: null,
+            metadata: { path: '/work/app', host: 'runner', ptyResumeAttempt: { state, machineId: 'runner', startedAt: 1 } } }
+        const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+        const getSession = vi.fn<ApiClient['getSession']>()
+            .mockResolvedValueOnce({ session: target })
+            .mockResolvedValueOnce({ session: { ...target, id: finalId, metadata: { path: '/work/app', host: 'runner' } } })
+        renderList([other, archived], { reopenSession, getSession }, other.id)
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(archived.id, 'Keep until ready')
+        saveDraftAttachments(archived.id, [{ id: 'ready-file', file: new File(['ready'], 'ready.txt') }])
+        clearDraftAttachments(targetId)
+        clearDraftAttachments(finalId)
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]?.body).toContain(state === 'resuming' ? 'still processing' : 'could not clean up'))
+        expect(getDraft(archived.id)).toBe('Keep until ready')
+        expect(getDraft(targetId)).toBe('')
+        expect(await getDraftAttachments(targetId)).toEqual([])
+
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Session reopened', sessionId: finalId }))
+        expect(getDraft(finalId)).toBe('Keep until ready')
+        expect((await getDraftAttachments(finalId)).map(file => file.name)).toEqual(['ready.txt'])
+        expect(reopenSession).toHaveBeenCalledOnce()
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(finalId, '')
+        clearDraftAttachments(finalId)
+    })
+
+    it('keeps the source draft when a readiness event arrives during a status-check handoff', async () => {
+        const targetId = 'replacement-readiness-changed'
+        const target: Session = { ...makeSession({ id: targetId }), namespace: 'default', seq: 0,
+            createdAt: 0, agentState: null, thinkingAt: 0, serviceTier: null, modelReasoningEffort: null,
+            metadata: { path: '/work/app', host: 'runner' } }
+        const getSession = vi.fn<ApiClient['getSession']>().mockResolvedValue({ session: target })
+        const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+        const { client } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        const transfer = composerDraft.transferReopenDraft
+        vi.spyOn(composerDraft, 'transferReopenDraft').mockImplementationOnce(async (...args) => {
+            observeSessionDetail(client, targetId, { metadata: { version: 1, value: {
+                ...target.metadata!, ptyResumeAttempt: { state: 'resuming', machineId: 'runner', startedAt: 1 },
+            } } })
+            await transfer(...args)
+        })
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(archived.id, 'Still waiting')
+        saveDraftAttachments(archived.id, [{ id: 'waiting-file', file: new File(['waiting'], 'waiting.txt') }])
+        clearDraftAttachments(targetId)
+        try {
+            startReopen()
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(() => expect(composerDraft.transferReopenDraft).toHaveBeenCalledOnce())
+            await waitFor(() => expect(client.isMutating()).toBe(0))
+            expect(toasts[0]).toMatchObject({ title: 'Reopen status unknown', action: { label: 'Check status' } })
+            expect(getDraft(archived.id)).toBe('Still waiting')
+            expect((await getDraftAttachments(archived.id)).map(file => file.name)).toEqual(['waiting.txt'])
+            expect(getDraft(targetId)).toBe('')
+            expect(await getDraftAttachments(targetId)).toEqual([])
+        } finally {
+            forgetComposerDraftHandoff(archived.id)
+            saveDraft(archived.id, '')
+            clearDraftAttachments(archived.id)
+        }
+    })
+
     it.each(['POST response', 'draft transfer', 'redirect to a survivor'])('recovers from replacement deletion during the %s', async phase => {
         const targetId = 'removed-reopen-target'
         const survivorId = 'reopen-target-survivor'

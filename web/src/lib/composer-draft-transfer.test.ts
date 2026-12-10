@@ -8,11 +8,12 @@ const mocks = vi.hoisted(() => ({
     getDraftAttachments: vi.fn(),
     getRestoredUploadMetadata: vi.fn(),
     saveDraftAttachments: vi.fn(),
+    createAttachmentMoveRollback: () => ({ id: 'draft-move', movedFileIds: new Set<string>() }),
     restoreDraftAttachmentMove: vi.fn(async (
         _source: string,
         _target: string,
         readSource: () => readonly { id: string; file: File }[],
-        _savedTarget: readonly { id: string; file: File }[],
+        _rollback: { id: string; movedFileIds: ReadonlySet<string> },
     ) => readSource()),
     moveDraftAttachments: vi.fn(async (
         _source: string,
@@ -28,6 +29,7 @@ vi.mock('@/lib/composer-drafts', () => ({
 }))
 vi.mock('@/lib/composer-attachment-drafts', () => ({
     getDraftAttachments: mocks.getDraftAttachments,
+    createAttachmentMoveRollback: mocks.createAttachmentMoveRollback,
     getRestoredUploadMetadata: mocks.getRestoredUploadMetadata,
     saveDraftAttachments: mocks.saveDraftAttachments,
     moveDraftAttachments: mocks.moveDraftAttachments,
@@ -105,8 +107,10 @@ describe('transferComposerDraft', () => {
 
         await expect(transferComposerDraft('source-a', 'target-a', [], { canCommit: () => targetAvailable }))
             .rejects.toThrow('Draft replacement is no longer available')
-        expect(mocks.moveDraftAttachments).toHaveBeenNthCalledWith(1, 'source-a', 'target-a', expect.any(Function), expect.any(Function))
-        expect(mocks.restoreDraftAttachmentMove).toHaveBeenCalledExactlyOnceWith('source-a', 'target-a', expect.any(Function), [])
+        expect(mocks.moveDraftAttachments).toHaveBeenNthCalledWith(1, 'source-a', 'target-a', expect.any(Function), expect.any(Function), expect.anything())
+        expect(mocks.restoreDraftAttachmentMove).toHaveBeenCalledExactlyOnceWith('source-a', 'target-a', expect.any(Function), {
+            id: 'draft-move', movedFileIds: new Set(['source-file']),
+        })
         expect(await mocks.restoreDraftAttachmentMove.mock.results[0]?.value).toEqual([{ id: 'source-file', file }])
         expect(mocks.saveDraft).toHaveBeenCalledWith('source-a', 'source text')
         expect(mocks.clearDraft).not.toHaveBeenCalled()

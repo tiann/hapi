@@ -2,14 +2,16 @@ import { expect, test } from '@playwright/test'
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } })
 
-for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replacement file', 'saved replacement draft'] as const) {
+for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replacement file', 'saved replacement draft', 'replacement edited during handoff'] as const) {
     test(`keeps all existing attachment drafts at the retention cap (${outcome})`, async ({ page }) => {
         await page.goto('/e2e-fixtures/scratchlist-fixture.html')
         const result = await page.evaluate(async outcome => {
             const transferModule = '/src/lib/composer-draft-transfer.ts'
             const draftsModule = '/src/lib/composer-drafts.ts'
+            const attachmentModule = '/src/lib/composer-attachment-drafts.ts'
             const { transferComposerDraft, setComposerDraftSnapshot, clearComposerDraftSnapshot } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
             const { saveDraft, getDraft } = await import(draftsModule) as typeof import('../web/src/lib/composer-drafts')
+            const { getDraftAttachments, saveDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
             const db = await new Promise<IDBDatabase>((resolve, reject) => {
                 const request = indexedDB.open('hapi-composer-drafts', 1)
                 request.onupgradeneeded = () => request.result.createObjectStore('attachments', { keyPath: 'sessionId' })
@@ -18,15 +20,16 @@ for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replac
             })
             const sourceId = 'source'
             const targetId = 'replacement'
-            const hasSavedTarget = outcome === 'saved replacement draft'
-            const hasLiveTarget = hasSavedTarget || outcome === 'unsaved replacement file'
+            const editTarget = outcome === 'replacement edited during handoff'
+            const hasSavedTarget = outcome === 'saved replacement draft' || editTarget
+            const hasLiveTarget = outcome === 'saved replacement draft' || outcome === 'unsaved replacement file'
             const kept = Array.from({ length: hasSavedTarget ? 48 : 49 }, (_, index) => `keep-${index}`)
             await new Promise<void>((resolve, reject) => {
                 const transaction = db.transaction('attachments', 'readwrite')
                 const store = transaction.objectStore('attachments')
                 for (const [index, sessionId] of [...kept, sourceId, ...(hasSavedTarget ? [targetId] : [])].entries()) {
                     store.put({ sessionId, updatedAt: sessionId === sourceId && outcome !== 'commit' ? 0 : index + 1,
-                        files: [{ id: 'draft', name: `${sessionId}.txt`, type: 'text/plain', lastModified: 0, blob: new Blob([sessionId]) }] })
+                        files: [{ id: `${sessionId}-file`, name: `${sessionId}.txt`, type: 'text/plain', lastModified: 0, blob: new Blob([sessionId]) }] })
                 }
                 transaction.oncomplete = () => resolve()
                 transaction.onerror = () => reject(transaction.error)
@@ -39,9 +42,18 @@ for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replac
             let checks = 0
             try {
                 await transferComposerDraft(sourceId, targetId, [], {
-                    preserveTargetAttachments: hasLiveTarget,
+                    preserveTargetAttachments: hasLiveTarget || editTarget,
                     // Reject the transaction's final check, or the first check after it commits.
-                    canCommit: () => outcome === 'commit' || ++checks < (outcome === 'abort' ? 4 : 5),
+                    canCommit: () => {
+                        if (outcome === 'commit') return true
+                        checks += 1
+                        if (editTarget && checks === 4) {
+                            saveDraftAttachments(targetId, [{ id: 'new-pick', file: new File(['edit'], 'new-pick.txt') }], {
+                                observedIds: new Set([`${targetId}-file`]),
+                            })
+                        }
+                        return checks < (outcome === 'abort' ? 4 : 5)
+                    },
                 })
             } catch (error) {
                 if (!(error instanceof Error) || error.message !== 'Draft replacement is no longer available') throw error
@@ -61,15 +73,13 @@ for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replac
             if (hasLiveTarget) {
                 const probeId = 'live-target-probe'
                 await transferComposerDraft(targetId, probeId)
-                const attachmentModule = '/src/lib/composer-attachment-drafts.ts'
-                const { getDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
                 liveTargetFiles = (await getDraftAttachments(probeId)).map(file => file.name)
             }
             clearComposerDraftSnapshot(targetId)
             return { aborted, ids: rows.map(row => row.sessionId), names: rows.find(row => row.sessionId === draftId)?.files.map(file => file.name), text, targetFiles, liveTargetFiles }
         }, outcome)
         const expectedDraft = outcome === 'commit' ? 'replacement' : 'source'
-        const hasSavedTarget = outcome === 'saved replacement draft'
+        const hasSavedTarget = outcome === 'saved replacement draft' || outcome === 'replacement edited during handoff'
         expect(result.aborted).toBe(outcome !== 'commit')
         expect(result.ids.sort()).toEqual([
             ...Array.from({ length: hasSavedTarget ? 48 : 49 }, (_, index) => `keep-${index}`),
@@ -77,8 +87,8 @@ for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replac
         ].sort())
         expect(result.names).toEqual(['source.txt'])
         expect(result.text).toBe('Unsent draft')
-        if (hasSavedTarget) expect(result.targetFiles).toEqual(['replacement.txt'])
-        if (hasSavedTarget || outcome === 'unsaved replacement file') expect(result.liveTargetFiles).toEqual(['live.txt'])
+        if (hasSavedTarget) expect(result.targetFiles).toEqual([outcome === 'replacement edited during handoff' ? 'new-pick.txt' : 'replacement.txt'])
+        if (outcome === 'saved replacement draft' || outcome === 'unsaved replacement file') expect(result.liveTargetFiles).toEqual(['live.txt'])
     })
 }
 
@@ -90,6 +100,7 @@ for (const scenario of [
     'select source during sidebar reopen', 'background reopen in file preview', 'background reopen in terminal',
     'chat header reopen', 'chat header recovery',
     'replacement changes during background reopen in Files',
+    'remote merge after definitive reopen failure',
 ] as const) {
     test(`keeps the selected view during reopen (${scenario})`, async ({ page }) => {
         const sourceId = 'original-chat'
@@ -124,6 +135,7 @@ for (const scenario of [
         const chatHeaderRecovery = scenario === 'chat header recovery'
         const chatHeaderReopen = scenario === 'chat header reopen' || chatHeaderRecovery
         const replacementChanges = scenario === 'replacement changes during background reopen in Files'
+        const remoteMergeAfterFailure = scenario === 'remote merge after definitive reopen failure'
         const backgroundFiles = scenario === 'background reopen in full-pane Files' || scenario === 'background reopen in split Files' || filePreview || replacementChanges
         const removeBeforeResponse = scenario === 'removal before response' || lostResponse || filesReopen || selectDuringReopen || chatHeaderReopen
         const isMerge = removeBeforeResponse || retainedSearch || backgroundFiles || terminalReopen || scenario === 'retained archive guidance'
@@ -183,6 +195,7 @@ for (const scenario of [
                 reopenRequests += 1
                 merged = isMerge && !selectDuringReopen
                 await reopenResponse
+                if (remoteMergeAfterFailure) return route.fulfill({ status: 503, json: { code: 'no_machine_online' } })
                 if (lostResponse || filesRecovery || chatHeaderRecovery || scenario === 'unconfirmed reopen then deletion' || scenario === 'status check without removal') return route.abort('failed')
                 return route.fulfill({ json: { ok: true, resumed: true, sessionId: isMerge ? targetId : sourceId } })
             }
@@ -303,6 +316,17 @@ for (const scenario of [
         await page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true }).click()
         const toasts = page.locator('.hapi-toast-stack')
         await expect(toasts.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible()
+        if (remoteMergeAfterFailure) {
+            await toasts.getByRole('button', { name: 'Reopen', exact: true }).click()
+            await expect.poll(() => reopenRequests).toBe(1)
+            finishReopen()
+            await expect(page.getByText('Bring the HAPI runner online, then try again.', { exact: true })).toBeVisible()
+            merged = true
+            await removeSource()
+            await expect(page).toHaveURL(new RegExp(`/sessions/${targetId}$`))
+            await expect(page.getByText(`Transcript for ${targetId}, message 24`, { exact: true })).toBeVisible()
+            return
+        }
         if (chatHeaderReopen) {
             const originalUrl = new RegExp(`/sessions/${sourceId}$`)
             await page.getByRole('button', { name: 'More actions', exact: true }).last().click()

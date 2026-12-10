@@ -69,15 +69,34 @@ export function useArchiveSessionWithRecoveryCleanup() {
     }
 }
 
-function classifyReopenStatus(session: Session): ReopenStatus {
-    const piAttempt = session.metadata?.piResumeAttempt?.state
-    const ptyAttempt = session.metadata?.ptyResumeAttempt?.state
+function readReopenReadiness(metadata: Session['metadata'] | undefined): 'pending' | 'quarantined' | undefined {
+    const piAttempt = metadata?.piResumeAttempt?.state
+    const ptyAttempt = metadata?.ptyResumeAttempt?.state
     // The runner can connect before native resume is ready. The Hub keeps the
     // attempt marker until readiness or cleanup is confirmed.
     if (piAttempt === 'quarantined' || ptyAttempt === 'quarantined') return 'quarantined'
-    if (piAttempt || ptyAttempt || session.metadata?.codexResumePending) return 'pending'
+    return piAttempt || ptyAttempt || metadata?.codexResumePending ? 'pending' : undefined
+}
+
+function classifyReopenStatus(session: Session): ReopenStatus {
+    const readiness = readReopenReadiness(session.metadata)
+    if (readiness) return readiness
     if (session.active) return 'online'
     return session.metadata?.lifecycleState === 'archived' ? 'archived' : 'offline'
+}
+
+function isReopenStillStarting(status: ReopenStatus): boolean {
+    return status === 'pending' || status === 'quarantined'
+}
+
+export function subscribeToDefinitiveReopenFailure(client: QueryClient, connection: () => boolean, onFailure: (sessionId: string) => void) {
+    return client.getMutationCache().subscribe(event => {
+        if (event.type !== 'updated' || event.action.type !== 'error' || event.mutation.meta?.reopenConnection !== connection) return
+        const [kind, id] = event.mutation.options.mutationKey ?? []
+        if (kind === sessionReopenMutationKey(null)[0] && typeof id === 'string' && !isReopenUnconfirmed(event.action.error)) {
+            onFailure(id)
+        }
+    })
 }
 
 export function subscribeToConfirmedSessionLifecycle(queryClient: QueryClient, onConfirmed: (sessionId: string, action: 'archive' | 'reopen') => void) {
@@ -276,7 +295,8 @@ export function useSessionActions(
                 const removal = updates.get(returnedId)?.removal
                 const needsVerification = () => {
                     const live = updates.get(returnedId)
-                    return live?.active === false || live?.metadata?.value?.lifecycleState === 'archived'
+                    const metadata = live?.metadata?.value
+                    return live?.active === false || metadata?.lifecycleState === 'archived' || Boolean(readReopenReadiness(metadata))
                 }
                 if (!isCurrentConnection()) throw new Error('Connection changed')
                 if (!removal && !needsVerification()) {
@@ -300,17 +320,17 @@ export function useSessionActions(
                     const targetId = verified.id
                     const checkedRemoval = targetId === returnedId ? removal : undefined
                     if (!isCurrentConnection()) return null
-                    const verifiedStatus = classifyReopenStatus(applyReopenLiveUpdate(verified, updates))
-                    if (verifiedStatus === 'pending' || verifiedStatus === 'quarantined') {
+                    const needsReadiness = () => isReopenStillStarting(classifyReopenStatus(applyReopenLiveUpdate(verified, updates)))
+                    if (needsReadiness()) {
                         throw new Error('Reopen readiness remains unconfirmed')
                     }
                     if (updates.get(targetId)?.removal === checkedRemoval) resolveReopenRoute(sessionId, targetId)
-                    const canAnnounce = await preserveReplacementDraft(sessionId, targetId, archives, updates, checkedRemoval)
+                    const canAnnounce = await preserveReplacementDraft(sessionId, targetId, archives, updates, checkedRemoval, needsReadiness)
                     unconfirmed.delete(sessionId)
                     if (!canAnnounce || archives.has(returnedId)) return null
                     const session = applyReopenLiveUpdate(verified, updates)
                     const status = classifyReopenStatus(session)
-                    if (status === 'pending' || status === 'quarantined') {
+                    if (isReopenStillStarting(status)) {
                         throw new Error('Reopen readiness remains unconfirmed')
                     }
                     return { ...result, sessionId: targetId, ...(status !== 'online' ? { finalState: status } : {}) }
@@ -350,7 +370,10 @@ export function useSessionActions(
                     if (session.id !== sessionId && updates.get(session.id)?.removal === checkedRemoval && isCurrentConnection()) {
                         resolveReopenRoute(sessionId, session.id)
                     }
-                    const canAnnounce = await preserveReplacementDraft(sessionId, session.id, archives, updates, checkedRemoval)
+                    const needsReadiness = () => isReopenStillStarting(classifyReopenStatus(applyReopenLiveUpdate(session, updates)))
+                    const canAnnounce = needsReadiness()
+                        ? !archives.has(session.id)
+                        : await preserveReplacementDraft(sessionId, session.id, archives, updates, checkedRemoval, needsReadiness)
                     return { session: applyReopenLiveUpdate(session, updates), canAnnounce }
                 })
             } catch (error) {

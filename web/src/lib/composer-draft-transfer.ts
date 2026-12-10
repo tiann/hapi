@@ -1,5 +1,6 @@
 import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
 import {
+    createAttachmentMoveRollback,
     getDraftAttachments,
     getRestoredUploadMetadata,
     moveDraftAttachments,
@@ -397,6 +398,7 @@ export async function transferComposerDraft(
             return transfer?.visibleEdit ? applyVisibleAttachmentEdit(current, transfer.visibleEdit) : current
         }
 
+        const rollback = canCommit ? createAttachmentMoveRollback() : undefined
         const buildTransferredAttachments = (): AttachmentDraftInput[] => {
             // Sample cancellation at write time (after any awaited IDB drain inside
             // moveDraftAttachments) so a remove() during the wait still drops the file.
@@ -427,6 +429,7 @@ export async function transferComposerDraft(
                     uploadSessionId: undefined,
                 }))
             const moved = mergeAttachmentsById(normalizedBase, normalizedPending)
+            if (rollback) rollback.movedFileIds = new Set(moved.map(({ id }) => id))
             return options?.preserveTargetAttachments
                 ? mergeAttachmentsById(liveSnapshots.get(targetSessionId)?.attachments ?? targetAttachments, moved)
                 : moved
@@ -460,8 +463,8 @@ export async function transferComposerDraft(
                         sourceSessionId,
                         getDraft(sourceSessionId),
                     )
-                    if (!movedSource) {
-                        attachments = await moveDraftAttachments(sourceSessionId, targetSessionId, buildTransferredAttachments, canCommit)
+                    if (canCommit) {
+                        attachments = await moveDraftAttachments(sourceSessionId, targetSessionId, buildTransferredAttachments, canCommit, rollback)
                         movedSource = true
                     } else {
                         attachments = buildTransferredAttachments()
@@ -495,8 +498,8 @@ export async function transferComposerDraft(
                 if (canCommit && !canCommit()) {
                     const pending = pendingTransfers.get(sourceSessionId)
                     if (movedSource || pending?.latest || pending?.visibleEdit) {
-                        const attachments = movedSource
-                            ? await restoreDraftAttachmentMove(sourceSessionId, targetSessionId, readSourceAttachments, targetAttachments)
+                        const attachments = movedSource && rollback
+                            ? await restoreDraftAttachmentMove(sourceSessionId, targetSessionId, readSourceAttachments, rollback)
                             : readSourceAttachments()
                         if (!movedSource) saveDraftAttachments(sourceSessionId, attachments)
                         const text = samplePendingTransferText(sourceSessionId, getDraft(sourceSessionId))
