@@ -67,6 +67,7 @@ final class HubSession {
     @ObservationIgnored private var composerHandoff: ComposerHandoff?
     @ObservationIgnored private var attachmentRecoverySessionIds: Set<String> = []
     @ObservationIgnored private var deferredAttachmentRemovals: Set<String> = []
+    @ObservationIgnored private var deferredReviewRemovals: Set<String> = []
 
     /// Fired once when the hub terminally rejects the stored credentials
     /// (access token rotated/revoked). `AppModel` reacts by dropping the hub
@@ -151,14 +152,34 @@ final class HubSession {
             guard let self else { return }
             self.shellTerminalIds.removeValue(forKey: sessionId)
             if self.composerHandoff?.sourceSessionId == sessionId { return }
+            if self.diffReview.currentSessionId(for: sessionId) != sessionId { return }
             // A resume may merge/delete the source before its HTTP response
-            // arrives. Let the upload handoff navigate instead of popping the
-            // chat and losing the still-pending composer.
+            // arrives. Let the handoff preserve the pending composer or review editor.
             if self.attachmentRecoverySessionIds.contains(sessionId) {
                 self.deferredAttachmentRemovals.insert(sessionId)
+            } else if self.diffReview.isSending(sessionId: sessionId) {
+                self.deferredReviewRemovals.insert(sessionId)
             } else {
                 self.sessionRemoval = SessionRemoval(sessionId: sessionId)
             }
+        }
+    }
+
+    func sendDiffReview(sessionId: String, via sender: DiffReviewPromptSender?) async {
+        let source = diffReview.currentSessionId(for: sessionId)
+        await diffReview.send(sessionId: source) { prompt, target in
+            if let sender { return await sender(prompt) }
+            do {
+                try await api.sendMessage(sessionId: target, text: prompt)
+                return (true, target)
+            } catch {
+                return (false, target)
+            }
+        }
+        if diffReview.currentSessionId(for: source) != source {
+            deferredReviewRemovals.remove(source)
+        } else if !diffReview.isSending(sessionId: source), deferredReviewRemovals.remove(source) != nil {
+            sessionRemoval = SessionRemoval(sessionId: source)
         }
     }
 

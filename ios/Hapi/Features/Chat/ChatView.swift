@@ -48,6 +48,16 @@ struct ChatView: View {
     private let session: HubSession
     private let sessionId: String
 
+    private var navigableReplacement: String? {
+        // A review can resume the session while its editor still has unsaved text.
+        if filesOpen || viewerRoute != nil,
+           session.diffReview.isSending(sessionId: sessionId)
+            || session.diffReview.currentSessionId(for: sessionId) != sessionId {
+            return nil
+        }
+        return model.supersededSessionId
+    }
+
     /// The iPhone Duo outer screen: 678pt tall, so chrome is kept minimal.
     private var isFoldedOuterScreen: Bool {
         FoldableDevice.shared.hasHinge && horizontalSizeClass == .compact
@@ -197,9 +207,7 @@ struct ChatView: View {
         }
         .navigationDestination(isPresented: $filesOpen) {
             FilesView(session: session, sessionId: sessionId) { prompt in
-                model.interactor.sendPromptText(prompt)
-                filesOpen = false
-                viewerRoute = nil
+                await model.interactor.sendPromptText(prompt)
             }
         }
         .onChange(of: filesOpen) { _, isOpen in
@@ -229,9 +237,7 @@ struct ChatView: View {
             // A replaced route value must rebuild the screen's @State model
             // (HomeView's chat-push precedent).
             FileViewerView(session: session, route: route) { prompt in
-                model.interactor.sendPromptText(prompt)
-                viewerRoute = nil
-                filesOpen = false
+                await model.interactor.sendPromptText(prompt)
             }
             .id(route)
         }
@@ -339,8 +345,8 @@ struct ChatView: View {
         .environment(\.chatPresentationState, model.presentationState)
         .environment(\.hapiMarkdownCache, model.markdownCache)
         .environment(\.chatInteractions, model.interactor)
-        .onChange(of: model.supersededSessionId) {
-            if let superseding = model.supersededSessionId {
+        .onChange(of: navigableReplacement) { _, superseding in
+            if let superseding {
                 onNavigateToSession?(superseding)
             }
         }
