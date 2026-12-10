@@ -3,23 +3,18 @@ import { logger } from '@/ui/logger'
 const SHUTDOWN_SETTLE_MS = 5_000
 
 export async function waitForAcpShutdownSettlement(
-    running: Promise<unknown>,
-    { timeoutMs = SHUTDOWN_SETTLE_MS, onTimeout }: {
-        timeoutMs?: number
-        onTimeout?: () => void
-    } = {}
-): Promise<void> {
+    running: Promise<void>,
+    timeoutMs = SHUTDOWN_SETTLE_MS
+): Promise<'settled' | 'timed-out'> {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
-        await Promise.race([
+        const result = await Promise.race([
             running,
-            new Promise<void>((resolve) => {
-                timer = setTimeout(() => {
-                    onTimeout?.()
-                    resolve()
-                }, timeoutMs)
+            new Promise<'timed-out'>((resolve) => {
+                timer = setTimeout(() => resolve('timed-out'), timeoutMs)
             })
         ])
+        return result ?? 'settled'
     } finally {
         clearTimeout(timer)
     }
@@ -52,7 +47,7 @@ export async function settleAcpLauncherShutdown(options: {
         }
     }
 
-    await waitForAcpShutdownSettlement(teardown(), {
-        onTimeout: () => logger.debug(`[${logTag}] Timed out waiting for shutdown`)
-    })
+    if (await waitForAcpShutdownSettlement(teardown()) === 'timed-out') {
+        logger.debug(`[${logTag}] Timed out waiting for shutdown`)
+    }
 }

@@ -2527,7 +2527,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // returns, so the turn must put its prompt back or confirm it first;
         // a stuck agy only delays that by the bound.
         if (turnSettled) {
-            await waitForAcpShutdownSettlement(turnSettled, { timeoutMs: this.killSettleMs });
+            await waitForAcpShutdownSettlement(turnSettled, this.killSettleMs);
         }
     }
 
