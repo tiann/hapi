@@ -229,7 +229,8 @@ const AGENT_SESSION_ID_FIELD_BY_FLAVOR: Partial<Record<AgentFlavor, keyof Metada
     kimi: 'kimiSessionId',
     copilot: 'copilotSessionId',
     pi: 'piSessionId',
-    dsh: 'dshSessionId'
+    dsh: 'dshSessionId',
+    zcode: 'zcodeSessionId'
 }
 
 function getSummaryAgentSessionId(metadata: Metadata): string | undefined {

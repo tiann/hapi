@@ -14,6 +14,19 @@
  */
 
 import { z } from 'zod'
+import type { PermissionModeOf, Flavors } from '@hapi/protocol/types'
+
+// ============================================================================
+// Flavor mode types (MessageQueue2 keying + permission mode)
+// ============================================================================
+
+export type PermissionMode = PermissionModeOf<typeof Flavors.zcode>
+
+export interface ZcodeMode {
+    permissionMode: PermissionMode
+    model?: string
+    effort?: string | null
+}
 
 // ============================================================================
 // Framing

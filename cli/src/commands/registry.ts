@@ -33,6 +33,7 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['copilot', async () => (await import('./copilot')).copilotCommand],
     ['opencode', async () => (await import('./opencode')).opencodeCommand],
     ['pi', async () => (await import('./pi')).piCommand],
+    ['zcode', async () => (await import('./zcode')).zcodeCommand],
     ['mcp', async () => (await import('./mcp')).mcpCommand],
     ['mcp-proxy', async () => (await import('./mcpProxy')).mcpProxyCommand],
     ['hub', async () => (await import('./hub')).hubCommand],
