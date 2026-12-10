@@ -6,6 +6,7 @@ import { ApiClient, ApiError } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { clearDraftAttachments, getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
+import { forgetComposerDraftHandoff } from '@/lib/composer-draft-transfer'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
@@ -215,6 +216,7 @@ describe('reopen from the session list', () => {
     const other = makeSession({ id: 'current-chat', lastUserMessageAt: 2 })
     const archived = makeSession({ id: 'to-reopen', active: false, lastUserMessageAt: 3,
         metadata: { path: '/work/app', name: 'Archived chat', lifecycleState: 'archived' } })
+    afterEach(() => forgetComposerDraftHandoff(archived.id))
 
     function startReopen() {
         fireEvent.contextMenu(screen.getByRole('button', { name: /Archived chat/ }))
@@ -390,10 +392,10 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it.each(['', '{"ok":', '{"ok":true}'])('checks the session after an unreadable reopen response (%j)', async body => {
+    it.each([[200, ''], [200, '{"ok":'], [200, '{"ok":true}'], [524, 'Gateway timeout']])('checks the session after HTTP %i with body %j', async (status, body) => {
         const fetch = vi.fn(async (url: string, init?: RequestInit) => {
             if (url === '/api/features') return Response.json({ githubPrAwareness: { enabled: false } })
-            if (init?.method === 'POST') return new Response(body, { status: 200 })
+            if (init?.method === 'POST') return new Response(body, { status })
             return Response.json({ session: { ...archived, active: true } })
         })
         vi.stubGlobal('fetch', fetch)
@@ -431,6 +433,60 @@ describe('reopen from the session list', () => {
         await act(async () => confirm({ session: { id: 'replacement', active: true } } as Awaited<ReturnType<ApiClient['getSession']>>))
 
         await waitFor(() => expect(toasts).toMatchObject([{ id: toastId, title: 'Session reopened', sessionId: 'replacement' }]))
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('moves the draft and links to the replacement when it is offline', async () => {
+        const targetId = 'offline-survivor'
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        const getSession = vi.fn(async () => ({ session: { id: targetId, active: false } } as Awaited<ReturnType<ApiClient['getSession']>>))
+        const { onSelect, update } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        saveDraft(archived.id, 'Source draft')
+        saveDraftAttachments(archived.id, [{ id: 'source-file', file: new File(['source'], 'source.txt') }])
+        clearDraftAttachments(targetId)
+        try {
+            startReopen()
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+            update([other, makeSession({ id: targetId, active: false })])
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(() => expect(toasts).toMatchObject([{
+                title: 'Replacement session is offline', sessionId: targetId, sessionLinkLabel: 'View session',
+            }]))
+            expect(toasts[0]?.action).toBeUndefined()
+            expect(getDraft(targetId)).toBe('Source draft')
+            expect((await getDraftAttachments(targetId)).map(file => file.name)).toEqual(['source.txt'])
+            expect(getDraft(archived.id)).toBe('')
+            expect(onSelect).not.toHaveBeenCalled()
+            expect(reopenSession).toHaveBeenCalledOnce()
+        } finally {
+            saveDraft(archived.id, '')
+            saveDraft(targetId, '')
+            clearDraftAttachments(archived.id)
+            clearDraftAttachments(targetId)
+        }
+    })
+
+    it('keeps status checkable when an active Pi agent is still resuming', async () => {
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        const getSession = vi.fn<() => ReturnType<ApiClient['getSession']>>()
+            .mockResolvedValueOnce({ session: { id: archived.id, active: true, metadata: {
+                piResumeAttempt: { state: 'resuming', machineId: 'runner', startedAt: 1 },
+            } } } as Awaited<ReturnType<ApiClient['getSession']>>)
+            .mockResolvedValueOnce({ session: { id: archived.id, active: true } } as Awaited<ReturnType<ApiClient['getSession']>>)
+        const { onSelect, update } = renderList([other, archived], { reopenSession, getSession }, other.id)
+
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        update([other, { ...archived, active: true }])
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]).toMatchObject({
+            title: 'Reopen status unknown', body: expect.stringContaining('The runner is still processing the reopen'),
+            action: { label: 'Check status' },
+        }))
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(toasts[0]?.title).toBe('Session reopened'))
+        expect(getSession).toHaveBeenCalledTimes(2)
+        expect(reopenSession).toHaveBeenCalledOnce()
         expect(onSelect).not.toHaveBeenCalled()
     })
 

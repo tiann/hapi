@@ -180,6 +180,62 @@ it.each([true, false])('keeps replacement recovery consistent with its entry poi
     else expect(navigate).not.toHaveBeenCalled()
 })
 
+it('links to an offline replacement from the detail header after moving the draft', async () => {
+    const session = { id: 'header-offline-source', active: false, metadata: { path: '/repo', host: 'test', name: 'Original' } } as Session
+    const transfer = vi.spyOn(composerDraft, 'transferReopenDraft').mockResolvedValue(undefined)
+    const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+    const getSession = vi.fn(async () => ({ session: { ...session, id: 'header-offline-target' } }))
+    const api = { reopenSession, getSession } as unknown as ApiClient
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const navigate = vi.fn()
+    let toasts: Toast[] = []
+    function ToastProbe() {
+        toasts = useToast().toasts
+        return null
+    }
+    render(<QueryClientProvider client={client}><ToastProvider><I18nProvider>
+        <SessionHeader session={session} api={api} onBack={vi.fn()} onSessionReopened={navigate} />
+        <ToastProbe />
+    </I18nProvider></ToastProvider></QueryClientProvider>)
+    fireEvent.click(screen.getByTitle('More actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Check status' }))
+    await waitFor(() => expect(toasts).toMatchObject([{
+        title: 'Replacement session is offline', sessionId: 'header-offline-target', sessionLinkLabel: 'View session',
+    }]))
+    expect(transfer).toHaveBeenCalledExactlyOnceWith('header-offline-source', 'header-offline-target')
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(navigate).not.toHaveBeenCalled()
+    expect(reopenSession).toHaveBeenCalledOnce()
+})
+
+it.each([
+    ['ptyResumeAttempt', 'resuming', true, 'The runner is still processing the reopen'],
+    ['piResumeAttempt', 'terminating', false, 'The runner is still processing the reopen'],
+    ['piResumeAttempt', 'quarantined', true, 'The runner could not clean up the previous reopen attempt'],
+    ['ptyResumeAttempt', 'quarantined', true, 'The runner could not clean up the previous reopen attempt'],
+] as const)('keeps detail recovery available for %s in state %s', async (attemptKey, state, active, message) => {
+    const session = { id: 'header-unready', active: false, metadata: { path: '/repo', host: 'test' } } as Session
+    const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+    const getSession = vi.fn(async () => ({ session: { ...session, active, metadata: {
+        ...session.metadata, [attemptKey]: { state, machineId: 'runner', startedAt: 1 },
+    } } }))
+    const api = { reopenSession, getSession } as unknown as ApiClient
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><ToastProvider><I18nProvider>
+        <SessionHeader session={session} api={api} onBack={vi.fn()} />
+    </I18nProvider></ToastProvider></QueryClientProvider>)
+    fireEvent.click(screen.getByTitle('More actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Check status' }))
+    expect(await screen.findByText(message, { exact: false })).toBeVisible()
+    expect(screen.queryByText('Session reopened')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check status' })).toBeEnabled()
+    expect(getSession).toHaveBeenCalledOnce()
+    expect(reopenSession).toHaveBeenCalledOnce()
+})
+
 it.each([true, false])('waits for draft transfer and only follows a replacement if still viewing the source (%s)', async staysOnSource => {
     let finishTransfer!: () => void
     const transfer = vi.spyOn(composerDraft, 'transferReopenDraft')

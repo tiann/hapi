@@ -17,7 +17,7 @@ import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
 import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -133,7 +133,6 @@ import {
 } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
 import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessageKey } from '@/lib/reopenError'
-import { queryKeys } from '@/lib/query-keys'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
@@ -142,7 +141,6 @@ import {
     getSessionProjectLabel,
     getSessionProjectPath
 } from '@/lib/sessionProjectLabel'
-import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import type { Machine } from '@/types/api'
 import { getMachinePlatform, presentMachineHealth } from '@/lib/machineHealth'
 import { MachineFilterBar, MachineSummaryRow } from '@/components/MachineFilterBar'
@@ -163,7 +161,6 @@ import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/Sessi
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { Spinner } from '@/components/Spinner'
-import { transferReopenDraft } from '@/hooks/useComposerDraft'
 import { useAddToast, type Toast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
@@ -1443,7 +1440,7 @@ type ReopenResultFeedback = {
     sessionTitle: string
     action?: NonNullable<Toast['action']>
     checking?: boolean
-} & ({ kind: 'success'; targetId: string; sourceId: string } | { kind: 'error' | 'unconfirmed'; body?: string })
+} & ({ kind: 'success'; targetId: string; sourceId: string } | { kind: 'error' | 'unconfirmed'; body?: string; targetId?: string })
 type ReopenFeedback = { kind: 'pending' } | ReopenResultFeedback
 
 const REOPEN_SUCCESS_DURATION_MS = 6000
@@ -1563,7 +1560,6 @@ function GroupSummaryLine(props: {
 const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const { t } = useTranslation()
     const addToast = useAddToast()
-    const queryClient = useQueryClient()
     const {
         session: s,
         onSelect,
@@ -1674,14 +1670,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const reportReopenSuccess = async (sessionId: string) => {
-        // Preserve the draft even if the operator dismisses the notice or opens the new row directly.
-        if (sessionId !== s.id) {
-            retargetSharePendingTransfer(s.id, sessionId)
-            await transferReopenDraft(s.id, sessionId).catch((error: unknown) => {
-                console.warn('[composer-draft] transfer failed after reopen', error)
-            })
-        }
+    const reportReopenSuccess = (sessionId: string) => {
         if (sessionId !== s.id) onReopenFeedback(s.id, null)
         onReopenFeedback(sessionId, {
             kind: 'success',
@@ -1723,11 +1712,16 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             action: { label: t('dialog.reopen.checkingStatus'), onClick: () => {} },
         })
         try {
-            const { session } = await readReopenStatus()
-            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-            void queryClient.invalidateQueries({ queryKey: queryKeys.session(session.id) })
-            if (session.active) await reportReopenSuccess(session.id)
-            else reportReopenFailure(t('dialog.reopen.stillOffline'))
+            const { sessionId: targetId, status } = await readReopenStatus()
+            if (status === 'online') reportReopenSuccess(targetId)
+            else if (status === 'pending' || status === 'quarantined') {
+                reportUnconfirmedReopen(t(status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'))
+            } else if (targetId !== s.id) {
+                onReopenFeedback(s.id, {
+                    kind: 'error', title: t('dialog.reopen.replacementOffline'), sessionTitle: getSessionTitle(s), targetId,
+                    action: { label: t('session.action.view'), onClick: () => onSelect(targetId) },
+                })
+            } else reportReopenFailure(t('dialog.reopen.stillOffline'))
         } catch (error) {
             if (canRetryReopen(error)) reportUnconfirmedReopen(t('dialog.reopen.checkFailed'))
             else reportReopenFailure(t(reopenErrorMessageKey(error)), false)
@@ -1742,7 +1736,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         onReopenFeedback(s.id, { kind: 'pending' })
         try {
             const { sessionId } = await reopenSession()
-            await reportReopenSuccess(sessionId)
+            reportReopenSuccess(sessionId)
         } catch (error) {
             if (isReopenUnconfirmed(error)) reportUnconfirmedReopen()
             else reportReopenFailure(t(reopenErrorMessageKey(error)), canRetryReopen(error))
@@ -2314,12 +2308,14 @@ export function SessionList(props: {
     }, [reopenFeedbackById])
     const scrollContainerRef = useRef<HTMLDivElement>(null)
     const addReopenToast = useCallback((id: string, feedback: ReopenResultFeedback, replaceOnly = false) => {
+        const hasReplacementLink = feedback.kind === 'error' && feedback.targetId !== undefined
         return addToast({
             title: feedback.title,
             body: feedback.kind !== 'success' && feedback.body ? `${feedback.sessionTitle} · ${feedback.body}` : feedback.sessionTitle,
-            sessionId: feedback.kind === 'success' ? feedback.targetId : '',
+            sessionId: feedback.targetId ?? '',
+            sessionLinkLabel: hasReplacementLink ? feedback.action?.label : undefined,
             url: '',
-            action: feedback.action,
+            action: hasReplacementLink ? undefined : feedback.action,
             reopenFeedback: { key: feedback.kind === 'success' ? feedback.sourceId : id, checking: feedback.checking },
         }, { replaceOnly })
     }, [addToast])

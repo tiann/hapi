@@ -2,11 +2,14 @@ import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
-import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse } from '@/types/api'
+import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
 import { isKnownFlavor } from '@hapi/protocol'
+import { composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
+import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
+import { transferReopenDraft } from '@/hooks/useComposerDraft'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
@@ -14,6 +17,18 @@ export const sessionReopenMutationKey = (sessionId: string | null) => ['session-
 export const sessionReopenStatusMutationKey = (sessionId: string | null) => ['session-reopen-status', sessionId] as const
 export const sessionPinMutationKey = (sessionId: string | null) => ['session-pin', sessionId] as const
 const REOPEN_STATUS_TIMEOUT_MS = 15_000
+
+type ReopenStatus = 'online' | 'offline' | 'pending' | 'quarantined'
+
+function classifyReopenStatus(session: Session): ReopenStatus {
+    const piAttempt = session.metadata?.piResumeAttempt?.state
+    const ptyAttempt = session.metadata?.ptyResumeAttempt?.state
+    // The runner can connect before native resume is ready. The Hub keeps the
+    // attempt marker until readiness or cleanup is confirmed.
+    if (piAttempt === 'quarantined' || ptyAttempt === 'quarantined') return 'quarantined'
+    if (piAttempt || ptyAttempt) return 'pending'
+    return session.active ? 'online' : 'offline'
+}
 
 export function useSessionActions(
     api: ApiClient | null,
@@ -25,7 +40,7 @@ export function useSessionActions(
     isAborting: boolean
     archiveSession: () => Promise<void>
     reopenSession: () => Promise<ReopenSessionResponse>
-    checkReopenStatus: () => Promise<SessionResponse>
+    checkReopenStatus: () => Promise<{ sessionId: string; status: ReopenStatus }>
     hasPendingLifecycleAction: () => boolean
     switchSession: () => Promise<void>
     setPermissionMode: (mode: PermissionMode) => Promise<void>
@@ -59,6 +74,20 @@ export function useSessionActions(
         await queryClient.invalidateQueries({ queryKey: ['machine-cursor-models'] })
     }
 
+    const preserveReplacementDraft = async (sourceId: string, targetId: string) => {
+        if (sourceId === targetId || composerDraftWasHandedOff(sourceId)) return
+        retargetSharePendingTransfer(sourceId, targetId)
+        await transferReopenDraft(sourceId, targetId).catch((error: unknown) => {
+            console.warn('[composer-draft] transfer failed after reopen', error)
+        })
+    }
+
+    const refreshReopenTarget = (targetId: string) => {
+        // Keep the source detail in place and let SSE or a refresh update presence.
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session(targetId) })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+    }
+
     const abortMutation = useMutation({
         mutationFn: async () => {
             if (!api || !sessionId) {
@@ -87,22 +116,22 @@ export function useSessionActions(
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            return await api.reopenSession(sessionId)
+            const result = await api.reopenSession(sessionId)
+            await preserveReplacementDraft(sessionId, result.sessionId)
+            return result
         },
-        onSuccess: (result) => {
-            // The response confirms this operation. SSE and refresh determine current presence.
-            // Leave the source detail in place until a replacement draft is handed off.
-            void queryClient.invalidateQueries({ queryKey: queryKeys.session(result.sessionId) })
-            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-        },
+        onSuccess: ({ sessionId: targetId }) => refreshReopenTarget(targetId),
     })
 
     const reopenStatusMutation = useMutation({
         mutationKey: sessionReopenStatusMutationKey(sessionId),
         mutationFn: async () => {
             if (!api || !sessionId) throw new Error('Session unavailable')
-            return await api.getSession(sessionId, { signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS) })
+            const { session } = await api.getSession(sessionId, { signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS) })
+            await preserveReplacementDraft(sessionId, session.id)
+            return { sessionId: session.id, status: classifyReopenStatus(session) }
         },
+        onSuccess: ({ sessionId: targetId }) => refreshReopenTarget(targetId),
     })
 
     const switchMutation = useMutation({

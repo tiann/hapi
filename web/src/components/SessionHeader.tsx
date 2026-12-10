@@ -18,9 +18,7 @@ import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
 import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessageKey } from '@/lib/reopenError'
 import { inactiveSessionCanResume } from '@/lib/sessionResume'
-import { transferReopenDraft } from '@/hooks/useComposerDraft'
 import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
-import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
 import { useTranslation } from '@/lib/use-translation'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
@@ -361,13 +359,9 @@ export function SessionHeader(props: {
         onSessionDeleted?.()
     }
 
-    const reportReopenSuccess = async (targetId: string) => {
-        if (targetId !== session.id) {
-            retargetSharePendingTransfer(session.id, targetId)
-            await transferReopenDraft(session.id, targetId).catch((error: unknown) => {
-                console.warn('[composer-draft] transfer failed after reopen', error)
-            })
-            if (followReopenReplacement.current && mountedSession.current === session.id) onSessionReopened?.(targetId)
+    const reportReopenSuccess = (targetId: string) => {
+        if (targetId !== session.id && followReopenReplacement.current && mountedSession.current === session.id) {
+            onSessionReopened?.(targetId)
         }
         if (targetId !== session.id || mountedSession.current !== session.id) {
             addToast({ title: t('session.reopened.title'), body: title, sessionId: targetId, url: '', reopenFeedback: { key: session.id } })
@@ -407,11 +401,15 @@ export function SessionHeader(props: {
             action: { label: t('dialog.reopen.checkingStatus'), onClick: () => {} },
         })
         try {
-            const { session: checked } = await readReopenStatus()
-            void queryClient.invalidateQueries({ queryKey: queryKeys.session(checked.id) })
-            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-            if (checked.active) await reportReopenSuccess(checked.id)
-            else reportReopenFailure(t('dialog.reopen.stillOffline'), true)
+            const { sessionId: targetId, status } = await readReopenStatus()
+            if (status === 'online') reportReopenSuccess(targetId)
+            else if (status === 'pending' || status === 'quarantined') {
+                reportReopenFailure(t(status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'), false, true)
+            } else if (targetId !== session.id) {
+                if (mountedSession.current === session.id) setReopenFeedback(null)
+                addToast({ title: t('dialog.reopen.replacementOffline'), body: title, sessionId: targetId, url: '',
+                    sessionLinkLabel: t('session.action.view'), reopenFeedback: { key: session.id } })
+            } else reportReopenFailure(t('dialog.reopen.stillOffline'), true)
         } catch (error) {
             reportReopenError(error, true)
         } finally {
@@ -426,7 +424,7 @@ export function SessionHeader(props: {
         if (mountedSession.current === session.id) setReopenFeedback(null)
         try {
             const result = await reopenSession()
-            await reportReopenSuccess(result.sessionId)
+            reportReopenSuccess(result.sessionId)
         } catch (error) {
             reportReopenError(error)
         } finally {
