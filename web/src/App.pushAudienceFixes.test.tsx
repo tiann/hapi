@@ -194,6 +194,42 @@ describe('App — push audience clearing only on proven identity change', () => 
         expect(pushAudienceMocks.post).not.toHaveBeenCalled()
     })
 
+    it('does not clear another tab identity marker or audience on proven sign-out', async () => {
+        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const state = { rejectNextSessions: false, revoked: false }
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                if (state.revoked) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ token: fakeJwt('alice'), user: { id: 1, firstName: 'Alice' } })
+            }
+            if (path === '/api/sessions') {
+                if (state.rejectNextSessions) {
+                    state.rejectNextSessions = false
+                    return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                return jsonResponse({ sessions: [] })
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+
+        const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1'])
+        writeLastIdentityKey(window.location.origin, bobMarker)
+        pushAudienceMocks.post.mockClear()
+
+        state.revoked = true
+        state.rejectNextSessions = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Fetch Sessions' })).not.toBeInTheDocument())
+        expect(readLastIdentityKey(window.location.origin)).toBe(bobMarker)
+        expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
+    })
+
     it('posts the audience when the identity marker cannot be read back', async () => {
         const originalGetItem = Storage.prototype.getItem
         const originalSetItem = Storage.prototype.setItem

@@ -765,6 +765,66 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(getMessageWindowState('alice-session').messages).toEqual([])
     })
 
+    it('keeps transient stores when the same identity signs in again after a proven sign-out', async () => {
+        const exp = Math.floor(Date.now() / 1000) + 3600
+        const aliceCfJwt = fakeJwt({
+            uid: 1,
+            ns: 'default',
+            authMethod: 'cloudflareAccess',
+            cfAccessSub: 'alice-sub',
+            cfAccessEmail: 'alice@example.com',
+            exp
+        })
+
+        let accessRejected = false
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/methods')) return jsonResponse({ cloudflareAccess: true })
+            if (url.endsWith('/api/auth/cloudflare')) {
+                if (accessRejected) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ token: aliceCfJwt, user: { id: 1, firstName: 'Web User' } })
+            }
+            if (url.endsWith('/api/health')) return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            if (url.endsWith('/api/sessions')) {
+                if (accessRejected) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ sessions: [] })
+            }
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        renderApp(queryClient)
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', aliceCfJwt))
+
+        queryClient.setQueryData(['machines'], [{ id: 'alice-machine' }])
+        ingestIncomingMessages('alice-session', [{
+            id: 'msg-1',
+            seq: 1,
+            localId: null,
+            createdAt: 1_000,
+            content: { role: 'user', content: { type: 'text', text: 'keep me' } }
+        } as never])
+
+        accessRejected = true
+        await act(async () => {
+            screen.getByRole('button', { name: 'Fetch Sessions' }).click()
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument())
+
+        accessRejected = false
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        })
+
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', aliceCfJwt))
+        expect(identitySwitchMocks.reload).not.toHaveBeenCalled()
+        expect(queryClient.getQueryData(['machines'])).toEqual([{ id: 'alice-machine' }])
+        expect(getMessageWindowState('alice-session').messages).toHaveLength(1)
+    })
+
     it('shows the passkey button after a 403 Access fallback', async () => {
         const exp = Math.floor(Date.now() / 1000) + 3600
         const aliceCfJwt = fakeJwt({

@@ -30,6 +30,8 @@ import {
     readLastIdentityKey,
     reconcileIdentityOnBoot,
     reloadForIdentityChange,
+    writeLastIdentityKey,
+    writeTabIdentityKey,
 } from '@/lib/identity-switch'
 import { composerDraftIdentityScope, setComposerDraftScope } from '@/lib/composerDraftScope'
 import { postPushAudience, pushAudienceFromToken } from '@/lib/pushAudience'
@@ -108,6 +110,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const everHadTokenRef = useRef(false)
     const bootReconciledRef = useRef(false)
     const identityChangeDetectedRef = useRef(false)
+    const lastValidatedIdentityRef = useRef<string | null>(null)
     // Boot reconciliation runs exactly once per document, only against the
     // identity the hub proves: the settled effect below reconciles before any
     // identity-scoped consumer mounts, so the authenticated tree stays gated
@@ -178,7 +181,21 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     // boot identity here. A detected switch skips this because that document
     // is being replaced by reload().
     useEffect(() => {
-        if (bootReconciledRef.current || identityChangeDetectedRef.current) return
+        if (identityChangeDetectedRef.current) {
+            if (!bootReady || isAuthSourceLoading || isAuthLoading || discoveryFailed) return
+            if (!token) {
+                const hasProvenIdentity = needsBinding || signedOut
+                    || (Boolean(authError) && everHadTokenRef.current) || !authSource
+                if (!hasProvenIdentity) return
+                const lastValidated = lastValidatedIdentityRef.current
+                if (lastValidated !== null && readLastIdentityKey(baseUrl) === lastValidated) {
+                    writeLastIdentityKey(baseUrl, null)
+                }
+                writeTabIdentityKey(baseUrl, null)
+                setBootReady(false)
+            }
+            return
+        }
         if (isAuthSourceLoading || isAuthLoading) return
         if (discoveryFailed) return
         if (authSource?.type === 'cloudflareAccess' && !token && !authError) return
@@ -188,10 +205,68 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         const hasProvenIdentity = Boolean(token) || needsBinding || signedOut
             || (Boolean(authError) && everHadTokenRef.current) || !authSource
         if (!hasProvenIdentity) return
-        bootReconciledRef.current = true
-        reconcileIdentityOnBoot(baseUrl, token ? decodeJwtIdentityKey(token) : null, queryClient, clearAudienceForBoot)
+        const currentIdentity = token ? decodeJwtIdentityKey(token) : null
+        if (!bootReconciledRef.current) {
+            bootReconciledRef.current = true
+            if (token && currentIdentity === null) {
+                // A present token with no decodable identity is unknown, not a
+                // signed-out boot: open the gate without reconciling or writing
+                // markers so a later decodable token can reconcile normally.
+                setBootReady(true)
+                return
+            }
+            reconcileIdentityOnBoot(baseUrl, currentIdentity, queryClient, clearAudienceForBoot)
+            // A signed-out boot keeps the gate closed so the first validated
+            // sign-in records its identity before account-scoped views mount.
+            if (token) {
+                if (currentIdentity !== null) {
+                    lastValidatedIdentityRef.current = currentIdentity
+                }
+                setBootReady(true)
+            }
+            return
+        }
+        if (!token) {
+            if (bootReady) {
+                const lastValidated = lastValidatedIdentityRef.current
+                if (lastValidated !== null && readLastIdentityKey(baseUrl) === lastValidated) {
+                    writeLastIdentityKey(baseUrl, null)
+                }
+                writeTabIdentityKey(baseUrl, null)
+                setBootReady(false)
+            }
+            return
+        }
+        if (bootReady) {
+            // A token whose identity was unknown on a previous boot pass opened
+            // the gate without recording a validated identity; the first
+            // decodable token still needs a normal reconciliation.
+            if (currentIdentity === null || lastValidatedIdentityRef.current !== null) return
+        }
+        if (currentIdentity === null) {
+            // A present token with no decodable identity is unknown, not a
+            // proven sign-out: open the gate without reconciling or writing markers.
+            setBootReady(true)
+            return
+        }
+        const lastValidated = lastValidatedIdentityRef.current
+        if (lastValidated !== null && currentIdentity === lastValidated) {
+            const shared = readLastIdentityKey(baseUrl)
+            if (shared !== currentIdentity) {
+                if (shared !== null && shared !== undefined) {
+                    void clearAuthenticatedApiCaches()
+                }
+                writeLastIdentityKey(baseUrl, currentIdentity)
+            }
+            writeTabIdentityKey(baseUrl, currentIdentity)
+            lastValidatedIdentityRef.current = currentIdentity
+            setBootReady(true)
+            return
+        }
+        reconcileIdentityOnBoot(baseUrl, currentIdentity, queryClient, clearAudienceForBoot)
+        lastValidatedIdentityRef.current = currentIdentity
         setBootReady(true)
-    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, queryClient, clearAudienceForBoot])
+    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, queryClient, clearAudienceForBoot, bootReady])
 
     // Draft helpers without a mounted composer (file/terminal composers,
     // dictation, send cleanup) use the same partition as the chat composer.
@@ -218,6 +293,9 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     useEffect(() => {
         if (!pushAudienceSettled) return
         const currentIdentity = token ? decodeJwtIdentityKey(token) : null
+        // A present token with no decodable identity is unknown, not a proven
+        // sign-out: do not post or clear the audience until identity is known.
+        if (token && currentIdentity === null) return
         const sharedIdentity = readLastIdentityKey(baseUrl)
         if (sharedIdentity !== undefined && sharedIdentity !== currentIdentity) return
         const audience = pushAudienceFromToken(token)
