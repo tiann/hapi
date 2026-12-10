@@ -6,13 +6,17 @@ import type { Session, SessionPatch } from '@/types/api'
 const keys = ['active', 'activeAt', 'thinking', 'thinkingAt', 'activeTurnStartedAt',
     'backgroundTaskCount', 'backgroundTasks', 'derivedToolWork'] as const
 type LivePatch = Partial<Pick<Session, typeof keys[number]>>
-type Observer = (patch: SessionPatch | Session, id: string) => void
+type Observer = (patch: SessionPatch | Session | null, id: string) => void
 const pending = new WeakMap<QueryClient, Map<string | null, Set<Observer>>>()
 
-export function observeSessionDetail(client: QueryClient, id: string, patch: SessionPatch | Session): void {
+export function observeSessionDetail(client: QueryClient, id: string, patch: SessionPatch | Session | null): void {
     const sessions = pending.get(client)
     sessions?.get(id)?.forEach(observe => observe(patch, id))
     sessions?.get(null)?.forEach(observe => observe(patch, id))
+}
+
+export function subscribeToSessionRemoval(client: QueryClient, id: string, onRemove: () => void): () => void {
+    return subscribe(client, id, patch => { if (!patch) onRemove() })
 }
 
 function subscribe(client: QueryClient, id: string | null, observe: Observer): () => void {
@@ -33,6 +37,7 @@ type ReopenLiveUpdate = Pick<SessionPatch, 'active' | 'activeAt' | 'metadata'>
 export async function withReopenLiveUpdates<T>(client: QueryClient, operation: (updates: ReadonlyMap<string, ReopenLiveUpdate>) => Promise<T>): Promise<T> {
     const updates = new Map<string, ReopenLiveUpdate>()
     const unsubscribe = subscribe(client, null, (event, id) => {
+        if (!event) return
         const metadata = 'id' in event ? { version: event.metadataVersion, value: event.metadata } : event.metadata
         const { active, activeAt } = event
         if (!metadata && (active === undefined || activeAt === undefined)) return
@@ -75,7 +80,8 @@ export async function readReopenWithLiveUpdates<T extends { session: Session }>(
 export async function readSessionWithLiveUpdates<T extends { session: Session }>(client: QueryClient, id: string, read: () => Promise<T>): Promise<T> {
     // Bounded to one observation per field, even across a very slow request.
     const seen = new Map<typeof keys[number], { at?: number; fields: LivePatch }>()
-    const observe = (patch: LivePatch) => {
+    const observe = (patch: LivePatch | null) => {
+        if (!patch) return
         for (const key of keys) {
             const value = patch[key]
             if (value === undefined) continue

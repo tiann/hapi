@@ -702,6 +702,7 @@ export function ConversationOutlinePanel(props: {
 
 export function HappyThread(props: {
     api: ApiClient
+    retainedScrollTop?: number | null
     session: Session
     serviceTier?: string | null
     sessionId: string
@@ -1149,6 +1150,18 @@ export function HappyThread(props: {
         }
         initialScrollTimersRef.current = []
     }, [])
+    useLayoutEffect(() => {
+        const viewport = viewportRef.current
+        if (!viewport || props.retainedScrollTop == null) return
+        clearInitialScrollTimers()
+        initialScrollSessionRef.current = props.sessionId
+        initialScrollDeadlineRef.current = 0
+        autoScrollEnabledRef.current = false
+        tailScrollInProgressRef.current = false
+        pendingScrollRef.current = null
+        viewport.scrollTo({ top: props.retainedScrollTop, behavior: 'instant' })
+        lastScrollTopRef.current = viewport.scrollTop
+    }, [clearInitialScrollTimers, props.retainedScrollTop, props.sessionId])
     const clearSearchTargetScrollTimers = useCallback(() => {
         for (const timer of searchTargetScrollTimersRef.current) {
             window.clearTimeout(timer)

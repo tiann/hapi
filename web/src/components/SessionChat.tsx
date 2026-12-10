@@ -676,6 +676,9 @@ type PendingRequestTarget = {
 }
 
 type SessionChatProps = {
+    readOnly?: boolean
+    retainedScrollTop?: number | null
+    replacementId?: string | null
     checkingSession?: boolean
     readThroughRevision?: number
     api: ApiClient
@@ -952,7 +955,7 @@ function SessionChatInner(props: SessionChatProps) {
     // after a later explicit variant click and overwrite it.
     const enqueueCursorModelApply = useMemo(() => createSerialAsyncQueue(), [])
     const lastSyncedCursorModelRef = useRef<string | null | undefined>(undefined)
-    const scratchlist = useHubScratchlist(props.session.id, props.api)
+    const scratchlist = useHubScratchlist(props.session.id, props.readOnly ? null : props.api)
     const queryClient = useQueryClient()
     const { sessions: allSessions } = useSessions(props.api)
     const resolveSessionMentionTooltip = useCallback((id: string, title: string) => {
@@ -1574,7 +1577,7 @@ function SessionChatInner(props: SessionChatProps) {
         setEffort,
         setServiceTier
     } = useSessionActions(
-        props.api,
+        props.readOnly ? null : props.api,
         props.session.id,
         agentFlavor,
         codexCollaborationModeSupported
@@ -1643,6 +1646,10 @@ function SessionChatInner(props: SessionChatProps) {
 
     // Register session store for voice client tools
     useEffect(() => {
+        if (props.readOnly) {
+            registerSessionStore(null)
+            return
+        }
         registerSessionStore({
             getSession: async (sessionId: string) => {
                 if (sessionId === props.session.id) {
@@ -1678,7 +1685,7 @@ function SessionChatInner(props: SessionChatProps) {
                 }
             }
         })
-    }, [props.session, props.api, props.onSend, props.onRefresh])
+    }, [props.session, props.api, props.onSend, props.onRefresh, props.readOnly])
 
     useEffect(() => {
         registerVoiceHooksStore(
@@ -2117,13 +2124,14 @@ function SessionChatInner(props: SessionChatProps) {
 
     // Abort handler
     const handleAbort = useCallback(async () => {
+        if (props.readOnly) return
         await abortSession()
         // Abort cancels pending/in-flight Bridge without recovered/failed/superseded
         // metadata, and the session stays active — drop the local latch so Bridge
         // is not stuck as "Bridging…" until remount.
         setPendingBridgeEventId(null)
         props.onRefresh()
-    }, [abortSession, props.onRefresh])
+    }, [abortSession, props.onRefresh, props.readOnly])
 
     // Switch to remote handler
     const handleSwitchToRemote = useCallback(async () => {
@@ -2223,6 +2231,7 @@ function SessionChatInner(props: SessionChatProps) {
         scheduledAt?: number | null,
         intent: ComposerSendIntent = 'default',
     ) => {
+        if (props.readOnly) return
         // Route through the scratchlist-aware wrapper. When scratchlistMode
         // is on AND the payload is pure text, this turns into
         // addScratchlistEntry; otherwise it goes to props.onSend (the chat
@@ -2257,9 +2266,10 @@ function SessionChatInner(props: SessionChatProps) {
             updatePendingSchedule(null)
             setForceScrollToken((token) => token + 1)
         }
-    }, [agentFlavor, onSendForComposer, props.session.thinking, scratchlistMode, updatePendingSchedule])
+    }, [agentFlavor, onSendForComposer, props.readOnly, props.session.thinking, scratchlistMode, updatePendingSchedule])
 
     const attachmentAdapter = useMemo(() => {
+        if (props.readOnly) return undefined
         if (props.session.active && scratchlistMode) {
             const adapter = createScratchlistAttachmentAdapter(props.api, props.session.id)
             scratchlistAdapterRef.current = adapter
@@ -2305,7 +2315,7 @@ function SessionChatInner(props: SessionChatProps) {
                 )
             },
         )
-    }, [props.api, props.session.id, props.session.active, props.resolveSessionIdForUpload, scratchlistMode, inactiveCanResume])
+    }, [props.api, props.readOnly, props.session.id, props.session.active, props.resolveSessionIdForUpload, scratchlistMode, inactiveCanResume])
 
 
     const runtime = useHappyRuntime({
@@ -2328,13 +2338,15 @@ function SessionChatInner(props: SessionChatProps) {
     })
 
     return (
-        <div className="flex h-full min-h-0 flex-col">
+        <div className="flex h-full min-h-0 flex-col" data-retained-transcript={props.readOnly || undefined}>
             <SessionHeader
                 key={props.session.id}
                 session={props.session}
                 serviceTier={effectiveCodexServiceTier}
                 onBack={props.onBack}
-                onToggleFiles={props.session.metadata?.path ? handleToggleFiles : undefined}
+                readOnly={props.readOnly}
+                replacementId={props.replacementId}
+                onToggleFiles={!props.readOnly && props.session.metadata?.path ? handleToggleFiles : undefined}
                 filesActive={filesPanelOpen}
                 onToggleOutline={handleToggleOutline}
                 outlineActive={outlineOpen}
@@ -2361,7 +2373,7 @@ function SessionChatInner(props: SessionChatProps) {
 
             {sessionStatus ? <SessionStatusPanel data={sessionStatus} /> : null}
 
-            <ModelErrorBanner
+            {!props.readOnly && <ModelErrorBanner
                 metadata={props.session.metadata}
                 onDismiss={handleAcknowledgeModelError}
                 onBridge={agentFlavor === 'cursor' && props.session.active
@@ -2369,7 +2381,7 @@ function SessionChatInner(props: SessionChatProps) {
                     : undefined}
                 isBridging={isBridgingModelError || bridgePending}
                 bridgeErrorReason={visibleBridgeFailureReason(bridgeFailure, currentModelError?.eventId)}
-            />
+            />}
 
             <div className="flex flex-col min-h-0 flex-1">
             {props.session.teamState && (
@@ -2383,8 +2395,8 @@ function SessionChatInner(props: SessionChatProps) {
             ) : null}
 
             <AssistantRuntimeProvider runtime={runtime}>
-                <ShareSeedConsumer sessionId={props.session.id} sessionActive={props.session.active} />
-                {forkFlow.preview ? (
+                {!props.readOnly && <ShareSeedConsumer sessionId={props.session.id} sessionActive={props.session.active} />}
+                {!props.readOnly && forkFlow.preview ? (
                     <ForkPreviewDialog
                         isOpen
                         view={forkFlow.preview.view}
@@ -2395,7 +2407,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onConfirm={forkFlow.confirmPreview}
                     />
                 ) : null}
-                {forkFlow.legacyFallback && forkFlow.legacyRequest?.intent !== 'rewind' ? (
+                {!props.readOnly && forkFlow.legacyFallback && forkFlow.legacyRequest?.intent !== 'rewind' ? (
                     <ConfirmDialog
                         isOpen
                         onClose={() => { if (!forkFlow.confirming) forkFlow.closePreview() }}
@@ -2408,7 +2420,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onConfirm={forkFlow.confirmLegacy}
                     />
                 ) : null}
-                {forkFlow.legacyFallback && forkFlow.legacyRequest?.intent === 'rewind' ? (
+                {!props.readOnly && forkFlow.legacyFallback && forkFlow.legacyRequest?.intent === 'rewind' ? (
                     <ConfirmDialog
                         isOpen
                         onClose={() => { if (!forkFlow.confirming) forkFlow.closePreview() }}
@@ -2422,7 +2434,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onConfirm={forkFlow.confirmLegacy}
                     />
                 ) : null}
-                {forkFlow.errorMessage && !forkFlow.preview ? (
+                {!props.readOnly && forkFlow.errorMessage && !forkFlow.preview ? (
                     <ConfirmDialog
                         isOpen
                         onClose={forkFlow.closePreview}
@@ -2441,7 +2453,7 @@ function SessionChatInner(props: SessionChatProps) {
                     />
                 ) : null}
                 <AbortRestoreConsumer messages={normalizedMessages} onAbortRestore={props.onAbortRestore ?? (() => {})} />
-                <DragDropZone disabled={(!props.session.active && !inactiveCanResume) || props.isSending || pendingSchedule != null || isScratchlistParking}>
+                <DragDropZone disabled={props.readOnly || (!props.session.active && !inactiveCanResume) || props.isSending || pendingSchedule != null || isScratchlistParking}>
                     <div className="relative flex min-h-0 flex-1 flex-col">
                         {canViewAgentTerminal && (
                             // SessionChatInner is keyed by session.id, so switching sessions remounts this subtree.
@@ -2462,7 +2474,7 @@ function SessionChatInner(props: SessionChatProps) {
                                 ? <p role="status">{t('branch.uncertain')}</p> : null}
                         </div>
                     ) : null}
-                    {branchPoint && props.session.metadata?.machineId ? <BranchConversationDialog
+                    {!props.readOnly && branchPoint && props.session.metadata?.machineId ? <BranchConversationDialog
                         api={props.api}
                         machineId={props.session.metadata.machineId}
                         sourceAgent={props.session.metadata.flavor ?? 'claude'}
@@ -2484,27 +2496,28 @@ function SessionChatInner(props: SessionChatProps) {
                         // React reconciliation issues when switching sessions rapidly.
                         // Without prefixes, React may reuse the wrong component's DOM/localStorage.
                         key={`thread-${props.session.id}`}
+                        retainedScrollTop={props.retainedScrollTop}
                         api={props.api}
                         session={props.session}
                         serviceTier={effectiveCodexServiceTier}
                         sessionId={props.session.id}
                         metadata={props.session.metadata}
-                        disabled={sessionInactive}
-                        allowInactiveFork={sessionInactive && props.session.metadata?.flavor === 'codex'
+                        disabled={props.readOnly || sessionInactive}
+                        allowInactiveFork={!props.readOnly && sessionInactive && props.session.metadata?.flavor === 'codex'
                             && Boolean(props.session.metadata?.codexSessionId && props.session.metadata?.machineId)}
                         onRefresh={props.onRefresh}
-                        onRetryMessage={props.onRetryMessage}
+                        onRetryMessage={props.readOnly ? undefined : props.onRetryMessage}
                         onContinuePlan={() => focusComposerRef.current?.()}
                         historyActionPending={forkFlow.loading || historyActionPending}
-                        onBranchConversation={Boolean(props.session.metadata?.machineId) && (!props.session.active || !controlledByUser) && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
+                        onBranchConversation={!props.readOnly && Boolean(props.session.metadata?.machineId) && (!props.session.active || !controlledByUser) && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
                             ? (messageLocalId, messageId) => setBranchPoint({ messageLocalId, messageId }) : undefined}
-                        onForkConversation={controlledByUser && !sessionInactive ? undefined : onForkConversation}
-                        onRewindConversation={controlledByUser ? undefined : onRewindConversation}
+                        onForkConversation={props.readOnly || (controlledByUser && !sessionInactive) ? undefined : onForkConversation}
+                        onRewindConversation={props.readOnly || controlledByUser ? undefined : onRewindConversation}
                         isLatestCompletedBoundary={isLatestCompletedBoundary}
                         assistantForkPoints={assistantForkPoints}
                         onViewModeChange={props.onViewModeChange}
                         onJumpToTail={props.onJumpToTail}
-                        readThroughRevision={!terminalVisible && props.viewMode === 'tail' ? props.readThroughRevision : undefined}
+                        readThroughRevision={!props.readOnly && !terminalVisible && props.viewMode === 'tail' ? props.readThroughRevision : undefined}
                         isSyncingTail={props.isSyncingTail}
                         isCatchingUpFromCache={props.isCatchingUpFromCache}
                         cachedTailFirstFrame={props.cachedTailFirstFrame}
@@ -2539,7 +2552,7 @@ function SessionChatInner(props: SessionChatProps) {
                     </div>
 
                     <div ref={setReopenFeedbackTarget} />
-                    <div className={outlineOpen ? 'max-sm:hidden' : undefined}>
+                    {!props.readOnly && <div className={outlineOpen ? 'max-sm:hidden' : undefined}>
                         {codexCollaborationModeSupported && codexModelsState.error ? (
                             <div className="px-3 pb-2">
                                 <div className="mx-auto w-full max-w-content rounded-md bg-[var(--app-subtle-bg)] p-3 text-sm text-red-600">
@@ -2856,14 +2869,14 @@ function SessionChatInner(props: SessionChatProps) {
                         onSuppressSendErrorRestore={props.onSuppressSendErrorRestore}
                         pendingSendIntentRef={pendingSendIntentRef}
                         />
-                    </div>
+                    </div>}
                     </div>
                 </DragDropZone>
             </AssistantRuntimeProvider>
             </div>
 
             {/* Voice session component - renders nothing but initializes voice backend */}
-            {voice && (
+            {!props.readOnly && voice && (
                 <VoiceBackendSession
                     api={props.api}
                     micMuted={voice.micMuted}
@@ -2873,7 +2886,7 @@ function SessionChatInner(props: SessionChatProps) {
             )}
 
             <ConfirmDialog
-                isOpen={rewindForkFallback !== null}
+                isOpen={!props.readOnly && rewindForkFallback !== null}
                 onClose={() => setRewindForkFallback(null)}
                 title={t('message.rewind.fallbackTitle')}
                 description={t('message.rewind.fallbackDescription')}

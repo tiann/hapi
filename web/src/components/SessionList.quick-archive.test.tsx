@@ -693,8 +693,10 @@ describe('reopen from the session list', () => {
         await act(async () => finishTransfer())
         await waitFor(() => expect(client.isMutating()).toBe(0))
         if (stillArchived) {
-            expect(toasts).toEqual([])
             expect(screen.queryByText('Session reopened')).not.toBeInTheDocument()
+            await waitFor(() => expect(toasts[0]).toMatchObject({
+                title: 'Session is archived', sessionId: targetId, sessionLinkLabel: 'View session',
+            }))
         } else {
             await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Session reopened', sessionId: targetId }))
         }

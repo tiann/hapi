@@ -1729,10 +1729,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     : status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'
                 reportUnconfirmedReopen(t(message), canRetryOffline)
             } else if (targetId !== s.id) {
-                onReopenFeedback(s.id, {
-                    kind: 'error', title: t('dialog.reopen.replacementOffline'), sessionTitle: getSessionTitle(s), targetId,
-                    action: { label: t('session.action.view'), onClick: () => onSelect(targetId) },
-                })
+                reportReopenStopped(targetId, false)
             } else reportUnconfirmedReopen(t('dialog.reopen.stillOffline'), canRetryOffline)
         } catch (error) {
             if (canRetryReopen(error)) reportUnconfirmedReopen(t('dialog.reopen.checkFailed'))
@@ -1742,6 +1739,17 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
+    const reportReopenStopped = (targetId: string, archived: boolean) => {
+        const message = archived ? 'dialog.reopen.finalArchived'
+            : targetId === s.id ? 'dialog.reopen.finalOffline' : 'dialog.reopen.replacementOffline'
+        onReopenFeedback(s.id, {
+            kind: 'error',
+            title: t(message),
+            sessionTitle: getSessionTitle(s), targetId,
+            action: { label: t('session.action.view'), onClick: () => onSelect(targetId) },
+        })
+    }
+
     const handleReopen = async (retryOffline = false) => {
         if (!retryOffline && hasUnconfirmedReopen()) return await checkReopenStatus()
         if (reopenInProgress.current || hasPendingLifecycleAction()) return
@@ -1749,7 +1757,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         onReopenFeedback(s.id, { kind: 'pending' })
         try {
             const result = await reopenSession({ retryOffline })
-            if (result) reportReopenSuccess(result.sessionId)
+            if (result?.finalState) reportReopenStopped(result.sessionId, result.finalState === 'archived')
+            else if (result) reportReopenSuccess(result.sessionId)
             else onReopenFeedback(s.id, null)
         } catch (error) {
             if (isReopenUnconfirmed(error)) reportUnconfirmedReopen(reopenErrorMessage(error, t('dialog.reopen.unconfirmedDescription')))

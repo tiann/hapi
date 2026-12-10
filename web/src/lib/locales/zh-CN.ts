@@ -559,6 +559,8 @@ export default {
   'dialog.reopen.stillOffline': '原会话当前离线，请稍后再次检查状态。',
   'dialog.reopen.archivedRetry': '原会话仍处于归档状态，可以重试重新打开。',
   'dialog.reopen.replacementOffline': '替代会话当前离线',
+  'dialog.reopen.finalArchived': '会话已归档',
+  'dialog.reopen.finalOffline': '会话当前离线',
   'dialog.reopen.runnerPending': '运行器仍在处理重新打开请求，请稍后再检查状态。',
   'dialog.reopen.cleanupPending': '运行器未能清理上一次重新打开的进程。请检查 HAPI 运行器，然后再次检查状态。',
   'dialog.reopen.cleanupRetry': '会话当前离线。请先确认 HAPI 运行器已上线。重试可能会停止上一次启动的进程。',

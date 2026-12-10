@@ -520,6 +520,8 @@ export default {
   'dialog.reopen.stillOffline': '元のセッションはオフラインです。少し待ってから、もう一度状態を確認してください。',
   'dialog.reopen.archivedRetry': '元のセッションはアーカイブされたままです。もう一度再開をお試しください。',
   'dialog.reopen.replacementOffline': '引き継ぎ先のセッションはオフラインです',
+  'dialog.reopen.finalArchived': 'セッションはアーカイブ済みです',
+  'dialog.reopen.finalOffline': 'セッションはオフラインです',
   'dialog.reopen.runnerPending': 'ランナーはセッションの再開処理を続けています。少し待ってから、もう一度状態を確認してください。',
   'dialog.reopen.cleanupPending': 'ランナーは前回の再開処理を後片付けできませんでした。HAPI ランナーを確認してから、もう一度状態を確認してください。',
   'dialog.reopen.cleanupRetry': 'セッションはオフラインです。再試行する前に HAPI ランナーをオンラインにしてください。再試行すると、前回起動したプロセスが停止することがあります。',

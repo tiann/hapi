@@ -16,12 +16,32 @@ test('keeps the selected transcript after reopening from the archive notificatio
     const replacement = { ...source, id: targetId, metadata: { ...source.metadata, name: 'Replacement chat' } }
     let merged = false
     let readsAfterMerge = 0
+    let finishReopen!: () => void
+    const reopenResponse = new Promise<void>(resolve => { finishReopen = resolve })
     const payload = Buffer.from(JSON.stringify({ exp: Math.floor(now / 1000) + 3600 })).toString('base64url')
     await page.addInitScript(() => {
         localStorage.setItem(`hapi_access_token::${location.origin}`, 'fixture-credential')
         localStorage.setItem('hapi-lang', 'en')
+        const streams = new Set<FixtureEvents>()
+        class FixtureEvents {
+            static readonly CONNECTING = 0
+            static readonly OPEN = 1
+            static readonly CLOSED = 2
+            readyState = FixtureEvents.OPEN
+            onopen: (() => void) | null = null
+            onmessage: ((event: MessageEvent<string>) => void) | null = null
+            constructor() {
+                streams.add(this)
+                queueMicrotask(() => this.onopen?.())
+            }
+            close() { streams.delete(this) }
+        }
+        window.EventSource = FixtureEvents as unknown as typeof EventSource
+        window.addEventListener('test:session-removed', event => {
+            for (const stream of streams) stream.onmessage?.(new MessageEvent('message', { data: (event as CustomEvent<string>).detail }))
+        })
     })
-    await page.route(url => url.pathname.startsWith('/api/'), route => {
+    await page.route(url => url.pathname.startsWith('/api/'), async route => {
         const path = new URL(route.request().url()).pathname
         if (path === '/api/auth') return route.fulfill({ json: { token: `fixture.${payload}.signature`, user: { id: 'fixture' } } })
         if (path === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
@@ -34,6 +54,7 @@ test('keeps the selected transcript after reopening from the archive notificatio
         }
         if (path === `/api/sessions/${sourceId}/reopen`) {
             merged = true
+            await reopenResponse
             return route.fulfill({ json: { ok: true, resumed: true, sessionId: targetId } })
         }
         if (path === `/api/sessions/${sourceId}`) {
@@ -44,11 +65,12 @@ test('keeps the selected transcript after reopening from the archive notificatio
         if (path.endsWith('/messages')) {
             const id = path.split('/')[3]
             return route.fulfill({ json: {
-                messages: [{ id: `${id}-message`, seq: 1, localId: null, createdAt: now, invokedAt: now,
-                    content: { role: 'user', content: { type: 'text', text: `Transcript for ${id}` } } }],
-                page: { direction: 'latest', limit: 20, epoch: 1, reset: false, hasMore: false,
+                messages: Array.from({ length: 24 }, (_, index) => ({ id: `${id}-message-${index}`, seq: index + 1,
+                    localId: null, createdAt: now + index, invokedAt: now + index,
+                    content: { role: 'user', content: { type: 'text', text: `Transcript for ${id}, message ${index + 1}` } } })),
+                page: { direction: 'latest', limit: 24, epoch: 1, reset: false, hasMore: false,
                     nextBeforeSeq: null, nextBeforeAt: null, nextAfterSeq: null, nextAfterAt: null,
-                    snapshotHeadSeq: 1, snapshotHeadAt: now, readThroughRevision: 1 },
+                    snapshotHeadSeq: 24, snapshotHeadAt: now + 23, readThroughRevision: 1 },
             } })
         }
         if (path === '/api/features') return route.fulfill({ json: { githubPrAwareness: { enabled: false, source: 'default' } } })
@@ -56,23 +78,39 @@ test('keeps the selected transcript after reopening from the archive notificatio
     })
 
     await page.goto(`/sessions/${sourceId}`)
-    await expect(page.getByText(`Transcript for ${sourceId}`, { exact: true })).toBeVisible()
+    await expect(page.getByText(`Transcript for ${sourceId}, message 24`, { exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'More actions', exact: true }).last().click()
     await page.getByRole('menuitem', { name: 'Archive', exact: true }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true }).click()
     const toasts = page.locator('.hapi-toast-stack')
     await toasts.getByRole('button', { name: 'Reopen', exact: true }).click()
-    const enter = toasts.getByRole('link', { name: 'Enter session', exact: true })
-    await expect(enter).toBeVisible()
+    await expect.poll(() => merged).toBe(true)
+    const transcript = page.locator('.chat-scroll-y')
+    const scrollTop = await transcript.evaluate(element => {
+        element.scrollTop = Math.floor((element.scrollHeight - element.clientHeight) / 2)
+        return element.scrollTop
+    })
+    expect(scrollTop).toBeGreaterThan(0)
+    await page.evaluate(sessionId => window.dispatchEvent(new CustomEvent('test:session-removed', {
+        detail: JSON.stringify({ type: 'session-removed', sessionId, namespace: 'default' }),
+    })), sourceId)
+    const retained = page.locator('[data-retained-transcript]')
+    await expect(retained.getByText(`Transcript for ${sourceId}, message 10`, { exact: true })).toBeVisible()
+    await expect(retained.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0)
+    await expect(retained.getByRole('button', { name: 'More actions', exact: true })).toHaveCount(0)
+    await expect.poll(() => transcript.evaluate(element => element.scrollTop)).toBe(scrollTop)
+    finishReopen()
     // Invalidate the selected detail as a server update without an inline patch does.
     await page.evaluate(async id => {
         const { queryClient } = await import('/src/lib/query-client.ts')
         await queryClient.invalidateQueries({ queryKey: ['session', id] })
     }, sourceId)
     await expect.poll(() => readsAfterMerge).toBeGreaterThan(0)
-    await expect(page.getByText(`Transcript for ${sourceId}`, { exact: true })).toBeVisible()
+    await expect(retained.getByText(`Transcript for ${sourceId}, message 10`, { exact: true })).toBeVisible()
     await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}$`))
+    const enter = retained.getByRole('link', { name: 'Enter session', exact: true })
     await enter.click()
     await expect(page).toHaveURL(new RegExp(`/sessions/${targetId}$`))
-    await expect(page.getByText(`Transcript for ${targetId}`, { exact: true })).toBeVisible()
+    await expect(page.getByText(`Transcript for ${targetId}, message 24`, { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
 })

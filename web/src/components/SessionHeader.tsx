@@ -1,6 +1,8 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Link } from '@tanstack/react-router'
+import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
@@ -192,13 +194,16 @@ export function SessionHeader(props: {
     reopenFeedbackTarget?: HTMLElement | null
     onSessionDeleted?: () => void
     onSessionReopened?: (newSessionId: string) => void
+    readOnly?: boolean
+    replacementId?: string | null
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
     const addToast = useAddToast()
     const removeReopenToast = useRemoveReopenToast()
     const isCurrentConnection = useIsCurrentToastConnection()
-    const { session, api, onSessionDeleted, onSessionReopened } = props
+    const { session, onSessionDeleted, onSessionReopened } = props
+    const api = props.readOnly ? null : props.api
     const title = useMemo(() => getSessionTitle(session), [session])
     const projectPath = getSessionProjectPath(session.metadata)
     const projectLabel = projectPath ? getSessionProjectLabel(projectPath) : null
@@ -411,6 +416,15 @@ export function SessionHeader(props: {
         addToast(notice)
     }
 
+    const reportReopenStopped = (targetId: string, archived: boolean) => {
+        if (!isCurrentConnection()) return
+        if (mountedSession.current === session.id) setReopenFeedback(null)
+        const message = archived ? 'dialog.reopen.finalArchived'
+            : targetId === session.id ? 'dialog.reopen.finalOffline' : 'dialog.reopen.replacementOffline'
+        addToast({ title: t(message),
+            body: title, sessionId: targetId, url: '', sessionLinkLabel: t('session.action.view'), reopenFeedback: { key: session.id } })
+    }
+
     const reportReopenError = (error: unknown, fromStatusCheck = false) => {
         const retry = canRetryReopen(error)
         if (fromStatusCheck && retry) reportReopenFailure(t('dialog.reopen.checkFailed'), false, true)
@@ -451,9 +465,7 @@ export function SessionHeader(props: {
                     : status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'
                 reportReopenFailure(t(message), false, true, canRetryOffline)
             } else if (targetId !== session.id) {
-                if (mountedSession.current === session.id) setReopenFeedback(null)
-                addToast({ title: t('dialog.reopen.replacementOffline'), body: title, sessionId: targetId, url: '',
-                    sessionLinkLabel: t('session.action.view'), reopenFeedback: { key: session.id } })
+                reportReopenStopped(targetId, false)
             } else reportReopenFailure(t('dialog.reopen.stillOffline'), false, true, canRetryOffline)
         } catch (error) {
             reportReopenError(error, true)
@@ -474,7 +486,8 @@ export function SessionHeader(props: {
         }
         try {
             const result = await reopenSession({ followReplacement, retryOffline, fromDetail: true })
-            if (result) reportReopenSuccess(result.sessionId)
+            if (result?.finalState) reportReopenStopped(result.sessionId, result.finalState === 'archived')
+            else if (result) reportReopenSuccess(result.sessionId)
         } catch (error) {
             reportReopenError(error)
         } finally {
@@ -775,8 +788,13 @@ export function SessionHeader(props: {
                         </button>
                     ) : null}
 
+                    {props.readOnly ? (props.replacementId ? (
+                        <Link to="/sessions/$sessionId" params={{ sessionId: props.replacementId }} {...PRESERVE_SESSION_SIDEBAR_SCROLL}
+                            className="rounded-md px-2 py-2 text-sm font-medium text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]">
+                            {t('session.action.enter')}
+                        </Link>
+                    ) : null) : <>
                     <NativeAppPromoButton className="hidden split:block" />
-
                     <button
                         type="button"
                         onClick={handleMenuToggle}
@@ -791,10 +809,11 @@ export function SessionHeader(props: {
                     >
                         <MoreVerticalIcon />
                     </button>
+                    </>}
                 </div>
             </div>
 
-            <SessionActionMenu
+            {!props.readOnly && <><SessionActionMenu
                 isOpen={menuOpen}
                 onClose={() => setMenuOpen(false)}
                 onEscape={() => {
@@ -894,6 +913,7 @@ export function SessionHeader(props: {
                 onConfirm={handleDelete}
                 isPending={isPending}
             />
+            </>}
         </>
     )
 }

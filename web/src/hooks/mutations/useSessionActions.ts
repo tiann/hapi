@@ -26,6 +26,7 @@ type ReopenStatusResult = { sessionId: string; status: ReopenStatus; canRetryOff
 type ReopenOrigin = { fromDetail?: boolean; followReplacement?: boolean }
 type ReopenOptions = ReopenOrigin & { retryOffline?: boolean }
 type UnconfirmedReopen = { followReplacement: boolean; canRetryOffline: boolean }
+type ReopenResult = ReopenSessionResponse & { finalState?: 'archived' | 'offline' }
 
 // A dismissed toast or an unmounted list does not resolve the Hub operation.
 // Scope the shared guard to the query client and authenticated connection.
@@ -107,7 +108,7 @@ export function useSessionActions(
     abortSession: () => Promise<void>
     isAborting: boolean
     archiveSession: () => Promise<void>
-    reopenSession: (options?: ReopenOptions) => Promise<ReopenSessionResponse | null>
+    reopenSession: (options?: ReopenOptions) => Promise<ReopenResult | null>
     checkReopenStatus: (origin?: ReopenOrigin) => Promise<ReopenStatusResult | null>
     hasUnconfirmedReopen: () => boolean
     shouldFollowUnconfirmedReopen: () => boolean
@@ -206,7 +207,7 @@ export function useSessionActions(
         },
     })
 
-    const reopenMutation = useMutation<ReopenSessionResponse | null, Error, ReopenOptions | undefined>({
+    const reopenMutation = useMutation<ReopenResult | null, Error, ReopenOptions | undefined>({
         mutationKey: sessionReopenMutationKey(sessionId),
         mutationFn: options => withArchiveTracking(archives => withReopenLiveUpdates(queryClient, async updates => {
             if (!api || !sessionId || !isCurrentConnection()) {
@@ -243,8 +244,16 @@ export function useSessionActions(
                         fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
                     }))
                     if (!isCurrentConnection() || archives.has(result.sessionId)) return null
-                    if (session.id !== result.sessionId || session.metadata?.lifecycleState === 'archived'
-                        || classifyReopenStatus(session, sessionId) !== 'online') return null
+                    if (session.id !== result.sessionId
+                        && !await preserveReplacementDraft(result.sessionId, session.id, archives)) return null
+                    if (session.metadata?.lifecycleState === 'archived') {
+                        return { ...result, sessionId: session.id, finalState: 'archived' }
+                    }
+                    if (!session.active) return { ...result, sessionId: session.id, finalState: 'offline' }
+                    if (classifyReopenStatus(session, sessionId) !== 'online') {
+                        throw new Error('Reopen readiness remains unconfirmed')
+                    }
+                    return { ...result, sessionId: session.id }
                 } catch (error) {
                     if (!isCurrentConnection() || archives.has(result.sessionId)) return null
                     unconfirmed.set(sessionId, { followReplacement: options?.followReplacement === true, canRetryOffline: false })
