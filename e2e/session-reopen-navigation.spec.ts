@@ -2,6 +2,64 @@ import { expect, test } from '@playwright/test'
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } })
 
+test('merges a replacement draft saved in another tab after the destination was cached', async ({ page, context }) => {
+    await page.goto('/e2e-fixtures/scratchlist-fixture.html')
+    const otherTab = await context.newPage()
+    await otherTab.goto('/e2e-fixtures/scratchlist-fixture.html')
+    const attachmentModule = '/src/lib/composer-attachment-drafts.ts'
+    const transferModule = '/src/lib/composer-draft-transfer.ts'
+    await otherTab.evaluate(async attachmentModule => {
+        const { moveDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+        await moveDraftAttachments('source', 'source', () => [{ id: 'source', file: new File(['source'], 'source.txt') }])
+        await moveDraftAttachments('replacement', 'replacement', () =>
+            ['deleted-in-other-tab', 'deleted-locally'].map(id => ({ id, file: new File([id], `${id}.txt`) })))
+    }, attachmentModule)
+    const cached = await page.evaluate(async attachmentModule => {
+        const { getDraftAttachments, getRestoredUploadMetadata, saveDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+        const files = (await getDraftAttachments('replacement')).map(file => ({ ...getRestoredUploadMetadata(file)!, file }))
+        // The composer still holds these restored files when this tab later saves.
+        window.addEventListener('save-fixture-draft', () => {
+            saveDraftAttachments('replacement', files.slice(0, 1), { observedIds: new Set(files.map(file => file.id)) })
+        }, { once: true })
+        return files.map(({ file }) => file.name)
+    }, attachmentModule)
+    expect(cached).toEqual(['deleted-in-other-tab.txt', 'deleted-locally.txt'])
+    await otherTab.evaluate(async attachmentModule => {
+        const { moveDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+        await moveDraftAttachments('replacement', 'replacement', () =>
+            ['deleted-locally', 'newer'].map(id => ({ id, file: new File([id], `${id}.txt`) })))
+    }, attachmentModule)
+
+    await page.evaluate(async ({ attachmentModule, transferModule }) => {
+        const { moveDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+        const { transferComposerDraft } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
+        await transferComposerDraft('source', 'replacement', [], {
+            preserveTargetAttachments: true,
+            canCommit: () => true,
+            readTargetAttachmentEdit: () => ({
+                attachments: [{ id: 'local-pick', file: new File(['local'], 'local-pick.txt') }],
+                removedIds: new Set(['deleted-locally']),
+            }),
+        })
+        window.dispatchEvent(new Event('save-fixture-draft'))
+        // Let the queued save settle before reloading the second tab.
+        await moveDraftAttachments('replacement', 'probe', () => [], () => false).then(
+            () => { throw new Error('Expected the probe move to be cancelled') },
+            error => { if (error.message !== 'Draft replacement is no longer available') throw error },
+        )
+    }, { attachmentModule, transferModule })
+
+    await otherTab.reload()
+    const stored = await otherTab.evaluate(async attachmentModule => {
+        const { getDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+        return {
+            source: (await getDraftAttachments('source')).map(file => file.name),
+            destination: (await getDraftAttachments('replacement')).map(file => file.name).sort(),
+        }
+    }, attachmentModule)
+    expect(stored).toEqual({ source: [], destination: ['local-pick.txt', 'newer.txt', 'source.txt'] })
+})
+
 for (const outcome of [
     'commit', 'abort', 'remove after commit', 'unsaved replacement file', 'saved replacement draft',
     'replacement edited during handoff', 'replacement saved before commit', 'inactive replacement saved before commit',

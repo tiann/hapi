@@ -6,6 +6,7 @@ import {
     moveDraftAttachments,
     restoreDraftAttachmentMove,
     saveDraftAttachments,
+    type AttachmentDraftEdit,
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
 
@@ -293,6 +294,7 @@ async function awaitInactivePersist(sessionId: string): Promise<void> {
 
 export type TransferComposerDraftOptions = {
     preserveTargetAttachments?: boolean
+    readTargetAttachmentEdit?: () => AttachmentDraftEdit | undefined
     /** Keep the source until a status check can still commit to the target. */
     canCommit?: () => boolean
     /**
@@ -398,6 +400,7 @@ export async function transferComposerDraft(
         }
 
         const rollback = canCommit ? createAttachmentMoveRollback() : undefined
+        const cachedTargetIds = new Set(targetAttachments.map(file => file.id))
         const buildTransferredAttachments = (): AttachmentDraftInput[] => {
             // Sample cancellation at write time (after any awaited IDB drain inside
             // moveDraftAttachments) so a remove() during the wait still drops the file.
@@ -428,7 +431,17 @@ export async function transferComposerDraft(
                     uploadSessionId: undefined,
                 }))
             const moved = mergeAttachmentsById(normalizedBase, normalizedPending)
-            if (rollback) rollback.movedFileIds = new Set(moved.map(({ id }) => id))
+            if (rollback) {
+                rollback.movedFileIds = new Set(moved.map(({ id }) => id))
+                if (options?.preserveTargetAttachments) {
+                    rollback.targetEdit = options.readTargetAttachmentEdit?.() ?? {
+                        attachments: liveSnapshots.get(targetSessionId)?.attachments.filter(file =>
+                            !cachedTargetIds.has(file.id) && getRestoredUploadMetadata(file.file)?.id !== file.id) ?? [],
+                        removedIds: new Set(),
+                    }
+                    return moved
+                }
+            }
             return options?.preserveTargetAttachments
                 ? mergeAttachmentsById(liveSnapshots.get(targetSessionId)?.attachments ?? targetAttachments, moved)
                 : moved
@@ -519,7 +532,14 @@ export async function transferComposerDraft(
                 )
                 attachments = buildTransferredAttachments()
                 saveDraft(targetSessionId, transferredText)
-                saveDraftAttachments(targetSessionId, attachments)
+                if (rollback?.targetEdit) {
+                    const edit = rollback.targetEdit
+                    const edits = mergeAttachmentsById(edit.attachments, attachments)
+                    saveDraftAttachments(targetSessionId, edits, { observedIds: edit.removedIds })
+                    attachments = await loadPersistedAttachments(targetSessionId)
+                } else {
+                    saveDraftAttachments(targetSessionId, attachments)
+                }
                 setComposerDraftSnapshot(targetSessionId, transferredText, attachments)
                 throw error
             }

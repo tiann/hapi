@@ -3,7 +3,9 @@ import { getDraft, markDraftEdited, saveDraft } from '@/lib/composer-drafts'
 import {
     getDraftAttachments,
     getRestoredUploadMetadata,
+    isUnchangedRestoredAttachment,
     saveDraftAttachments,
+    type AttachmentDraftEdit,
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
 import { persistInactiveComposerAttachments, composerDraftWasHandedOff, transferComposerDraft } from '@/lib/composer-draft-transfer'
@@ -11,6 +13,7 @@ import { persistInactiveComposerAttachments, composerDraftWasHandedOff, transfer
 const liveComposers = new Map<string, {
     getText: () => string
     setText: (text: string) => void
+    readAttachmentEdit: () => AttachmentDraftEdit | undefined
     restoreMissingAttachments: (files: File[]) => Promise<boolean>
 }>()
 
@@ -23,6 +26,7 @@ export async function transferReopenDraft(sourceId: string, targetId: string, ca
         await transferComposerDraft(sourceId, targetId, [], {
             preserveTargetAttachments: true,
             canCommit,
+            readTargetAttachmentEdit: () => getLiveComposerDraft(targetId)?.readAttachmentEdit(),
             // Sample at commit time. The replacement may already have a live composer.
             textOverride: source => {
                 const target = getLiveComposerDraft(targetId)?.getText() ?? getDraft(targetId)
@@ -107,6 +111,16 @@ export function useComposerDraft(
                 composerTextRef.current = text
                 setTextRef.current(text)
             },
+            readAttachmentEdit: () => {
+                if (!canRestoreAttachments) return undefined
+                // Observed files may have been removed. Restored files that
+                // are still unchanged are not edits to another tab's draft.
+                const present = new Set(attachmentsRef.current.map(file => file.id))
+                return {
+                    attachments: attachmentsRef.current.filter(file => !isUnchangedRestoredAttachment(file)),
+                    removedIds: new Set([...observedAttachmentIds].filter(id => !present.has(id))),
+                }
+            },
             restoreMissingAttachments: async (files: File[]) => {
                 if (!canRestoreAttachments) {
                     if (files.length > 0) {
@@ -142,7 +156,7 @@ export function useComposerDraft(
         return () => {
             if (liveComposers.get(sessionId) === composer) liveComposers.delete(sessionId)
         }
-    }, [sessionId, canRestoreAttachments])
+    }, [sessionId, canRestoreAttachments, observedAttachmentIds])
 
     const draftReadyRef = useRef(false)
     const attachmentsReadyRef = useRef(false)

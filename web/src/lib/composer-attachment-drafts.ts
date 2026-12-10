@@ -28,11 +28,12 @@ export type AttachmentMoveRollback = {
     id: string
     savedTarget?: StoredAttachmentDraft
     movedFileIds: ReadonlySet<string>
-    committed?: boolean
+    targetEdit?: AttachmentDraftEdit
 }
 
 const cache = new Map<string, StoredAttachmentDraft>()
 const restoredUploadMetadata = new WeakMap<File, RestoredUploadMetadata>()
+const restoredAttachmentSessions = new WeakMap<File, string>()
 const attachmentMoves = new WeakMap<File, string>()
 const pendingWrites = new Map<string, Promise<void>>()
 
@@ -44,11 +45,22 @@ export type AttachmentDraftInput = {
     uploadSessionId?: string
 }
 
+export type AttachmentDraftEdit = {
+    attachments: readonly AttachmentDraftInput[]
+    removedIds: ReadonlySet<string>
+}
+
 export type RestoredUploadMetadata = {
     id: string
     path?: string
     previewUrl?: string
     uploadSessionId?: string
+}
+
+export function isUnchangedRestoredAttachment(attachment: AttachmentDraftInput): boolean {
+    const restored = getRestoredUploadMetadata(attachment.file)
+    return restored?.id === attachment.id && restored.path === attachment.path
+        && restored.previewUrl === attachment.previewUrl && restored.uploadSessionId === attachment.uploadSessionId
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -84,7 +96,7 @@ function toStoredFile(attachment: AttachmentDraftInput): StoredAttachment {
     }
 }
 
-function toFile(file: StoredAttachment): File {
+function toFile(file: StoredAttachment, sessionId: string): File {
     const restored = new File([file.blob], file.name, {
         type: file.type,
         lastModified: file.lastModified,
@@ -97,13 +109,14 @@ function toFile(file: StoredAttachment): File {
         previewUrl: file.previewUrl,
         uploadSessionId: file.uploadSessionId,
     })
+    restoredAttachmentSessions.set(restored, sessionId)
     if (file.moveId) attachmentMoves.set(restored, file.moveId)
     return restored
 }
 
-function toDraftInput(file: StoredAttachment): AttachmentDraftInput {
+function toDraftInput(file: StoredAttachment, sessionId: string): AttachmentDraftInput {
     const { id, path, previewUrl, uploadSessionId } = file
-    return { id, file: toFile(file), path, previewUrl, uploadSessionId }
+    return { id, file: toFile(file, sessionId), path, previewUrl, uploadSessionId }
 }
 
 function draftRecord(sessionId: string, files: StoredAttachment[]): StoredAttachmentDraft {
@@ -239,7 +252,7 @@ export async function getDraftAttachments(
     options: { throwOnError?: boolean } = {},
 ): Promise<File[]> {
     const cached = cache.get(sessionId)
-    if (cached) return cached.files.map(toFile)
+    if (cached) return cached.files.map(file => toFile(file, sessionId))
 
     try {
         const db = await openDb()
@@ -256,7 +269,7 @@ export async function getDraftAttachments(
             }
         })
         if (record && !cache.has(sessionId)) cacheDraft(record)
-        return (cache.get(sessionId) ?? record)?.files.map(toFile) ?? []
+        return (cache.get(sessionId) ?? record)?.files.map(file => toFile(file, sessionId)) ?? []
     } catch (error) {
         if (options.throwOnError) throw error
         return []
@@ -271,10 +284,19 @@ export function saveDraftAttachments(
     const storedFiles = attachments.map(toStoredFile)
     const observedIds = options && new Set(options.observedIds)
     const savingIds = new Set(storedFiles.map(file => file.id))
-    const merge = (base: StoredAttachmentDraft | undefined) => [
-        ...storedFiles,
-        ...(base?.files.filter(file => !observedIds?.has(file.id) && !savingIds.has(file.id)) ?? []),
-    ]
+    const restoredIds = new Set(options ? attachments.filter(file =>
+        restoredAttachmentSessions.get(file.file) === sessionId && isUnchangedRestoredAttachment(file)).map(file => file.id) : [])
+    const merge = (base: StoredAttachmentDraft | undefined) => {
+        const current = base?.files ?? []
+        const byId = new Map(current.map(file => [file.id, file]))
+        const visible = storedFiles.flatMap(file => {
+            if (!restoredIds.has(file.id)) return [file]
+            // A composer may still display a restored file removed in another tab.
+            const latest = byId.get(file.id)
+            return latest ? [latest] : []
+        })
+        return [...visible, ...current.filter(file => !observedIds?.has(file.id) && !savingIds.has(file.id))]
+    }
     // Cache an empty record until the queued delete completes.
     const optimistic = draftRecord(sessionId, observedIds ? merge(cache.get(sessionId)) : storedFiles)
     cacheDraft(optimistic)
@@ -328,7 +350,7 @@ export async function moveDraftAttachments(
     // A composer can save during the move. Return the reconciled files so the
     // handoff snapshot and a mounted composer agree with the durable draft.
     await awaitPendingWrites(targetSessionId).catch(() => {})
-    return cache.get(targetSessionId)?.files.map(toDraftInput) ?? moved
+    return cache.get(targetSessionId)?.files.map(file => toDraftInput(file, targetSessionId)) ?? moved
 }
 
 async function moveDraftAttachmentsNow(
@@ -350,22 +372,23 @@ async function moveDraftAttachmentsNow(
     const targetRecord = (current?: StoredAttachmentDraft): StoredAttachmentDraft => {
         let files = storedFiles
         if (rollback) {
-            if (current?.moveId !== rollback.id) {
-                const saved = targetBeforeMove(current, rollback)
-                // Keep a replacement save made during a prior write, including removals.
-                if (rollback.committed) {
-                    const latest = new Map(saved?.files.map(file => [file.id, file]))
-                    for (const file of files) {
-                        if (rollback.movedFileIds.has(file.id)) latest.set(file.id, file)
-                    }
-                    files = [...latest.values()]
-                }
-                rollback.savedTarget = saved
+            const saved = targetBeforeMove(current, rollback)
+            const edit = rollback.targetEdit
+            if (edit) {
+                // A cached target snapshot can predate a save in another tab.
+                // Reapply only local edits to the durable target in this transaction.
+                const latest = new Map(saved?.files.map(file => [file.id, file]))
+                for (const id of edit.removedIds) latest.delete(id)
+                for (const file of edit.attachments.map(toStoredFile)) latest.set(file.id, file)
+                for (const file of files) latest.set(file.id, file)
+                files = [...latest.values()]
             }
-            const savedIds = new Set(rollback.savedTarget?.files.map(file => file.id))
+            rollback.savedTarget = saved
+            const savedIds = new Set(saved?.files.map(file => file.id))
+            const editedIds = new Set(edit?.attachments.map(file => file.id))
             // Track both transferred source files and any unsaved target picks
             // introduced by this write. A later explicit save can keep those picks.
-            files = files.map(file => rollback.movedFileIds.has(file.id) || !savedIds.has(file.id)
+            files = files.map(file => rollback.movedFileIds.has(file.id) || editedIds.has(file.id) || !savedIds.has(file.id)
                 ? { ...file, moveId: rollback.id } : file)
         }
         return { ...stagedTarget, files, moveId: rollback?.id }
@@ -381,9 +404,8 @@ async function moveDraftAttachmentsNow(
     if (typeof indexedDB === 'undefined') {
         if (rollback) {
             const record = targetRecord(previousTarget)
-            rollback.committed = true
             cacheDraft(record)
-            return record.files.map(toDraftInput)
+            return record.files.map(file => toDraftInput(file, targetSessionId))
         }
         return attachments
     }
@@ -449,9 +471,8 @@ async function moveDraftAttachmentsNow(
             throw error
         })
         if (!rollback) return attachments
-        rollback.committed = true
         if (cache.get(targetSessionId) === previousTarget) cacheDraft(record)
-        return record.files.map(toDraftInput)
+        return record.files.map(file => toDraftInput(file, targetSessionId))
     } catch (error) {
         restoreCaches()
         if (canCommit && !canCommit()) throw new Error('Draft replacement is no longer available')
