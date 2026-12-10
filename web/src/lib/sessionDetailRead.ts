@@ -6,21 +6,68 @@ import type { Session, SessionPatch } from '@/types/api'
 const keys = ['active', 'activeAt', 'thinking', 'thinkingAt', 'activeTurnStartedAt',
     'backgroundTaskCount', 'backgroundTasks', 'derivedToolWork'] as const
 type LivePatch = Partial<Pick<Session, typeof keys[number]>>
-type Observer = (patch: LivePatch) => void
-const pending = new WeakMap<QueryClient, Map<string, Set<Observer>>>()
+type Observer = (patch: SessionPatch | Session, id: string) => void
+const pending = new WeakMap<QueryClient, Map<string | null, Set<Observer>>>()
 
 export function observeSessionDetail(client: QueryClient, id: string, patch: SessionPatch | Session): void {
-    pending.get(client)?.get(id)?.forEach(observe => observe(patch))
+    const sessions = pending.get(client)
+    sessions?.get(id)?.forEach(observe => observe(patch, id))
+    sessions?.get(null)?.forEach(observe => observe(patch, id))
 }
 
-export async function readSessionWithLiveUpdates<T extends { session: Session }>(client: QueryClient, id: string, read: () => Promise<T>): Promise<T> {
-    const sessions = pending.get(client) ?? new Map<string, Set<Observer>>()
+function subscribe(client: QueryClient, id: string | null, observe: Observer): () => void {
+    const sessions = pending.get(client) ?? new Map<string | null, Set<Observer>>()
     pending.set(client, sessions)
     const observers = sessions.get(id) ?? new Set<Observer>()
     sessions.set(id, observers)
+    observers.add(observe)
+    return () => {
+        observers.delete(observe)
+        if (!observers.size) sessions.delete(id)
+    }
+}
+
+/** Reopen reads can resolve to a different ID, including one without a cached detail. */
+export async function readReopenWithLiveUpdates<T extends { session: Session }>(client: QueryClient, read: () => Promise<T>): Promise<T> {
+    const updates = new Map<string, Pick<SessionPatch, 'active' | 'activeAt' | 'metadata'>>()
+    const unsubscribe = subscribe(client, null, (event, id) => {
+        const metadata = 'id' in event ? { version: event.metadataVersion, value: event.metadata } : event.metadata
+        const { active, activeAt } = event
+        if (!metadata && (active === undefined || activeAt === undefined)) return
+        const latest = updates.get(id) ?? {}
+        if (metadata && (!latest.metadata || metadata.version > latest.metadata.version)) latest.metadata = metadata
+        if (active !== undefined && activeAt !== undefined && (activeAt > (latest.activeAt ?? -Infinity)
+            || (activeAt === latest.activeAt && !active))) {
+            latest.activeAt = activeAt
+            latest.active = active
+        }
+        updates.set(id, latest)
+    })
+    try {
+        const result = await read()
+        const latest = updates.get(result.session.id)
+        if (!latest) return result
+        const session = { ...result.session }
+        if (latest.metadata && latest.metadata.version > session.metadataVersion) {
+            session.metadata = latest.metadata.value
+            session.metadataVersion = latest.metadata.version
+        }
+        // A disconnect can share the preceding keepalive's timestamp.
+        if (latest.active !== undefined && latest.activeAt !== undefined
+            && (latest.activeAt > session.activeAt || (latest.activeAt === session.activeAt && !latest.active))) {
+            session.active = latest.active
+            session.activeAt = latest.activeAt
+        }
+        return { ...result, session }
+    } finally {
+        unsubscribe()
+    }
+}
+
+export async function readSessionWithLiveUpdates<T extends { session: Session }>(client: QueryClient, id: string, read: () => Promise<T>): Promise<T> {
     // Bounded to one observation per field, even across a very slow request.
     const seen = new Map<typeof keys[number], { at?: number; fields: LivePatch }>()
-    const observe: Observer = patch => {
+    const observe = (patch: LivePatch) => {
         for (const key of keys) {
             const value = patch[key]
             if (value === undefined) continue
@@ -30,7 +77,7 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
             seen.set(key, { at, fields: { [key]: value } })
         }
     }
-    observers.add(observe)
+    const unsubscribe = subscribe(client, id, observe)
     try {
         let result = await read()
         const live = seen.get('active')
@@ -68,7 +115,6 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
         }
         return { ...result, session }
     } finally {
-        observers.delete(observe)
-        if (!observers.size) sessions.delete(id)
+        unsubscribe()
     }
 }

@@ -2387,7 +2387,7 @@ export function SessionList(props: {
     useLayoutEffect(() => subscribeToReopenStart(queryClient, (id, fromDetail) => {
         if (!isCurrentConnection()) return
         reopeningIds.add(id)
-        if (fromDetail && unresolvedReopens.current.has(id)) setReopenFeedback(id, null)
+        if (fromDetail) setReopenFeedback(id, null)
     }), [isCurrentConnection, queryClient, reopeningIds, setReopenFeedback])
     useLayoutEffect(() => {
         // The child scroll anchor sees the presence change before this cleanup.

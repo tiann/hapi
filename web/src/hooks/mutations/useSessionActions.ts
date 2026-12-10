@@ -12,6 +12,7 @@ import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { transferReopenDraft } from '@/hooks/useComposerDraft'
 import { useIsCurrentToastConnection, useRemoveReopenToast } from '@/lib/toast-context'
 import { isReopenUnconfirmed } from '@/lib/reopenError'
+import { readReopenWithLiveUpdates } from '@/lib/sessionDetailRead'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
@@ -243,17 +244,21 @@ export function useSessionActions(
             if (!api || !sessionId || !isCurrentConnection()) throw new Error('Session unavailable')
             const attempt = unconfirmed.get(sessionId)
             if (attempt) attempt.canRetryOffline = false
-            let session: Session
+            let statusRead: { session: Session; canAnnounce: boolean }
             try {
-                session = (await api.getSession(sessionId, {
-                    fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
-                })).session
+                statusRead = await readReopenWithLiveUpdates(queryClient, async () => {
+                    const { session } = await api.getSession(sessionId, {
+                        fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
+                    })
+                    if (!isCurrentConnection()) throw new Error('Connection changed')
+                    return { session, canAnnounce: await preserveReplacementDraft(sessionId, session.id, archives) }
+                })
             } catch (error) {
                 if (archives.has(sessionId)) return null
                 throw error
             }
             if (!isCurrentConnection()) throw new Error('Connection changed')
-            const canAnnounce = await preserveReplacementDraft(sessionId, session.id, archives)
+            const { session, canAnnounce } = statusRead
             if (!canAnnounce) {
                 unconfirmed.delete(sessionId)
                 return null

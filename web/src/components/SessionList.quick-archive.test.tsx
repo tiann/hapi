@@ -7,6 +7,7 @@ import type { Session, SessionSummary } from '@/types/api'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { clearDraftAttachments, getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { forgetComposerDraftHandoff } from '@/lib/composer-draft-transfer'
+import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
@@ -401,6 +402,65 @@ describe('reopen from the session list', () => {
         expect(detail.queryByRole('button', { name: 'Check status' })).not.toBeInTheDocument()
         update([other, archived], other.id, false)
         expect(toasts.some(toast => toast.action?.label === 'Check status')).toBe(false)
+    })
+
+    it('clears the previous sidebar error when the detail retries', async () => {
+        const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
+            .mockRejectedValueOnce(new ApiError('Runner offline', 503, 'no_machine_online'))
+            .mockRejectedValueOnce(new ApiError('Missing resume info', 422))
+        const header = { ...archived, namespace: 'default', seq: 0, createdAt: 0, agentState: null,
+            thinkingAt: 0, modelReasoningEffort: null, serviceTier: null } as Session
+        const { container } = renderList([other, archived], { reopenSession }, archived.id, header)
+        const row = container.querySelector<HTMLElement>(`[data-session-row-id="${archived.id}"]`)!
+        mockResultVisibility(row, container.querySelector<HTMLElement>('.session-list-scrollbar-left')!)
+        vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 70, 320, 50))
+        startReopen()
+        expect(await within(row).findByRole('alert')).toHaveTextContent('Bring the HAPI runner online, then try again.')
+
+        const detail = within(screen.getByTestId('detail'))
+        fireEvent.click(detail.getByTitle('More actions'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+        expect(await detail.findByRole('alert')).toHaveTextContent('This session is missing information needed to resume.')
+        expect(within(row).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+        expect(toasts).toEqual([])
+    })
+
+    it.each([
+        ['original', true], ['replacement', true], ['replacement', false],
+    ])('reconciles archive events for the %s (newer: %s) before announcing reopen', async (target, newer) => {
+        const targetId = target === 'original' ? archived.id : 'archived-status-replacement'
+        const online: Session = {
+            ...makeSession({ id: targetId, active: true, activeAt: 10, metadataVersion: 1 }),
+            namespace: 'default', seq: 0, createdAt: 0, agentState: null, thinkingAt: 0,
+            modelReasoningEffort: null, serviceTier: null,
+            metadata: { path: '/work/app', host: 'runner', lifecycleState: 'running' },
+        }
+        let resolveStatus!: (result: { session: Session }) => void
+        const getSession = vi.fn(() => new Promise<{ session: Session }>(resolve => { resolveStatus = resolve }))
+        const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+        const { client, onSelect } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        clearDraftAttachments(archived.id)
+        clearDraftAttachments(targetId)
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        act(() => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(getSession).toHaveBeenCalledOnce())
+
+        // useSSE delivers these observations even with no cached detail for the replacement.
+        observeSessionDetail(client, targetId, {
+            active: false, activeAt: newer ? 20 : 5,
+            metadata: { version: newer ? 2 : 0, value: { path: '/work/app', host: 'runner', lifecycleState: 'archived' } },
+        })
+        await act(async () => resolveStatus({ session: online }))
+        if (!newer) {
+            await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Session reopened', sessionId: targetId }))
+        } else if (target === 'original') {
+            await waitFor(() => expect(toasts[0]?.body).toContain('The original session is still archived.'))
+        } else {
+            await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Replacement session is offline', sessionId: targetId, sessionLinkLabel: 'View session' }))
+        }
+        expect(onSelect).not.toHaveBeenCalled()
+        expect(reopenSession).toHaveBeenCalledOnce()
     })
 
     it('keeps checking the original offline session until the Hub resolves a replacement', async () => {
