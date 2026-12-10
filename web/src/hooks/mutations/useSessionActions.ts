@@ -2,7 +2,7 @@ import { useCallback } from 'react'
 import { useMutation, useMutationState, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import { ReopenResponseError, type ApiClient } from '@/api/client'
-import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session } from '@/types/api'
+import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session, SessionsResponse } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
@@ -289,14 +289,25 @@ export function useSessionActions(
                 throw new ReopenResponseError(new Error('A reopen is still unconfirmed'))
             }
             if (attempt) attempt.canRetryOffline = false
+            const listBeforeReopen = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
             try {
                 const result = await api.reopenSession(sessionId)
                 const returnedId = result.sessionId
                 const removal = updates.get(returnedId)?.removal
+                const before = listBeforeReopen?.sessions.find(session => session.id === returnedId)
                 const needsVerification = () => {
                     const live = updates.get(returnedId)
                     const metadata = live?.metadata?.value
-                    return live?.active === false || metadata?.lifecycleState === 'archived' || Boolean(readReopenReadiness(metadata))
+                    if (live?.active === false || metadata?.lifecycleState === 'archived' || readReopenReadiness(metadata)) return true
+
+                    // A list refresh can see a stop without a matching SSE event.
+                    // Compare server clocks so an unchanged archived row does not trigger verification.
+                    const latest = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
+                    if (latest === listBeforeReopen) return false
+                    const row = latest?.sessions.find(session => session.id === returnedId)
+                    return !!row && !row.active && (!before
+                        || row.activeAt > before.activeAt || (row.activeAt === before.activeAt && before.active)
+                        || (row.metadata?.lifecycleState === 'archived' && row.metadataVersion > before.metadataVersion))
                 }
                 if (!isCurrentConnection()) throw new Error('Connection changed')
                 if (!removal && !needsVerification()) {

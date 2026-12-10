@@ -37,6 +37,7 @@ function isUnconfirmedResumeFailure(error: ApiError): boolean {
     return UNCONFIRMED_RESUME_MESSAGES.has(message)
         || message.startsWith('Unexpected spawn result: ')
         || message.startsWith('Codex startup is still unconfirmed for PID ')
+        || /^Session webhook timeout for PID \d+ after \d+ms\b/.test(message)
 }
 
 export function canRetryReopen(error: unknown): boolean {

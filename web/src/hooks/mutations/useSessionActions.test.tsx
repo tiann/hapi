@@ -98,7 +98,7 @@ describe('useSessionActions - reopenSession', () => {
     it.each(['session-A', 'session-B'])('preserves a newer archive while refreshing reopen target %s', async targetId => {
         const client = new QueryClient()
         const source = {
-            id: 'session-A', active: false, activeAt: 1,
+            id: 'session-A', active: false, activeAt: 1, metadataVersion: 1,
             metadata: { lifecycleState: 'archived' },
         }
         const target = { ...source, id: targetId }
@@ -111,7 +111,10 @@ describe('useSessionActions - reopenSession', () => {
         const invalidate = vi.spyOn(client, 'invalidateQueries').mockImplementation(() => refresh)
         let confirm!: () => void
         const confirmation = new Promise<void>(resolve => { confirm = resolve })
+        const archivedAgain = { ...target, activeAt: 2, metadataVersion: 3 }
+        const getSession = vi.fn(async () => ({ session: archivedAgain }))
         const api = {
+            getSession,
             reopenSession: async () => {
                 await confirmation
                 return { ok: true, resumed: true, sessionId: target.id }
@@ -128,12 +131,15 @@ describe('useSessionActions - reopenSession', () => {
         expect(cachedDetail()?.active).toBe(false)
         expect(cachedSummary()?.active).toBe(false)
 
-        const archivedAgain = { ...target, activeAt: 2, metadataVersion: 3 }
         client.setQueryData(queryKeys.sessions, { sessions: summaries.map(row => row.id === targetId ? archivedAgain : row) })
         client.setQueryData(queryKeys.session(targetId), { session: archivedAgain })
 
         try {
-            await act(async () => { confirm(); await operationResult })
+            await act(async () => {
+                confirm()
+                await expect(operationResult).resolves.toMatchObject({ sessionId: targetId, finalState: 'archived' })
+            })
+            expect(getSession).toHaveBeenCalledExactlyOnceWith(targetId, { fresh: true, signal: expect.any(AbortSignal) })
             expect(cachedDetail()).toEqual(archivedAgain)
             expect(cachedSummary()).toEqual(archivedAgain)
             expect(invalidate.mock.calls.map(([filter]) => filter?.queryKey)).toEqual([queryKeys.session(target.id), queryKeys.sessions])

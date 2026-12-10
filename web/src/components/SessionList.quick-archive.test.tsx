@@ -7,6 +7,7 @@ import type { Session, SessionSummary } from '@/types/api'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { clearDraftAttachments, getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { forgetComposerDraftHandoff } from '@/lib/composer-draft-transfer'
+import { queryKeys } from '@/lib/query-keys'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
@@ -900,6 +901,36 @@ describe('reopen from the session list', () => {
         expect(getSession).toHaveBeenCalledExactlyOnceWith(targetId, { fresh: true, signal: expect.any(AbortSignal) })
     })
 
+    it.each(['new archive', 'same archived row'] as const)('uses the latest session list after a delayed reopen (%s)', async change => {
+        const original = { ...archived, metadataVersion: 1, activeAt: 10,
+            metadata: { path: '/work/app', host: 'runner', name: 'Archived chat', lifecycleState: 'archived' } }
+        const refreshed = change === 'new archive' ? { ...original, metadataVersion: 3, activeAt: 20 } : { ...original }
+        let finishResponse!: (result: Awaited<ReturnType<ApiClient['reopenSession']>>) => void
+        const reopenSession = vi.fn(() => new Promise<Awaited<ReturnType<ApiClient['reopenSession']>>>(resolve => { finishResponse = resolve }))
+        const details: Session = { ...refreshed, namespace: 'default', seq: 0, createdAt: 0,
+            agentState: null, thinkingAt: 0, modelReasoningEffort: null, serviceTier: null }
+        const getSession = vi.fn(async () => ({ session: details }))
+        const { client, onSelect, update } = renderList([other, original], { reopenSession, getSession }, other.id)
+        client.setQueryData(queryKeys.sessions, { sessions: [other, original] })
+        startReopen()
+        await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
+        // A REST refresh updates the list cache without a lifecycle mutation or SSE event.
+        client.setQueryData(queryKeys.sessions, { sessions: [other, refreshed] })
+        update([other, refreshed])
+        await act(async () => finishResponse({ ok: true, sessionId: archived.id, resumed: true }))
+
+        await waitFor(() => expect(toasts[0]).toMatchObject({
+            title: change === 'new archive' ? 'Session is archived' : 'Session reopened', sessionId: archived.id,
+        }))
+        if (change === 'new archive') {
+            expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { fresh: true, signal: expect.any(AbortSignal) })
+        } else {
+            expect(getSession).not.toHaveBeenCalled()
+        }
+        expect(client.getQueryData(queryKeys.sessions)).toEqual({ sessions: [other, refreshed] })
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
     it.each(['sidebar', 'header'])('clears unresolved reopen feedback only after the %s confirms archive', async entry => {
         const live = { ...archived, active: true }
         const session = { ...live, namespace: 'default', seq: 0, createdAt: 0, agentState: null,
@@ -1120,6 +1151,7 @@ describe('reopen from the session list', () => {
         [500, JSON.stringify({ code: 'resume_failed', error: 'Codex resume startup is still unconfirmed' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'operation has timed out' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Session failed to become active' })],
+        [500, JSON.stringify({ code: 'resume_failed', error: 'Session webhook timeout for PID 1234 after 30000ms. Adjust HAPI_RUNNER_WEBHOOK_TIMEOUT_MS on the runner host and restart the runner to change this wait' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Unexpected spawn result: undefined' })],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Codex startup is still unconfirmed for PID 1234; the process remains tracked. Wait for the existing session instead of creating another, or stop it explicitly.' })],
     ])('checks the session after HTTP %i with body %j', async (status, body) => {
