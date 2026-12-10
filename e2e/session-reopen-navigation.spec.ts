@@ -65,6 +65,7 @@ for (const scenario of [
     'dismissed sidebar recovery', 'retained archive guidance', 'full-pane Files reopen', 'full-pane Files recovery',
     'unselected sidebar recovery', 'background reopen in full-pane Files', 'background reopen in split Files',
     'select source during sidebar reopen', 'background reopen in file preview', 'background reopen in terminal',
+    'chat header reopen', 'chat header recovery',
 ] as const) {
     test(`keeps the selected view during reopen (${scenario})`, async ({ page }) => {
         const sourceId = 'original-chat'
@@ -94,8 +95,10 @@ for (const scenario of [
         const filesReopen = scenario === 'full-pane Files reopen' || filesRecovery
         const filePreview = scenario === 'background reopen in file preview'
         const terminalReopen = scenario === 'background reopen in terminal'
+        const chatHeaderRecovery = scenario === 'chat header recovery'
+        const chatHeaderReopen = scenario === 'chat header reopen' || chatHeaderRecovery
         const backgroundFiles = scenario === 'background reopen in full-pane Files' || scenario === 'background reopen in split Files' || filePreview
-        const removeBeforeResponse = scenario === 'removal before response' || lostResponse || filesReopen || selectDuringReopen
+        const removeBeforeResponse = scenario === 'removal before response' || lostResponse || filesReopen || selectDuringReopen || chatHeaderReopen
         const isMerge = removeBeforeResponse || retainedSearch || backgroundFiles || terminalReopen || scenario === 'retained archive guidance'
             || scenario === 'response without removal' || scenario === 'status check without removal'
         if (filesReopen) {
@@ -153,7 +156,7 @@ for (const scenario of [
                 reopenRequests += 1
                 merged = isMerge && !selectDuringReopen
                 await reopenResponse
-                if (lostResponse || filesRecovery || scenario === 'unconfirmed reopen then deletion' || scenario === 'status check without removal') return route.abort('failed')
+                if (lostResponse || filesRecovery || chatHeaderRecovery || scenario === 'unconfirmed reopen then deletion' || scenario === 'status check without removal') return route.abort('failed')
                 return route.fulfill({ json: { ok: true, resumed: true, sessionId: isMerge ? targetId : sourceId } })
             }
             if (path === `/api/sessions/${sourceId}`) {
@@ -262,12 +265,38 @@ for (const scenario of [
         }
         const draft = 'Unsent draft from the original chat'
         const composer = page.getByTestId('rich-composer-input')
-        if (lostResponse) await composer.fill(draft)
+        if (lostResponse || chatHeaderReopen) await composer.fill(draft)
         await page.getByRole('button', { name: 'More actions', exact: true }).last().click()
         await page.getByRole('menuitem', { name: 'Archive', exact: true }).click()
         await page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true }).click()
         const toasts = page.locator('.hapi-toast-stack')
         await expect(toasts.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible()
+        if (chatHeaderReopen) {
+            const originalUrl = new RegExp(`/sessions/${sourceId}$`)
+            await page.getByRole('button', { name: 'More actions', exact: true }).last().click()
+            await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click()
+            await expect.poll(() => reopenRequests).toBe(1)
+            await removeSource()
+            await expect.poll(() => aliasReads).toBeGreaterThan(0)
+            const retained = page.locator('[data-retained-transcript]')
+            await expect(retained.getByText(`Transcript for ${sourceId}, message 24`, { exact: true })).toBeVisible()
+            await expect(page).toHaveURL(originalUrl)
+            await expect(composer).toHaveCount(0)
+            await expect(retained.getByRole('link', { name: 'Enter session', exact: true })).toHaveCount(0)
+            finishReopen()
+
+            if (chatHeaderRecovery) {
+                const check = retained.getByRole('button', { name: 'Check status', exact: true })
+                await expect(check).toBeVisible()
+                await expect(page).toHaveURL(originalUrl)
+                await check.click()
+                await expect.poll(() => freshReads).toBe(1)
+                expect(reopenRequests).toBe(1)
+            }
+            await expect(page).toHaveURL(new RegExp(`/sessions/${targetId}$`))
+            await expect(composer).toHaveText(draft)
+            return
+        }
         if (backgroundFiles) {
             await page.getByRole('button', { name: 'Files', exact: true }).click()
             await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}/files$`))

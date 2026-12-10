@@ -27,6 +27,7 @@ describe('reopen failure feedback', () => {
 
     it.each([
         [new ApiError('No machine online', 503, 'no_machine_online'), 'runnerOffline', true],
+        [new ApiError('No machine online', 520, 'no_machine_online'), 'runnerOffline', true],
         [new ApiError('Missing cursorSessionId', 422), 'missingResumeInfo', false],
         [new ApiError('Resume unavailable', 409, 'resume_unavailable'), 'unavailable', false],
         [new ApiError('Metadata changed', 409, 'metadata_conflict'), 'tryAgain', true],

@@ -28,6 +28,7 @@ export function isReopenUnconfirmed(error: unknown): boolean {
         || error instanceof TypeError
         || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
         || (error instanceof ApiError && (error.status === 502 || error.status === 504 || error.status === 524
+            || (error.status === 520 && !error.code)
             || (error.status === 500 && isUnconfirmedResumeFailure(error))))
 }
 

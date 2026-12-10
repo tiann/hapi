@@ -1066,7 +1066,6 @@ function SessionDetailRoute() {
     const isFilesRoute = isFiles || isFilePreview
     const isTerminal = pathname === `${basePath}/terminal` || pathname === `${basePath}/terminal/`
     const filesPanelAvailable = useSessionFilesPanelAvailable()
-    const fullPaneFiles = isFiles && !filesPanelAvailable
     const backgroundReopenPending = useBackgroundReopenPending(sessionId)
     const chatPane = useRef<HTMLDivElement>(null)
     const [retained, setRetained] = useState<{
@@ -1096,16 +1095,14 @@ function SessionDetailRoute() {
             retainTranscript(session)
         }
     }, [backgroundReopenPending, isCurrentConnection, retainSource, retainTranscript, session, sessionId])
-    useLayoutEffect(() => subscribeToReopenStart(queryClient, (id, fromDetail, followReplacement) => {
+    useLayoutEffect(() => subscribeToReopenStart(queryClient, id => {
         if (id !== sessionId || !isCurrentConnection()) return
-        if (followReplacement && !(fromDetail && fullPaneFiles)) {
-            setRetained(null)
-        } else if (session?.id === id) {
-            // A sidebar or notification reopen leaves the transcript selected.
-            // Full-pane Files keeps its own header mounted to follow the result.
-            if (!retainSource) retainTranscript(session)
+        // Keep the source header mounted so a detail reopen can follow the
+        // verified result after draft transfer, or offer status recovery.
+        if (!retainSource && session?.id === id) {
+            retainTranscript(session)
         }
-    }), [fullPaneFiles, isCurrentConnection, queryClient, retainSource, retainTranscript, session, sessionId])
+    }), [isCurrentConnection, queryClient, retainSource, retainTranscript, session, sessionId])
     const updateRetained = useCallback((replacement?: string) => {
         const snapshot = captureTranscript()
         setRetained(current => {
