@@ -294,6 +294,9 @@ export class ReopenResponseError extends Error {
     }
 }
 
+// Allow for Runner RPCs, connection and native readiness waits, and cleanup.
+const REOPEN_RESPONSE_TIMEOUT_MS = 180_000
+
 export class ApiClient {
     readonly hubClock = new HubClock()
     private token: string
@@ -349,10 +352,12 @@ export class ApiClient {
             ...init,
             headers
         })
+        init?.signal?.throwIfAborted()
 
         if (res.status === 401) {
             if (attempt === 0 && this.onUnauthorized) {
                 const refreshed = await this.onUnauthorized()
+                init?.signal?.throwIfAborted()
                 if (refreshed) {
                     this.token = refreshed
                     return await this.requestResponse(path, init, attempt + 1, refreshed)
@@ -1116,16 +1121,32 @@ export class ApiClient {
     }
 
     async reopenSession(sessionId: string): Promise<ReopenSessionResponse> {
-        const response = await this.requestResponse(
-            `/api/sessions/${encodeURIComponent(sessionId)}/reopen`,
-            { method: 'POST', body: JSON.stringify({}) }
-        )
-        const body: unknown = await response.json().catch((error: unknown) => {
-            throw new ReopenResponseError(error)
+        const controller = new AbortController()
+        let timeout: ReturnType<typeof setTimeout> | undefined
+        const deadline = new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => {
+                const error = new ReopenResponseError(new DOMException('Reopen response timed out', 'TimeoutError'))
+                reject(error)
+                controller.abort(error)
+            }, REOPEN_RESPONSE_TIMEOUT_MS)
         })
-        const result = ReopenSessionResponseSchema.safeParse(body)
-        if (!result.success) throw new ReopenResponseError(result.error)
-        return result.data
+        const request = async () => {
+            const response = await this.requestResponse(
+                `/api/sessions/${encodeURIComponent(sessionId)}/reopen`,
+                { method: 'POST', body: JSON.stringify({}), signal: controller.signal }
+            )
+            const body: unknown = await response.json().catch((error: unknown) => {
+                throw new ReopenResponseError(error)
+            })
+            const result = ReopenSessionResponseSchema.safeParse(body)
+            if (!result.success) throw new ReopenResponseError(result.error)
+            return result.data
+        }
+        try {
+            return await Promise.race([request(), deadline])
+        } finally {
+            clearTimeout(timeout)
+        }
     }
 
     /**

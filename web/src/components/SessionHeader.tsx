@@ -6,7 +6,7 @@ import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
-import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedReopens, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedSessionLifecycle, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -319,11 +319,12 @@ export function SessionHeader(props: {
             if (notice) addToast(notice)
         }
     }, [session.id, addToast])
-    useLayoutEffect(() => subscribeToConfirmedReopens(queryClient, id => {
-        if (id !== session.id || !unconfirmedNotice.current) return
+    useLayoutEffect(() => subscribeToConfirmedSessionLifecycle(queryClient, (id, action) => {
+        if (id !== session.id || (action === 'reopen' && !unconfirmedNotice.current)) return
+        if (!isCurrentConnection()) return
         unconfirmedNotice.current = null
         setReopenFeedback(null)
-    }), [queryClient, session.id])
+    }), [isCurrentConnection, queryClient, session.id])
     useLayoutEffect(() => {
         if (!reopenRecoveryFocused.current || (reopenResult && reopenResult.kind !== 'success' && !isReopening)) return
         reopenRecoveryFocused.current = false
@@ -334,12 +335,6 @@ export function SessionHeader(props: {
         const timer = window.setTimeout(() => setReopenFeedback(current => current === reopenResult ? null : current), 6000)
         return () => window.clearTimeout(timer)
     }, [reopenResult])
-    useEffect(() => {
-        if (isArchiving) {
-            unconfirmedNotice.current = null
-            setReopenFeedback(null)
-        }
-    }, [isArchiving])
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
         try {

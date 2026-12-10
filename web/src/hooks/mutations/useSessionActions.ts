@@ -10,7 +10,7 @@ import { isKnownFlavor } from '@hapi/protocol'
 import { composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { transferReopenDraft } from '@/hooks/useComposerDraft'
-import { useIsCurrentToastConnection } from '@/lib/toast-context'
+import { useIsCurrentToastConnection, useRemoveReopenToast } from '@/lib/toast-context'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
@@ -31,14 +31,15 @@ function classifyReopenStatus(session: Session): ReopenStatus {
     return session.active ? 'online' : 'offline'
 }
 
-export function subscribeToConfirmedReopens(queryClient: QueryClient, onConfirmed: (sessionId: string) => void) {
+export function subscribeToConfirmedSessionLifecycle(queryClient: QueryClient, onConfirmed: (sessionId: string, action: 'archive' | 'reopen') => void) {
     return queryClient.getMutationCache().subscribe(event => {
         if (event.type !== 'updated' || event.action.type !== 'success') return
         const [kind, sessionId] = event.mutation.options.mutationKey ?? []
         if (typeof sessionId !== 'string') return
-        if (kind === sessionReopenMutationKey(null)[0]
+        if (kind === sessionArchiveMutationKey(null)[0]) onConfirmed(sessionId, 'archive')
+        else if (kind === sessionReopenMutationKey(null)[0]
             || (kind === sessionReopenStatusMutationKey(null)[0] && event.mutation.state.data?.status === 'online')) {
-            onConfirmed(sessionId)
+            onConfirmed(sessionId, 'reopen')
         }
     })
 }
@@ -75,6 +76,7 @@ export function useSessionActions(
 } {
     const queryClient = useQueryClient()
     const isCurrentConnection = useIsCurrentToastConnection()
+    const removeReopenToast = useRemoveReopenToast()
 
     const invalidateSession = async () => {
         if (!sessionId) return
@@ -116,13 +118,18 @@ export function useSessionActions(
     const archiveMutation = useMutation({
         mutationKey: sessionArchiveMutationKey(sessionId),
         mutationFn: async () => {
-            if (!api || !sessionId) {
+            if (!api || !sessionId || !isCurrentConnection()) {
                 throw new Error('Session unavailable')
             }
             await api.archiveSession(sessionId)
+            if (!isCurrentConnection()) throw new Error('Connection changed')
         },
         // Archive confirms cleanup, while SSE and refresh determine current presence.
-        onSuccess: () => void invalidateSession(),
+        onSuccess: () => {
+            if (!sessionId || !isCurrentConnection()) return
+            removeReopenToast(sessionId)
+            void invalidateSession()
+        },
     })
 
     const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({

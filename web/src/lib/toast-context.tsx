@@ -100,7 +100,7 @@ export function ToastProvider({ children, connection }: { children: ReactNode; c
         currentIdsRef.current.add(id)
         const action = toast.action
         const notice = { ...toast, id, action: action ? { ...action, onClick: () => {
-            if (isCurrent()) action.onClick()
+            if (isCurrent() && (!toast.reopenFeedback || currentIdsRef.current.has(id))) action.onClick()
         } } : undefined }
         setState(previous => {
             const items = previous.scope === scope ? previous.toasts : EMPTY_TOASTS

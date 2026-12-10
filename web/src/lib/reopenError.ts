@@ -4,6 +4,7 @@ import { ApiError, ReopenResponseError, apiErrorMessage } from '@/api/client'
 // unconfirmed starts. Match only known messages from its structured response.
 const UNCONFIRMED_RESUME_MESSAGES = new Set([
     'Codex resume startup is still unconfirmed',
+    'operation has timed out', // Socket.IO Runner acknowledgement timeout.
     'Pi resume is already in progress',
     'PTY resume is already in progress',
     'Pi resume failed and the child is still active',
@@ -26,7 +27,14 @@ export function isReopenUnconfirmed(error: unknown): boolean {
         || error instanceof TypeError
         || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
         || (error instanceof ApiError && (error.status === 502 || error.status === 504 || error.status === 524
-            || (error.status === 500 && UNCONFIRMED_RESUME_MESSAGES.has(reopenErrorMessage(error, '')))))
+            || (error.status === 500 && isUnconfirmedResumeFailure(error))))
+}
+
+function isUnconfirmedResumeFailure(error: ApiError): boolean {
+    const message = reopenErrorMessage(error, '')
+    // The gateway also uses this prefix when a spawn response cannot confirm
+    // whether the Runner created a child.
+    return UNCONFIRMED_RESUME_MESSAGES.has(message) || message.startsWith('Unexpected spawn result: ')
 }
 
 export function canRetryReopen(error: unknown): boolean {

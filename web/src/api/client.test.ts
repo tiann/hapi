@@ -29,6 +29,25 @@ describe('ApiClient error mapping', () => {
         await expect(new ApiClient('').authenticate({ accessToken: 'fixture' })).rejects.toMatchObject({ status })
     })
 
+    it('does not repeat the reopen POST if auth refresh finishes after the response deadline', async () => {
+        vi.useFakeTimers()
+        try {
+            let refresh!: (token: string) => void
+            const onUnauthorized = vi.fn(() => new Promise<string>(resolve => { refresh = resolve }))
+            fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }))
+            const pending = new ApiClient('old-token', { onUnauthorized }).reopenSession('session-1')
+            const result = pending.catch(error => error)
+            await vi.waitFor(() => expect(onUnauthorized).toHaveBeenCalledOnce())
+            await vi.advanceTimersByTimeAsync(180_000)
+            expect(await result).toMatchObject({ name: 'ReopenResponseError', cause: { name: 'TimeoutError' } })
+            refresh('new-token')
+            await vi.advanceTimersByTimeAsync(0)
+            expect(fetchMock).toHaveBeenCalledOnce()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('apiErrorMessage unwraps the hub error string and falls back cleanly', () => {
         const body = '{"success":false,"error":"No online machine available for Pi history import"}'
         const error = new ApiError(`HTTP 503 Service Unavailable: ${body}`, 503, 'No online machine available for Pi history import', body)

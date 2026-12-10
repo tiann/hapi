@@ -332,6 +332,36 @@ describe('reopen from the session list', () => {
         expect(toasts).toEqual([])
     })
 
+    it.each(['sidebar', 'header'])('clears unresolved reopen feedback only after the %s confirms archive', async entry => {
+        const live = { ...archived, active: true }
+        const session = { ...live, namespace: 'default', seq: 0, createdAt: 0, agentState: null,
+            thinkingAt: 0, modelReasoningEffort: null, serviceTier: null } as Session
+        const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+        let confirmArchive!: () => void
+        const archiveSession = vi.fn(() => new Promise<void>(resolve => { confirmArchive = resolve }))
+        const { update, container } = renderList([other, archived], { reopenSession, archiveSession }, other.id, session)
+        startReopen()
+        await waitFor(() => expect(toasts).toMatchObject([{ action: { label: 'Check status' } }]))
+        update([other, live])
+        const row = container.querySelector<HTMLElement>(`[data-session-row-id="${archived.id}"]`)!
+        if (entry === 'header') {
+            fireEvent.click(within(screen.getByTestId('detail')).getByTitle('More actions'))
+            fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }))
+            fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+        } else {
+            fireEvent.click(within(row).getByRole('button', { name: 'Archive' }))
+        }
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledOnce())
+        expect(toasts).toMatchObject([{ action: { label: 'Check status' } }])
+        const oldCheck = toasts[0]?.action?.onClick
+        await act(async () => confirmArchive())
+        await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session archived' }]))
+        expect(toasts).toHaveLength(1)
+        expect(within(row).queryByRole('button', { name: 'Check status' })).not.toBeInTheDocument()
+        act(() => oldCheck?.())
+        expect(toasts).toMatchObject([{ title: 'Session archived' }])
+    })
+
     it('offers the new id explicitly and transfers its draft even if the source row disappeared', async () => {
         let confirm!: (result: { ok: true; sessionId: string; resumed: boolean }) => void
         const waiting = new Promise<{ ok: true; sessionId: string; resumed: boolean }>(resolve => { confirm = resolve })
@@ -439,6 +469,8 @@ describe('reopen from the session list', () => {
     it.each([
         [200, ''], [200, '{"ok":'], [200, '{"ok":true}'], [524, 'Gateway timeout'],
         [500, JSON.stringify({ code: 'resume_failed', error: 'Codex resume startup is still unconfirmed' })],
+        [500, JSON.stringify({ code: 'resume_failed', error: 'operation has timed out' })],
+        [500, JSON.stringify({ code: 'resume_failed', error: 'Unexpected spawn result: undefined' })],
     ])('checks the session after HTTP %i with body %j', async (status, body) => {
         const fetch = vi.fn(async (url: string, init?: RequestInit) => {
             if (url === '/api/features') return Response.json({ githubPrAwareness: { enabled: false } })
@@ -460,6 +492,38 @@ describe('reopen from the session list', () => {
                 [`/api/sessions/${archived.id}`, 'GET'],
             ])
             expect(onSelect).not.toHaveBeenCalled()
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it.each(['headers', 'success body', 'error body'])('offers Check status when waiting for the reopen %s times out', async stall => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        let signal: AbortSignal | null | undefined
+        const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+            if (url === '/api/features') return Response.json({ githubPrAwareness: { enabled: false } })
+            if (init?.method === 'POST') {
+                signal = init.signal
+                if (stall === 'headers') return new Promise<Response>(() => {})
+                return new Response(new ReadableStream({ start() {} }), { status: stall === 'success body' ? 200 : 500 })
+            }
+            return Response.json({ session: { ...archived, active: true } })
+        })
+        vi.stubGlobal('fetch', fetch)
+        try {
+            renderList([other, archived], new ApiClient('token'), other.id)
+            startReopen()
+            await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
+            await act(async () => vi.advanceTimersByTimeAsync(120_000))
+            expect(toasts).toEqual([])
+            await act(async () => vi.advanceTimersByTimeAsync(60_000))
+            await vi.waitFor(() => expect(toasts).toMatchObject([{
+                title: 'Reopen status unknown', action: { label: 'Check status' },
+            }]))
+            expect(signal?.aborted).toBe(true)
+            act(() => toasts[0]?.action?.onClick())
+            await vi.waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: archived.id }]))
+            expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
         } finally {
             vi.unstubAllGlobals()
         }

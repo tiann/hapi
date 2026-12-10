@@ -16,7 +16,7 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
-import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedReopens, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedSessionLifecycle, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
@@ -1823,10 +1823,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         setMenuAnchorPoint(point ?? { x: bounds.left + bounds.width / 2, y: bounds.bottom })
         setMenuOpen(true)
     }
-    const archiveWithFeedback = () => {
-        onReopenFeedback(s.id, null)
-        return archiveSession()
-    }
     const reopenAfterArchive = canReopenAfterArchive ? () => void handleReopen() : undefined
     const handleQuickArchive = async () => {
         if (hasPendingLifecycleAction()) return
@@ -1835,7 +1831,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             return
         }
         try {
-            await archiveWithFeedback()
+            await archiveSession()
             addToast(archiveSuccessToast(t, s.id, sessionName, reopenAfterArchive))
         } catch (error) {
             const message = error instanceof Error ? error.message : t('dialog.error.default')
@@ -1918,7 +1914,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         hasScheduleTooltip
     )
     const showReopenSuccess = !quickArchivePending && !reopenPending && reopenFeedback?.kind === 'success'
-    const showReopenError = !reopenPending && reopenFeedback && reopenFeedback.kind !== 'success' && reopenFeedback.kind !== 'pending'
+    const showReopenError = !quickArchivePending && !reopenPending && reopenFeedback && reopenFeedback.kind !== 'success' && reopenFeedback.kind !== 'pending'
         && (!s.active || reopenFeedback.kind === 'unconfirmed')
     return (
         <>
@@ -2196,7 +2192,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     sessionId={s.id}
                     sessionName={sessionName}
                     active={s.active}
-                    onConfirm={archiveWithFeedback}
+                    onConfirm={archiveSession}
                     onReopen={reopenAfterArchive}
                     isPending={isPending || quickArchivePending || reopenPending}
                     isConfirmDisabled={reopenStatusPending}
@@ -2360,8 +2356,8 @@ export function SessionList(props: {
             }, REOPEN_SUCCESS_DURATION_MS))
         }
     }, [addReopenToast, isCurrentConnection, removeReopenToast])
-    useLayoutEffect(() => subscribeToConfirmedReopens(queryClient, id => {
-        if (unresolvedReopens.current.has(id)) setReopenFeedback(id, null)
+    useLayoutEffect(() => subscribeToConfirmedSessionLifecycle(queryClient, (id, action) => {
+        if (action === 'archive' || unresolvedReopens.current.has(id)) setReopenFeedback(id, null)
     }), [queryClient, setReopenFeedback])
     useLayoutEffect(() => {
         mountedList.current = true
