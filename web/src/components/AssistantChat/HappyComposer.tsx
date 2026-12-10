@@ -1556,16 +1556,17 @@ export function HappyComposer(props: {
 
     const handleAttachLongPaste = async () => {
         if (!canAttachLongPaste || !longPaste || pasteUploadRef.current) return
-        const composer = api.composer()
+        // The reactive store can still show the upload in progress when addAttachment resolves.
+        const composer = api.composer().__internal_getRuntime?.()
         const { text, draft, start, end, generation } = longPaste
-        if (composer.getState().text !== draft) return
+        if (!composer || composer.getState().text !== draft) return
 
         const file = new File([text], 'pasted-text.txt', { type: 'text/plain' })
         const upload = { cancelled: false }
         pasteUploadRef.current = upload
         setIsUploadingPaste(true)
         setLongPaste(null)
-        const unsubscribe = api.subscribe(() => {
+        const unsubscribe = composer.subscribe(() => {
             if (composer.getState().text !== draft) upload.cancelled = true
         })
         try {
@@ -1574,13 +1575,14 @@ export function HappyComposer(props: {
                 return false
             })
             const current = composer.getState()
-            const attachment = current.attachments.find((item) => item.file === file)
+            const index = current.attachments.findIndex((item) => item.file === file)
+            const attachment = current.attachments[index]
             const path = (attachment as { path?: string } | undefined)?.path
             if (uploaded && attachment?.status.type === 'requires-action' && typeof path === 'string' && path.length > 0
                 && !upload.cancelled && current.text === draft && generation === userEditGenerationRef.current) {
                 composer.setText(draft.slice(0, start) + draft.slice(end))
             } else if (attachment) {
-                await composer.attachment({ id: attachment.id }).remove()
+                await composer.getAttachmentByIndex(index).remove()
             }
         } catch (error) {
             console.error('Error completing pasted text attachment:', error)

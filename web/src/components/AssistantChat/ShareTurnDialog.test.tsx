@@ -82,27 +82,25 @@ describe('ShareTurnDialog generated-file lifecycle', () => {
     })
 })
 
-describe('ShareTurnDialog collapsed prompt', () => {
-    it('shares the whole prompt when it starts collapsed', async () => {
-        render(
-            <I18nProvider>
-                <ShareTurnDialog
-                    isOpen
-                    title="Long prompt"
-                    metadataItems={[]}
-                    sourceSnapshots={[{
-                        html: '<div><div data-hapi-collapsible="true" class="max-h-60 overflow-hidden">long prompt</div></div>',
-                        text: 'long prompt',
-                        role: 'user' as const,
-                    }]}
-                    onClose={vi.fn()}
-                />
-            </I18nProvider>
-        )
+it('shares the whole prompt when it starts collapsed', async () => {
+    render(
+        <I18nProvider>
+            <ShareTurnDialog
+                isOpen
+                title="Long prompt"
+                metadataItems={[]}
+                sourceSnapshots={[{
+                    html: '<div><div data-hapi-collapsible="true" class="max-h-60 overflow-hidden">long prompt</div></div>',
+                    text: 'long prompt',
+                    role: 'user' as const,
+                }]}
+                onClose={vi.fn()}
+            />
+        </I18nProvider>
+    )
 
-        await waitFor(() => expect(document.querySelector('[data-hapi-collapsible]')).not.toBeNull())
-        expect(document.querySelector('[data-hapi-collapsible]')?.className).toBe('')
-    })
+    await waitFor(() => expect(document.querySelector('[data-hapi-collapsible]')).not.toBeNull())
+    expect(document.querySelector('[data-hapi-collapsible]')?.className).toBe('')
 })
 
 describe('inlineBlobImageSources', () => {
