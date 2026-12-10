@@ -226,11 +226,13 @@ export function saveDraftAttachments(
  * Atomically put the target draft and delete the source in one IndexedDB
  * transaction (after draining any queued writes). `resolveAttachments` runs
  * only after that drain so a mid-wait remove() is still honored.
+ * A guarded move can abort until the transaction's last request completes.
  */
 export async function moveDraftAttachments(
     sourceSessionId: string,
     targetSessionId: string,
     resolveAttachments: () => AttachmentDraftInput[],
+    canCommit?: () => boolean,
 ): Promise<AttachmentDraftInput[]> {
     if (sourceSessionId === targetSessionId) {
         const attachments = resolveAttachments()
@@ -243,6 +245,7 @@ export async function moveDraftAttachments(
 
     // Re-sample after the drain — cancellation during awaitPendingWrites must win.
     const attachments = resolveAttachments()
+    if (canCommit && !canCommit()) throw new Error('Draft replacement is no longer available')
     const storedFiles = attachments.map(toStoredFile)
     const copies = storedFiles.map(toFile)
 
@@ -279,6 +282,10 @@ export async function moveDraftAttachments(
 
     try {
         const db = await openDb()
+        if (canCommit && !canCommit()) {
+            db.close()
+            throw new Error('Draft replacement is no longer available')
+        }
         await new Promise<void>((resolve, reject) => {
             const transaction = db.transaction(STORE, 'readwrite')
             const store = transaction.objectStore(STORE)
@@ -293,8 +300,14 @@ export async function moveDraftAttachments(
                     files: storedFiles,
                     updatedAt: Date.now(),
                 })
+            }
+            if (storedFiles.length || canCommit) {
                 const allRequest = store.getAll()
                 allRequest.onsuccess = () => {
+                    if (canCommit && !canCommit()) {
+                        transaction.abort()
+                        return
+                    }
                     const drafts = (allRequest.result as StoredAttachmentDraft[])
                         .sort((a, b) => b.updatedAt - a.updatedAt)
                     for (const stale of drafts.slice(MAX_DRAFTS)) {
@@ -316,6 +329,7 @@ export async function moveDraftAttachments(
         return attachments
     } catch (error) {
         restoreCaches()
+        if (canCommit && !canCommit()) throw new Error('Draft replacement is no longer available')
         throw error instanceof Error ? error : new Error('Composer draft move failed')
     }
 }

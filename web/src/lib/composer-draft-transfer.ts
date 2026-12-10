@@ -1,6 +1,5 @@
 import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
 import {
-    clearDraftAttachments,
     getDraftAttachments,
     getRestoredUploadMetadata,
     moveDraftAttachments,
@@ -435,12 +434,8 @@ export async function transferComposerDraft(
         let attachments: AttachmentDraftInput[]
         let transferredText = text
         if (crossSession) {
+            let movedSource = false
             try {
-                // A guarded status check keeps the source until the target write
-                // settles and the replacement is still available.
-                if (!canCommit) {
-                    await moveDraftAttachments(sourceSessionId, targetSessionId, buildTransferredAttachments)
-                }
                 // Repeat writes until pending edits and cancellations are stable.
                 const cancellationRevision = () => JSON.stringify(
                     pendingAttachments
@@ -448,6 +443,10 @@ export async function transferComposerDraft(
                         .map((item) => item.id)
                         .sort(),
                 )
+                if (!canCommit) {
+                    await moveDraftAttachments(sourceSessionId, targetSessionId, buildTransferredAttachments)
+                    movedSource = true
+                }
                 for (;;) {
                     assertCanCommit()
                     const pendingState = pendingTransfers.get(sourceSessionId)
@@ -460,12 +459,13 @@ export async function transferComposerDraft(
                         sourceSessionId,
                         getDraft(sourceSessionId),
                     )
-                    attachments = buildTransferredAttachments()
-                    await moveDraftAttachments(
-                        targetSessionId,
-                        targetSessionId,
-                        () => attachments,
-                    )
+                    if (!movedSource) {
+                        attachments = await moveDraftAttachments(sourceSessionId, targetSessionId, buildTransferredAttachments, canCommit)
+                        movedSource = true
+                    } else {
+                        attachments = buildTransferredAttachments()
+                        await moveDraftAttachments(targetSessionId, targetSessionId, () => attachments)
+                    }
                     const after = pendingTransfers.get(sourceSessionId)
                     if (
                         after?.latest === latest
@@ -486,7 +486,6 @@ export async function transferComposerDraft(
                     options,
                 )
                 saveDraft(targetSessionId, transferredText)
-                if (canCommit) clearDraftAttachments(sourceSessionId)
                 clearDraft(sourceSessionId)
                 completedHandoffs.set(sourceSessionId, targetSessionId)
                 liveSnapshots.delete(sourceSessionId)
@@ -494,10 +493,23 @@ export async function transferComposerDraft(
             } catch (error) {
                 if (canCommit && !canCommit()) {
                     const pending = pendingTransfers.get(sourceSessionId)
-                    if (pending?.latest || pending?.visibleEdit) {
+                    if (movedSource || pending?.latest || pending?.visibleEdit) {
                         const attachments = readSourceAttachments()
                         const text = samplePendingTransferText(sourceSessionId, getDraft(sourceSessionId))
-                        saveDraftAttachments(sourceSessionId, attachments)
+                        if (movedSource) {
+                            // When the target already had a draft, the move removed
+                            // one row. Restoring the source can reuse that slot.
+                            const targetDraft = liveSnapshots.get(targetSessionId)?.attachments ?? targetAttachments
+                            if (targetDraft.length) {
+                                await moveDraftAttachments(sourceSessionId, sourceSessionId, () => attachments)
+                                await moveDraftAttachments(targetSessionId, targetSessionId, () => targetDraft)
+                            } else {
+                                // Reverse the move atomically to stay within the cap.
+                                await moveDraftAttachments(targetSessionId, sourceSessionId, () => attachments)
+                            }
+                        } else {
+                            saveDraftAttachments(sourceSessionId, attachments)
+                        }
                         setComposerDraftSnapshot(sourceSessionId, text, attachments)
                     }
                     saveDraft(sourceSessionId, samplePendingTransferText(sourceSessionId, text))

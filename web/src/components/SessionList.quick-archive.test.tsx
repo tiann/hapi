@@ -559,6 +559,35 @@ describe('reopen from the session list', () => {
         clearDraftAttachments(draftId)
     })
 
+    it('retains the source draft when a disconnected replacement is deleted during verification', async () => {
+        const targetId = 'deleted-during-reopen-verification'
+        let finishReopen!: (result: Awaited<ReturnType<ApiClient['reopenSession']>>) => void
+        let finishRead!: (result: { session: Session }) => void
+        const reopenSession = vi.fn<ApiClient['reopenSession']>(() => new Promise(resolve => { finishReopen = resolve }))
+        const getSession = vi.fn<ApiClient['getSession']>(() => new Promise(resolve => { finishRead = resolve }))
+        const { client } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(archived.id, 'Draft during verification')
+        saveDraftAttachments(archived.id, [{ id: 'verification-file', file: new File(['draft'], 'draft.txt') }])
+        clearDraftAttachments(targetId)
+        startReopen()
+        await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
+        observeSessionDetail(client, targetId, { active: false, activeAt: 20 })
+        await act(async () => finishReopen({ ok: true, sessionId: targetId, resumed: true }))
+        await waitFor(() => expect(getSession).toHaveBeenCalledExactlyOnceWith(targetId, { fresh: true, signal: expect.any(AbortSignal) }))
+        observeSessionDetail(client, targetId, null)
+        await act(async () => finishRead({ session: {
+            ...archived, id: targetId, namespace: 'default', seq: 0, createdAt: 0, agentState: null,
+            thinkingAt: 0, serviceTier: null, modelReasoningEffort: null, metadata: { path: '/work/app', host: 'runner' },
+        } }))
+        await waitFor(() => expect(toasts[0]).toMatchObject({ sessionId: '', action: { label: 'Check status' } }))
+        expect(getDraft(archived.id)).toBe('Draft during verification')
+        expect((await getDraftAttachments(archived.id)).map(file => file.name)).toEqual(['draft.txt'])
+        expect(getDraft(targetId)).toBe('')
+        saveDraft(archived.id, '')
+        clearDraftAttachments(archived.id)
+    })
+
     it('keeps checking the original offline session until the Hub resolves a replacement', async () => {
         const targetId = 'late-cursor-replacement'
         const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })

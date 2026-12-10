@@ -98,7 +98,8 @@ describe('transferComposerDraft', () => {
 
         await expect(transferComposerDraft('source-a', 'target-a', [], { canCommit: () => targetAvailable }))
             .rejects.toThrow('Draft replacement is no longer available')
-        expect(mocks.moveDraftAttachments).toHaveBeenCalledExactlyOnceWith('target-a', 'target-a', expect.any(Function))
+        expect(mocks.moveDraftAttachments).toHaveBeenNthCalledWith(1, 'source-a', 'target-a', expect.any(Function), expect.any(Function))
+        expectMovedAttachments('target-a', 'source-a', [{ id: 'source-file', file }])
         expect(mocks.saveDraft).toHaveBeenCalledWith('source-a', 'source text')
         expect(mocks.clearDraft).not.toHaveBeenCalled()
         expect(mocks.clearDraftAttachments).not.toHaveBeenCalled()
@@ -124,7 +125,7 @@ describe('transferComposerDraft', () => {
         await expect(transferComposerDraft('source-a', 'target-a', [], { canCommit: () => targetAvailable }))
             .rejects.toThrow('Draft replacement is no longer available')
 
-        expect(mocks.saveDraftAttachments).toHaveBeenCalledExactlyOnceWith('source-a', [
+        expectMovedAttachments('target-a', 'source-a', [
             expect.objectContaining({ id: hidden.name, file: hidden }),
             { id: added.name, file: added },
         ])

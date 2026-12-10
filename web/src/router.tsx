@@ -1103,9 +1103,9 @@ function SessionDetailRoute() {
         } else if (session?.id === id) {
             // A sidebar or notification reopen leaves the transcript selected.
             // Full-pane Files keeps its own header mounted to follow the result.
-            retainTranscript(session)
+            if (!retainSource) retainTranscript(session)
         }
-    }), [fullPaneFiles, isCurrentConnection, queryClient, retainTranscript, session, sessionId])
+    }), [fullPaneFiles, isCurrentConnection, queryClient, retainSource, retainTranscript, session, sessionId])
     const updateRetained = useCallback((replacement?: string) => {
         const snapshot = captureTranscript()
         setRetained(current => {

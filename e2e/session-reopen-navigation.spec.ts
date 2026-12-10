@@ -2,6 +2,63 @@ import { expect, test } from '@playwright/test'
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } })
 
+for (const outcome of ['commit', 'abort', 'remove after commit'] as const) {
+    test(`keeps all existing attachment drafts at the retention cap (${outcome})`, async ({ page }) => {
+        await page.goto('/e2e-fixtures/scratchlist-fixture.html')
+        const result = await page.evaluate(async outcome => {
+            const transferModule = '/src/lib/composer-draft-transfer.ts'
+            const draftsModule = '/src/lib/composer-drafts.ts'
+            const { transferComposerDraft } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
+            const { saveDraft, getDraft } = await import(draftsModule) as typeof import('../web/src/lib/composer-drafts')
+            const db = await new Promise<IDBDatabase>((resolve, reject) => {
+                const request = indexedDB.open('hapi-composer-drafts', 1)
+                request.onupgradeneeded = () => request.result.createObjectStore('attachments', { keyPath: 'sessionId' })
+                request.onsuccess = () => resolve(request.result)
+                request.onerror = () => reject(request.error)
+            })
+            const sourceId = 'source'
+            const targetId = 'replacement'
+            const kept = Array.from({ length: 49 }, (_, index) => `keep-${index}`)
+            await new Promise<void>((resolve, reject) => {
+                const transaction = db.transaction('attachments', 'readwrite')
+                const store = transaction.objectStore('attachments')
+                for (const [index, sessionId] of [...kept, sourceId].entries()) {
+                    store.put({ sessionId, updatedAt: sessionId === sourceId && outcome !== 'commit' ? 0 : index + 1,
+                        files: [{ id: 'draft', name: `${sessionId}.txt`, type: 'text/plain', lastModified: 0, blob: new Blob([sessionId]) }] })
+                }
+                transaction.oncomplete = () => resolve()
+                transaction.onerror = () => reject(transaction.error)
+            })
+            saveDraft(sourceId, 'Unsent draft')
+            let aborted = false
+            let checks = 0
+            try {
+                await transferComposerDraft(sourceId, targetId, [], {
+                    // Reject the transaction's final check, or the first check after it commits.
+                    canCommit: () => outcome === 'commit' || ++checks < (outcome === 'abort' ? 4 : 5),
+                })
+            } catch (error) {
+                if (!(error instanceof Error) || error.message !== 'Draft replacement is no longer available') throw error
+                aborted = true
+            }
+            const rows = await new Promise<Array<{ sessionId: string; files: Array<{ name: string }> }>>((resolve, reject) => {
+                const transaction = db.transaction('attachments')
+                const request = transaction.objectStore('attachments').getAll()
+                transaction.oncomplete = () => resolve(request.result)
+                transaction.onerror = () => reject(transaction.error)
+            })
+            db.close()
+            const draftId = aborted ? sourceId : targetId
+            return { aborted, ids: rows.map(row => row.sessionId), names: rows.find(row => row.sessionId === draftId)?.files.map(file => file.name), text: getDraft(draftId) }
+        }, outcome)
+        const expectedDraft = outcome === 'commit' ? 'replacement' : 'source'
+        expect(result.aborted).toBe(outcome !== 'commit')
+        expect(result.ids.sort()).toEqual([...Array.from({ length: 49 }, (_, index) => `keep-${index}`), expectedDraft].sort())
+        expect(result.names).toEqual(['source.txt'])
+        expect(result.text).toBe('Unsent draft')
+    })
+}
+
 for (const scenario of [
     'removal before response', 'response without removal', 'status check without removal', 'same ID then deletion',
     'unconfirmed reopen then deletion', 'removal before lost response', 'retained search',
@@ -155,8 +212,11 @@ for (const scenario of [
             const xterm = page.locator('.xterm')
             await expect(xterm).toBeVisible()
             await xterm.evaluate(element => { element.setAttribute('data-test-original-terminal', 'true') })
-            await page.locator(`[data-session-row-id="${sourceId}"]`).getByRole('button', { name: /Original chat/ }).click({ button: 'right' })
-            await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click()
+            const sourceRow = page.locator(`[data-session-row-id="${sourceId}"]`).getByRole('button', { name: /Original chat/ })
+            await expect(async () => {
+                await sourceRow.click({ button: 'right', timeout: 1000 })
+                await page.getByRole('menuitem', { name: 'Reopen', exact: true }).press('Enter', { timeout: 1000 })
+            }).toPass({ timeout: 5000 })
             await expect.poll(() => reopenRequests).toBe(1)
             await removeSource()
             await expect.poll(() => aliasReads).toBeGreaterThan(0)
