@@ -126,8 +126,9 @@ const PATTERNS: Pattern[] = [
         transient: true
     },
     {
-        test: (t) => /^[ \t]*Error: T: Connection stalled/im.test(t)
-            || /^[ \t]*Error: RetriableError: Connection stalled/im.test(t),
+        // "Stream ended without turnEnded — connection likely dropped mid-stream"
+        // is cursor-agent's own wording for a dropped upstream stream (#2820).
+        test: (t) => /^[ \t]*Error: (?:T|RetriableError): (?:Connection stalled|Stream ended without turnEnded)/im.test(t),
         kind: 'connection_stalled',
         transient: true
     },
