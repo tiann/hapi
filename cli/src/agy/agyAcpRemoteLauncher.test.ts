@@ -3146,6 +3146,12 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
     beforeEach(() => {
         mcpBridgeHarness.calls.length = 0;
         mcpBridgeHarness.stop.mockClear();
+        // Peer guidance in the prompt follows the runner's opt-out.
+        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '');
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
     });
 
     it('wires buildHapiMcpBridge with agy skillLookup, passes mcpServers across new/resume/relaunch, protects manual titles, and stops bridge on cleanup', async () => {

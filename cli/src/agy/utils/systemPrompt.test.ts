@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import { AGY_HAPI_MCP_TOOLS, AGY_SAFE_HAPI_MCP_TOOLS, agyHapiMcpToolsFor, getAgySystemPromptAppend } from './systemPrompt';
@@ -19,7 +19,13 @@ function makeRealSessionClient(sessionId = 'agy-session-1'): ApiSessionClient {
 describe('getAgySystemPromptAppend & server-side AGY HAPI MCP bridge boundary', () => {
     const cleanups: Array<() => void> = [];
 
+    beforeEach(() => {
+        // The bridge reads the runner's opt-out from process.env.
+        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '');
+    });
+
     afterEach(() => {
+        vi.unstubAllEnvs();
         for (const stop of cleanups.splice(0)) {
             stop();
         }
