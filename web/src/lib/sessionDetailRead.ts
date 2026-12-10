@@ -27,9 +27,11 @@ function subscribe(client: QueryClient, id: string | null, observe: Observer): (
     }
 }
 
-/** Reopen reads can resolve to a different ID, including one without a cached detail. */
-export async function readReopenWithLiveUpdates<T extends { session: Session }>(client: QueryClient, read: () => Promise<T>): Promise<T> {
-    const updates = new Map<string, Pick<SessionPatch, 'active' | 'activeAt' | 'metadata'>>()
+type ReopenLiveUpdate = Pick<SessionPatch, 'active' | 'activeAt' | 'metadata'>
+
+// The resolved ID may be unknown until the Hub responds.
+export async function withReopenLiveUpdates<T>(client: QueryClient, operation: (updates: ReadonlyMap<string, ReopenLiveUpdate>) => Promise<T>): Promise<T> {
+    const updates = new Map<string, ReopenLiveUpdate>()
     const unsubscribe = subscribe(client, null, (event, id) => {
         const metadata = 'id' in event ? { version: event.metadataVersion, value: event.metadata } : event.metadata
         const { active, activeAt } = event
@@ -44,6 +46,14 @@ export async function readReopenWithLiveUpdates<T extends { session: Session }>(
         updates.set(id, latest)
     })
     try {
+        return await operation(updates)
+    } finally {
+        unsubscribe()
+    }
+}
+
+export async function readReopenWithLiveUpdates<T extends { session: Session }>(client: QueryClient, read: () => Promise<T>): Promise<T> {
+    return await withReopenLiveUpdates(client, async updates => {
         const result = await read()
         const latest = updates.get(result.session.id)
         if (!latest) return result
@@ -59,9 +69,7 @@ export async function readReopenWithLiveUpdates<T extends { session: Session }>(
             session.activeAt = latest.activeAt
         }
         return { ...result, session }
-    } finally {
-        unsubscribe()
-    }
+    })
 }
 
 export async function readSessionWithLiveUpdates<T extends { session: Session }>(client: QueryClient, id: string, read: () => Promise<T>): Promise<T> {

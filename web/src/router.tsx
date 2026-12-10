@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton, NativeAppPromoSheet } from '@/components/NativeAppPromo'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -55,7 +55,9 @@ import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer
 import { ApiError } from '@/api/client'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { queryKeys } from '@/lib/query-keys'
-import { useAddToast } from '@/lib/toast-context'
+import { useAddToast, useIsCurrentToastConnection } from '@/lib/toast-context'
+import { subscribeToReopenStart } from '@/hooks/mutations/useSessionActions'
+import type { Session } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
 import { seedMessageWindowFromSession, syncTailMessages } from '@/lib/message-window-store'
 import { clearDraftsAfterSend } from '@/lib/clearDraftsAfterSend'
@@ -429,7 +431,7 @@ function classifySendError(
     return { message: t('chat.sendError.fallback'), code: null }
 }
 
-function SessionPage() {
+function SessionPage({ retainedSession }: { retainedSession: Session | null }) {
     const { api, titleSuggestionAvailable = false } = useAppContext()
     const { t } = useTranslation()
     const goBack = useAppGoBack()
@@ -449,11 +451,12 @@ function SessionPage() {
         effectiveInitialMessageId?.trim() && effectiveInitialMessageQuery?.trim()
     )
     const {
-        session,
+        session: queriedSession,
         error: sessionError,
         isFetching: checkingSession,
         refetch: refetchSession,
     } = useSession(api, sessionId)
+    const session = retainedSession ?? queriedSession
     const {
         status: cursorChatStoreStatus,
         isApplicable: cursorChatStoreApplicable,
@@ -1042,11 +1045,30 @@ function SessionPage() {
 
 function SessionDetailRoute() {
     const { api } = useAppContext()
+    const queryClient = useQueryClient()
+    const isCurrentConnection = useIsCurrentToastConnection()
     const pathname = useLocation({ select: location => location.pathname })
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
     const navigate = useNavigate()
     const { session, notFound: sessionNotFound } = useSession(api, sessionId)
-    useSessionBrowserTitle(session)
+    const [retained, setRetained] = useState<{ session: Session; connection: () => boolean } | null>(null)
+    const retainSource = retained?.session.id === sessionId && retained.connection === isCurrentConnection
+    const retainedSession = retainSource && session?.id !== sessionId ? retained.session : null
+    const displayedSession = retainedSession ?? session
+    useSessionBrowserTitle(displayedSession)
+    useLayoutEffect(() => {
+        setRetained(null)
+    }, [sessionId, isCurrentConnection])
+    useLayoutEffect(() => subscribeToReopenStart(queryClient, (id, _fromDetail, followReplacement) => {
+        if (id !== sessionId || !isCurrentConnection()) return
+        if (followReplacement) {
+            setRetained(null)
+        } else if (session?.id === id) {
+            // A sidebar or notification reopen leaves the transcript selected.
+            // Keep its ID even if subsequent GETs return the merged survivor.
+            setRetained({ session: { ...session, active: false, thinking: false }, connection: isCurrentConnection })
+        }
+    }), [isCurrentConnection, queryClient, session, sessionId])
     const basePath = `/sessions/${sessionId}`
     const isChat = pathname === basePath || pathname === `${basePath}/`
     const filesPanelAvailable = useSessionFilesPanelAvailable()
@@ -1068,20 +1090,20 @@ function SessionDetailRoute() {
         inPanel: true,
         close: closeFilesPanel,
     }), [closeFilesPanel])
-    const supersedingSessionId = getSupersedingSessionId(sessionId, session?.metadata)
+    const supersedingSessionId = getSupersedingSessionId(sessionId, displayedSession?.metadata)
     const observedSessionRef = useRef<{
         sessionId: string
         supersedingSessionId: string | null
     } | null>(null)
 
     useEffect(() => {
-        if (!session) {
+        if (!displayedSession) {
             return
         }
         const shouldFollow = shouldFollowSupersedingSession(
             observedSessionRef.current,
             sessionId,
-            session.metadata
+            displayedSession.metadata
         )
         observedSessionRef.current = { sessionId, supersedingSessionId }
         if (!shouldFollow || !supersedingSessionId) return
@@ -1092,11 +1114,11 @@ function SessionDetailRoute() {
             replace: true,
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, session, sessionId, supersedingSessionId])
+    }, [navigate, displayedSession, sessionId, supersedingSessionId])
 
     // A merged-away id resolves to the surviving session on the hub; move the
     // URL there so SSE updates (keyed by the live id) reach this view.
-    const mergedRedirectId = getMergedSessionRedirectId(sessionId, session)
+    const mergedRedirectId = retainSource ? null : getMergedSessionRedirectId(sessionId, session)
     useEffect(() => {
         if (!mergedRedirectId) return
         prepareFollowSupersedingSession(sessionId, mergedRedirectId)
@@ -1152,7 +1174,7 @@ function SessionDetailRoute() {
         <div className="flex h-full min-h-0">
             <SessionFilesPanelProvider value={chatFilesPanelState}>
                 <div className="flex min-w-0 flex-1 flex-col">
-                    <SessionPage />
+                    <SessionPage retainedSession={retainedSession} />
                 </div>
             </SessionFilesPanelProvider>
             {filesPanelOpen ? (

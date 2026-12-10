@@ -665,6 +665,43 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
+    it.each([
+        ['response', true], ['draft transfer', true], ['response', false],
+    ])('reconciles a remote archive during the %s before announcing reopen (still archived: %s)', async (phase, stillArchived) => {
+        const targetId = 'remotely-archived-replacement'
+        let finishResponse!: (result: Awaited<ReturnType<ApiClient['reopenSession']>>) => void
+        const reopenSession = vi.fn(() => new Promise<Awaited<ReturnType<ApiClient['reopenSession']>>>(resolve => { finishResponse = resolve }))
+        let finishTransfer!: () => void
+        const transfer = vi.spyOn(composerDraft, 'transferReopenDraft')
+            .mockReturnValue(new Promise<void>(resolve => { finishTransfer = resolve }))
+        const archivedTarget = { id: targetId, active: false, activeAt: 20, metadataVersion: 2,
+            metadata: { path: '/work/app', host: 'runner', lifecycleState: 'archived' } } as Session
+        const target = stillArchived ? archivedTarget : { ...archivedTarget,
+            active: true, activeAt: 21, metadataVersion: 3, metadata: { path: '/work/app', host: 'runner', lifecycleState: 'running' as const } }
+        const getSession = vi.fn(async () => ({ session: target }))
+        const { client, onSelect } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        startReopen()
+        await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
+        const respond = () => finishResponse({ ok: true, sessionId: targetId, resumed: true })
+        if (phase === 'draft transfer') {
+            await act(async () => respond())
+            await waitFor(() => expect(transfer).toHaveBeenCalledOnce())
+        }
+        observeSessionDetail(client, targetId, { active: false, activeAt: 20, metadata: { version: 2, value: archivedTarget.metadata } })
+        if (phase === 'response') await act(async () => respond())
+        await waitFor(() => expect(transfer).toHaveBeenCalledExactlyOnceWith(archived.id, targetId))
+        await act(async () => finishTransfer())
+        await waitFor(() => expect(client.isMutating()).toBe(0))
+        if (stillArchived) {
+            expect(toasts).toEqual([])
+            expect(screen.queryByText('Session reopened')).not.toBeInTheDocument()
+        } else {
+            await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Session reopened', sessionId: targetId }))
+        }
+        expect(onSelect).not.toHaveBeenCalled()
+        expect(getSession).toHaveBeenCalledExactlyOnceWith(targetId, { fresh: true, signal: expect.any(AbortSignal) })
+    })
+
     it.each(['sidebar', 'header'])('clears unresolved reopen feedback only after the %s confirms archive', async entry => {
         const live = { ...archived, active: true }
         const session = { ...live, namespace: 'default', seq: 0, createdAt: 0, agentState: null,

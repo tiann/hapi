@@ -435,7 +435,7 @@ export function SessionHeader(props: {
             })
         }
         try {
-            const result = await readReopenStatus({ fromDetail: true })
+            const result = await readReopenStatus({ fromDetail: true, followReplacement: followReopenReplacement.current })
             if (!isCurrentConnection()) return
             if (!result) {
                 if (mountedSession.current === session.id) setReopenFeedback(null)
@@ -468,8 +468,8 @@ export function SessionHeader(props: {
         followReopenReplacement.current = followReplacement
         reopenInProgress.current = true
         unconfirmedNotice.current = null
+        removeReopenToast(session.id)
         if (mountedSession.current === session.id) {
-            removeReopenToast(session.id)
             setReopenFeedback(null)
         }
         try {
