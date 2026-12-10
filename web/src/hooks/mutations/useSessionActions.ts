@@ -303,9 +303,10 @@ export function useSessionActions(
                     // A list refresh can see a stop without a matching SSE event.
                     // Compare server clocks so an unchanged archived row does not trigger verification.
                     const latest = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
-                    if (latest === listBeforeReopen) return false
-                    const row = latest?.sessions.find(session => session.id === returnedId)
-                    return !!row && !row.active && (!before
+                    if (!latest || latest === listBeforeReopen) return false
+                    const row = latest.sessions.find(session => session.id === returnedId)
+                    if (!row) return Boolean(before)
+                    return !row.active && (!before
                         || row.activeAt > before.activeAt || (row.activeAt === before.activeAt && before.active)
                         || (row.metadata?.lifecycleState === 'archived' && row.metadataVersion > before.metadataVersion))
                 }

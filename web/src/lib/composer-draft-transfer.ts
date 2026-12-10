@@ -1,6 +1,7 @@
 import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
 import {
     createAttachmentMoveRollback,
+    finalizeDraftAttachmentMove,
     getDraftAttachments,
     getRestoredUploadMetadata,
     isUnchangedRestoredAttachment,
@@ -573,6 +574,11 @@ export async function transferComposerDraft(
             saveDraftAttachments(targetSessionId, attachments)
         }
         setComposerDraftSnapshot(targetSessionId, transferredText, attachments)
+        if (rollback && crossSession) {
+            await finalizeDraftAttachmentMove(targetSessionId, rollback).catch(error => {
+                console.warn('[composer-draft] could not prune attachment drafts after reopen', error)
+            })
+        }
     } finally {
         if (crossSession) {
             pendingTransfers.delete(sourceSessionId)

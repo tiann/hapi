@@ -144,6 +144,7 @@ for (const outcome of ['commit', 'rollback', 'queued removal', 'two queued edits
 for (const outcome of [
     'commit', 'abort', 'remove after commit', 'unsaved replacement file', 'saved replacement draft',
     'replacement edited during handoff', 'replacement saved before commit', 'inactive replacement saved before commit',
+    'target pick without a stored source (rollback)', 'target pick without a stored source (commit)',
 ] as const) {
     test(`keeps all existing attachment drafts at the retention cap (${outcome})`, async ({ page }) => {
         await page.goto('/e2e-fixtures/scratchlist-fixture.html')
@@ -166,12 +167,13 @@ for (const outcome of [
             const saveBeforeCommit = outcome === 'replacement saved before commit' || inactiveSave
             const editTarget = outcome === 'replacement edited during handoff' || saveBeforeCommit
             const hasSavedTarget = outcome === 'saved replacement draft' || editTarget
-            const hasLiveTarget = outcome === 'saved replacement draft' || outcome === 'unsaved replacement file'
-            const kept = Array.from({ length: hasSavedTarget ? 48 : 49 }, (_, index) => `keep-${index}`)
+            const hasStoredSource = !outcome.startsWith('target pick without a stored source')
+            const hasLiveTarget = outcome === 'saved replacement draft' || outcome === 'unsaved replacement file' || !hasStoredSource
+            const kept = Array.from({ length: 50 - Number(hasSavedTarget) - Number(hasStoredSource) }, (_, index) => `keep-${index}`)
             await new Promise<void>((resolve, reject) => {
                 const transaction = db.transaction('attachments', 'readwrite')
                 const store = transaction.objectStore('attachments')
-                for (const [index, sessionId] of [...kept, sourceId, ...(hasSavedTarget ? [targetId] : [])].entries()) {
+                for (const [index, sessionId] of [...kept, ...(hasStoredSource ? [sourceId] : []), ...(hasSavedTarget ? [targetId] : [])].entries()) {
                     store.put({ sessionId, updatedAt: sessionId === sourceId && outcome !== 'commit' ? 0 : index + 1,
                         files: [{ id: `${sessionId}-file`, name: `${sessionId}.txt`, type: 'text/plain', lastModified: 0, blob: new Blob([sessionId]) }] })
                 }
@@ -202,7 +204,7 @@ for (const outcome of [
                     preserveTargetAttachments: hasLiveTarget || editTarget,
                     // Reject the transaction's final check, or the first check after it commits.
                     canCommit: () => {
-                        if (outcome === 'commit') return true
+                        if (outcome === 'commit' || outcome === 'target pick without a stored source (commit)') return true
                         checks += 1
                         if (editTarget && checks === (inactiveSave ? 3 : 4)) {
                             const pick = { id: 'new-pick', file: new File(['edit'], 'new-pick.txt') }
@@ -239,17 +241,19 @@ for (const outcome of [
             return { aborted, ids: rows.map(row => row.sessionId), names: rows.find(row => row.sessionId === draftId)?.files.map(file => file.name), text, targetFiles, cachedTargetFiles, liveTargetFiles }
         }, outcome)
         const saveBeforeCommit = outcome === 'replacement saved before commit' || outcome === 'inactive replacement saved before commit'
-        const committed = outcome === 'commit' || saveBeforeCommit
+        const hasStoredSource = !outcome.startsWith('target pick without a stored source')
+        const committed = outcome === 'commit' || outcome === 'target pick without a stored source (commit)' || saveBeforeCommit
         const expectedDraft = committed ? 'replacement' : 'source'
         const hasSavedTarget = outcome === 'saved replacement draft' || outcome === 'replacement edited during handoff' || saveBeforeCommit
         expect(result.aborted).toBe(!committed)
+        const kept = Array.from({ length: 50 - Number(hasSavedTarget) - Number(hasStoredSource) }, (_, index) => `keep-${index}`)
         expect(result.ids.sort()).toEqual([
-            ...Array.from({ length: hasSavedTarget ? 48 : 49 }, (_, index) => `keep-${index}`),
-            expectedDraft, ...(hasSavedTarget && !committed ? ['replacement'] : []),
+            ...kept.slice(committed && !hasStoredSource ? 1 : 0),
+            ...(committed || hasStoredSource ? [expectedDraft] : []), ...(hasSavedTarget && !committed ? ['replacement'] : []),
         ].sort())
         const transferred = outcome === 'inactive replacement saved before commit' ? ['new-pick.txt', 'replacement.txt', 'source.txt']
-            : saveBeforeCommit ? ['new-pick.txt', 'source.txt'] : ['source.txt']
-        expect(result.names?.sort()).toEqual(transferred)
+            : saveBeforeCommit ? ['new-pick.txt', 'source.txt'] : hasStoredSource ? ['source.txt'] : committed ? ['live.txt'] : []
+        expect(result.names?.sort() ?? []).toEqual(transferred)
         if (committed) expect(result.cachedTargetFiles.sort()).toEqual(transferred)
         expect(result.text).toBe('Unsent draft')
         if (outcome === 'saved replacement draft') expect(result.targetFiles).toEqual(['replacement.txt'])

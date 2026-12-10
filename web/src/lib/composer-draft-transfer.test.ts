@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     getDraftAttachments: vi.fn(),
     getRestoredUploadMetadata: vi.fn(),
     saveDraftAttachments: vi.fn(),
+    finalizeDraftAttachmentMove: vi.fn(async () => {}),
     createAttachmentMoveRollback: () => ({ id: 'draft-move', movedFileIds: new Set<string>() }),
     restoreDraftAttachmentMove: vi.fn(async (
         _source: string,
@@ -30,6 +31,7 @@ vi.mock('@/lib/composer-drafts', () => ({
 vi.mock('@/lib/composer-attachment-drafts', () => ({
     getDraftAttachments: mocks.getDraftAttachments,
     createAttachmentMoveRollback: mocks.createAttachmentMoveRollback,
+    finalizeDraftAttachmentMove: mocks.finalizeDraftAttachmentMove,
     getRestoredUploadMetadata: mocks.getRestoredUploadMetadata,
     saveDraftAttachments: mocks.saveDraftAttachments,
     moveDraftAttachments: mocks.moveDraftAttachments,

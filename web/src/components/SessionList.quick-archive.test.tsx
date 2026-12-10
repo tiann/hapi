@@ -901,7 +901,7 @@ describe('reopen from the session list', () => {
         expect(getSession).toHaveBeenCalledExactlyOnceWith(targetId, { fresh: true, signal: expect.any(AbortSignal) })
     })
 
-    it.each(['new archive', 'same archived row'] as const)('uses the latest session list after a delayed reopen (%s)', async change => {
+    it.each(['new archive', 'same archived row', 'deleted row'] as const)('uses the latest session list after a delayed reopen (%s)', async change => {
         const original = { ...archived, metadataVersion: 1, activeAt: 10,
             metadata: { path: '/work/app', host: 'runner', name: 'Archived chat', lifecycleState: 'archived' } }
         const refreshed = change === 'new archive' ? { ...original, metadataVersion: 3, activeAt: 20 } : { ...original }
@@ -909,25 +909,33 @@ describe('reopen from the session list', () => {
         const reopenSession = vi.fn(() => new Promise<Awaited<ReturnType<ApiClient['reopenSession']>>>(resolve => { finishResponse = resolve }))
         const details: Session = { ...refreshed, namespace: 'default', seq: 0, createdAt: 0,
             agentState: null, thinkingAt: 0, modelReasoningEffort: null, serviceTier: null }
-        const getSession = vi.fn(async () => ({ session: details }))
+        const getSession = vi.fn(async () => {
+            if (change === 'deleted row') throw new ApiError('Session not found', 404)
+            return { session: details }
+        })
         const { client, onSelect, update } = renderList([other, original], { reopenSession, getSession }, other.id)
         client.setQueryData(queryKeys.sessions, { sessions: [other, original] })
         startReopen()
         await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
         // A REST refresh updates the list cache without a lifecycle mutation or SSE event.
-        client.setQueryData(queryKeys.sessions, { sessions: [other, refreshed] })
-        update([other, refreshed])
+        const sessions = change === 'deleted row' ? [other] : [other, refreshed]
+        client.setQueryData(queryKeys.sessions, { sessions })
+        update(sessions)
         await act(async () => finishResponse({ ok: true, sessionId: archived.id, resumed: true }))
 
-        await waitFor(() => expect(toasts[0]).toMatchObject({
-            title: change === 'new archive' ? 'Session is archived' : 'Session reopened', sessionId: archived.id,
-        }))
-        if (change === 'new archive') {
+        if (change === 'deleted row') {
+            await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Reopen status unknown', action: { label: 'Check status' } }))
+        } else {
+            await waitFor(() => expect(toasts[0]).toMatchObject({
+                title: change === 'new archive' ? 'Session is archived' : 'Session reopened', sessionId: archived.id,
+            }))
+        }
+        if (change !== 'same archived row') {
             expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { fresh: true, signal: expect.any(AbortSignal) })
         } else {
             expect(getSession).not.toHaveBeenCalled()
         }
-        expect(client.getQueryData(queryKeys.sessions)).toEqual({ sessions: [other, refreshed] })
+        expect(client.getQueryData(queryKeys.sessions)).toEqual({ sessions })
         expect(onSelect).not.toHaveBeenCalled()
     })
 

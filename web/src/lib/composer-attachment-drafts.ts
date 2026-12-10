@@ -22,6 +22,7 @@ type StoredAttachmentDraft = {
     files: StoredAttachment[]
     updatedAt: number
     moveId?: string
+    pendingRetention?: { moveId: string; expiresAt: number }
 }
 
 export type AttachmentMoveRollback = {
@@ -38,6 +39,8 @@ const restoredUploadMetadata = new WeakMap<File, RestoredUploadMetadata>()
 const restoredAttachmentSessions = new WeakMap<File, string>()
 const attachmentMoves = new WeakMap<File, string>()
 const pendingWrites = new Map<string, Promise<void>>()
+// Recover the normal cap on later saves if a tab closes before settling its move.
+const PROVISIONAL_RETENTION_MS = 60_000
 
 export type AttachmentDraftInput = {
     id: string
@@ -154,16 +157,15 @@ function putDraft(store: IDBObjectStore, sessionId: string, record: StoredAttach
     else store.delete(sessionId)
 }
 
-function pruneDrafts(store: IDBObjectStore, shouldPrune: () => boolean = () => true, keepSessionId?: string): void {
+function pruneDrafts(store: IDBObjectStore, keepSessionId?: string): void {
     const all = store.getAll()
     all.onsuccess = () => {
-        if (!shouldPrune()) return
+        const now = Date.now()
         const drafts = (all.result as StoredAttachmentDraft[])
-            .filter(draft => draft.files.length)
-            .sort((a, b) => b.updatedAt - a.updatedAt)
-        for (const stale of drafts.slice(MAX_DRAFTS)) {
-            if (stale.sessionId !== keepSessionId) store.delete(stale.sessionId)
-        }
+            .filter(draft => draft.files.length && (!draft.pendingRetention || draft.pendingRetention.expiresAt <= now))
+        const kept = drafts.find(draft => draft.sessionId === keepSessionId)
+        const remaining = drafts.filter(draft => draft !== kept).sort((a, b) => b.updatedAt - a.updatedAt)
+        for (const stale of remaining.slice(MAX_DRAFTS - Number(Boolean(kept)))) store.delete(stale.sessionId)
     }
 }
 
@@ -191,7 +193,20 @@ function targetBeforeMove(current: StoredAttachmentDraft | undefined, move: Atta
         const original = before.get(file.id)
         return original ? [original] : []
     })
-    return files.length ? { ...current, files } : undefined
+    const pendingRetention = current.pendingRetention?.moveId === move.id ? undefined : current.pendingRetention
+    return files.length ? { ...current, files, pendingRetention } : undefined
+}
+
+/** Apply retention after the handoff passes its final guard. */
+export async function finalizeDraftAttachmentMove(targetSessionId: string, rollback: AttachmentMoveRollback): Promise<void> {
+    await queueDraftWrite([targetSessionId], () => writeDrafts(store => {
+        const request = store.get(targetSessionId)
+        request.onsuccess = () => {
+            const target = request.result as StoredAttachmentDraft | undefined
+            if (target?.pendingRetention?.moveId === rollback.id) store.put({ ...target, pendingRetention: undefined })
+            pruneDrafts(store, targetSessionId)
+        }
+    }), true)
 }
 
 function sourceBeforeMove(current: StoredAttachmentDraft | undefined, saved: StoredAttachmentDraft | undefined): StoredAttachmentDraft | undefined {
@@ -336,10 +351,11 @@ export function saveDraftAttachments(
                 return
             }
             // Apply the editor's changes to the record after any queued move.
-            // Attachments it has not observed may have arrived during the save.
+            // Carry its retention marker forward until the handoff settles.
             const request = store.get(sessionId)
             request.onsuccess = () => {
-                saved = { ...optimistic, files: merge(request.result) }
+                const current = request.result as StoredAttachmentDraft | undefined
+                saved = { ...optimistic, files: merge(current), pendingRetention: current?.pendingRetention }
                 persist()
             }
         })
@@ -418,7 +434,13 @@ async function moveDraftAttachmentsNow(
             files = files.map(file => rollback.movedFileIds.has(file.id) || editedIds.has(file.id) || !savedIds.has(file.id)
                 ? { ...file, moveId: rollback.id } : file)
         }
-        return { ...stagedTarget, files, moveId: rollback?.id }
+        // An extra row created by a provisional move must not count toward
+        // retention, including when another tab saves a draft before rollback.
+        const pendingRetention = rollback && files.length && (current?.pendingRetention?.moveId === rollback.id
+            || (!current?.files.length && !source?.files.length))
+            ? { moveId: rollback.id, expiresAt: Date.now() + PROVISIONAL_RETENTION_MS }
+            : undefined
+        return { ...stagedTarget, files, moveId: rollback?.id, pendingRetention }
     }
 
     if (!rollback) cacheDraft(stagedTarget)
@@ -465,20 +487,22 @@ async function moveDraftAttachmentsNow(
                 record = targetRecord(current, source)
                 // Keep the move marker when it replaced a saved draft with an empty one.
                 putDraft(store, targetSessionId, record.files.length || (rollback && current) ? record : undefined)
-                // Both operations commit together, and retention sees the final row count.
-                store.delete(sourceSessionId)
-                if (!record.files.length && !canCommit) return
-                pruneDrafts(store, () => {
-                    if (canCommit && !canCommit()) {
+                const deletedSource = store.delete(sourceSessionId)
+                if (!canCommit) {
+                    if (record.files.length) pruneDrafts(store, targetSessionId)
+                    return
+                }
+                // Keep the final guard in the transaction without pruning yet.
+                deletedSource.onsuccess = () => {
+                    if (!canCommit()) {
                         transaction.abort()
-                        return false
+                        return
                     }
                     if (rollback && cache.get(targetSessionId) === previousTarget) {
                         publishedTarget = record
                         cacheDraft(record)
                     }
-                    return true
-                }, targetSessionId)
+                }
             }
             if (rollback?.reconcileSource) {
                 readDraftPair(store, sourceSessionId, targetSessionId, (source, target) => {
