@@ -35,6 +35,10 @@ function nextFrame(): Promise<void> {
 }
 
 function stripCaptureOnlyControls(root: HTMLElement): void {
+    // The shared image has no Show more button, so include the whole prompt.
+    for (const element of Array.from(root.querySelectorAll('[data-hapi-collapsible="true"]'))) {
+        element.classList.remove('max-h-60', 'overflow-hidden')
+    }
     for (const element of Array.from(root.querySelectorAll(SHARE_HIDDEN_CONTENT_SELECTOR))) {
         if (!(element instanceof HTMLElement) || !root.contains(element)) continue
 

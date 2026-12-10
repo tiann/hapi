@@ -17,11 +17,14 @@ import {
     useCallback,
     useEffect,
     useImperativeHandle,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState
 } from 'react'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
+import { CloseIcon } from '@/components/icons'
+import { isLongMessage, type LongPaste } from '@/lib/longMessage'
 import { isDictateHotkeyBlockedTarget, shouldInvokeComposerDictateShortcut } from '@/lib/composerDictateShortcut'
 import { useChatShortcuts } from '@/hooks/useChatShortcuts'
 import { formatChatShortcut, isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
@@ -653,6 +656,8 @@ export function HappyComposer(props: {
     // failed mutation reports back. Keep monotonic interaction generations so
     // history still wins over a visually identical empty composer.
     const userEditGenerationRef = useRef(0)
+    const pasteUploadRef = useRef<{ cancelled: boolean } | null>(null)
+    const [isUploadingPaste, setIsUploadingPaste] = useState(false)
     const userScheduleGenerationRef = useRef(0)
     const userAttachmentGenerationRef = useRef(0)
     const observedAttachmentIdsRef = useRef(new Set(attachments.map((attachment) => attachment.id)))
@@ -746,7 +751,7 @@ export function HappyComposer(props: {
             pendingSchedule,
             scratchlistMode: props.scratchlistMode ?? false,
         })
-    const canSend = (hasText || hasAnyAttachments) && attachmentsReady && !controlsDisabled
+    const canSend = (hasText || hasAnyAttachments) && attachmentsReady && !controlsDisabled && !isUploadingPaste
 
     useEffect(() => {
         if (!sessionId) return
@@ -1201,6 +1206,7 @@ export function HappyComposer(props: {
     }, [pendingSendIntentRef])
 
     const handleSend = useCallback(async (intent: ComposerSendIntent = 'default') => {
+        if (pasteUploadRef.current) return
         if (dictationActive && (dictation.status === 'connected' || dictation.status === 'connecting')) {
             const canDirectSend = dictation.status === 'connected'
                 && dictationDirectSendEligible({
@@ -1535,10 +1541,70 @@ export function HappyComposer(props: {
         }))
     }, [])
 
+    const [longPaste, setLongPaste] = useState<(LongPaste & { generation: number }) | null>(null)
+    const textAttachmentsEnabled = active && !controlsDisabled && pendingSchedule == null && props.attachmentsEnabled !== false
+    const canAttachLongPaste = textAttachmentsEnabled && !isUploadingPaste && longPaste?.draft === composerText
+        && longPaste.generation === userEditGenerationRef.current
+
+    useLayoutEffect(() => () => {
+        if (pasteUploadRef.current) pasteUploadRef.current.cancelled = true
+    }, [api, sessionId, textAttachmentsEnabled, props.scratchlistMode])
+
+    const handleRichTextPaste = useCallback((paste: LongPaste | null) => {
+        setLongPaste(textAttachmentsEnabled && paste ? { ...paste, generation: userEditGenerationRef.current } : null)
+    }, [textAttachmentsEnabled])
+
+    const handleAttachLongPaste = async () => {
+        if (!canAttachLongPaste || !longPaste || pasteUploadRef.current) return
+        const composer = api.composer()
+        const { text, draft, start, end, generation } = longPaste
+        if (composer.getState().text !== draft) return
+
+        const file = new File([text], 'pasted-text.txt', { type: 'text/plain' })
+        const upload = { cancelled: false }
+        pasteUploadRef.current = upload
+        setIsUploadingPaste(true)
+        setLongPaste(null)
+        const unsubscribe = api.subscribe(() => {
+            if (composer.getState().text !== draft) upload.cancelled = true
+        })
+        try {
+            const uploaded = await composer.addAttachment(file).then(() => true, (error) => {
+                console.error('Error attaching pasted text:', error)
+                return false
+            })
+            const current = composer.getState()
+            const attachment = current.attachments.find((item) => item.file === file)
+            const path = (attachment as { path?: string } | undefined)?.path
+            if (uploaded && attachment?.status.type === 'requires-action' && typeof path === 'string' && path.length > 0
+                && !upload.cancelled && current.text === draft && generation === userEditGenerationRef.current) {
+                composer.setText(draft.slice(0, start) + draft.slice(end))
+            } else if (attachment) {
+                await composer.attachment({ id: attachment.id }).remove()
+            }
+        } catch (error) {
+            console.error('Error completing pasted text attachment:', error)
+        } finally {
+            unsubscribe()
+            pasteUploadRef.current = null
+            setIsUploadingPaste(false)
+        }
+    }
+
     const handlePaste = useCallback(async (e: ReactClipboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
         const files = Array.from(e.clipboardData?.files || [])
 
-        if (files.length === 0) return
+        if (files.length === 0) {
+            const target = e.currentTarget
+            if (!(target instanceof HTMLTextAreaElement)) return
+            const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
+            const start = target.selectionStart
+            const draft = target.value.slice(0, start) + text + target.value.slice(target.selectionEnd)
+            setLongPaste(textAttachmentsEnabled && isLongMessage(text)
+                ? { text, draft, start, end: start + text.length, generation: userEditGenerationRef.current + 1 }
+                : null)
+            return
+        }
 
         // The backend rejects scheduledAt + attachments (per-CLI upload dir is
         // torn down before a mature emit could read the files). The button-based
@@ -1559,7 +1625,7 @@ export function HappyComposer(props: {
         } catch (error) {
             console.error('Error adding pasted file:', error)
         }
-    }, [api, pendingSchedule])
+    }, [api, pendingSchedule, textAttachmentsEnabled])
 
     // Opens (or closes) the settings sheet. `section` anchors the sheet to a
     // single section ('model' / 'effort'); the gear passes nothing = full sheet.
@@ -2498,6 +2564,25 @@ export function HappyComposer(props: {
                         <div className={`flex min-w-0 flex-1 flex-col ${
                             isExpanded ? 'min-h-0' : ''
                         }`}>
+                            {canAttachLongPaste ? (
+                                <div className="flex items-center justify-end gap-1 px-4 pt-2 text-xs">
+                                    <button
+                                        type="button"
+                                        onClick={handleAttachLongPaste}
+                                        className="rounded-md px-2 py-1 font-medium text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)]"
+                                    >
+                                        {t('composer.longPaste.attach')}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setLongPaste(null)}
+                                        aria-label={t('composer.longPaste.dismiss')}
+                                        className="rounded-md p-1 text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)]"
+                                    >
+                                        <CloseIcon className="h-4 w-4" />
+                                    </button>
+                                </div>
+                            ) : null}
                             {attachments.length > 0 ? (
                                 <div className={`flex flex-wrap gap-2 px-4 pt-3 ${
                                     isExpanded ? 'max-h-[35%] shrink-0 overflow-y-auto' : ''
@@ -2536,6 +2621,7 @@ export function HappyComposer(props: {
                                             onMirrorChange={handleRichMirrorChange}
                                             onKeyDown={handleKeyDown}
                                             onPaste={handlePaste}
+                                            onTextPaste={handleRichTextPaste}
                                             onFocus={() => engageRichComposerFue()}
                                             resolveSessionMentionTooltip={resolveSessionMentionTooltip}
                                             onEdit={handleRichEdit}
