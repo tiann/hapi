@@ -15,6 +15,7 @@ import type { AgentMessage, FormElicitationRequest, FormElicitationResponse, Mcp
 import { formatAcpImageEchoToken, type AcpAvailableCommand, type AcpSdkBackend } from '@/agent/backends/acp';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
 import { buildHapiMcpBridge, type HapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
+import type { HapiMcpToolName } from '@/claude/utils/startHappyServer';
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler';
 import type { AutoApprovalDecision } from '@/modules/common/permission/BasePermissionHandler';
 import {
@@ -54,7 +55,7 @@ import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
 import { probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
-import { AGY_HAPI_MCP_TOOLS, AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
+import { AGY_SAFE_HAPI_MCP_TOOLS, agyHapiMcpToolsFor, getAgySystemPromptAppend } from './utils/systemPrompt';
 import { applyAgySessionTitleFallback } from './agySessionTitle';
 import { readAgyConversationTitle } from './agyNativeTitle';
 import {
@@ -344,6 +345,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly reactiveTimings: AgyReactiveTimingConfig;
     private happyServer: HapiMcpBridge['server'] | null = null;
     private acpMcpServers: McpServerStdio[] = [];
+    private hapiMcpTools: readonly HapiMcpToolName[] | null = null;
     private titleSync: AcpSessionTitleController | null = null;
     private turnSettled: Promise<void> | null = null;
     // Option labels each question card showed, by agy tool call id.
@@ -474,17 +476,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             RPC_METHODS.ListSlashCommands,
             async () => await this.handleListSlashCommands()
         );
-        const titleSync = createAcpSessionTitleSync(session.client);
-        this.titleSync = titleSync;
-        const { server: happyServer, mcpServers } = await this.buildMcpBridge(session.client, {
-            onChangeTitle: () => titleSync.markManualTitle(),
-            workingDirectory: session.path,
-            skillLookup: { workingDirectory: session.path, flavor: 'agy' },
-            enabledTools: AGY_HAPI_MCP_TOOLS
-        });
-        this.happyServer = happyServer;
-        this.acpMcpServers = toAcpMcpServers(mcpServers);
-        if (this.shouldExit) return;
+        this.titleSync = createAcpSessionTitleSync(session.client);
         // Registered before the start: a session that waits for the agy sign-in
         // must still answer Stop.
         this.setupAbortHandlers(session.client.rpcHandlerManager, {
@@ -785,6 +777,28 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
+    /**
+     * Built once, after the first `initialize`, so the tool list matches the
+     * runtime that will run the calls; a restarted backend reuses it.
+     */
+    private async ensureMcpBridge(backend: AcpSdkBackend): Promise<void> {
+        if (this.hapiMcpTools) return;
+        const session = this.session;
+        const titleSync = this.titleSync;
+        const enabledTools = agyHapiMcpToolsFor(backend.getAgentVersion());
+        const { server, mcpServers } = await this.buildMcpBridge(session.client, {
+            onChangeTitle: () => titleSync?.markManualTitle(),
+            workingDirectory: session.path,
+            skillLookup: { workingDirectory: session.path, flavor: 'agy' },
+            enabledTools
+        });
+        this.hapiMcpTools = enabledTools;
+        this.happyServer = server;
+        this.acpMcpServers = toAcpMcpServers(mcpServers);
+        // A kill during the build already ran its unpublish.
+        if (this.shouldExit) this.stopMcpBridge();
+    }
+
     private sessionMetaForBackend(backend: AcpSdkBackend): Record<string, unknown> | undefined {
         if (backend.supportsAntigravitySystemPromptAppend?.() !== true) {
             return undefined;
@@ -792,7 +806,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return {
             antigravity: {
                 systemPrompt: {
-                    append: getAgySystemPromptAppend(AGY_HAPI_MCP_TOOLS)
+                    append: getAgySystemPromptAppend(this.hapiMcpTools ?? AGY_SAFE_HAPI_MCP_TOOLS)
                 }
             }
         };
@@ -1104,6 +1118,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             });
 
             await backend.initialize();
+            if (this.shouldExit || signal.aborted) {
+                throw new Error('ACP start aborted');
+            }
+            await this.ensureMcpBridge(backend);
             if (this.shouldExit || signal.aborted) {
                 throw new Error('ACP start aborted');
             }

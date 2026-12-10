@@ -17,9 +17,8 @@ export const AGY_SAFE_HAPI_MCP_TOOLS: readonly HapiMcpToolName[] = [
 ] as const;
 
 /**
- * HAPI MCP tools exposed on Antigravity. Peer tools are not auto-approved: agy
- * 1.5.26+ sends `session/request_permission` for ACP-supplied MCP calls
- * (google-antigravity/antigravity-cli#1450), so they follow the session's
+ * HAPI MCP tools exposed on an agy ACP runtime that asks before ACP-supplied
+ * MCP calls. Peer tools are not auto-approved, so they follow the session's
  * permission mode like any other agy tool.
  */
 export const AGY_HAPI_MCP_TOOLS: readonly HapiMcpToolName[] = [
@@ -29,6 +28,21 @@ export const AGY_HAPI_MCP_TOOLS: readonly HapiMcpToolName[] = [
     'inspect_peer',
     'spawn_peer'
 ] as const;
+
+/**
+ * agy 1.5.2 ran ACP-supplied MCP calls without `session/request_permission`
+ * (google-antigravity/antigravity-cli#1450). The request, and a rejection
+ * that stops the call, are verified on agy 1.5.26, whose `agy acp` reports
+ * 1.5.27 in `agentInfo`. Older or unknown runtimes keep the self-session tools.
+ */
+export function agyHapiMcpToolsFor(agentVersion: string | null | undefined): readonly HapiMcpToolName[] {
+    const match = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.exec(agentVersion ?? '');
+    if (!match) return AGY_SAFE_HAPI_MCP_TOOLS;
+    const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+    // 1.5.27-beta sorts below 1.5.27.
+    const verified = major !== 1 ? major > 1 : minor !== 5 ? minor > 5 : patch > 27 || (patch === 27 && !match[4]);
+    return verified ? AGY_HAPI_MCP_TOOLS : AGY_SAFE_HAPI_MCP_TOOLS;
+}
 
 const SESSION_CITATION_UNEXPOSED_STEER =
     'When the user cites another HAPI session as [title](/sessions/<id>), ' +
@@ -44,7 +58,7 @@ const SESSION_CITATION_UNEXPOSED_STEER =
  * user messages, keeping guidance strictly scoped to `enabledTools`.
  */
 export function getAgySystemPromptAppend(
-    enabledTools: readonly HapiMcpToolName[] = AGY_HAPI_MCP_TOOLS,
+    enabledTools: readonly HapiMcpToolName[] = AGY_SAFE_HAPI_MCP_TOOLS,
     env: NodeJS.ProcessEnv = process.env
 ): string {
     const toolSet = new Set<HapiMcpToolName>(enabledTools);

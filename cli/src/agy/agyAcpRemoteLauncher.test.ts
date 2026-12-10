@@ -94,8 +94,12 @@ class FakeAgyBackend {
     isTransportAlive(): boolean {
         return this.alive;
     }
+    agentVersion: string | null = null;
     getAgentVersion(): string | null {
-        return null;
+        return this.agentVersion;
+    }
+    hasMessageHandler(): boolean {
+        return false;
     }
     async flushPendingMessageBuffers(): Promise<void> {}
     supportsSessionResume(): boolean {
@@ -415,7 +419,7 @@ describe('AgyAcpRemoteLauncher', () => {
             const { session, queue, client } = makeSession();
             const backend = new FakeAgyBackend();
             client.updateMetadata((metadata: object) => ({ ...metadata, hapiMcpUrl: storedUrl }));
-            backend.initialize = async () => { throw new Error('startup failed'); };
+            backend.newSessionError = new Error('startup failed');
             await expect(launch(session, [backend]).run).rejects.toThrow('startup failed');
             const metadata = client.updateMetadata.mock.calls
                 .reduce((current, [update]) => (update as (m: object) => object)(current), {}) as { hapiMcpUrl?: string };
@@ -1880,14 +1884,15 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
     });
 
-    it('unpublishes its MCP URL before kill returns while ACP initialization is still waiting', async () => {
+    it('unpublishes its MCP URL before kill returns while ACP session start is still waiting', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         let failStart!: (error: Error) => void;
-        backend.initializeGate = new Promise((_resolve, reject) => { failStart = reject; });
+        const gate = new Promise<void>((_resolve, reject) => { failStart = reject; });
+        backend.newSessionGate = () => gate;
         const { run } = launch(session, [backend]);
         const stopsBefore = mcpBridgeHarness.stop.mock.calls.length;
-        await vi.waitFor(() => expect(backend.calls).toEqual(['initialize']));
+        await vi.waitFor(() => expect(backend.calls).toEqual(['initialize', 'newSession']));
         // What startHappyServer published once the bridge was listening.
         client.updateMetadata((metadata: object) => ({ ...metadata, hapiMcpUrl: 'http://127.0.0.1:0/mcp' }));
         expect(metadataOf(client).hapiMcpUrl).toBe('http://127.0.0.1:0/mcp');
@@ -3147,6 +3152,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         const { session, queue, client } = makeSession();
         const backend1 = new FakeAgyBackend();
         backend1.supportsSystemPromptAppend = true;
+        backend1.agentVersion = '1.5.27';
         backend1.promptScripts.push(async () => {
             backend1.alive = false;
             throw new Error('acp crashed');
@@ -3155,7 +3161,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         backend2.supportsSystemPromptAppend = true;
 
         const { run } = launch(session, [backend1, backend2]);
-        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(backend1.newSessionConfigs).toHaveLength(1));
 
         expect(mcpBridgeHarness.calls).toHaveLength(1);
         expect(mcpBridgeHarness.calls[0]?.options).toMatchObject({
@@ -3207,6 +3213,56 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         queue.close();
         await run;
         expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([['1.5.26'], ['1.5.27-beta.1'], [null]])('keeps peer tools off agy acp %s, which is not verified to ask before MCP calls', async (version) => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.supportsSystemPromptAppend = true;
+        backend.agentVersion = version;
+        queue.close();
+        await launch(session, [backend]).run;
+
+        expect(mcpBridgeHarness.calls[0]?.options).toMatchObject({
+            enabledTools: ['change_title', 'session_job', 'skill_lookup']
+        });
+        const meta = backend.newSessionConfigs[0]?.meta as { antigravity?: { systemPrompt?: { append?: string } } };
+        expect(meta?.antigravity?.systemPrompt?.append).toContain('Peer session MCP tools are not exposed');
+        expect(meta?.antigravity?.systemPrompt?.append).not.toContain('read it with inspect_peer');
+    });
+
+    it('sends a denied peer call back to agy as a rejection', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.agentVersion = '1.5.27';
+        let finish!: () => void;
+        backend.promptScripts.push(async () => {
+            backend.permissionHandler!({
+                id: 'p-peer',
+                sessionId: 'agy-conv-new',
+                toolCallId: 'call_peer',
+                title: 'MCP hapi:ping_peer',
+                kind: 'other',
+                rawInput: { ServerName: 'hapi', ToolName: 'ping_peer', Arguments: { sessionId: 'abc', message: 'hi' } },
+                options: [
+                    { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+                    { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+                ]
+            });
+            await new Promise<void>((resolve) => { finish = resolve; });
+        });
+        queue.push('message a peer', REVIEW, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(Object.keys(agentState(client).requests ?? {})).toContain('p-peer'));
+
+        const handlers = client.rpcHandlerManager.handlers as Map<string, (payload?: unknown) => Promise<unknown>>;
+        await handlers.get(RPC_METHODS.Permission)!({ id: 'p-peer', approved: false, decision: 'denied' });
+        await vi.waitFor(() => expect(backend.permissionResponses).toContainEqual({ outcome: 'selected', optionId: 'deny' }));
+        expect(backend.permissionResponses).not.toContainEqual({ outcome: 'selected', optionId: 'allow' });
+
+        finish();
+        queue.close();
+        await run;
     });
 
     it('omits _meta when supportsAntigravitySystemPromptAppend is false and stops happyServer if startBackend fails', async () => {

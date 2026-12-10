@@ -150,7 +150,7 @@ The leader needs the peer tools, so the skill does not work on a runner with `HA
 | Cursor (ACP) | Remote |
 | GitHub Copilot, Kimi, Grok | Remote |
 | DeepSeek Harness | Offered over ACP; usable only if the configured DSH ACP server accepts MCP servers (see [Agents](./agents.md)) |
-| Antigravity | Remote (ACP) |
+| Antigravity | Remote (ACP), agy 1.5.26 or newer |
 
 Any session can be the target of `ping_peer` and `inspect_peer`, whatever its agent.
 
