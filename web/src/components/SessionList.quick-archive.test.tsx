@@ -457,7 +457,7 @@ describe('reopen from the session list', () => {
         } else if (target === 'original') {
             await waitFor(() => expect(toasts[0]?.body).toContain('The original session is still archived.'))
         } else {
-            await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Replacement session is offline', sessionId: targetId, sessionLinkLabel: 'View session' }))
+            await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Session is archived', sessionId: targetId, sessionLinkLabel: 'View session' }))
         }
         expect(onSelect).not.toHaveBeenCalled()
         expect(reopenSession).toHaveBeenCalledOnce()

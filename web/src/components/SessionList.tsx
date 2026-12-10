@@ -1723,13 +1723,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             }
             const { sessionId: targetId, status, canRetryOffline } = result
             if (status === 'online') reportReopenSuccess(targetId)
-            else if (status === 'archived') reportReopenFailure(t('dialog.reopen.archivedRetry'))
+            else if (status === 'archived' && targetId === s.id) reportReopenFailure(t('dialog.reopen.archivedRetry'))
             else if (status === 'pending' || status === 'quarantined') {
                 const message = canRetryOffline ? 'dialog.reopen.cleanupRetry'
                     : status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'
                 reportUnconfirmedReopen(t(message), canRetryOffline)
             } else if (targetId !== s.id) {
-                reportReopenStopped(targetId, false)
+                reportReopenStopped(targetId, status === 'archived')
             } else reportUnconfirmedReopen(t('dialog.reopen.stillOffline'), canRetryOffline)
         } catch (error) {
             if (canRetryReopen(error)) reportUnconfirmedReopen(t('dialog.reopen.checkFailed'))

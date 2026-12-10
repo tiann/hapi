@@ -56,7 +56,7 @@ import { ApiError } from '@/api/client'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { queryKeys } from '@/lib/query-keys'
 import { useAddToast, useIsCurrentToastConnection } from '@/lib/toast-context'
-import { subscribeToReopenStart } from '@/hooks/mutations/useSessionActions'
+import { subscribeToReopenResolution, subscribeToReopenStart } from '@/hooks/mutations/useSessionActions'
 import { subscribeToSessionRemoval } from '@/lib/sessionDetailRead'
 import type { Session } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
@@ -1062,16 +1062,22 @@ function SessionDetailRoute() {
     const chatPane = useRef<HTMLDivElement>(null)
     const [retained, setRetained] = useState<{
         session: Session; connection: () => boolean; window: MessageWindowState; removed: boolean; scrollTop: number | null
+        replacementId?: string
     } | null>(null)
     const retainSource = retained?.session.id === sessionId && retained.connection === isCurrentConnection
-    const replacementId = getMergedSessionRedirectId(sessionId, session)
-    const retainedView = retainSource && (retained.removed || replacementId) ? retained : null
+    const resolvedId = getMergedSessionRedirectId(sessionId, session)
+    const replacementId = resolvedId ?? (retainSource ? retained.replacementId : undefined) ?? null
+    const retainedView = retainSource && !sessionNotFound && (retained.removed || replacementId) ? retained : null
     const retainedSession = retainedView?.session ?? null
     const displayedSession = retainedSession ?? session
     useSessionBrowserTitle(displayedSession)
     useLayoutEffect(() => {
         setRetained(null)
     }, [sessionId, isCurrentConnection])
+    const captureTranscript = useCallback(() => ({
+        window: getMessageWindowState(sessionId),
+        scrollTop: chatPane.current?.querySelector('.chat-scroll-y')?.scrollTop ?? null,
+    }), [sessionId])
     useLayoutEffect(() => subscribeToReopenStart(queryClient, (id, _fromDetail, followReplacement) => {
         if (id !== sessionId || !isCurrentConnection()) return
         if (followReplacement) {
@@ -1080,21 +1086,41 @@ function SessionDetailRoute() {
             // A sidebar or notification reopen leaves the transcript selected.
             // Keep its ID even if subsequent GETs return the merged survivor.
             setRetained({ session: { ...session, active: false, thinking: false }, connection: isCurrentConnection,
-                window: getMessageWindowState(id), removed: false,
-                scrollTop: chatPane.current?.querySelector('.chat-scroll-y')?.scrollTop ?? null })
+                removed: false, ...captureTranscript() })
         }
-    }), [isCurrentConnection, queryClient, session, sessionId])
-    useLayoutEffect(() => subscribeToSessionRemoval(queryClient, sessionId, () => {
-        if (!isCurrentConnection()) return
-        const window = getMessageWindowState(sessionId)
-        const scrollTop = chatPane.current?.querySelector('.chat-scroll-y')?.scrollTop
-        setRetained(current => current?.session.id === sessionId && !current.removed
-            ? { ...current, window: window.messages.length ? window : current.window,
-                removed: true, scrollTop: scrollTop ?? current.scrollTop } : current)
-    }), [isCurrentConnection, queryClient, sessionId])
+    }), [captureTranscript, isCurrentConnection, queryClient, session, sessionId])
+    const updateRetained = useCallback((replacement?: string) => {
+        const snapshot = captureTranscript()
+        setRetained(current => {
+            if (current?.session.id !== sessionId || current.connection !== isCurrentConnection) return current
+            if (replacement === sessionId) return null
+            return {
+                ...current,
+                ...(current.removed || current.replacementId ? {} : {
+                    window: snapshot.window.messages.length ? snapshot.window : current.window,
+                    scrollTop: snapshot.scrollTop ?? current.scrollTop,
+                }),
+                ...(replacement ? { replacementId: replacement } : { removed: true }),
+            }
+        })
+    }, [captureTranscript, isCurrentConnection, sessionId])
+    useLayoutEffect(() => subscribeToReopenResolution(queryClient, (source, target) => {
+        if (source === sessionId && isCurrentConnection()) updateRetained(target)
+    }), [isCurrentConnection, queryClient, sessionId, updateRetained])
+    const [removed, setRemoved] = useState(false)
+    useLayoutEffect(() => {
+        setRemoved(false)
+        return subscribeToSessionRemoval(queryClient, sessionId, () => {
+            if (!isCurrentConnection()) return
+            updateRetained()
+            setRemoved(true)
+        })
+    }, [isCurrentConnection, queryClient, sessionId, updateRetained])
     useEffect(() => {
-        if (retainedView?.removed) void queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId) })
-    }, [queryClient, retainedView?.removed, sessionId])
+        if (!removed) return
+        setRemoved(false)
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId) })
+    }, [queryClient, removed, sessionId])
     const basePath = `/sessions/${sessionId}`
     const isChat = pathname === basePath || pathname === `${basePath}/`
     const filesPanelAvailable = useSessionFilesPanelAvailable()
@@ -1157,15 +1183,16 @@ function SessionDetailRoute() {
     }, [navigate, mergedRedirectId, sessionId])
 
     useEffect(() => {
-        if (!sessionNotFound || retainedView) {
+        if (!sessionNotFound) {
             return
         }
+        setRetained(null)
         navigate({
             to: '/sessions',
             replace: true,
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, retainedView, sessionNotFound, sessionId])
+    }, [navigate, sessionNotFound, sessionId])
 
     if (mergedRedirectId) {
         return (
@@ -1175,7 +1202,7 @@ function SessionDetailRoute() {
         )
     }
 
-    if (sessionNotFound && !retainedView) {
+    if (sessionNotFound) {
         return (
             <div className="flex-1 flex items-center justify-center p-4">
                 <LoadingState label="Session not found. Returning to sessions…" className="text-sm" />

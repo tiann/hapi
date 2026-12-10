@@ -31,6 +31,15 @@ type ReopenResult = ReopenSessionResponse & { finalState?: 'archived' | 'offline
 // A dismissed toast or an unmounted list does not resolve the Hub operation.
 // Scope the shared guard to the query client and authenticated connection.
 const unconfirmedReopens = new WeakMap<() => boolean, WeakMap<QueryClient, Map<string, UnconfirmedReopen>>>()
+type ReopenResolutionListener = (sourceId: string, targetId: string) => void
+const reopenResolutionListeners = new WeakMap<QueryClient, Set<ReopenResolutionListener>>()
+
+export function subscribeToReopenResolution(client: QueryClient, listener: ReopenResolutionListener): () => void {
+    const listeners = reopenResolutionListeners.get(client) ?? new Set<ReopenResolutionListener>()
+    reopenResolutionListeners.set(client, listeners)
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+}
 
 function getUnconfirmedReopens(connection: () => boolean, queryClient: QueryClient): Map<string, UnconfirmedReopen> {
     let clients = unconfirmedReopens.get(connection)
@@ -60,7 +69,7 @@ export function useArchiveSessionWithRecoveryCleanup() {
     }
 }
 
-function classifyReopenStatus(session: Session, sourceId: string): ReopenStatus {
+function classifyReopenStatus(session: Session): ReopenStatus {
     const piAttempt = session.metadata?.piResumeAttempt?.state
     const ptyAttempt = session.metadata?.ptyResumeAttempt?.state
     // The runner can connect before native resume is ready. The Hub keeps the
@@ -68,9 +77,7 @@ function classifyReopenStatus(session: Session, sourceId: string): ReopenStatus 
     if (piAttempt === 'quarantined' || ptyAttempt === 'quarantined') return 'quarantined'
     if (piAttempt || ptyAttempt || session.metadata?.codexResumePending) return 'pending'
     if (session.active) return 'online'
-    // Hub clears the archive marker before launching the Runner. An offline
-    // source with no archive marker may still be waiting for a replacement.
-    return session.id === sourceId && session.metadata?.lifecycleState === 'archived' ? 'archived' : 'offline'
+    return session.metadata?.lifecycleState === 'archived' ? 'archived' : 'offline'
 }
 
 export function subscribeToConfirmedSessionLifecycle(queryClient: QueryClient, onConfirmed: (sessionId: string, action: 'archive' | 'reopen') => void) {
@@ -137,6 +144,9 @@ export function useSessionActions(
     const unconfirmed = getUnconfirmedReopens(isCurrentConnection, queryClient)
     const archiveWithRecoveryCleanup = useArchiveSessionWithRecoveryCleanup()
     const hasUnconfirmedReopen = () => !!sessionId && unconfirmed.has(sessionId)
+    const resolveReopenRoute = (sourceId: string, targetId: string) => {
+        reopenResolutionListeners.get(queryClient)?.forEach(listener => listener(sourceId, targetId))
+    }
 
     const invalidateSession = async () => {
         if (!sessionId) return
@@ -232,6 +242,7 @@ export function useSessionActions(
                 throw error
             }
             if (!isCurrentConnection()) throw new Error('Connection changed')
+            resolveReopenRoute(sessionId, result.sessionId)
             const canAnnounce = await preserveReplacementDraft(sessionId, result.sessionId, archives)
             unconfirmed.delete(sessionId)
             if (!canAnnounce) return null
@@ -244,13 +255,15 @@ export function useSessionActions(
                         fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
                     }))
                     if (!isCurrentConnection() || archives.has(result.sessionId)) return null
-                    if (session.id !== result.sessionId
-                        && !await preserveReplacementDraft(result.sessionId, session.id, archives)) return null
+                    if (session.id !== result.sessionId) {
+                        resolveReopenRoute(sessionId, session.id)
+                        if (!await preserveReplacementDraft(result.sessionId, session.id, archives)) return null
+                    }
                     if (session.metadata?.lifecycleState === 'archived') {
                         return { ...result, sessionId: session.id, finalState: 'archived' }
                     }
                     if (!session.active) return { ...result, sessionId: session.id, finalState: 'offline' }
-                    if (classifyReopenStatus(session, sessionId) !== 'online') {
+                    if (classifyReopenStatus(session) !== 'online') {
                         throw new Error('Reopen readiness remains unconfirmed')
                     }
                     return { ...result, sessionId: session.id }
@@ -278,6 +291,7 @@ export function useSessionActions(
                         fresh: true, signal: AbortSignal.timeout(REOPEN_STATUS_TIMEOUT_MS),
                     })
                     if (!isCurrentConnection()) throw new Error('Connection changed')
+                    if (session.id !== sessionId) resolveReopenRoute(sessionId, session.id)
                     return { session, canAnnounce: await preserveReplacementDraft(sessionId, session.id, archives) }
                 })
             } catch (error) {
@@ -290,7 +304,10 @@ export function useSessionActions(
                 unconfirmed.delete(sessionId)
                 return null
             }
-            const status = classifyReopenStatus(session, sessionId)
+            const status = classifyReopenStatus(session)
+            if (session.id === sessionId && (status === 'online' || status === 'archived')) {
+                resolveReopenRoute(sessionId, sessionId)
+            }
             // The Hub can reconcile persisted attempts on an explicit retry. An
             // offline replacement must still be accessed through its own ID.
             const canRetryOffline = session.id === sessionId && !session.active && status !== 'archived'

@@ -457,7 +457,7 @@ export function SessionHeader(props: {
             }
             const { sessionId: targetId, status, canRetryOffline } = result
             if (status === 'online') reportReopenSuccess(targetId)
-            else if (status === 'archived') {
+            else if (status === 'archived' && targetId === session.id) {
                 if (mountedSession.current === session.id) removeReopenToast(session.id)
                 reportReopenFailure(t('dialog.reopen.archivedRetry'), true)
             } else if (status === 'pending' || status === 'quarantined') {
@@ -465,7 +465,7 @@ export function SessionHeader(props: {
                     : status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'
                 reportReopenFailure(t(message), false, true, canRetryOffline)
             } else if (targetId !== session.id) {
-                reportReopenStopped(targetId, false)
+                reportReopenStopped(targetId, status === 'archived')
             } else reportReopenFailure(t('dialog.reopen.stillOffline'), false, true, canRetryOffline)
         } catch (error) {
             reportReopenError(error, true)

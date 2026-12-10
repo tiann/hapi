@@ -183,11 +183,13 @@ it.each([true, false])('keeps replacement recovery consistent with its entry poi
     else expect(navigate).not.toHaveBeenCalled()
 })
 
-it('links to an offline replacement from the detail header after moving the draft', async () => {
+it.each([false, true])('links to the stopped replacement after moving the draft (archived: %s)', async archived => {
     const session = { id: 'header-offline-source', active: false, metadata: { path: '/repo', host: 'test', name: 'Original' } } as Session
     const transfer = vi.spyOn(composerDraft, 'transferReopenDraft').mockResolvedValue(undefined)
     const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
-    const getSession = vi.fn(async () => ({ session: { ...session, id: 'header-offline-target' } }))
+    const getSession = vi.fn(async () => ({ session: { ...session, id: 'header-offline-target', metadata: {
+        path: '/repo', host: 'test', lifecycleState: archived ? 'archived' : undefined,
+    } } }))
     const api = { reopenSession, getSession } as unknown as ApiClient
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const navigate = vi.fn()
@@ -204,7 +206,8 @@ it('links to an offline replacement from the detail header after moving the draf
     fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check status' }))
     await waitFor(() => expect(toasts).toMatchObject([{
-        title: 'Replacement session is offline', sessionId: 'header-offline-target', sessionLinkLabel: 'View session',
+        title: archived ? 'Session is archived' : 'Replacement session is offline',
+        sessionId: 'header-offline-target', sessionLinkLabel: 'View session',
     }]))
     expect(transfer).toHaveBeenCalledExactlyOnceWith('header-offline-source', 'header-offline-target')
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
