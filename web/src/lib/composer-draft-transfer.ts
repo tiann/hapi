@@ -221,19 +221,18 @@ async function persistInactiveComposerAttachmentsNow(
     const retained = stored.filter((item) => !previousVisibleIds.has(item.id))
     const merged = mergeAttachmentsById(retained, visibleAttachments)
     inactiveVisibleIds.set(sessionId, new Set(visibleAttachments.map((item) => item.id)))
+    if (visibleAttachments.length > 0 || previousVisibleIds.size > 0) {
+        saveDraftAttachments(sessionId, visibleAttachments, { observedIds: previousVisibleIds })
+    }
 
     if (visibleAttachments.length === 0) {
         // Inactive composers must not publish a live snapshot of hidden files.
         liveSnapshots.delete(sessionId)
         // Do not clear completedHandoffs here — that tombstone must survive
         // empty inactive remounts after a cross-session move.
-        if (previousVisibleIds.size > 0) {
-            saveDraftAttachments(sessionId, retained)
-        }
         return retained
     }
 
-    saveDraftAttachments(sessionId, merged)
     setComposerDraftSnapshot(sessionId, text, merged)
     return merged
 }

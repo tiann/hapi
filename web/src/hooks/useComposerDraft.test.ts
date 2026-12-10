@@ -300,13 +300,14 @@ describe('useComposerDraft', () => {
         expect(mockSaveDraftAttachments).not.toHaveBeenCalled()
     })
 
-    it('merges a visible inactive selection into stored attachments on unmount', async () => {
+    it('saves inactive selections on unmount without replacing hidden attachments', async () => {
+        const sessionId = 'inactive-pick-on-unmount'
         const stored = new File(['kept'], 'kept.txt', { type: 'text/plain' })
         const partial = new File(['picked'], 'picked.txt', { type: 'text/plain' })
         mockGetDraftAttachments.mockResolvedValue([stored])
         const { unmount } = renderHook(() => (
             useComposerDraft(
-                'session-1',
+                sessionId,
                 'typed',
                 [{ id: 'partial', file: partial }],
                 false,
@@ -321,13 +322,11 @@ describe('useComposerDraft', () => {
             await Promise.resolve()
         })
 
-        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'typed')
+        expect(mockSaveDraft).toHaveBeenCalledWith(sessionId, 'typed')
         expect(mockSaveDraftAttachments).toHaveBeenCalledWith(
-            'session-1',
-            expect.arrayContaining([
-                expect.objectContaining({ file: stored }),
-                expect.objectContaining({ id: 'partial', file: partial }),
-            ]),
+            sessionId,
+            [{ id: 'partial', file: partial }],
+            { observedIds: new Set() },
         )
     })
     it('reports immediate complete hydration when no session exists', () => {

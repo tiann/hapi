@@ -152,16 +152,17 @@ function pruneDrafts(store: IDBObjectStore, shouldPrune: () => boolean = () => t
     }
 }
 
-function queueWrite(record: StoredAttachmentDraft | undefined, sessionId: string): void {
-    const previous = pendingWrites.get(sessionId) ?? Promise.resolve()
-    const next = previous.catch(() => {}).then(() => writeDrafts(store => {
-        putDraft(store, sessionId, record)
-        if (record) pruneDrafts(store)
-    }))
-    pendingWrites.set(sessionId, next)
-    void next.catch(() => {}).finally(() => {
-        if (pendingWrites.get(sessionId) === next) pendingWrites.delete(sessionId)
+function queueDraftWrite<T>(sessionIds: readonly string[], write: () => Promise<T>, recovery = false): Promise<T> {
+    const previous = awaitPendingWrites(...sessionIds)
+    const result = (recovery ? previous.catch(() => {}) : previous).then(write)
+    const pending = result.then(() => {})
+    for (const id of sessionIds) pendingWrites.set(id, pending)
+    void pending.catch(() => {}).finally(() => {
+        for (const id of sessionIds) {
+            if (pendingWrites.get(id) === pending) pendingWrites.delete(id)
+        }
     })
+    return result
 }
 
 function targetBeforeMove(current: StoredAttachmentDraft | undefined, move: AttachmentMoveRollback): StoredAttachmentDraft | undefined {
@@ -188,7 +189,7 @@ export async function restoreDraftAttachmentMove(
     const sessionIds = [targetSessionId, sourceSessionId]
     const previousSource = cache.get(sourceSessionId)
     const previousTarget = cache.get(targetSessionId)
-    const restoring = awaitPendingWrites(...sessionIds).catch(() => {}).then(async () => {
+    return queueDraftWrite(sessionIds, async () => {
         const sourceAttachments = readSourceAttachments()
         const source = draftRecord(sourceSessionId, sourceAttachments.map(toStoredFile))
         const cachedTarget = targetBeforeMove(cache.get(targetSessionId), rollback)
@@ -206,15 +207,7 @@ export async function restoreDraftAttachmentMove(
             }
         })
         return sourceAttachments
-    })
-    const pending = restoring.then(() => {})
-    for (const id of sessionIds) pendingWrites.set(id, pending)
-    void pending.catch(() => {}).finally(() => {
-        for (const id of sessionIds) {
-            if (pendingWrites.get(id) === pending) pendingWrites.delete(id)
-        }
-    })
-    return restoring
+    }, true)
 }
 
 async function awaitPendingWrites(...sessionIds: string[]): Promise<void> {
@@ -276,20 +269,36 @@ export function saveDraftAttachments(
     options?: { observedIds: ReadonlySet<string> },
 ): void {
     const storedFiles = attachments.map(toStoredFile)
-    if (options) {
-        const savingIds = new Set(attachments.map(attachment => attachment.id))
-        // A move publishes its files to the cache before the transaction settles.
-        // Preserve files the composer has yet to see, while honoring removals.
-        for (const file of cache.get(sessionId)?.files ?? []) {
-            if (!options.observedIds.has(file.id) && !savingIds.has(file.id)) {
-                storedFiles.push(file)
-            }
-        }
-    }
+    const observedIds = options && new Set(options.observedIds)
+    const savingIds = new Set(storedFiles.map(file => file.id))
+    const merge = (base: StoredAttachmentDraft | undefined) => [
+        ...storedFiles,
+        ...(base?.files.filter(file => !observedIds?.has(file.id) && !savingIds.has(file.id)) ?? []),
+    ]
     // Cache an empty record until the queued delete completes.
-    const record = draftRecord(sessionId, storedFiles)
-    cacheDraft(record)
-    queueWrite(storedFiles.length ? record : undefined, sessionId)
+    const optimistic = draftRecord(sessionId, observedIds ? merge(cache.get(sessionId)) : storedFiles)
+    cacheDraft(optimistic)
+    void queueDraftWrite([sessionId], async () => {
+        let saved = optimistic
+        await writeDrafts(store => {
+            const persist = () => {
+                putDraft(store, sessionId, saved.files.length ? saved : undefined)
+                if (saved.files.length) pruneDrafts(store)
+            }
+            if (!observedIds) {
+                persist()
+                return
+            }
+            // Apply the editor's changes to the record after any queued move.
+            // Attachments it has not observed may have arrived during the save.
+            const request = store.get(sessionId)
+            request.onsuccess = () => {
+                saved = { ...optimistic, files: merge(request.result) }
+                persist()
+            }
+        })
+        if (cache.get(sessionId) === optimistic) cacheDraft(saved)
+    }, true).catch(() => {})
 }
 
 /**
@@ -312,8 +321,23 @@ export async function moveDraftAttachments(
         return attachments
     }
 
-    await awaitPendingWrites(sourceSessionId, targetSessionId)
+    const moved = await queueDraftWrite([sourceSessionId, targetSessionId], () =>
+        moveDraftAttachmentsNow(sourceSessionId, targetSessionId, resolveAttachments, canCommit, rollback))
+    if (!rollback) return moved
 
+    // A composer can save during the move. Return the reconciled files so the
+    // handoff snapshot and a mounted composer agree with the durable draft.
+    await awaitPendingWrites(targetSessionId).catch(() => {})
+    return cache.get(targetSessionId)?.files.map(toDraftInput) ?? moved
+}
+
+async function moveDraftAttachmentsNow(
+    sourceSessionId: string,
+    targetSessionId: string,
+    resolveAttachments: () => AttachmentDraftInput[],
+    canCommit?: () => boolean,
+    rollback?: AttachmentMoveRollback,
+): Promise<AttachmentDraftInput[]> {
     // Re-sample after the drain — cancellation during awaitPendingWrites must win.
     const attachments = resolveAttachments()
     if (canCommit && !canCommit()) throw new Error('Draft replacement is no longer available')

@@ -2,14 +2,17 @@ import { expect, test } from '@playwright/test'
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } })
 
-for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replacement file', 'saved replacement draft', 'replacement edited during handoff'] as const) {
+for (const outcome of [
+    'commit', 'abort', 'remove after commit', 'unsaved replacement file', 'saved replacement draft',
+    'replacement edited during handoff', 'replacement saved before commit', 'inactive replacement saved before commit',
+] as const) {
     test(`keeps all existing attachment drafts at the retention cap (${outcome})`, async ({ page }) => {
         await page.goto('/e2e-fixtures/scratchlist-fixture.html')
         const result = await page.evaluate(async outcome => {
             const transferModule = '/src/lib/composer-draft-transfer.ts'
             const draftsModule = '/src/lib/composer-drafts.ts'
             const attachmentModule = '/src/lib/composer-attachment-drafts.ts'
-            const { transferComposerDraft, setComposerDraftSnapshot, clearComposerDraftSnapshot } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
+            const { transferComposerDraft, persistInactiveComposerAttachments, setComposerDraftSnapshot, clearComposerDraftSnapshot } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
             const { saveDraft, getDraft } = await import(draftsModule) as typeof import('../web/src/lib/composer-drafts')
             const { getDraftAttachments, saveDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
             const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -20,7 +23,9 @@ for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replac
             })
             const sourceId = 'source'
             const targetId = 'replacement'
-            const editTarget = outcome === 'replacement edited during handoff'
+            const inactiveSave = outcome === 'inactive replacement saved before commit'
+            const saveBeforeCommit = outcome === 'replacement saved before commit' || inactiveSave
+            const editTarget = outcome === 'replacement edited during handoff' || saveBeforeCommit
             const hasSavedTarget = outcome === 'saved replacement draft' || editTarget
             const hasLiveTarget = outcome === 'saved replacement draft' || outcome === 'unsaved replacement file'
             const kept = Array.from({ length: hasSavedTarget ? 48 : 49 }, (_, index) => `keep-${index}`)
@@ -40,6 +45,19 @@ for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replac
             }
             let aborted = false
             let checks = 0
+            // Wait for the composer's own write before reading the durable result.
+            let saved: Promise<void> | undefined
+            const put = IDBObjectStore.prototype.put
+            if (editTarget) {
+                saved = new Promise(resolve => {
+                    IDBObjectStore.prototype.put = function (value, key) {
+                        if (value.sessionId === targetId && value.files.some((file: { id: string }) => file.id === 'new-pick')) {
+                            this.transaction.addEventListener('complete', () => resolve(), { once: true })
+                        }
+                        return put.call(this, value, key)
+                    }
+                })
+            }
             try {
                 await transferComposerDraft(sourceId, targetId, [], {
                     preserveTargetAttachments: hasLiveTarget || editTarget,
@@ -47,18 +65,20 @@ for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replac
                     canCommit: () => {
                         if (outcome === 'commit') return true
                         checks += 1
-                        if (editTarget && checks === 4) {
-                            saveDraftAttachments(targetId, [{ id: 'new-pick', file: new File(['edit'], 'new-pick.txt') }], {
-                                observedIds: new Set([`${targetId}-file`]),
-                            })
+                        if (editTarget && checks === (inactiveSave ? 3 : 4)) {
+                            const pick = { id: 'new-pick', file: new File(['edit'], 'new-pick.txt') }
+                            if (inactiveSave) void persistInactiveComposerAttachments(targetId, '', [pick])
+                            else saveDraftAttachments(targetId, [pick], { observedIds: new Set([`${targetId}-file`]) })
                         }
-                        return checks < (outcome === 'abort' ? 4 : 5)
+                        return saveBeforeCommit || checks < (outcome === 'abort' ? 4 : 5)
                     },
                 })
             } catch (error) {
                 if (!(error instanceof Error) || error.message !== 'Draft replacement is no longer available') throw error
                 aborted = true
             }
+            await saved
+            IDBObjectStore.prototype.put = put
             const rows = await new Promise<Array<{ sessionId: string; files: Array<{ name: string }> }>>((resolve, reject) => {
                 const transaction = db.transaction('attachments')
                 const request = transaction.objectStore('attachments').getAll()
@@ -68,6 +88,7 @@ for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replac
             db.close()
             const draftId = aborted ? sourceId : targetId
             const targetFiles = rows.find(row => row.sessionId === targetId)?.files.map(file => file.name)
+            const cachedTargetFiles = (await getDraftAttachments(targetId)).map(file => file.name)
             const text = getDraft(draftId)
             let liveTargetFiles: string[] | undefined
             if (hasLiveTarget) {
@@ -76,18 +97,24 @@ for (const outcome of ['commit', 'abort', 'remove after commit', 'unsaved replac
                 liveTargetFiles = (await getDraftAttachments(probeId)).map(file => file.name)
             }
             clearComposerDraftSnapshot(targetId)
-            return { aborted, ids: rows.map(row => row.sessionId), names: rows.find(row => row.sessionId === draftId)?.files.map(file => file.name), text, targetFiles, liveTargetFiles }
+            return { aborted, ids: rows.map(row => row.sessionId), names: rows.find(row => row.sessionId === draftId)?.files.map(file => file.name), text, targetFiles, cachedTargetFiles, liveTargetFiles }
         }, outcome)
-        const expectedDraft = outcome === 'commit' ? 'replacement' : 'source'
-        const hasSavedTarget = outcome === 'saved replacement draft' || outcome === 'replacement edited during handoff'
-        expect(result.aborted).toBe(outcome !== 'commit')
+        const saveBeforeCommit = outcome === 'replacement saved before commit' || outcome === 'inactive replacement saved before commit'
+        const committed = outcome === 'commit' || saveBeforeCommit
+        const expectedDraft = committed ? 'replacement' : 'source'
+        const hasSavedTarget = outcome === 'saved replacement draft' || outcome === 'replacement edited during handoff' || saveBeforeCommit
+        expect(result.aborted).toBe(!committed)
         expect(result.ids.sort()).toEqual([
             ...Array.from({ length: hasSavedTarget ? 48 : 49 }, (_, index) => `keep-${index}`),
-            expectedDraft, ...(hasSavedTarget ? ['replacement'] : []),
+            expectedDraft, ...(hasSavedTarget && !committed ? ['replacement'] : []),
         ].sort())
-        expect(result.names).toEqual(['source.txt'])
+        const transferred = outcome === 'inactive replacement saved before commit' ? ['new-pick.txt', 'replacement.txt', 'source.txt']
+            : saveBeforeCommit ? ['new-pick.txt', 'source.txt'] : ['source.txt']
+        expect(result.names?.sort()).toEqual(transferred)
+        if (committed) expect(result.cachedTargetFiles.sort()).toEqual(transferred)
         expect(result.text).toBe('Unsent draft')
-        if (hasSavedTarget) expect(result.targetFiles).toEqual([outcome === 'replacement edited during handoff' ? 'new-pick.txt' : 'replacement.txt'])
+        if (outcome === 'saved replacement draft') expect(result.targetFiles).toEqual(['replacement.txt'])
+        if (outcome === 'replacement edited during handoff') expect(result.targetFiles).toEqual(['new-pick.txt'])
         if (outcome === 'saved replacement draft' || outcome === 'unsaved replacement file') expect(result.liveTargetFiles).toEqual(['live.txt'])
     })
 }

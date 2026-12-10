@@ -821,15 +821,16 @@ describe('persistInactiveComposerAttachments', () => {
             uploadSessionId: 'session-inactive',
         })
 
-        await persistInactiveComposerAttachments('session-inactive', 'typed', [{
+        const merged = await persistInactiveComposerAttachments('session-inactive', 'typed', [{
             id: 'picked-b',
             file: picked,
         }])
 
-        expect(mocks.saveDraftAttachments).toHaveBeenCalledWith('session-inactive', [
+        expect(merged).toEqual([
             expect.objectContaining({ id: 'stored-a', file: stored }),
             expect.objectContaining({ id: 'picked-b', file: picked }),
         ])
+        expect(mocks.saveDraftAttachments).toHaveBeenCalledWith('session-inactive', [{ id: 'picked-b', file: picked }], { observedIds: new Set() })
     })
 
     it('removes a previously visible failed pick from storage when the operator clears it', async () => {
@@ -854,9 +855,7 @@ describe('persistInactiveComposerAttachments', () => {
         }])
         await persistInactiveComposerAttachments('session-inactive', 'typed', [])
 
-        expect(mocks.saveDraftAttachments).toHaveBeenLastCalledWith('session-inactive', [
-            expect.objectContaining({ id: 'stored-a', file: storedA }),
-        ])
+        expect(mocks.saveDraftAttachments).toHaveBeenLastCalledWith('session-inactive', [], { observedIds: new Set(['picked-b']) })
     })
 
     it('serializes concurrent persist calls so an older read cannot overwrite a newer merge', async () => {
@@ -891,12 +890,13 @@ describe('persistInactiveComposerAttachments', () => {
             file: pickedC,
         }])
         releaseFirstRead()
-        await Promise.all([first, second])
+        const [, merged] = await Promise.all([first, second])
 
-        expect(mocks.saveDraftAttachments.mock.calls.at(-1)?.[1]).toEqual([
+        expect(merged).toEqual([
             expect.objectContaining({ id: 'stored-a', file: storedA }),
             expect.objectContaining({ id: 'picked-c', file: pickedC }),
         ])
+        expect(mocks.saveDraftAttachments).toHaveBeenLastCalledWith('session-inactive', [{ id: 'picked-c', file: pickedC }], { observedIds: new Set(['picked-b']) })
     })
 
     it('awaits a pending inactive persist before transferComposerDraft reads storage', async () => {
