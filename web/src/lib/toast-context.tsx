@@ -12,7 +12,7 @@ export type Toast = {
     /** Optional explicit link to the session identified by sessionId. */
     sessionLinkLabel?: string
     /** Results for the same reopen replace one another as status is checked. */
-    reopenFeedback?: { key: string; checking?: boolean }
+    reopenFeedback?: { key: string; checking?: boolean; unconfirmed?: boolean }
     /** Optional inline action, e.g. reopening a just-archived session. */
     action?: { label: string; onClick: () => void }
 }
@@ -36,7 +36,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const [toasts, setToasts] = useState<Toast[]>([])
     const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
     const pausedRef = useRef(new Set<string>())
-    const checkingRef = useRef(new Set<string>())
+    const persistentRef = useRef(new Set<string>())
     const currentIdsRef = useRef(new Set<string>())
 
     useEffect(() => {
@@ -46,7 +46,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             }
             timersRef.current.clear()
             pausedRef.current.clear()
-            checkingRef.current.clear()
+            persistentRef.current.clear()
             currentIdsRef.current.clear()
         }
     }, [])
@@ -54,7 +54,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const removeToast = useCallback((id: string) => {
         setToasts((prev) => prev.filter((toast) => toast.id !== id))
         pausedRef.current.delete(id)
-        checkingRef.current.delete(id)
+        persistentRef.current.delete(id)
         currentIdsRef.current.delete(id)
         const timer = timersRef.current.get(id)
         if (timer) {
@@ -70,7 +70,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         timersRef.current.delete(id)
         if (paused) pausedRef.current.add(id)
         else pausedRef.current.delete(id)
-        if (!paused && !checkingRef.current.has(id)) {
+        if (!paused && !persistentRef.current.has(id)) {
             timersRef.current.set(id, setTimeout(() => removeToast(id), TOAST_DURATION_MS))
         }
     }, [removeToast])
@@ -82,8 +82,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         setToasts((prev) => prev.some(item => item.id === id)
             ? prev.map(item => item.id === id ? { id, ...toast } : item)
             : [...prev, { id, ...toast }])
-        if (toast.reopenFeedback?.checking) checkingRef.current.add(id)
-        else checkingRef.current.delete(id)
+        if (toast.reopenFeedback?.checking || toast.reopenFeedback?.unconfirmed) persistentRef.current.add(id)
+        else persistentRef.current.delete(id)
         setToastPaused(id, pausedRef.current.has(id))
         return true
     }, [setToastPaused])

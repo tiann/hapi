@@ -16,6 +16,7 @@ import { SessionList } from './SessionList'
 afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    vi.useRealTimers()
 })
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
@@ -436,7 +437,8 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it('moves the draft and links to the replacement when it is offline', async () => {
+    it('recovers the offline replacement draft after the source row disappears and the normal toast timeout passes', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         const targetId = 'offline-survivor'
         const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
         const getSession = vi.fn(async () => ({ session: { id: targetId, active: false } } as Awaited<ReturnType<ApiClient['getSession']>>))
@@ -446,10 +448,13 @@ describe('reopen from the session list', () => {
         clearDraftAttachments(targetId)
         try {
             startReopen()
-            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+            await vi.waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+            const toastId = toasts[0]?.id
             update([other, makeSession({ id: targetId, active: false })])
+            await act(async () => vi.advanceTimersByTimeAsync(7000))
+            expect(toasts).toMatchObject([{ id: toastId, action: { label: 'Check status' } }])
             act(() => toasts[0]?.action?.onClick())
-            await waitFor(() => expect(toasts).toMatchObject([{
+            await vi.waitFor(() => expect(toasts).toMatchObject([{
                 title: 'Replacement session is offline', sessionId: targetId, sessionLinkLabel: 'View session',
             }]))
             expect(toasts[0]?.action).toBeUndefined()
@@ -458,7 +463,10 @@ describe('reopen from the session list', () => {
             expect(getDraft(archived.id)).toBe('')
             expect(onSelect).not.toHaveBeenCalled()
             expect(reopenSession).toHaveBeenCalledOnce()
+            await act(async () => vi.advanceTimersByTimeAsync(7000))
+            expect(toasts).toEqual([])
         } finally {
+            vi.useRealTimers()
             saveDraft(archived.id, '')
             saveDraft(targetId, '')
             clearDraftAttachments(archived.id)
@@ -466,12 +474,13 @@ describe('reopen from the session list', () => {
         }
     })
 
-    it('keeps status checkable when an active Pi agent is still resuming', async () => {
+    it.each([
+        ['Pi', { piResumeAttempt: { state: 'resuming', machineId: 'runner', startedAt: 1 } }],
+        ['Codex', { codexResumePending: { machineId: 'runner', nativeSessionId: 'native-id' } }],
+    ] as const)('keeps status checkable when an active %s agent is still resuming', async (_agent, metadata) => {
         const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
         const getSession = vi.fn<() => ReturnType<ApiClient['getSession']>>()
-            .mockResolvedValueOnce({ session: { id: archived.id, active: true, metadata: {
-                piResumeAttempt: { state: 'resuming', machineId: 'runner', startedAt: 1 },
-            } } } as Awaited<ReturnType<ApiClient['getSession']>>)
+            .mockResolvedValueOnce({ session: { id: archived.id, active: true, metadata } } as Awaited<ReturnType<ApiClient['getSession']>>)
             .mockResolvedValueOnce({ session: { id: archived.id, active: true } } as Awaited<ReturnType<ApiClient['getSession']>>)
         const { onSelect, update } = renderList([other, archived], { reopenSession, getSession }, other.id)
 
@@ -519,7 +528,7 @@ describe('reopen from the session list', () => {
         }
     })
 
-    it('merges the latest edits into a replacement composer that is already open', async () => {
+    it('merges the latest edits into an open replacement and reports success while an upload is pending', async () => {
         const targetId = 'open-survivor'
         const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
         let confirm!: (result: Awaited<ReturnType<ApiClient['getSession']>>) => void
@@ -527,7 +536,9 @@ describe('reopen from the session list', () => {
         renderList([other, archived], { reopenSession, getSession }, other.id)
         const ownedFile = { id: 'open-target-file', file: new File(['target'], 'target.txt') }
         const setText = vi.fn()
-        const addAttachment = vi.fn(async (_file: File) => {})
+        let finishUpload!: () => void
+        const upload = new Promise<void>(resolve => { finishUpload = resolve })
+        const addAttachment = vi.fn((_file: File) => upload)
         const composer = renderHook(({ text }) => useComposerDraft(targetId, text, [ownedFile], true, setText, addAttachment),
             { initialProps: { text: 'First target draft' } })
         try {
@@ -548,6 +559,7 @@ describe('reopen from the session list', () => {
             expect(addAttachment).toHaveBeenCalledOnce()
             expect(addAttachment.mock.calls[0]?.[0]).toMatchObject({ name: 'source.txt' })
         } finally {
+            await act(async () => finishUpload())
             composer.unmount()
             saveDraft(archived.id, '')
             saveDraft(targetId, '')

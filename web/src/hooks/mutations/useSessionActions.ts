@@ -26,7 +26,7 @@ function classifyReopenStatus(session: Session): ReopenStatus {
     // The runner can connect before native resume is ready. The Hub keeps the
     // attempt marker until readiness or cleanup is confirmed.
     if (piAttempt === 'quarantined' || ptyAttempt === 'quarantined') return 'quarantined'
-    if (piAttempt || ptyAttempt) return 'pending'
+    if (piAttempt || ptyAttempt || session.metadata?.codexResumePending) return 'pending'
     return session.active ? 'online' : 'offline'
 }
 

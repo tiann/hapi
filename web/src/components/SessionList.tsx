@@ -2316,7 +2316,11 @@ export function SessionList(props: {
             sessionLinkLabel: hasReplacementLink ? feedback.action?.label : undefined,
             url: '',
             action: hasReplacementLink ? undefined : feedback.action,
-            reopenFeedback: { key: feedback.kind === 'success' ? feedback.sourceId : id, checking: feedback.checking },
+            reopenFeedback: {
+                key: feedback.kind === 'success' ? feedback.sourceId : id,
+                checking: feedback.checking,
+                unconfirmed: feedback.kind === 'unconfirmed',
+            },
         }, { replaceOnly })
     }, [addToast])
     const setReopenFeedback = useCallback((id: string, feedback: ReopenFeedback | null) => {

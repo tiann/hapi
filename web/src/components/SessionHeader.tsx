@@ -25,7 +25,7 @@ import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
-import { useToast } from '@/lib/toast-context'
+import { useToast, type Toast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useFeatures } from '@/hooks/queries/useFeatures'
@@ -305,10 +305,17 @@ export function SessionHeader(props: {
     const reopenInProgress = useRef(false)
     const followReopenReplacement = useRef(true)
     const reopenRecoveryFocused = useRef(false)
+    const unconfirmedNotice = useRef<Omit<Toast, 'id'> | null>(null)
     useLayoutEffect(() => {
         mountedSession.current = session.id
-        return () => { mountedSession.current = null }
-    }, [session.id])
+        return () => {
+            mountedSession.current = null
+            const notice = unconfirmedNotice.current
+            unconfirmedNotice.current = null
+            // A replacement can remove this detail view along with the source row.
+            if (notice) addToast(notice)
+        }
+    }, [session.id, addToast])
     useLayoutEffect(() => {
         if (!reopenRecoveryFocused.current || (reopenResult && reopenResult.kind !== 'success' && !isReopening)) return
         reopenRecoveryFocused.current = false
@@ -320,7 +327,10 @@ export function SessionHeader(props: {
         return () => window.clearTimeout(timer)
     }, [reopenResult])
     useEffect(() => {
-        if (isArchiving) setReopenFeedback(null)
+        if (isArchiving) {
+            unconfirmedNotice.current = null
+            setReopenFeedback(null)
+        }
     }, [isArchiving])
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
@@ -369,18 +379,20 @@ export function SessionHeader(props: {
     }
 
     const reportReopenFailure = (body: string, retry: boolean, unconfirmed = false) => {
+        const notice: Omit<Toast, 'id'> = {
+            title: t(unconfirmed ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle'),
+            body: `${title} · ${body}`,
+            sessionId: '', url: '', reopenFeedback: { key: session.id, unconfirmed },
+            action: unconfirmed ? { label: t('dialog.reopen.checkStatus'), onClick: () => void checkReopenStatus() }
+                : retry ? { label: t('button.retry'), onClick: () => void handleReopen(false) } : undefined,
+        }
         if (mountedSession.current === session.id) {
+            unconfirmedNotice.current = unconfirmed ? notice : null
             setReopenFeedback(unconfirmed ? { sessionId: session.id, kind: 'unconfirmed', body }
                 : { sessionId: session.id, kind: 'error', body, retry })
             return
         }
-        addToast({
-            title: t(unconfirmed ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle'),
-            body: `${title} · ${body}`,
-            sessionId: '', url: '', reopenFeedback: { key: session.id },
-            action: unconfirmed ? { label: t('dialog.reopen.checkStatus'), onClick: () => void checkReopenStatus() }
-                : retry ? { label: t('button.retry'), onClick: () => void handleReopen(false) } : undefined,
-        })
+        addToast(notice)
     }
 
     const reportReopenError = (error: unknown, fromStatusCheck = false) => {
@@ -393,6 +405,7 @@ export function SessionHeader(props: {
     const checkReopenStatus = async () => {
         if (!api || reopenInProgress.current || hasPendingLifecycleAction()) return
         reopenInProgress.current = true
+        unconfirmedNotice.current = null
         const inDetail = mountedSession.current === session.id
         if (inDetail) setReopenFeedback({ sessionId: session.id, kind: 'checking' })
         else addToast({
@@ -420,6 +433,7 @@ export function SessionHeader(props: {
     const handleReopen = async (followReplacement = true) => {
         if (reopenInProgress.current || hasPendingLifecycleAction()) return
         reopenInProgress.current = true
+        unconfirmedNotice.current = null
         followReopenReplacement.current = followReplacement
         if (mountedSession.current === session.id) setReopenFeedback(null)
         try {

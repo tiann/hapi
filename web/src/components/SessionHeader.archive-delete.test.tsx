@@ -209,6 +209,35 @@ it('links to an offline replacement from the detail header after moving the draf
     expect(reopenSession).toHaveBeenCalledOnce()
 })
 
+it('keeps Check status available after leaving a detail page with an unconfirmed reopen', async () => {
+    const session = { id: 'header-unconfirmed', active: false, metadata: { path: '/repo', host: 'test' } } as Session
+    const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+    const getSession = vi.fn(async () => ({ session: { ...session, active: true } }))
+    const api = { reopenSession, getSession } as unknown as ApiClient
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let toasts: Toast[] = []
+    function ToastProbe() {
+        toasts = useToast().toasts
+        return null
+    }
+    const view = (showDetail: boolean) => <QueryClientProvider client={client}><ToastProvider><I18nProvider>
+        {showDetail ? <SessionHeader session={session} api={api} onBack={vi.fn()} /> : null}
+        <ToastProbe />
+    </I18nProvider></ToastProvider></QueryClientProvider>
+    const { rerender } = render(view(true))
+    fireEvent.click(screen.getByTitle('More actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    expect(await screen.findByRole('button', { name: 'Check status' })).toBeVisible()
+    expect(toasts).toEqual([])
+    rerender(view(false))
+    expect(toasts).toMatchObject([{ title: 'Reopen status unknown', action: { label: 'Check status' },
+        reopenFeedback: { key: session.id, unconfirmed: true } }])
+    act(() => toasts[0]?.action?.onClick())
+    await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: session.id }]))
+    expect(getSession).toHaveBeenCalledOnce()
+    expect(reopenSession).toHaveBeenCalledOnce()
+})
+
 it.each([
     ['ptyResumeAttempt', 'resuming', true, 'The runner is still processing the reopen'],
     ['piResumeAttempt', 'terminating', false, 'The runner is still processing the reopen'],

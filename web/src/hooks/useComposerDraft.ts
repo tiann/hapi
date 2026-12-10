@@ -34,7 +34,12 @@ export async function transferReopenDraft(sourceId: string, targetId: string): P
         if (composer) {
             composer.setText(getDraft(targetId))
             const files = await getDraftAttachments(targetId)
-            if (getLiveComposerDraft(targetId) === composer) await composer.restoreMissingAttachments(files)
+            if (getLiveComposerDraft(targetId) === composer) {
+                // The files have been moved locally. Upload progress belongs to the composer.
+                void composer.restoreMissingAttachments(files).catch(error => {
+                    console.warn('[composer-draft] attachment restoration failed after reopen', error)
+                })
+            }
         }
     }
 }
