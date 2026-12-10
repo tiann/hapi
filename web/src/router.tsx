@@ -1059,10 +1059,15 @@ function SessionDetailRoute() {
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
     const navigate = useNavigate()
     const { session, notFound: sessionNotFound } = useSession(api, sessionId)
+    const basePath = `/sessions/${sessionId}`
+    const isChat = pathname === basePath || pathname === `${basePath}/`
+    const isFiles = pathname === `${basePath}/files` || pathname === `${basePath}/files/`
+    const filesPanelAvailable = useSessionFilesPanelAvailable()
+    const fullPaneFiles = isFiles && !filesPanelAvailable
     const chatPane = useRef<HTMLDivElement>(null)
     const [retained, setRetained] = useState<{
         session: Session; connection: () => boolean; window: MessageWindowState; removed: boolean; scrollTop: number | null
-        replacementId?: string
+        replacementId?: string; keepFilesOpen?: boolean
     } | null>(null)
     const retainSource = retained?.session.id === sessionId && retained.connection === isCurrentConnection
     const resolvedId = getMergedSessionRedirectId(sessionId, session)
@@ -1078,17 +1083,18 @@ function SessionDetailRoute() {
         window: getMessageWindowState(sessionId),
         scrollTop: chatPane.current?.querySelector('.chat-scroll-y')?.scrollTop ?? null,
     }), [sessionId])
-    useLayoutEffect(() => subscribeToReopenStart(queryClient, (id, _fromDetail, followReplacement) => {
+    useLayoutEffect(() => subscribeToReopenStart(queryClient, (id, fromDetail, followReplacement) => {
         if (id !== sessionId || !isCurrentConnection()) return
-        if (followReplacement) {
+        const keepFilesOpen = fromDetail && followReplacement && fullPaneFiles
+        if (followReplacement && !keepFilesOpen) {
             setRetained(null)
         } else if (session?.id === id) {
             // A sidebar or notification reopen leaves the transcript selected.
-            // Keep its ID even if subsequent GETs return the merged survivor.
+            // Full-pane Files keeps its own header mounted to follow the result.
             setRetained({ session: { ...session, active: false, thinking: false }, connection: isCurrentConnection,
-                removed: false, ...captureTranscript() })
+                removed: false, keepFilesOpen, ...captureTranscript() })
         }
-    }), [captureTranscript, isCurrentConnection, queryClient, session, sessionId])
+    }), [captureTranscript, fullPaneFiles, isCurrentConnection, queryClient, session, sessionId])
     const updateRetained = useCallback((replacement?: string) => {
         const snapshot = captureTranscript()
         setRetained(current => {
@@ -1121,9 +1127,6 @@ function SessionDetailRoute() {
         setRemoved(false)
         void queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId) })
     }, [queryClient, removed, sessionId])
-    const basePath = `/sessions/${sessionId}`
-    const isChat = pathname === basePath || pathname === `${basePath}/`
-    const filesPanelAvailable = useSessionFilesPanelAvailable()
     const filesPanel = useSidebarResize(SESSION_FILES_PANEL_RESIZE)
     const closeFilesPanel = useCallback(() => {
         navigate({
@@ -1142,6 +1145,13 @@ function SessionDetailRoute() {
         inPanel: true,
         close: closeFilesPanel,
     }), [closeFilesPanel])
+    const filesReopenSource = isFiles && retainedView?.keepFilesOpen ? retainedSession : null
+    const fullPaneFilesState = useMemo(() => ({
+        open: true,
+        inPanel: false,
+        close: closeFilesPanel,
+        reopenSource: filesReopenSource ? { session: filesReopenSource, replacementId } : null,
+    }), [closeFilesPanel, filesReopenSource, replacementId])
     const supersedingSessionId = getSupersedingSessionId(sessionId, displayedSession?.metadata)
     const observedSessionRef = useRef<{
         sessionId: string
@@ -1210,11 +1220,13 @@ function SessionDetailRoute() {
         )
     }
 
-    const isFilesPanelRoute = pathname === `${basePath}/files`
-        || pathname === `${basePath}/files/`
-        || pathname === `${basePath}/file`
+    const isFilesPanelRoute = isFiles || pathname === `${basePath}/file`
         || pathname === `${basePath}/file/`
     const filesPanelOpen = !retainedView && filesPanelAvailable && isFilesPanelRoute
+
+    if (filesReopenSource || (fullPaneFiles && !retainedView)) {
+        return <SessionFilesPanelProvider value={fullPaneFilesState}><Outlet /></SessionFilesPanelProvider>
+    }
 
     // Narrow viewports (and the terminal route) keep the full-pane behavior.
     if (!retainedView && !isChat && !filesPanelOpen) {

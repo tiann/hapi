@@ -828,7 +828,9 @@ function SessionChatInner(props: SessionChatProps) {
     )
     const isReopening = useIsMutating({ mutationKey: sessionReopenMutationKey(props.session.id), exact: true }) > 0
     const [reopenFeedbackTarget, setReopenFeedbackTarget] = useState<HTMLDivElement | null>(null)
-    const inactiveBanner = isReopening ? null : inactiveSessionBannerKey(props.session, Boolean(props.checkingSession), inactiveCanResume)
+    const inactiveBanner = props.readOnly || isReopening
+        ? null
+        : inactiveSessionBannerKey(props.session, Boolean(props.checkingSession), inactiveCanResume)
     const terminalSupported = isRemoteTerminalSupported(props.session.metadata)
     // Offer the agent terminal only for an ACTIVE PTY session: a 'remote'/SDK
     // session has no agent PTY, and an archived/inactive one has no live PTY (and

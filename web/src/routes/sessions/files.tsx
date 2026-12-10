@@ -355,7 +355,9 @@ export default function FilesPage() {
     const filesPanel = useSessionFilesPanel()
     const { sessionId } = useParams({ from: '/sessions/$sessionId/files' })
     const search = useSearch({ from: '/sessions/$sessionId/files' })
-    const { session } = useSession(api, sessionId)
+    const { session: queriedSession } = useSession(api, sessionId)
+    const reopenSource = filesPanel?.reopenSource
+    const session = reopenSource?.session ?? queriedSession
     const scrollRef = useRef<HTMLDivElement>(null)
 
     const [activeTab, setActiveTab] = useState<FilesTab>(() => search.tab ?? readFilesTab())
@@ -553,6 +555,9 @@ export default function FilesPage() {
             <SessionHeader
                 key={session.id}
                 session={session}
+                readOnly={Boolean(reopenSource)}
+                replacementId={reopenSource?.replacementId}
+                replacementRoute="/sessions/$sessionId/files"
                 onBack={goBack}
                 onToggleFiles={session.metadata?.path ? handleToggleFiles : undefined}
                 filesActive={true}
@@ -764,7 +769,7 @@ export default function FilesPage() {
                 relativePath={fileMenu?.path ?? ''}
                 absolutePath={resolveAbsoluteFilePath(session.metadata?.path, fileMenu?.path ?? '')}
                 anchorPoint={fileMenu?.point ?? { x: 0, y: 0 }}
-                onAddToComposer={() => {
+                onAddToComposer={reopenSource ? undefined : () => {
                     if (fileMenu) handleAddFileToComposer(fileMenu.path)
                 }}
             />

@@ -2,8 +2,12 @@ import { expect, test } from '@playwright/test'
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } })
 
-for (const scenario of ['removal before response', 'response without removal', 'status check without removal', 'same ID then deletion', 'unconfirmed reopen then deletion', 'removal before lost response', 'retained search'] as const) {
-    test(`keeps the selected transcript only for a merge (${scenario})`, async ({ page }) => {
+for (const scenario of [
+    'removal before response', 'response without removal', 'status check without removal', 'same ID then deletion',
+    'unconfirmed reopen then deletion', 'removal before lost response', 'retained search',
+    'dismissed sidebar recovery', 'retained archive guidance', 'full-pane Files reopen', 'full-pane Files recovery',
+] as const) {
+    test(`keeps the selected view during reopen (${scenario})`, async ({ page }) => {
         const sourceId = 'original-chat'
         const targetId = 'replacement-chat'
         const now = Date.now()
@@ -17,13 +21,23 @@ for (const scenario of ['removal before response', 'response without removal', '
         const replacement = { ...source, id: targetId, metadata: { ...source.metadata, name: 'Replacement chat' } }
         let merged = false
         let deleted = false
-        let reopenRequested = false
+        let reopenRequests = 0
         let freshReads = 0
         let contextReads = 0
-        const lostResponse = scenario === 'removal before lost response'
+        let aliasReads = 0
+        const sidebarRecovery = scenario === 'dismissed sidebar recovery'
+        const lostResponse = scenario === 'removal before lost response' || sidebarRecovery
         const retainedSearch = scenario === 'retained search'
-        const isMerge = lostResponse || retainedSearch || scenario === 'removal before response'
+        const filesRecovery = scenario === 'full-pane Files recovery'
+        const filesReopen = scenario === 'full-pane Files reopen' || filesRecovery
+        const removeBeforeResponse = scenario === 'removal before response' || lostResponse || filesReopen
+        const isMerge = removeBeforeResponse || retainedSearch || scenario === 'retained archive guidance'
             || scenario === 'response without removal' || scenario === 'status check without removal'
+        if (filesReopen) {
+            await page.setViewportSize({ width: 390, height: 844 })
+            source.active = false
+            source.metadata.lifecycleState = 'archived'
+        }
         const firstMatch = `${sourceId}-message-15`
         const secondMatch = `${sourceId}-message-9`
         const makeMessages = (id: string) => Array.from({ length: 24 }, (_, index) => ({ id: `${id}-message-${index}`, seq: index + 1,
@@ -66,15 +80,16 @@ for (const scenario of ['removal before response', 'response without removal', '
                 return route.fulfill({ json: { ok: true } })
             }
             if (path === `/api/sessions/${sourceId}/reopen`) {
-                reopenRequested = true
+                reopenRequests += 1
                 merged = isMerge
                 await reopenResponse
-                if (lostResponse || scenario === 'unconfirmed reopen then deletion' || scenario === 'status check without removal') return route.abort('failed')
+                if (lostResponse || filesRecovery || scenario === 'unconfirmed reopen then deletion' || scenario === 'status check without removal') return route.abort('failed')
                 return route.fulfill({ json: { ok: true, resumed: true, sessionId: isMerge ? targetId : sourceId } })
             }
             if (path === `/api/sessions/${sourceId}`) {
                 if (searchParams.has('reopenStatus')) freshReads += 1
                 if (deleted) return route.fulfill({ status: 404, json: { error: 'Session not found' } })
+                if (merged) aliasReads += 1
                 return route.fulfill({ json: { session: merged ? replacement : source } })
             }
             if (path === `/api/sessions/${targetId}`) return route.fulfill({ json: { session: replacement } })
@@ -103,6 +118,31 @@ for (const scenario of ['removal before response', 'response without removal', '
             return route.fulfill({ json: { machines: [], entries: [] } })
         })
 
+        const removeSource = () => page.evaluate(sessionId => window.dispatchEvent(new CustomEvent('test:session-removed', {
+            detail: JSON.stringify({ type: 'session-removed', sessionId, namespace: 'default' }),
+        })), sourceId)
+        if (filesReopen) {
+            await page.goto(`/sessions/${sourceId}/files`)
+            await expect(page.getByPlaceholder('Search files')).toBeVisible()
+            await page.getByRole('button', { name: 'More actions', exact: true }).click()
+            await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click()
+            await expect.poll(() => reopenRequests).toBe(1)
+            await removeSource()
+            await expect.poll(() => aliasReads).toBeGreaterThan(0)
+            await expect(page.getByRole('button', { name: 'More actions', exact: true })).toHaveCount(0)
+            await expect(page).toHaveURL(new RegExp(`/sessions/${sourceId}/files$`))
+            await expect(page.getByPlaceholder('Search files')).toBeVisible()
+            finishReopen()
+            if (filesRecovery) {
+                await page.getByRole('button', { name: 'Check status', exact: true }).click()
+                await expect.poll(() => freshReads).toBe(1)
+                expect(reopenRequests).toBe(1)
+            }
+            await expect(page).toHaveURL(new RegExp(`/sessions/${targetId}/files$`))
+            await expect(page.getByPlaceholder('Search files')).toBeVisible()
+            return
+        }
+
         await page.goto(`/sessions/${sourceId}${retainedSearch ? `?messageId=${firstMatch}&messageQuery=Transcript` : ''}`)
         await expect(page.getByText(`Transcript for ${sourceId}, message 24`, { exact: true })).toBeVisible()
         const searchNavigation = page.getByTestId('search-match-navigation')
@@ -118,8 +158,18 @@ for (const scenario of ['removal before response', 'response without removal', '
         await page.getByRole('menuitem', { name: 'Archive', exact: true }).click()
         await page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true }).click()
         const toasts = page.locator('.hapi-toast-stack')
-        await toasts.getByRole('button', { name: 'Reopen', exact: true }).click()
-        await expect.poll(() => reopenRequested).toBe(true)
+        if (scenario === 'retained archive guidance') {
+            await expect(page.getByText('This session is archived. Send a message to reopen it.', { exact: true })).toBeVisible()
+        }
+        const sourceRow = page.locator(`[data-session-row-id="${sourceId}"]`)
+        if (sidebarRecovery) {
+            await expect(toasts.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible()
+            await sourceRow.getByRole('button', { name: /Original chat/ }).click({ button: 'right' })
+            await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click()
+        } else {
+            await toasts.getByRole('button', { name: 'Reopen', exact: true }).click()
+        }
+        await expect.poll(() => reopenRequests).toBe(1)
         const checkStatus = page.getByRole('button', { name: 'Check status', exact: true })
         if (scenario === 'status check without removal') {
             finishReopen()
@@ -132,10 +182,7 @@ for (const scenario of ['removal before response', 'response without removal', '
         await expect.poll(() => transcript.evaluate(element => element.scrollTop)).toBeLessThan(beforeScroll)
         const scrollTop = await transcript.evaluate(element => element.scrollTop)
         expect(scrollTop).toBeGreaterThan(0)
-        const removeSource = () => page.evaluate(sessionId => window.dispatchEvent(new CustomEvent('test:session-removed', {
-            detail: JSON.stringify({ type: 'session-removed', sessionId, namespace: 'default' }),
-        })), sourceId)
-        if (scenario === 'removal before response' || lostResponse) await removeSource()
+        if (removeBeforeResponse) await removeSource()
         else if (scenario === 'status check without removal') await checkStatus.press('Enter')
         else finishReopen()
         if (!isMerge) {
@@ -152,13 +199,25 @@ for (const scenario of ['removal before response', 'response without removal', '
         await expect(retained.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0)
         await expect(retained.getByRole('button', { name: 'More actions', exact: true })).toHaveCount(0)
         await expect.poll(() => transcript.evaluate(element => element.scrollTop)).toBe(scrollTop)
-        if (scenario === 'removal before response' || lostResponse) finishReopen()
+        if (removeBeforeResponse) finishReopen()
+        if (scenario === 'retained archive guidance') {
+            await expect(toasts.getByRole('link', { name: 'Enter session', exact: true })).toBeVisible()
+            await expect(retained.getByText('This session is archived. Send a message to reopen it.', { exact: true })).toHaveCount(0)
+        }
         if (lostResponse) {
-            await expect(retained.getByRole('button', { name: 'Check status', exact: true })).toBeVisible()
+            if (sidebarRecovery) {
+                const notice = toasts.getByRole('status').filter({ hasText: 'Reopen status unknown' })
+                await expect(notice.getByRole('button', { name: 'Check status', exact: true })).toBeVisible()
+                await notice.getByRole('button', { name: 'Dismiss', exact: true }).click()
+                await expect(notice).toHaveCount(0)
+            }
+            const retainedCheck = retained.getByRole('button', { name: 'Check status', exact: true })
+            await expect(retainedCheck).toBeVisible()
             await expect(retained.getByRole('link', { name: 'Enter session', exact: true })).toHaveCount(0)
-            await expect(page.locator(`[data-session-row-id="${sourceId}"]`)).toHaveCount(0)
-            await checkStatus.press('Enter')
+            await expect(sourceRow).toHaveCount(0)
+            await retainedCheck.press('Enter')
             await expect.poll(() => freshReads).toBe(1)
+            expect(reopenRequests).toBe(1)
             await expect(retained.getByRole('button', { name: 'Checking status…', exact: true })).toHaveCount(0)
             await expect(retained.getByRole('link', { name: 'Enter session', exact: true })).toBeFocused()
         }

@@ -196,6 +196,7 @@ export function SessionHeader(props: {
     onSessionReopened?: (newSessionId: string) => void
     readOnly?: boolean
     replacementId?: string | null
+    replacementRoute?: '/sessions/$sessionId/files'
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
@@ -310,7 +311,14 @@ export function SessionHeader(props: {
         retry?: boolean
         retryOffline?: boolean
     } | null>(null)
-    const reopenResult = reopenFeedback?.sessionId === session.id && !isArchiving ? reopenFeedback : null
+    // A sidebar reopen can outlive its row and its notification. The retained
+    // transcript can still recover the original operation through the shared state.
+    const reopenResult: typeof reopenFeedback = isArchiving ? null
+        : reopenFeedback?.sessionId === session.id ? reopenFeedback
+            : props.readOnly && checkingReopenOutcome ? {
+                sessionId: session.id,
+                kind: isCheckingReopenStatus ? 'checking' : 'unconfirmed',
+            } : null
     const mountedSession = useRef<string | null>(null)
     const readOnlyRef = useRef(props.readOnly)
     useLayoutEffect(() => { readOnlyRef.current = props.readOnly }, [props.readOnly])
@@ -804,7 +812,7 @@ export function SessionHeader(props: {
                     ) : null}
 
                     {props.readOnly ? (enterReplacementId ? (
-                        <Link ref={replacementLinkRef} to="/sessions/$sessionId" params={{ sessionId: enterReplacementId }} {...PRESERVE_SESSION_SIDEBAR_SCROLL}
+                        <Link ref={replacementLinkRef} to={props.replacementRoute ?? '/sessions/$sessionId'} params={{ sessionId: enterReplacementId }} {...PRESERVE_SESSION_SIDEBAR_SCROLL}
                             className="rounded-md px-2 py-2 text-sm font-medium text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]">
                             {t('session.action.enter')}
                         </Link>
