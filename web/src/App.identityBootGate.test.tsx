@@ -6,7 +6,8 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
 import type { ChatToolCall } from '@/chat/types'
 import { AskUserQuestionFooter } from '@/components/ToolCard/AskUserQuestionFooter'
-import { askUserQuestionDraftKey, getAskUserQuestionDraft } from '@/lib/ask-user-question-drafts'
+import { askUserQuestionDraftKey, getAskUserQuestionDraft, saveAskUserQuestionDraft } from '@/lib/ask-user-question-drafts'
+import { writeLastIdentityKey, writeTabIdentityKey } from '@/lib/identity-switch'
 
 vi.mock('@/components/MarkdownRenderer', () => ({
     MarkdownRenderer: ({ content }: { content: string }) => <span>{content}</span>
@@ -55,6 +56,7 @@ import { App } from './App'
 
 const HUB = 'http://hub.test'
 const DRAFT_KEY = askUserQuestionDraftKey('session-1', 'tool-1')
+const ALICE_KEY = JSON.stringify(['cloudflareAccess', 'default', 'alice-sub', 'alice@example.com', '1'])
 
 function pendingQuestionTool(): ChatToolCall {
     return {
@@ -186,6 +188,49 @@ describe('App — identity consumers wait for boot reconciliation', () => {
         await act(async () => { await Promise.resolve() })
         await act(async () => { await Promise.resolve() })
         expect(screen.getByRole('radio', { name: 'Yes' })).toHaveAttribute('aria-checked', 'false')
+        expect(getAskUserQuestionDraft(DRAFT_KEY)).toBeNull()
+    })
+
+    it('reconciles the Telegram identity rather than a stored token that Telegram preempts', async () => {
+        writeLastIdentityKey(HUB, ALICE_KEY)
+        writeTabIdentityKey(HUB, ALICE_KEY)
+        saveAskUserQuestionDraft(DRAFT_KEY, aliceDraft())
+        localStorage.setItem(`hapi_access_token::${HUB}`, ALICE_JWT)
+        window.history.replaceState(null, '', '/?initData=tg-init-data')
+
+        const activeJwt = { current: BOB_JWT }
+        const state = { rejectNextSessions: false }
+        stubHubFetch(activeJwt, state)
+
+        renderApp()
+        await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
+
+        // Let the mounted footer's restore effect land before judging what the
+        // boot left in the store.
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await Promise.resolve() })
+
+        // The hub proves Bob for the Telegram identity, so Alice's answer must
+        // be gone before the footer mounts.
+        expect(screen.getByRole('radio', { name: 'Yes' })).toHaveAttribute('aria-checked', 'false')
+        expect(getAskUserQuestionDraft(DRAFT_KEY)).toBeNull()
+    })
+
+    it('clears the outgoing identity stores when a stored token is preempted into the Telegram binding screen', async () => {
+        writeLastIdentityKey(HUB, ALICE_KEY)
+        writeTabIdentityKey(HUB, ALICE_KEY)
+        saveAskUserQuestionDraft(DRAFT_KEY, aliceDraft())
+        localStorage.setItem(`hapi_access_token::${HUB}`, ALICE_JWT)
+        window.history.replaceState(null, '', '/?initData=tg-init-data')
+
+        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false }, jsonResponse({ error: 'not_bound' }, 401))
+
+        renderApp()
+        await waitFor(() => expect(screen.getByText('Bind Telegram')).toBeInTheDocument())
+        await act(async () => { await Promise.resolve() })
+
+        // The binding screen proves the boot holds no identity, so the stored
+        // identity's transient stores must not survive into it.
         expect(getAskUserQuestionDraft(DRAFT_KEY)).toBeNull()
     })
 })
