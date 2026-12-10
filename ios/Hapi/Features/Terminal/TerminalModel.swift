@@ -478,7 +478,16 @@ final class TerminalModel {
                 await client.resizeAgent(sessionId: sid, cols: cols, rows: rows)
             }
         case .shell:
-            guard !hasCreatedShellForCurrentConnection else { return }
+            let tid = shellTerminalId
+            if hasCreatedShellForCurrentConnection {
+                // Grid size changes while in Agent mode resized the local shell
+                // emulator without emitting a remote resize. Sync the retained
+                // shell PTY when switching back to it.
+                Task {
+                    await client.resizeShell(terminalId: tid, cols: cols, rows: rows)
+                }
+                return
+            }
             hasCreatedShellForCurrentConnection = true
             // Every new socket connection's `terminal:create` causes the hub to
             // replay up to 256 KB of buffered `terminal:output` for the retained
@@ -491,7 +500,6 @@ final class TerminalModel {
                 scrollOffsetFromBottom = 0
                 renderGeneration = shellEmulator.generation
             }
-            let tid = shellTerminalId
             Task {
                 await client.createShell(sessionId: sid, terminalId: tid, cols: cols, rows: rows)
             }
