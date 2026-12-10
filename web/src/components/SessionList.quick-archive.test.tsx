@@ -336,6 +336,34 @@ describe('reopen from the session list', () => {
         if (entry === 'header') expect(toasts).toEqual([])
     })
 
+    it('removes the clipped sidebar notice when the detail header takes over recovery', async () => {
+        const reopenSession = vi.fn<() => ReturnType<ApiClient['reopenSession']>>()
+            .mockRejectedValueOnce(new TypeError('Connection lost'))
+            .mockRejectedValueOnce(new ApiError('Runner offline', 503, 'no_machine_online', '{"error":"Runner offline"}'))
+        const headerSession: Session = {
+            ...archived,
+            namespace: 'default', seq: 0, createdAt: 0, agentState: null, thinkingAt: 0,
+            modelReasoningEffort: null, serviceTier: null,
+            metadata: { path: '/work/app', host: 'runner', name: 'Archived chat' },
+        }
+        const getSession = vi.fn(async () => ({ session: headerSession }))
+        renderList([other, archived], { reopenSession, getSession }, archived.id, headerSession)
+        startReopen()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+        const oldCheck = toasts[0]?.action?.onClick
+        const detail = within(screen.getByTestId('detail'))
+        fireEvent.click(detail.getByTitle('More actions'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Check status' }))
+        const retry = await detail.findByRole('button', { name: 'Retry' })
+        expect(toasts).toEqual([])
+        fireEvent.click(retry)
+        expect(await detail.findByRole('alert')).toHaveTextContent('Bring the HAPI runner online, then try again.')
+        expect(toasts).toEqual([])
+        act(() => oldCheck?.())
+        expect(getSession).toHaveBeenCalledOnce()
+        expect(reopenSession).toHaveBeenCalledTimes(2)
+    })
+
     it('keeps checking the original offline session until the Hub resolves a replacement', async () => {
         const targetId = 'late-cursor-replacement'
         const reopenSession = vi.fn(async () => { throw new TypeError('Failed to fetch') })
@@ -657,6 +685,45 @@ describe('reopen from the session list', () => {
         expect(onSelect).not.toHaveBeenCalled()
         act(() => toasts[0]?.action?.onClick())
         expect(onSelect).toHaveBeenCalledExactlyOnceWith(archived.id)
+    })
+
+    it('anchors to a surviving collapsed project header when an active project moves above it', async () => {
+        let finishReopen!: (result: Awaited<ReturnType<ApiClient['reopenSession']>>) => void
+        const response = new Promise<Awaited<ReturnType<ApiClient['reopenSession']>>>(resolve => { finishReopen = resolve })
+        const reopenSession = vi.fn(() => response)
+        const first = makeSession({ id: 'first-project', active: false, lastUserMessageAt: 30, hasConversationContent: true,
+            metadata: { path: '/work/first' } })
+        const second = makeSession({ id: 'second-project', active: false, lastUserMessageAt: 2, hasConversationContent: true,
+            metadata: { path: '/work/second' } })
+        const { container, update, onSelect } = renderList([first, second, archived], { reopenSession })
+        const targetHeader = screen.getByTitle('/work/app')
+        const firstHeader = screen.getByTitle('/work/first')
+        const secondHeader = screen.getByTitle('/work/second')
+        const viewport = container.querySelector<HTMLElement>('.session-list-scrollbar-left')!
+        const targetGroup = targetHeader.closest('[data-session-scroll-anchor]')!
+        const firstGroup = firstHeader.closest('[data-session-scroll-anchor]')!
+        const secondGroup = secondHeader.closest('[data-session-scroll-anchor]')!
+        const targetIsFirst = () => !!(targetGroup.compareDocumentPosition(firstGroup) & Node.DOCUMENT_POSITION_FOLLOWING)
+        fireEvent.click(targetHeader)
+        startReopen()
+        await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
+        fireEvent.click(targetHeader)
+        expect([firstHeader, secondHeader, targetHeader].every(header => header.getAttribute('aria-expanded') === 'false')).toBe(true)
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            if (this === viewport) return new DOMRect(0, 0, 320, 120)
+            if (this === firstGroup) return new DOMRect(0, targetIsFirst() ? 50 : 20, 320, 30)
+            if (this === secondGroup) return new DOMRect(0, 80, 320, 30)
+            if (this === targetGroup) return new DOMRect(0, targetIsFirst() ? 20 : 50, 320, 30)
+            return new DOMRect()
+        })
+        viewport.scrollTop = 120
+        expect(targetIsFirst()).toBe(false)
+
+        update([first, second, { ...archived, active: true }])
+        expect(targetIsFirst()).toBe(true)
+        expect(viewport.scrollTop).toBe(150)
+        await act(async () => finishReopen({ ok: true, sessionId: archived.id, resumed: true }))
+        expect(onSelect).not.toHaveBeenCalled()
     })
 
     it('checks the session instead of repeating a reopen with an unknown result', async () => {

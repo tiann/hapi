@@ -419,12 +419,16 @@ export function SessionHeader(props: {
         reopenInProgress.current = true
         unconfirmedNotice.current = null
         const inDetail = mountedSession.current === session.id
-        if (inDetail) setReopenFeedback({ sessionId: session.id, kind: 'checking' })
-        else addToast({
-            title: t('dialog.reopen.checkingStatus'), body: title,
-            sessionId: '', url: '', reopenFeedback: { key: session.id, checking: true },
-            action: { label: t('dialog.reopen.checkingStatus'), onClick: () => {} },
-        })
+        if (inDetail) {
+            removeReopenToast(session.id)
+            setReopenFeedback({ sessionId: session.id, kind: 'checking' })
+        } else {
+            addToast({
+                title: t('dialog.reopen.checkingStatus'), body: title,
+                sessionId: '', url: '', reopenFeedback: { key: session.id, checking: true },
+                action: { label: t('dialog.reopen.checkingStatus'), onClick: () => {} },
+            })
+        }
         try {
             const result = await readReopenStatus()
             if (!isCurrentConnection()) return
@@ -459,7 +463,10 @@ export function SessionHeader(props: {
         followReopenReplacement.current = followReplacement
         reopenInProgress.current = true
         unconfirmedNotice.current = null
-        if (mountedSession.current === session.id) setReopenFeedback(null)
+        if (mountedSession.current === session.id) {
+            removeReopenToast(session.id)
+            setReopenFeedback(null)
+        }
         try {
             const result = await reopenSession({ followReplacement, retryOffline })
             if (result) reportReopenSuccess(result.sessionId)
