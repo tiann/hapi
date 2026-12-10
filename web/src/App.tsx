@@ -27,7 +27,6 @@ import { decodeJwtIdentityKey } from '@/lib/authIdentity'
 import {
     clearTransientIdentityStores,
     identityChangeNeedsReload,
-    identityKeyFromStoredCredentials,
     reconcileIdentityOnBoot,
     reloadForIdentityChange,
 } from '@/lib/identity-switch'
@@ -108,13 +107,11 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const everHadTokenRef = useRef(false)
     const bootReconciledRef = useRef(false)
     const identityChangeDetectedRef = useRef(false)
-    // Boot reconciliation must run before any identity-scoped consumer
-    // mounts: children restore transient state in their own effects, which
-    // React runs before this component's effects. When stored credentials
-    // already name a boot identity, the render-time check below reconciles
-    // before the first commit and the gate starts open; otherwise the
-    // authenticated tree waits for the settled boot reconciliation.
-    const [bootReady, setBootReady] = useState(() => identityKeyFromStoredCredentials(baseUrl) !== undefined)
+    // Boot reconciliation runs exactly once per document, only against the
+    // identity the hub proves: the settled effect below reconciles before any
+    // identity-scoped consumer mounts, so the authenticated tree stays gated
+    // until that run.
+    const [bootReady, setBootReady] = useState(false)
     // The audience the service worker was last told about, as a dedupe key.
     // Starts as undefined (not null) so the initial state is always posted
     // once: a page loaded while signed out must clear an audience the worker
@@ -167,38 +164,18 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
 
     // Transient stores are cleared by the boot that follows an identity
     // switch, not by the switch itself: the outgoing document must not keep
-    // writing behind a reload. When stored credentials already name an
-    // identity, that check runs synchronously before anything mounts.
+    // writing behind a reload.
     const clearAudienceForBoot = useCallback(() => {
         lastPostedPushAudienceRef.current = null
         postPushAudience(null)
     }, [])
-    if (!bootReconciledRef.current && !identityChangeDetectedRef.current) {
-        const bootIdentity = identityKeyFromStoredCredentials(baseUrl)
-        if (bootIdentity !== undefined) {
-            bootReconciledRef.current = true
-            // Stored credentials are only a claim until the hub validates
-            // them: this reconciliation drops the identity-scoped stores, but
-            // the shared push audience is cleared only by the settled boot
-            // reconciliation below, after the hub proves the identity or a
-            // proven sign-out.
-            reconcileIdentityOnBoot(baseUrl, bootIdentity, queryClient)
-        }
-    }
 
-    // Draft helpers without a mounted composer (file/terminal composers,
-    // dictation, send cleanup) use the same partition as the chat composer.
-    // The effect runs after the outgoing composer's cleanup, so that final save
-    // still lands under the identity that wrote it.
-    const composerScope = composerDraftIdentityScope(baseUrl, token)
-    useEffect(() => {
-        setComposerDraftScope(composerScope)
-    }, [composerScope])
-
-    // Cloudflare Access holds no stored credential, so the boot check above
-    // defers. The first settled auth state decides: a marker that names another
-    // identity drops the outgoing identity's transient stores here. A detected
-    // switch skips this because that document is being replaced by reload().
+    // The only boot reconciliation, run once per document once the hub has
+    // proven an identity (an exchanged HAPI token) or a proven sign-out
+    // state: it decides from that proven identity alone. Stored credentials
+    // are only a claim until the hub validates them, so they never name the
+    // boot identity here. A detected switch skips this because that document
+    // is being replaced by reload().
     useEffect(() => {
         if (bootReconciledRef.current || identityChangeDetectedRef.current) return
         if (isAuthSourceLoading || isAuthLoading) return
@@ -214,6 +191,15 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         reconcileIdentityOnBoot(baseUrl, token ? decodeJwtIdentityKey(token) : null, queryClient, clearAudienceForBoot)
         setBootReady(true)
     }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, queryClient, clearAudienceForBoot])
+
+    // Draft helpers without a mounted composer (file/terminal composers,
+    // dictation, send cleanup) use the same partition as the chat composer.
+    // The effect runs after the outgoing composer's cleanup, so that final save
+    // still lands under the identity that wrote it.
+    const composerScope = composerDraftIdentityScope(baseUrl, token)
+    useEffect(() => {
+        setComposerDraftScope(composerScope)
+    }, [composerScope])
 
     // The worker's audience record is shared by all tabs. A second tab still
     // discovering Access, or whose discovery failed, must not say "signed out"
@@ -865,11 +851,10 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     }
 
     // No identity-scoped consumer may render before boot reconciliation has
-    // run for the authenticated identity: the render-time check above counts
-    // as run, and the deferred path opens the gate once it settles. The
-    // document that requested a reload keeps its outgoing tree until the
-    // navigation replaces it.
-    if (!bootReady && !bootReconciledRef.current && !identityChangeDetectedRef.current) {
+    // run for the identity the hub proved: the boot effect above opens the
+    // gate once that settles. The document that requested a reload keeps its
+    // outgoing tree until the navigation replaces it.
+    if (!bootReady && !identityChangeDetectedRef.current) {
         return withPwaBanner(
             <div className="h-full flex items-center justify-center p-4">
                 <LoadingState label={t('authorizing')} className="text-sm" />

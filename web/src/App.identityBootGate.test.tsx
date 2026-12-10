@@ -2,6 +2,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useLayoutEffect } from 'react'
 import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
 import type { ChatToolCall } from '@/chat/types'
@@ -92,6 +93,26 @@ function fakeJwt(sub: string, ns = sub === 'alice' ? 'default' : 'work'): string
         uid: 1, ns, authMethod: 'cloudflareAccess',
         cfAccessSub: `${sub}-sub`, cfAccessEmail: `${sub}@example.com`,
         exp: Math.floor(Date.now() / 1000) + 3600
+    })}.signature`
+}
+
+/**
+ * The token a raw CLI access token actually looks like: no identity claims
+ * the web app can decode, so it must never name a boot identity.
+ */
+const RAW_CLI_TOKEN = 'ordinary-cli-access-token'
+
+/**
+ * The session a real passkey sign-in stores: the hub signs `typ`, `cid`,
+ * `ns` (see hub signPasskeySession) — no `uid`, so decoding it names at most
+ * a partial identity.
+ */
+function fakePasskeySession(): string {
+    const encode = (value: unknown) => btoa(JSON.stringify(value))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+        typ: 'passkey_session', cid: 'credential-1', ns: 'default',
+        iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600
     })}.signature`
 }
 
@@ -232,5 +253,125 @@ describe('App — identity consumers wait for boot reconciliation', () => {
         // The binding screen proves the boot holds no identity, so the stored
         // identity's transient stores must not survive into it.
         expect(getAskUserQuestionDraft(DRAFT_KEY)).toBeNull()
+    })
+
+    it('reconciles the Telegram identity when initData first appears after render', async () => {
+        writeLastIdentityKey(HUB, ALICE_KEY)
+        writeTabIdentityKey(HUB, ALICE_KEY)
+        saveAskUserQuestionDraft(DRAFT_KEY, aliceDraft())
+        localStorage.setItem(`hapi_access_token::${HUB}`, ALICE_JWT)
+
+        const activeJwt = { current: BOB_JWT }
+        const state = { rejectNextSessions: false }
+        stubHubFetch(activeJwt, state)
+
+        // A launch where Telegram injects its credentials only after the app
+        // has rendered: no Telegram marker exists while the boot starts.
+        function InjectLateTelegram() {
+            useLayoutEffect(() => {
+                window.Telegram = {
+                    WebApp: {
+                        initData: 'late-telegram-init-data',
+                        themeParams: {},
+                        ready: () => {},
+                        expand: () => {},
+                    },
+                }
+            }, [])
+            return null
+        }
+        render(
+            <I18nProvider>
+                <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                    <InjectLateTelegram />
+                    <App />
+                </QueryClientProvider>
+            </I18nProvider>,
+        )
+        await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
+
+        // Let the mounted footer's restore effect land before judging what the
+        // boot left in the store.
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await Promise.resolve() })
+
+        // The hub proves Bob for the late Telegram identity, so Alice's answer
+        // must be gone before the footer mounts.
+        expect(screen.getByRole('radio', { name: 'Yes' })).toHaveAttribute('aria-checked', 'false')
+        expect(getAskUserQuestionDraft(DRAFT_KEY)).toBeNull()
+    })
+
+    it('keeps a same-identity boot when the stored credential is a raw CLI access token', async () => {
+        // Markers name Bob from a previous boot; the stored credential is the
+        // original LoginPrompt token, which names no decodable identity.
+        const BOB_KEY = JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1'])
+        writeLastIdentityKey(HUB, BOB_KEY)
+        writeTabIdentityKey(HUB, BOB_KEY)
+        saveAskUserQuestionDraft(DRAFT_KEY, {
+            step: 1,
+            selectedByQuestion: [[1]],
+            otherSelectedByQuestion: [false],
+            otherTextByQuestion: [''],
+            fallbackText: 'bob answer',
+        })
+        localStorage.setItem(`hapi_access_token::${HUB}`, RAW_CLI_TOKEN)
+
+        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false })
+
+        renderApp()
+        await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await Promise.resolve() })
+
+        // The hub proves the same Bob identity: Bob's own draft must survive.
+        expect(screen.getByRole('radio', { name: 'No' })).toHaveAttribute('aria-checked', 'true')
+        expect(getAskUserQuestionDraft(DRAFT_KEY)?.fallbackText).toBe('bob answer')
+    })
+
+    it('restores no outgoing identity when a raw stored CLI token proves a different identity', async () => {
+        // The previous boot proved a signed-out state (its markers are null)
+        // but its draft writes outlived it. The raw CLI token names no
+        // decodable identity, so only the hub can prove Bob and clear Alice.
+        writeLastIdentityKey(HUB, null)
+        writeTabIdentityKey(HUB, null)
+        saveAskUserQuestionDraft(DRAFT_KEY, aliceDraft())
+        localStorage.setItem(`hapi_access_token::${HUB}`, RAW_CLI_TOKEN)
+
+        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false })
+
+        renderApp()
+        await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await Promise.resolve() })
+
+        // The hub proves Bob, so Alice's answer must be gone before the footer
+        // mounts.
+        expect(screen.getByRole('radio', { name: 'Yes' })).toHaveAttribute('aria-checked', 'false')
+        expect(getAskUserQuestionDraft(DRAFT_KEY)).toBeNull()
+    })
+
+    it('keeps a same-identity boot when the stored credential is a passkey session', async () => {
+        const BOB_KEY = JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1'])
+        writeLastIdentityKey(HUB, BOB_KEY)
+        writeTabIdentityKey(HUB, BOB_KEY)
+        saveAskUserQuestionDraft(DRAFT_KEY, {
+            step: 1,
+            selectedByQuestion: [[1]],
+            otherSelectedByQuestion: [false],
+            otherTextByQuestion: [''],
+            fallbackText: 'bob answer',
+        })
+        localStorage.setItem(`hapi_passkey_session::${HUB}`, fakePasskeySession())
+
+        stubHubFetch({ current: BOB_JWT }, { rejectNextSessions: false })
+
+        renderApp()
+        await waitFor(() => expect(screen.getByTestId('shell')).toBeInTheDocument())
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await Promise.resolve() })
+
+        // The hub proves the same Bob identity: Bob's own draft must survive.
+        expect(screen.getByRole('radio', { name: 'No' })).toHaveAttribute('aria-checked', 'true')
+        expect(getAskUserQuestionDraft(DRAFT_KEY)?.fallbackText).toBe('bob answer')
     })
 })

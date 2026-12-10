@@ -1,14 +1,10 @@
 import type { QueryClient } from '@tanstack/react-query'
-import { decodeJwtIdentityKey } from '@/lib/authIdentity'
 import { clearAllAskUserQuestionDrafts } from '@/lib/ask-user-question-drafts'
 import { clearAllQueuedEditRecoveries } from '@/lib/queued-edit-recovery'
 import { clearAllMessageWindows } from '@/lib/message-window-store'
 import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
-import { isTelegramApp, isTelegramEnvironment } from '@/hooks/useTelegram'
 
 const MARKER_PREFIX = 'hapi:last-identity:'
-const ACCESS_TOKEN_PREFIX = 'hapi_access_token::'
-const PASSKEY_SESSION_PREFIX = 'hapi_passkey_session::'
 
 function markerKey(baseUrl: string): string {
     return `${MARKER_PREFIX}${baseUrl}`
@@ -80,29 +76,6 @@ export function writeLastIdentityKey(baseUrl: string, identityKey: string | null
  */
 export function readTabIdentityKey(baseUrl: string): string | null | undefined {
     return parseMarker(readTab(markerKey(baseUrl)))
-}
-
-function credentialFromUrl(): string | null {
-    if (typeof window === 'undefined') return null
-    const hash = new URLSearchParams(window.location.hash.slice(1))
-    if (hash.has('token')) return hash.get('token') || null
-    return new URLSearchParams(window.location.search).get('token') || null
-}
-
-/**
- * Identity known synchronously at boot from stored credentials, if any.
- * Telegram launch credentials outrank every stored credential, so when the
- * document opens in Telegram the stored credentials do not name the identity
- * that will authenticate; the boot check defers and reconciliation runs
- * against the identity auth settles on.
- */
-export function identityKeyFromStoredCredentials(baseUrl: string): string | null | undefined {
-    if (isTelegramApp() || isTelegramEnvironment()) return undefined
-    const token = credentialFromUrl()
-        ?? readShared(`${ACCESS_TOKEN_PREFIX}${baseUrl}`)
-        ?? readShared(`${PASSKEY_SESSION_PREFIX}${baseUrl}`)
-    if (token === null) return undefined
-    return decodeJwtIdentityKey(token)
 }
 
 /** Durable-by-design state is never dropped here; it stays identity-partitioned. */
