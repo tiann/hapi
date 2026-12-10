@@ -1391,17 +1391,26 @@ export function getVisibleSessionPreview(
         requiredIds.add(options.selectedSessionId)
     }
 
-    const visible: SessionSummary[] = sessions.filter((session, index) => {
+    return sessions.filter((session, index) => {
         return index < limit || requiredIds.has(session.id)
     })
+}
 
-    for (let index = visible.length - 1; visible.length > limit && index >= 0; index -= 1) {
-        const session = visible[index]
-        if (!session || requiredIds.has(session.id)) continue
-        visible.splice(index, 1)
+export function getExpandedSessionPreviewLimit(
+    sessions: SessionSummary[],
+    visibleSessions: SessionSummary[],
+    currentLimit: number,
+    step: number
+): number {
+    if (visibleSessions.length === sessions.length) return currentLimit
+    const visibleIds = new Set(visibleSessions.map(session => session.id))
+    let nextLimit = currentLimit
+    let revealedCount = 0
+    while (nextLimit < sessions.length && revealedCount < step) {
+        if (!visibleIds.has(sessions[nextLimit]!.id)) revealedCount += 1
+        nextLimit += 1
     }
-
-    return visible
+    return nextLimit
 }
 
 export function shouldShowPinnedDivider(sessions: SessionSummary[], index: number): boolean {
@@ -3679,22 +3688,25 @@ export function SessionList(props: {
 
     const showMoreSessions = (group: SessionGroup) => {
         setSessionVisibleCounts(prev => {
-            const next = new Map(prev)
             const currentLimit = Math.min(
                 prev.get(group.key) ?? sessionPreviewLimit,
                 group.sessions.length
             )
-            const currentVisibleCount = getVisibleSessionPreview(group.sessions, {
+            const visibleSessions = getVisibleSessionPreview(group.sessions, {
                 selectedSessionId: folderSelectedId,
                 limit: currentLimit,
                 isUnread: rowPreviewIsUnread,
                 isRequired: rowHasWaitingMember
-            }).length
-            next.set(group.key, getNextSessionVisibleCount(
-                Math.max(currentLimit, currentVisibleCount),
-                sessionPreviewLimit,
-                group.sessions.length
-            ))
+            })
+            const nextLimit = getExpandedSessionPreviewLimit(
+                group.sessions,
+                visibleSessions,
+                currentLimit,
+                sessionPreviewLimit
+            )
+            if (nextLimit === currentLimit) return prev
+            const next = new Map(prev)
+            next.set(group.key, nextLimit)
             return next
         })
     }
@@ -4286,13 +4298,7 @@ export function SessionList(props: {
             const targetIndex = targetGroup.sessions.findIndex((session) => session.id === revealId)
             if (targetIndex >= 0 && !getVisibleGroupSessions(targetGroup).some((session) => session.id === revealId)) {
                 expanding = true
-                let neededLimit = targetIndex + 1
-                for (let i = targetIndex + 1; i < targetGroup.sessions.length; i += 1) {
-                    const s = targetGroup.sessions[i]!
-                    if (s.id === folderSelectedId || (s.active && s.pendingRequestsCount > 0) || rowHasWaitingMember(s) || rowPreviewIsUnread?.(s)) {
-                        neededLimit += 1
-                    }
-                }
+                const neededLimit = targetIndex + 1
                 setSessionVisibleCounts((prev) => {
                     if (neededLimit <= (prev.get(targetGroup.key) ?? sessionPreviewLimit)) return prev
                     const next = new Map(prev)

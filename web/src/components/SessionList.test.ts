@@ -17,6 +17,7 @@ import {
     bucketRunningGroups,
     bucketRunningSessions,
     filterSessionsForListStatus,
+    getExpandedSessionPreviewLimit,
     getNextSessionVisibleCount,
     getPullRefreshIndicatorRotation,
     getPreviousSessionVisibleCount,
@@ -547,7 +548,7 @@ describe('session list search helpers', () => {
 })
 
 describe('getVisibleSessionPreview', () => {
-    it('keeps selected and pending sessions inside the collapsed preview without promoting them', () => {
+    it('keeps selected and pending sessions beyond the preview limit without promoting them', () => {
         const sessions = Array.from({ length: 6 }, (_, index) => makeSession({
             id: `s-${index + 1}`,
             active: index === 4,
@@ -561,10 +562,10 @@ describe('getVisibleSessionPreview', () => {
             limit: 3
         })
 
-        expect(preview.map(session => session.id)).toEqual(['s-1', 's-5', 's-6'])
+        expect(preview.map(session => session.id)).toEqual(['s-1', 's-2', 's-3', 's-5', 's-6'])
     })
 
-    it('keeps unread sessions inside the preview without promoting them', () => {
+    it('keeps unread sessions beyond the preview limit without promoting them', () => {
         const sessions = Array.from({ length: 6 }, (_, index) => makeSession({
             id: `s-${index + 1}`,
             metadata: { path: '/work/hapi' },
@@ -576,7 +577,38 @@ describe('getVisibleSessionPreview', () => {
             isUnread: session => session.id === 's-5'
         })
 
-        expect(preview.map(session => session.id)).toEqual(['s-1', 's-2', 's-5'])
+        expect(preview.map(session => session.id)).toEqual(['s-1', 's-2', 's-3', 's-5'])
+    })
+
+    it.each([
+        ['unread', 8],
+        ['unread', 10],
+        ['required', 8],
+        ['required', 10],
+        ['pending', 8],
+        ['pending', 10]
+    ] as const)('keeps the newest eight sessions when %s rows include %i older sessions', (kind, olderCount) => {
+        const sessions = Array.from({ length: 8 + olderCount + 2 }, (_, index) => {
+            const required = index === 1 || (index >= 9 && index < 9 + olderCount)
+            return makeSession({
+                id: `s-${index + 1}`,
+                active: kind === 'pending' && required,
+                pendingRequestsCount: kind === 'pending' && required ? 1 : 0,
+                updatedAt: 100 - index
+            })
+        })
+        const requiredIds = new Set([sessions[1]!.id, ...sessions.slice(9, -1).map(session => session.id)])
+        const isRequired = (session: SessionSummary) => requiredIds.has(session.id)
+
+        const preview = getVisibleSessionPreview(sessions, {
+            isUnread: kind === 'unread' ? isRequired : undefined,
+            isRequired: kind === 'required' ? isRequired : undefined
+        })
+
+        expect(preview.map(session => session.id)).toEqual([
+            ...sessions.slice(0, 8),
+            ...sessions.slice(9, -1)
+        ].map(session => session.id))
     })
 
     it('does not let archived pending sessions displace active ones', () => {
@@ -890,6 +922,60 @@ describe('getNextSessionVisibleCount', () => {
 
     it('always advances by at least one even with a zero step', () => {
         expect(getNextSessionVisibleCount(5, 0, 20)).toBe(6)
+    })
+})
+
+describe('getExpandedSessionPreviewLimit', () => {
+    it.each(['unread', 'required', 'pending'] as const)('reveals a full batch when older %s rows already exceed the limit', kind => {
+        const sessions = Array.from({ length: 56 }, (_, index) => {
+            const required = (index >= 8 && index < 16) || (index >= 40 && index < 48)
+            return makeSession({
+                id: `s-${index}`,
+                active: kind === 'pending' && required,
+                pendingRequestsCount: kind === 'pending' && required ? 1 : 0
+            })
+        })
+        const requiredIds = new Set([...sessions.slice(8, 16), ...sessions.slice(40, 48)].map(session => session.id))
+        const isRequired = (session: SessionSummary) => requiredIds.has(session.id)
+        const options = {
+            isUnread: kind === 'unread' ? isRequired : undefined,
+            isRequired: kind === 'required' ? isRequired : undefined
+        }
+        let currentLimit = 8
+        let visible = getVisibleSessionPreview(sessions, { ...options, limit: currentLimit })
+        expect(visible).toHaveLength(24)
+
+        for (const expectedLimit of [24, 32, 40, 56]) {
+            const nextLimit = getExpandedSessionPreviewLimit(sessions, visible, currentLimit, 8)
+            const nextVisible = getVisibleSessionPreview(sessions, { ...options, limit: nextLimit })
+            expect(nextLimit).toBe(expectedLimit)
+            expect(nextVisible.length - visible.length).toBe(Math.min(8, sessions.length - visible.length))
+            expect(visible.every(session => nextVisible.includes(session))).toBe(true)
+            currentLimit = nextLimit
+            visible = nextVisible
+        }
+        expect(visible).toEqual(sessions)
+    })
+
+    it('reveals the final partial batch through already-visible trailing rows', () => {
+        const sessions = Array.from({ length: 16 }, (_, index) => makeSession({ id: `s-${index}` }))
+        const options = { isRequired: (session: SessionSummary) => sessions.indexOf(session) >= 10 }
+        const visible = getVisibleSessionPreview(sessions, { ...options, limit: 8 })
+
+        const nextLimit = getExpandedSessionPreviewLimit(sessions, visible, 8, 8)
+        const nextVisible = getVisibleSessionPreview(sessions, { ...options, limit: nextLimit })
+
+        expect(nextLimit).toBe(sessions.length)
+        expect(nextVisible.length - visible.length).toBe(Math.min(8, sessions.length - visible.length))
+        expect(nextVisible).toEqual(sessions)
+    })
+
+    it('leaves the limit unchanged when required rows already reveal every session', () => {
+        const sessions = Array.from({ length: 16 }, (_, index) => makeSession({ id: `s-${index}` }))
+        const visible = getVisibleSessionPreview(sessions, { limit: 8, isRequired: () => true })
+
+        expect(visible).toEqual(sessions)
+        expect(getExpandedSessionPreviewLimit(sessions, visible, 8, 8)).toBe(8)
     })
 })
 
