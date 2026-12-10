@@ -499,6 +499,23 @@ describe('sessions routes', () => {
         expect(calls).toEqual([['session-1', 'Chosen', titleLocked], ['session-1', 'Chosen', titleLocked]])
     })
 
+    it('passes omitted titleLocked through as undefined (spawn/briefing rename must not invent a lock) (#372)', async () => {
+        // Contract: clients that PATCH { name } without titleLocked (spawnPeer,
+        // board briefing rename in web/src/router.tsx) must not have the route
+        // invent true. Store treat-omit-as-preserve then keeps the agent shot.
+        const calls: unknown[] = []
+        const { app } = createApp(createSession(), {
+            renameSession: async (...args) => { calls.push(args) }
+        })
+        const response = await app.request('/api/sessions/session-1', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'Briefing title from board spawn' })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([['session-1', 'Briefing title from board spawn', undefined]])
+    })
+
     it('rejects invalid lock values and missing-session title saves', async () => {
         const { app } = createApp(createSession())
         for (const suffix of ['', '/summary']) {

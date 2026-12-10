@@ -270,6 +270,7 @@ final class TerminalModel {
         shellEmulator.reset()
         shellEmulator.resize(cols: currentCols, rows: currentRows)
         if mode == .shell {
+            scrollOffsetFromBottom = 0
             renderGeneration = shellEmulator.generation
         }
 
@@ -488,6 +489,17 @@ final class TerminalModel {
                 return
             }
             hasCreatedShellForCurrentConnection = true
+            // Every new socket connection's `terminal:create` causes the hub to
+            // replay up to 256 KB of buffered `terminal:output` for the retained
+            // `shellTerminalId`. Reset prior emulator state first so replayed output
+            // replaces rather than duplicates or overlays existing screen content.
+            shellReady = false
+            shellEmulator.reset()
+            shellEmulator.resize(cols: cols, rows: rows)
+            if mode == .shell {
+                scrollOffsetFromBottom = 0
+                renderGeneration = shellEmulator.generation
+            }
             Task {
                 await client.createShell(sessionId: sid, terminalId: tid, cols: cols, rows: rows)
             }

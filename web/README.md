@@ -87,6 +87,14 @@ Save applies the title and lock together; Cancel discards both changes. Unlockin
 allows future agent title updates without immediately changing the current title.
 The Hub persists and enforces the lock across clients, restarts, and resume.
 
+### Agent title policy (hub Settings → General)
+
+Owner hub setting `agentTitlePolicy` (`allow_rename` default, or `name_once`).
+`name_once` gives agents one naming shot via `change_title`; the hub auto-locks
+after that agent write (not provisional `promptTitle`). Spawn labels, board
+summaries, and manual renames do not burn the shot. Unlock remains the escape
+hatch for another agent naming.
+
 ### Chat interface (`src/components/SessionChat.tsx`)
 
 - Message thread with infinite scroll.
