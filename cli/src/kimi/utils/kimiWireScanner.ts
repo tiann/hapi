@@ -374,14 +374,20 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
             // mirror pre-lock history and copied records again. Any other
             // replacement — including one under a new inode when no read has
             // passed the prelaunch offset but the prefix cannot be fingerprinted
-            // — is a new journal and is read from its start.
+            // — is a new journal and is read from its start. A same-inode
+            // journal shorter than the read position resumes at its current
+            // end.
             const copiedPrefix = identityChanged
                 && !pastPrelaunchOffset
                 && await this.replacementKeepsBaseline(fileStats.size);
             if (!copiedPrefix) {
-                effectiveStartOffset = identityChanged && pastPrelaunchOffset
-                    ? fileStats.size
-                    : 0;
+                if (!identityChanged) {
+                    effectiveStartOffset = fileStats.size;
+                } else {
+                    effectiveStartOffset = pastPrelaunchOffset
+                        ? fileStats.size
+                        : 0;
+                }
                 partialLine = Buffer.alloc(0);
                 nextLineIndex = 0;
             }
