@@ -6,7 +6,8 @@ import { ApiClient, ApiError } from '@/api/client'
 import type { Session, SessionSummary } from '@/types/api'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { clearDraftAttachments, getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
-import { forgetComposerDraftHandoff } from '@/lib/composer-draft-transfer'
+import * as attachmentDrafts from '@/lib/composer-attachment-drafts'
+import { clearComposerDraftSnapshot, forgetComposerDraftHandoff } from '@/lib/composer-draft-transfer'
 import { queryKeys } from '@/lib/query-keys'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -577,7 +578,7 @@ describe('reopen from the session list', () => {
         }
     })
 
-    it.each(['POST response', 'draft transfer', 'redirect to a survivor'])('recovers from replacement deletion during the %s', async phase => {
+    it.each(['POST response', 'draft transfer', 'end of the attachment move', 'redirect to a survivor'])('recovers from replacement deletion during the %s', async phase => {
         const targetId = 'removed-reopen-target'
         const survivorId = 'reopen-target-survivor'
         let finishReopen!: (result: Awaited<ReturnType<ApiClient['reopenSession']>>) => void
@@ -603,17 +604,27 @@ describe('reopen from the session list', () => {
                 await transfer(...args)
             })
         }
+        if (phase === 'end of the attachment move') {
+            const moveAttachments = attachmentDrafts.moveDraftAttachments
+            vi.spyOn(attachmentDrafts, 'moveDraftAttachments').mockImplementation(async (...args) => {
+                const moved = await moveAttachments(...args)
+                await new Promise<void>(resolve => { finishTransfer = resolve })
+                return moved
+            })
+        }
 
         startReopen()
         await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
         const respond = () => finishReopen({ ok: true, resumed: true, sessionId: targetId })
-        if (phase === 'draft transfer') {
+        const duringTransfer = phase === 'draft transfer' || phase === 'end of the attachment move'
+        if (duringTransfer) {
             await act(async () => respond())
-            await waitFor(() => expect(composerDraft.transferReopenDraft).toHaveBeenCalledOnce())
+            if (phase === 'draft transfer') await waitFor(() => expect(composerDraft.transferReopenDraft).toHaveBeenCalledOnce())
+            else await waitFor(async () => expect((await getDraftAttachments(targetId)).map(file => file.name)).toEqual(['draft.txt']))
         }
         observeSessionDetail(client, targetId, { active: false, activeAt: 20 })
         observeSessionDetail(client, targetId, null)
-        if (phase === 'draft transfer') await act(async () => finishTransfer())
+        if (duringTransfer) await act(async () => finishTransfer())
         else {
             await act(async () => respond())
             expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { fresh: true, signal: expect.any(AbortSignal) })
@@ -629,6 +640,39 @@ describe('reopen from the session list', () => {
         forgetComposerDraftHandoff(archived.id)
         saveDraft(draftId, '')
         clearDraftAttachments(draftId)
+    })
+
+    it('settles reopen before retention cleanup can delay the result', async () => {
+        const targetId = 'replacement-while-pruning'
+        const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: targetId, resumed: true }))
+        const { client } = renderList([other, archived], { reopenSession }, other.id)
+        let finishCleanup!: () => void
+        const cleanupPending = new Promise<void>(resolve => { finishCleanup = resolve })
+        const finalize = vi.spyOn(attachmentDrafts, 'finalizeDraftAttachmentMove').mockReturnValue(cleanupPending)
+        clearComposerDraftSnapshot(archived.id)
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(archived.id, 'Unsent draft before retention cleanup')
+        saveDraftAttachments(archived.id, [{ id: 'cleanup-file', file: new File(['draft'], 'draft.txt') }])
+        clearDraftAttachments(targetId)
+        try {
+            startReopen()
+            await waitFor(() => expect(finalize).toHaveBeenCalledOnce())
+            const finishedBeforeCleanup = client.isMutating() === 0
+            observeSessionDetail(client, targetId, null)
+            await act(async () => finishCleanup())
+            await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Session reopened', sessionId: targetId }))
+            expect(finishedBeforeCleanup).toBe(true)
+            expect(getDraft(targetId)).toBe('Unsent draft before retention cleanup')
+            expect((await getDraftAttachments(targetId)).map(file => file.name)).toEqual(['draft.txt'])
+        } finally {
+            await act(async () => finishCleanup())
+            forgetComposerDraftHandoff(archived.id)
+            for (const id of [archived.id, targetId]) {
+                clearComposerDraftSnapshot(id)
+                saveDraft(id, '')
+                clearDraftAttachments(id)
+            }
+        }
     })
 
     it('retains the source draft when a disconnected replacement is deleted during verification', async () => {
@@ -901,16 +945,18 @@ describe('reopen from the session list', () => {
         expect(getSession).toHaveBeenCalledExactlyOnceWith(targetId, { fresh: true, signal: expect.any(AbortSignal) })
     })
 
-    it.each(['new archive', 'same archived row', 'deleted row'] as const)('uses the latest session list after a delayed reopen (%s)', async change => {
+    it.each(['new archive', 'same archived row', 'deleted row', 'missing replacement in unchanged list'] as const)('uses the latest session list after a delayed reopen (%s)', async change => {
         const original = { ...archived, metadataVersion: 1, activeAt: 10,
             metadata: { path: '/work/app', host: 'runner', name: 'Archived chat', lifecycleState: 'archived' } }
+        const targetId = change === 'missing replacement in unchanged list' ? 'missing-after-reopen' : archived.id
+        const missing = change === 'deleted row' || change === 'missing replacement in unchanged list'
         const refreshed = change === 'new archive' ? { ...original, metadataVersion: 3, activeAt: 20 } : { ...original }
         let finishResponse!: (result: Awaited<ReturnType<ApiClient['reopenSession']>>) => void
         const reopenSession = vi.fn(() => new Promise<Awaited<ReturnType<ApiClient['reopenSession']>>>(resolve => { finishResponse = resolve }))
         const details: Session = { ...refreshed, namespace: 'default', seq: 0, createdAt: 0,
             agentState: null, thinkingAt: 0, modelReasoningEffort: null, serviceTier: null }
         const getSession = vi.fn(async () => {
-            if (change === 'deleted row') throw new ApiError('Session not found', 404)
+            if (missing) throw new ApiError('Session not found', 404)
             return { session: details }
         })
         const { client, onSelect, update } = renderList([other, original], { reopenSession, getSession }, other.id)
@@ -919,11 +965,13 @@ describe('reopen from the session list', () => {
         await waitFor(() => expect(reopenSession).toHaveBeenCalledOnce())
         // A REST refresh updates the list cache without a lifecycle mutation or SSE event.
         const sessions = change === 'deleted row' ? [other] : [other, refreshed]
+        const listBeforeRefresh = client.getQueryData(queryKeys.sessions)
         client.setQueryData(queryKeys.sessions, { sessions })
+        if (targetId !== archived.id) expect(client.getQueryData(queryKeys.sessions)).toBe(listBeforeRefresh)
         update(sessions)
-        await act(async () => finishResponse({ ok: true, sessionId: archived.id, resumed: true }))
+        await act(async () => finishResponse({ ok: true, sessionId: targetId, resumed: true }))
 
-        if (change === 'deleted row') {
+        if (missing) {
             await waitFor(() => expect(toasts[0]).toMatchObject({ title: 'Reopen status unknown', action: { label: 'Check status' } }))
         } else {
             await waitFor(() => expect(toasts[0]).toMatchObject({
@@ -931,7 +979,7 @@ describe('reopen from the session list', () => {
             }))
         }
         if (change !== 'same archived row') {
-            expect(getSession).toHaveBeenCalledExactlyOnceWith(archived.id, { fresh: true, signal: expect.any(AbortSignal) })
+            expect(getSession).toHaveBeenCalledExactlyOnceWith(targetId, { fresh: true, signal: expect.any(AbortSignal) })
         } else {
             expect(getSession).not.toHaveBeenCalled()
         }

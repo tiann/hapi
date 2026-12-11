@@ -289,23 +289,24 @@ export function useSessionActions(
                 throw new ReopenResponseError(new Error('A reopen is still unconfirmed'))
             }
             if (attempt) attempt.canRetryOffline = false
-            const listBeforeReopen = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
+            const listBeforeReopen = queryClient.getQueryState<SessionsResponse>(queryKeys.sessions)
             try {
                 const result = await api.reopenSession(sessionId)
                 const returnedId = result.sessionId
                 const removal = updates.get(returnedId)?.removal
-                const before = listBeforeReopen?.sessions.find(session => session.id === returnedId)
+                const before = listBeforeReopen?.data?.sessions.find(session => session.id === returnedId)
                 const needsVerification = () => {
                     const live = updates.get(returnedId)
                     const metadata = live?.metadata?.value
                     if (live?.active === false || metadata?.lifecycleState === 'archived' || readReopenReadiness(metadata)) return true
 
-                    // A list refresh can see a stop without a matching SSE event.
-                    // Compare server clocks so an unchanged archived row does not trigger verification.
-                    const latest = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
-                    if (!latest || latest === listBeforeReopen) return false
-                    const row = latest.sessions.find(session => session.id === returnedId)
-                    if (!row) return Boolean(before)
+                    // A list refresh can see a stop or deletion without SSE. Even
+                    // an identical response may omit a newly allocated replacement.
+                    const latest = queryClient.getQueryState<SessionsResponse>(queryKeys.sessions)
+                    if (!latest?.data) return false
+                    if (latest.data === listBeforeReopen?.data && latest.dataUpdateCount === listBeforeReopen.dataUpdateCount) return false
+                    const row = latest.data.sessions.find(session => session.id === returnedId)
+                    if (!row) return true
                     return !row.active && (!before
                         || row.activeAt > before.activeAt || (row.activeAt === before.activeAt && before.active)
                         || (row.metadata?.lifecycleState === 'archived' && row.metadataVersion > before.metadataVersion))

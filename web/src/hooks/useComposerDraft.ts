@@ -39,13 +39,15 @@ export async function transferReopenDraft(sourceId: string, targetId: string, ca
         const composer = getLiveComposerDraft(targetId)
         if (composer && (!canCommit || canCommit())) {
             composer.setText(getDraft(targetId))
-            const files = await getDraftAttachments(targetId)
-            if (getLiveComposerDraft(targetId) === composer) {
-                // The files have been moved locally. Upload progress belongs to the composer.
-                void composer.restoreMissingAttachments(files).catch(error => {
-                    console.warn('[composer-draft] attachment restoration failed after reopen', error)
-                })
-            }
+            // Hydration and uploads belong to the composer after the draft is accepted.
+            void getDraftAttachments(targetId).then(files => {
+                if (getLiveComposerDraft(targetId) === composer && (!canCommit || canCommit())) {
+                    return composer.restoreMissingAttachments(files)
+                }
+                return false
+            }).catch(error => {
+                console.warn('[composer-draft] attachment restoration failed after reopen', error)
+            })
         }
     }
 }

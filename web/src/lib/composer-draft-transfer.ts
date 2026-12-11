@@ -575,7 +575,9 @@ export async function transferComposerDraft(
         }
         setComposerDraftSnapshot(targetSessionId, transferredText, attachments)
         if (rollback && crossSession) {
-            await finalizeDraftAttachmentMove(targetSessionId, rollback).catch(error => {
+            // The draft has passed its final availability check. Retention is
+            // housekeeping and must not keep the reopen request pending.
+            void finalizeDraftAttachmentMove(targetSessionId, rollback).catch(error => {
                 console.warn('[composer-draft] could not prune attachment drafts after reopen', error)
             })
         }

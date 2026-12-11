@@ -154,7 +154,7 @@ for (const outcome of [
             const attachmentModule = '/src/lib/composer-attachment-drafts.ts'
             const { transferComposerDraft, persistInactiveComposerAttachments, setComposerDraftSnapshot, clearComposerDraftSnapshot } = await import(transferModule) as typeof import('../web/src/lib/composer-draft-transfer')
             const { saveDraft, getDraft } = await import(draftsModule) as typeof import('../web/src/lib/composer-drafts')
-            const { getDraftAttachments, saveDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
+            const { getDraftAttachments, moveDraftAttachments, saveDraftAttachments } = await import(attachmentModule) as typeof import('../web/src/lib/composer-attachment-drafts')
             const db = await new Promise<IDBDatabase>((resolve, reject) => {
                 const request = indexedDB.open('hapi-composer-drafts', 1)
                 request.onupgradeneeded = () => request.result.createObjectStore('attachments', { keyPath: 'sessionId' })
@@ -220,6 +220,14 @@ for (const outcome of [
             }
             await saved
             IDBObjectStore.prototype.put = put
+            if (!aborted) {
+                // The reopen can finish before retention cleanup. Wait on the
+                // target's write queue before checking the durable row count.
+                await moveDraftAttachments(targetId, sourceId, () => [], () => false).then(
+                    () => { throw new Error('Expected the probe move to be cancelled') },
+                    error => { if (error.message !== 'Draft replacement is no longer available') throw error },
+                )
+            }
             const rows = await new Promise<Array<{ sessionId: string; files: Array<{ name: string }> }>>((resolve, reject) => {
                 const transaction = db.transaction('attachments')
                 const request = transaction.objectStore('attachments').getAll()
