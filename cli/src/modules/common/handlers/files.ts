@@ -34,6 +34,8 @@ interface WriteFileResponse {
     error?: string
 }
 
+const OPTIONAL_ROOT_PROBE_BUDGET_MS = 10_000
+
 async function readFileFromRoots(path: string, workingDirectory: string, extraRoots: string[], maxBytes?: number): Promise<ReadFileResponse> {
     const cwd = resolve(workingDirectory)
     const realCwd = await realpath(cwd)
@@ -46,18 +48,30 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
     // Resolve optional directories only when needed.
     async function resolveRoot(root: typeof roots[number]): Promise<string | null> {
         if (root.realPath !== undefined) return root.realPath
+        let timeout: ReturnType<typeof setTimeout> | undefined
         try {
-            const canonical = await realpath(root.path)
-            root.realPath = (await stat(canonical)).isDirectory() ? canonical : null
+            // Divide the request budget equally so a stalled root leaves time
+            // for later roots without changing their lookup order.
+            root.realPath = await Promise.race([
+                (async () => {
+                    const canonical = await realpath(root.path)
+                    return (await stat(canonical)).isDirectory() ? canonical : null
+                })(),
+                new Promise<null>(resolve => {
+                    timeout = setTimeout(() => resolve(null), OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1))
+                })
+            ])
         } catch {
             root.realPath = null
+        } finally {
+            clearTimeout(timeout)
         }
         return root.realPath
     }
 
     const attempted: string[] = []
     const fail = (reason: string): Error => new Error(`${reason}. Tried: ${attempted.map(p => JSON.stringify(p)).join(', ')}`)
-    let permissionError: string | undefined
+    let lookupError: string | undefined
     let fileTypeError: string | undefined
 
     for (const root of isAbsolute(path) ? [roots[0]] : roots) {
@@ -114,14 +128,14 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code
             if (code === 'ENOENT' || code === 'ENOTDIR') continue
-            if (code === 'EACCES' || code === 'EPERM') {
-                permissionError ??= getErrorMessage(error, 'Failed to read file')
+            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') {
+                lookupError ??= getErrorMessage(error, 'Failed to read file')
                 continue
             }
             throw fail(getErrorMessage(error, 'Failed to read file'))
         }
     }
-    throw fail(permissionError ?? fileTypeError ?? 'File not found (ENOENT)')
+    throw fail(lookupError ?? fileTypeError ?? 'File not found (ENOENT)')
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
