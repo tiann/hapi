@@ -244,6 +244,49 @@ export async function probeDisplayLinksPaintBase(
 }
 
 /**
+ * Ask the selected listener whether it accepts this terminal's credential.
+ * Does not paint a card. A missing token cannot be proven accepted.
+ */
+export async function probeDisplayLinksCredentialAccepted(
+    paintBase: string,
+    expectedSessionId: string,
+    token: string,
+    fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+    const expected = expectedSessionId.trim()
+    if (!expected) {
+        throw new Error('display-links credential probe requires a session id')
+    }
+    if (!token) {
+        throw new Error('display-links credential probe requires a token')
+    }
+    const origin = assertDisplayLinksPaintBase(paintBase)
+    const url = new URL(DISPLAY_LINKS_LOCAL_PATH, origin).toString()
+    const response = await fetchImpl(url, {
+        method: 'GET',
+        redirect: 'error',
+        headers: { [DISPLAY_LINKS_TOKEN_HEADER]: token },
+        signal: AbortSignal.timeout(750),
+    })
+    if (response.status === 401) {
+        throw new Error('display-links listener rejected this terminal credential')
+    }
+    if (!response.ok) {
+        throw new Error(`display-links credential probe HTTP ${response.status}`)
+    }
+    let body: unknown
+    try {
+        body = await response.json()
+    } catch {
+        throw new Error('display-links credential probe response is not JSON')
+    }
+    const record = body && typeof body === 'object' ? body as Record<string, unknown> : null
+    if (!record || record.ok !== true || record.sessionId !== expected || record.credential !== 'accepted') {
+        throw new Error('display-links listener did not accept this terminal credential')
+    }
+}
+
+/**
  * Loopback metadata is queued at listener start — a session GET can race ahead
  * of the hub acknowledgement, or still report a closed listener's URL after
  * reopen. Boundedly refresh until a reachable paint URL appears.

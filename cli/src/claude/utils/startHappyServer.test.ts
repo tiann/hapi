@@ -1445,6 +1445,25 @@ describe('startHappyServer display_links', () => {
         expect(res.ok).toBe(true)
         expect(await res.json()).toEqual({ ok: true, sessionId: TEST_SESSION_ID })
         expect(sendAgentMessage).not.toHaveBeenCalled()
+        const { DISPLAY_LINKS_TOKEN_HEADER, readDisplayLinksToken } = await import('./displayLinksAuth')
+        const token = readDisplayLinksToken(TEST_SESSION_ID)
+        expect(token).toBeTruthy()
+        const accepted = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+            method: 'GET',
+            headers: { [DISPLAY_LINKS_TOKEN_HEADER]: token! },
+        })
+        expect(accepted.ok).toBe(true)
+        expect(await accepted.json()).toEqual({
+            ok: true,
+            sessionId: TEST_SESSION_ID,
+            credential: 'accepted',
+        })
+        const rejected = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+            method: 'GET',
+            headers: { [DISPLAY_LINKS_TOKEN_HEADER]: 'other-home-token' },
+        })
+        expect(rejected.status).toBe(401)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
     })
 
     it('paints via POST /display-links local handler even when MCP discovery is off', async () => {
@@ -1564,6 +1583,21 @@ describe('startHappyServer display_links', () => {
         expect(sendAgentMessage).not.toHaveBeenCalled()
         const token = readDisplayLinksToken(TEST_SESSION_ID)
         expect(token).toBeTruthy()
+        const accepted = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server!.url), {
+            method: 'GET',
+            headers: { [DISPLAY_LINKS_TOKEN_HEADER]: token! },
+        })
+        expect(await accepted.json()).toEqual({
+            ok: true,
+            sessionId: TEST_SESSION_ID,
+            credential: 'accepted',
+        })
+        const rejected = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server!.url), {
+            method: 'GET',
+            headers: { [DISPLAY_LINKS_TOKEN_HEADER]: 'other-home-token' },
+        })
+        expect(rejected.status).toBe(401)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
         const href = 'https://example.com/local'
         const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server!.url), {
             method: 'POST',

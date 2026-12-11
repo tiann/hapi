@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -162,6 +162,8 @@ describe('runDoctorInlineMedia output', () => {
     function stubDedicatedOnlySession(options: {
         sessionId: string
         health?: { ok: boolean, sessionId: string } | 'refuse'
+        acceptToken?: string
+        rejectCredential?: boolean
     }): void {
         vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
             const url = String(input)
@@ -195,11 +197,39 @@ describe('runDoctorInlineMedia output', () => {
                 if (options.health === 'refuse') {
                     throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4555'), { code: 'ECONNREFUSED' })
                 }
+                const headers = new Headers(init?.headers)
+                const presented = headers.get('x-hapi-display-links-token')
+                if (presented) {
+                    const expected = options.acceptToken ?? 'terminal-token'
+                    if (options.rejectCredential || presented !== expected) {
+                        return new Response(JSON.stringify({ ok: false, error: 'unauthorized' }), { status: 401 })
+                    }
+                    return jsonResponse({
+                        ok: true,
+                        sessionId: options.sessionId,
+                        credential: 'accepted',
+                    })
+                }
                 const health = options.health ?? { ok: true, sessionId: options.sessionId }
                 return jsonResponse(health)
             }
             return new Response(`unexpected request: ${url}`, { status: 404 })
         }))
+    }
+
+    function withTerminalCredential(sessionId: string, token = 'terminal-token'): { home: string, previousHome: string | undefined } {
+        const previousHome = process.env.HAPI_HOME
+        const home = mkdtempSync(join(tmpdir(), 'hapi-doctor-token-'))
+        mkdirSync(join(home, 'sessions', sessionId), { recursive: true })
+        writeFileSync(join(home, 'sessions', sessionId, 'display-links.token'), `${token}\n`, { mode: 0o600 })
+        process.env.HAPI_HOME = home
+        return { home, previousHome }
+    }
+
+    function restoreHome(home: string, previousHome: string | undefined): void {
+        if (previousHome === undefined) delete process.env.HAPI_HOME
+        else process.env.HAPI_HOME = previousHome
+        rmSync(home, { recursive: true, force: true })
     }
 
     it('lists a dedicated listener as advertised when the current terminal has no owning session', async () => {
@@ -222,14 +252,22 @@ describe('runDoctorInlineMedia output', () => {
         const sessionId = '89ed118d-1111-2222-3333-444455556666'
         process.env.HAPI_SESSION_ID = sessionId
         delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const cred = withTerminalCredential(sessionId)
         stubDedicatedOnlySession({ sessionId, health: { ok: true, sessionId } })
 
-        const code = await runDoctorInlineMedia()
-        const text = stripAnsi(output.join('\n'))
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
 
-        expect(text).toContain('http://127.0.0.1:4555/')
-        expect(text).toContain('Inline media path available')
-        expect(code).toBe(0)
+            expect(text).toContain('http://127.0.0.1:4555/')
+            expect(text).toContain('Display-links publish readiness')
+            expect(text).toContain('owning session resolved')
+            expect(text).toContain('listener accepts this terminal credential')
+            expect(text).toContain('Inline media path available')
+            expect(code).toBe(0)
+        } finally {
+            restoreHome(cred.home, cred.previousHome)
+        }
     })
 
     it('uses the Cursor origin chat when HAPI_SESSION_ID names a worker row', async () => {
@@ -237,14 +275,45 @@ describe('runDoctorInlineMedia output', () => {
         const workerId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
         process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = chatId
         process.env.HAPI_SESSION_ID = workerId
+        const cred = withTerminalCredential(chatId)
         stubDedicatedOnlySession({ sessionId: chatId, health: { ok: true, sessionId: chatId } })
 
-        const code = await runDoctorInlineMedia()
-        const text = stripAnsi(output.join('\n'))
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
 
-        expect(text).toContain('http://127.0.0.1:4555/')
-        expect(text).toContain('Inline media path available')
-        expect(code).toBe(0)
+            expect(text).toContain('http://127.0.0.1:4555/')
+            expect(text).toContain('Inline media path available')
+            expect(code).toBe(0)
+        } finally {
+            restoreHome(cred.home, cred.previousHome)
+        }
+    })
+
+    it('does not claim publishing when a reachable listener rejects this terminal credential', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const cred = withTerminalCredential(sessionId, 'other-home-token')
+        stubDedicatedOnlySession({
+            sessionId,
+            health: { ok: true, sessionId },
+            acceptToken: 'listener-token',
+        })
+
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
+
+            expect(text).toContain('http://127.0.0.1:4555/')
+            expect(text).toMatch(/reachable/i)
+            expect(text).toMatch(/does not accept this terminal credential/i)
+            expect(text).not.toContain('Inline media path available')
+            expect(text).not.toContain('Shell publishing is available from this terminal')
+            expect(code).not.toBe(0)
+        } finally {
+            restoreHome(cred.home, cred.previousHome)
+        }
     })
 
     it('reports listener reachability without claiming publishing when the credential is not ready', async () => {

@@ -39,6 +39,7 @@ import {
     DISPLAY_LINKS_MCP_AUTH_ARG,
     DisplayLinksUnauthorizedError,
     createDisplayLinksCredentialSource,
+    readDisplayLinksRequestToken,
 } from '@/claude/utils/displayLinksAuth';
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -213,6 +214,34 @@ async function readRequestJsonBody(req: IncomingMessage, maxBytes = DISPLAY_LINK
 }
 
 /**
+ * Unauthenticated GET is reachability only. A GET that presents the terminal
+ * credential reports whether this listener accepts it, without painting a card.
+ */
+function answerDisplayLinksHealth(
+    req: IncomingMessage,
+    res: { writeHead: (status: number, headers?: Record<string, string>) => void; end: (body?: string) => void },
+    sessionId: string,
+    credentials: { authorizeRequest(req: IncomingMessage): void },
+): void {
+    const presented = readDisplayLinksRequestToken(req)
+    if (!presented) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, sessionId }));
+        return;
+    }
+    try {
+        credentials.authorizeRequest(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, sessionId, credential: 'accepted' }));
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const status = error instanceof DisplayLinksUnauthorizedError ? 401 : 400;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: message }));
+    }
+}
+
+/**
  * Thin session-scoped loopback for shell display-links. Publishes
  * hapiDisplayLinksUrl (not hapiMcpUrl) so remote HappyServer handoffs cannot
  * strand shell callers. MCP discovery stays off because no tools are registered.
@@ -232,8 +261,7 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
             // Health GET before anything else — shell probes must not publish a card
             // and must identify this session so a reused port cannot pass.
             if (req.method === 'GET' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, sessionId: client.sessionId }));
+                answerDisplayLinksHealth(req, res, client.sessionId, displayLinksCredentials);
                 return;
             }
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
@@ -1244,8 +1272,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             // Shell probe health — must run before MCP dispatch so GET does not
             // create a transport / link_pr visibility callback (unused state).
             if (req.method === 'GET' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, sessionId: client.sessionId }));
+                answerDisplayLinksHealth(req, res, client.sessionId, displayLinksCredentials);
                 return;
             }
             // Shell fallback (all flavors): session-bound local handler, not MCP.

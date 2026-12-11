@@ -12,8 +12,96 @@ import { isBunCompiled, projectPath } from '@/projectPath'
 import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
 import { assertValidDisplayLinksHubUrl, buildDisplayLinksToolName } from '@hapi/protocol'
 import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
-import { displayLinksCredentialAccessible } from '@/claude/utils/displayLinksAuth'
-import { probeDisplayLinksPaintBase } from '@/commands/displayLinks'
+import { displayLinksCredentialAccessible, readDisplayLinksToken } from '@/claude/utils/displayLinksAuth'
+import { probeDisplayLinksCredentialAccepted, probeDisplayLinksPaintBase } from '@/commands/displayLinks'
+
+/**
+ * Conditions under which doctor may report display-links publishable from the
+ * current terminal. A missing precondition is a failed item in this list.
+ */
+export const DISPLAY_LINKS_PUBLISH_CONDITIONS = [
+    'owningSessionResolved',
+    'listenerAdvertised',
+    'listenerReachable',
+    'credentialAccessible',
+    'credentialAccepted',
+] as const
+
+export type DisplayLinksPublishCondition = (typeof DISPLAY_LINKS_PUBLISH_CONDITIONS)[number]
+
+export type DisplayLinksPublishReadiness = {
+    owningSessionId: string | null
+    conditions: Record<DisplayLinksPublishCondition, boolean>
+    publishable: boolean
+}
+
+const DISPLAY_LINKS_PUBLISH_LABELS: Record<DisplayLinksPublishCondition, string> = {
+    owningSessionResolved: 'owning session resolved',
+    listenerAdvertised: 'listener advertised for the owning session',
+    listenerReachable: 'listener reachable and identifies the owning session',
+    credentialAccessible: 'session credential readable or mintable from this home',
+    credentialAccepted: 'listener accepts this terminal credential',
+}
+
+function emptyPublishConditions(): Record<DisplayLinksPublishCondition, boolean> {
+    return {
+        owningSessionResolved: false,
+        listenerAdvertised: false,
+        listenerReachable: false,
+        credentialAccessible: false,
+        credentialAccepted: false,
+    }
+}
+
+export async function evaluateDisplayLinksPublishReadiness(
+    bridges: Array<{ id: string, hapiDisplayLinksUrl?: string | null }>,
+    owningSessionId: string | null = resolveDisplayLinksOwningSessionId(),
+): Promise<DisplayLinksPublishReadiness> {
+    const conditions = emptyPublishConditions()
+    const owningId = owningSessionId?.trim() || null
+    conditions.owningSessionResolved = Boolean(owningId)
+    if (!owningId) {
+        return { owningSessionId: null, conditions, publishable: false }
+    }
+
+    const advertised = bridges.find((bridge) => bridge.id === owningId && Boolean(bridge.hapiDisplayLinksUrl))
+    conditions.listenerAdvertised = Boolean(advertised?.hapiDisplayLinksUrl)
+    if (!advertised?.hapiDisplayLinksUrl) {
+        return { owningSessionId: owningId, conditions, publishable: false }
+    }
+
+    try {
+        await probeDisplayLinksPaintBase(advertised.hapiDisplayLinksUrl, owningId)
+        conditions.listenerReachable = true
+    } catch {
+        return { owningSessionId: owningId, conditions, publishable: false }
+    }
+
+    conditions.credentialAccessible = displayLinksCredentialAccessible(owningId)
+    if (!conditions.credentialAccessible) {
+        return { owningSessionId: owningId, conditions, publishable: false }
+    }
+
+    let token: string | null = null
+    try {
+        token = readDisplayLinksToken(owningId)
+    } catch {
+        token = null
+    }
+    if (!token) {
+        return { owningSessionId: owningId, conditions, publishable: false }
+    }
+
+    try {
+        await probeDisplayLinksCredentialAccepted(advertised.hapiDisplayLinksUrl, owningId, token)
+        conditions.credentialAccepted = true
+    } catch {
+        conditions.credentialAccepted = false
+    }
+
+    const publishable = DISPLAY_LINKS_PUBLISH_CONDITIONS.every((name) => conditions[name])
+    return { owningSessionId: owningId, conditions, publishable }
+}
 
 export type InlineMediaDoctorCheck = {
     ok: boolean
@@ -313,32 +401,23 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(chalk.gray('  3. Image shell fallback unavailable (packaged install / no repo checkout) — use MCP display_image / display_video / display_media'))
     }
 
-    // Advertised metadata is not current-terminal availability. Shell publishing
-    // is usable here only when the owning chat resolves and health confirms it.
-    const owningId = resolveDisplayLinksOwningSessionId()
-    let shellUsableHere = false
-    let listenerReachable = false
-    if (owningId) {
-        for (const bridge of withDisplayLinks) {
-            if (bridge.id !== owningId || !bridge.hapiDisplayLinksUrl) continue
-            try {
-                await probeDisplayLinksPaintBase(bridge.hapiDisplayLinksUrl, owningId)
-                listenerReachable = true
-                // Health proves the listener answers. Publishing also needs the
-                // session credential to be readable or mintable from this home.
-                if (displayLinksCredentialAccessible(owningId)) {
-                    shellUsableHere = true
-                }
-                break
-            } catch {
-                // Stale, unreachable, or another session's listener stays advertised only.
-            }
-        }
+    // Advertised metadata is not current-terminal availability. Doctor reports
+    // publishable only when every enumerated condition holds.
+    const readiness = await evaluateDisplayLinksPublishReadiness(withDisplayLinks)
+    const shellUsableHere = readiness.publishable
+    const listenerReachable = readiness.conditions.listenerReachable
+    console.log(chalk.bold('\nDisplay-links publish readiness'))
+    for (const name of DISPLAY_LINKS_PUBLISH_CONDITIONS) {
+        const passed = readiness.conditions[name]
+        const mark = passed ? chalk.green('✓') : chalk.yellow('○')
+        console.log(`  ${mark} ${DISPLAY_LINKS_PUBLISH_LABELS[name]}`)
     }
     if (shellUsableHere) {
         console.log(chalk.green('  Shell publishing is available from this terminal for the owning session.'))
-    } else if (listenerReachable) {
+    } else if (listenerReachable && !readiness.conditions.credentialAccessible) {
         console.log(chalk.yellow('  Dedicated display-links listener is reachable, but the session credential is not ready.'))
+    } else if (listenerReachable && !readiness.conditions.credentialAccepted) {
+        console.log(chalk.yellow('  Dedicated display-links listener is reachable, but it does not accept this terminal credential.'))
     }
 
     // Core health: hub auth plus a live MCP bridge, a confirmed shell listener, or

@@ -24,6 +24,7 @@ import {
     looksLikeHref,
     MISSING_OWNING_SESSION_STAMP_ERROR,
     parseDisplayLinksArgs,
+    probeDisplayLinksCredentialAccepted,
     probeDisplayLinksPaintBase,
     resolveDisplayLinksPaintBaseWithRetry,
 } from './displayLinks'
@@ -483,6 +484,54 @@ describe('probeDisplayLinksPaintBase', () => {
         await expect(
             probeDisplayLinksPaintBase('http://127.0.0.1:9/', 's1', fetchImpl as unknown as typeof fetch),
         ).rejects.toBe(timeout)
+    })
+})
+
+describe('probeDisplayLinksCredentialAccepted', () => {
+    it('accepts a listener response that validates the terminal credential', async () => {
+        const fetchImpl = vi.fn().mockResolvedValue(new Response(
+            JSON.stringify({ ok: true, sessionId: 's1', credential: 'accepted' }),
+            { status: 200 },
+        ))
+        await probeDisplayLinksCredentialAccepted(
+            'http://127.0.0.1:4242/',
+            's1',
+            'terminal-token',
+            fetchImpl as unknown as typeof fetch,
+        )
+        expect(fetchImpl).toHaveBeenCalledWith(
+            'http://127.0.0.1:4242/display-links',
+            expect.objectContaining({
+                method: 'GET',
+                headers: { 'x-hapi-display-links-token': 'terminal-token' },
+            }),
+        )
+    })
+
+    it('rejects a listener that refuses the terminal credential', async () => {
+        const fetchImpl = vi.fn().mockResolvedValue(new Response(
+            JSON.stringify({ ok: false, error: 'unauthorized' }),
+            { status: 401 },
+        ))
+        await expect(probeDisplayLinksCredentialAccepted(
+            'http://127.0.0.1:4242/',
+            's1',
+            'other-home-token',
+            fetchImpl as unknown as typeof fetch,
+        )).rejects.toThrow(/rejected this terminal credential/)
+    })
+
+    it('rejects unauthenticated health JSON as credential acceptance', async () => {
+        const fetchImpl = vi.fn().mockResolvedValue(new Response(
+            JSON.stringify({ ok: true, sessionId: 's1' }),
+            { status: 200 },
+        ))
+        await expect(probeDisplayLinksCredentialAccepted(
+            'http://127.0.0.1:4242/',
+            's1',
+            'terminal-token',
+            fetchImpl as unknown as typeof fetch,
+        )).rejects.toThrow(/did not accept this terminal credential/)
     })
 })
 
