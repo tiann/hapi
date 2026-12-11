@@ -161,6 +161,15 @@ Clients (Web/PWA · iOS · Android · Telegram)
 hapi zcode                                    # 启动远程 ZCode 会话
 HAPI_ZCODE_INTEGRATION=1 vitest run src/zcode/zcodeBackend.integration.test.ts  # 集成测试
 
+# Desktop attach(遥控常驻桌面会话,§15)
+node ~/.local/bin/zcode-attach.mjs            # PTY runner;RESUME_ID env 换会话;cmd-resume.txt 控制
+
+# git push 应急路(2026-12-11 起 github.com SNI 黑洞:A 记录 20.6.7.17 TCP 死;
+# 直连/代理双断时走 SSH——ssh.github.com:443 无 SNI 可活;deploy key master-push-20261211,
+# 私钥 ~/.ssh/id_ed25519_github;PAT 传 key 走 api.github.com(repo scope 够))
+GIT_SSH_COMMAND="ssh -i ~/.ssh/id_ed25519_github -o IdentitiesOnly=yes" \
+  git push ssh://git@ssh.github.com:443/zealotq/hapi.git feat/zcode-flavor
+
 # Hub(master)
 systemctl --user status hapi-hub.service
 curl -X POST localhost:3006/api/sessions/:id/messages -d '{"text":"...","localId":"..."}'
