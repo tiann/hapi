@@ -26,13 +26,15 @@ Fork and rewind use each agent's own history API, so support depends on the agen
 | Grok Build | Yes¹ | Yes¹ | Yes¹ | — | — |
 | OpenCode | v2 only¹ | v2 only¹ | v2 only¹ | — | — |
 | Pi | Yes¹ | Yes¹ | Yes¹ | — | — |
-| Gemini, Kimi, Copilot, Cursor, Antigravity, DeepSeek Harness | — | — | — | — | — |
+| Cursor Agent (ACP) | Yes¹ | Checkpoints¹ | Checkpoints¹ | — | — |
+| Gemini, Kimi, Copilot, Antigravity, DeepSeek Harness | — | — | — | — | — |
 
 ¹ Detected when the session starts. HAPI shows the control only if the installed agent version provides the API:
 
 - **Grok Build:** its fork and rewind extension methods.
 - **OpenCode:** the v2 history API. OpenCode v1 never gets these controls. Rewind also needs v2's staged revert endpoints.
 - **Pi:** its fork and history-entry RPC commands. HAPI's code assumes Pi 0.83 or later.
+- **Cursor Agent:** local ACP store (`acp-sessions/<id>/store.db` v1). HAPI copies it; it never edits the original. Checkpoints appear when the store root moves during a prompt. Worktree / add-dir sessions hide the controls.
 
 Export works for every session, whatever the agent.
 
@@ -72,7 +74,7 @@ HAPI refuses a fork, apart from the Codex cases above, when:
 
 ## Rewind
 
-**Rewind** appears on user messages for Grok Build, OpenCode v2 and Pi. It removes that message and everything after it from the session, both in the agent's native history and in HAPI's transcript. You then continue from the turn before it. After you confirm, the chat refreshes to the shortened history.
+**Rewind** appears on user messages for Grok Build, OpenCode v2, Pi and Cursor ACP sessions. It removes that message and everything after it from the session, both in the agent's native history and in HAPI's transcript. You then continue from the turn before it. After you confirm, the chat refreshes to the shortened history.
 
 ::: warning
 Rewind permanently deletes the later conversation, and files are not restored. To keep the original, fork instead.
