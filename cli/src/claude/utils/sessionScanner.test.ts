@@ -314,4 +314,42 @@ describe('sessionScanner', () => {
       await rm(worktreeDir, { recursive: true, force: true })
     }
   }, 30000)
+
+  it('reports /rename titles separately from messages, only for the active session', async () => {
+    const titles: Array<[string, boolean]> = []
+    const oldId = 'aaaaaaaa-0000-0000-0000-000000000001'
+    const newId = 'aaaaaaaa-0000-0000-0000-000000000002'
+    const oldFile = join(projectDir, `${oldId}.jsonl`)
+    const newFile = join(projectDir, `${newId}.jsonl`)
+    const title = (customTitle: string, sessionId: string) =>
+      JSON.stringify({ type: 'custom-title', customTitle, sessionId }) + '\n'
+    const user = (uuid: string) => JSON.stringify({ type: 'user', uuid, message: { content: uuid } }) + '\n'
+
+    await writeFile(oldFile, user('u1') + title('Before HAPI', oldId))
+    scanner = await createSessionScanner({
+      sessionId: oldId,
+      workingDirectory: testDir,
+      onMessage: (msg) => collectedMessages.push(msg),
+      customTitles: {
+        seed: (t) => titles.push([t!, true]),
+        observe: (t) => titles.push([t!, false])
+      }
+    })
+    expect(titles).toEqual([['Before HAPI', true]])
+
+    await appendFile(oldFile, title('Renamed', oldId) + user('u2'))
+    await vi.waitFor(() => expect(titles).toEqual([['Before HAPI', true], ['Renamed', false]]))
+    expect(collectedMessages.map((m) => m.type)).toEqual(['user'])
+
+    // After rotation the old transcript is still scanned as pending, but its
+    // late titles must not rename the new active session.
+    await writeFile(newFile, user('u3') + title('Copied', newId))
+    scanner.onNewSession(newId)
+    await vi.waitFor(() => expect(titles.at(-1)).toEqual(['Copied', true]))
+    await appendFile(oldFile, title('Stale', oldId))
+    await appendFile(newFile, title('Fresh', newId))
+    await vi.waitFor(() => expect(titles.at(-1)).toEqual(['Fresh', false]))
+    // 'Fresh' was appended after the first read of the new file, so it is a live rename.
+    expect(titles.map(([t]) => t)).not.toContain('Stale')
+  })
 })
