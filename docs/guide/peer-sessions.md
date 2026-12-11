@@ -107,11 +107,13 @@ The web and iOS session lists show members under their leader. See [Session list
 
 Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
 
+When an active member stays blocked on a permission or question request for a minute, the hub posts one `[hapi notice]` message into the leader's session (waking it if inactive) naming the member and the request. The approval itself stays in the member's session for the user to answer.
+
 HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
 
 ### Leader skill
 
-Any session that spawns peers leads a group, but how it leads is up to its instructions. The HAPI repository ships a skill, `hapi-group-leader`, that turns a session into a coordinator: it splits your work into tasks, hands each one to a member with `spawn_peer` (in a worktree, waiting for the reply), asks members to answer with any decisions they need from you, a result, and the evidence for it, and reports back to you with a link to each member.
+Any session that spawns peers leads a group, but how it leads is up to its instructions. The HAPI repository ships a skill, `hapi-group-leader`, that turns a session into a coordinator: it splits your work into tasks, hands each one to a member with `spawn_peer` (in a worktree, with the hub waiting for the reply), asks members to answer with any decisions they need from you, a result, and the evidence for it, and reports back to you with a link to each member.
 
 Install it on each machine that runs agents, with the [`skills`](https://github.com/vercel-labs/skills) CLI:
 
@@ -127,7 +129,7 @@ Start a session in the project yourself, then send the skill followed by the wor
 $hapi-group-leader Ship the 0.37 release: fix the login redirect bug, add tests for session groups, update the peer guide.
 ```
 
-If the leader session was restarted while members were working, ask it for a status check: replies it was waiting for are not delivered after a restart, and the skill has it read the members directly.
+The hub holds the wait for each member's reply, so a reply still arrives if the leader session was restarted while members were working. When you ask the leader for a status check, it reads the members it has not heard from directly.
 
 In the web composer, type `$` to pick the skill from the list. The iOS and Android apps have no skill picker; type the message as shown. A session started before the skill was installed may need a restart to see it.
 

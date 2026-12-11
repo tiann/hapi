@@ -44,6 +44,7 @@ import {
     waitUntilSessionActive,
 } from './sessionJobWake'
 import { SessionReceiptService } from './sessionReceiptService'
+import { GroupMemberWaitingNoticeService, MEMBER_WAITING_NOTICE_DELAY_MS } from './groupMemberWaitingNotice'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
@@ -128,6 +129,13 @@ const NOTIFY_REWIND_MESSAGE_SCAN = 60
 
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
+
+function resolveMemberWaitingNoticeDelayMs(): number {
+    const raw = process.env.HAPI_MEMBER_WAITING_NOTICE_DELAY_MS?.trim()
+    if (!raw) return MEMBER_WAITING_NOTICE_DELAY_MS
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : MEMBER_WAITING_NOTICE_DELAY_MS
+}
 
 export type { Session, SyncEvent } from '@hapi/protocol/types'
 export type { Machine } from './machineCache'
@@ -537,6 +545,7 @@ export class SyncEngine {
 
     stop(): void {
         this.receiptService?.dispose()
+        this.memberWaitingNoticeService?.dispose()
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
         if (this.inactivityTimer) {
@@ -580,18 +589,47 @@ export class SyncEngine {
         return this.receiptService
     }
 
+    // ---- Group member waiting notices ----------------------------------------
+    private memberWaitingNoticeService: GroupMemberWaitingNoticeService | null = null
+
     /**
-     * Start a session a reply is waiting for, if it is not running: the same
-     * door a job's wake goes through. True once it is active, or when it was
-     * already; false when it could not be started now, or did not come up in
-     * time — the reply then waits for the machine to report in.
+     * Watches active group members that stay blocked on a permission or question
+     * request and posts one short notice into their leader's session.
+     */
+    get groupMemberWaitingNotices(): GroupMemberWaitingNoticeService {
+        this.memberWaitingNoticeService ??= new GroupMemberWaitingNoticeService({
+            store: this.store,
+            getSession: (sessionId) => this.sessionCache.getSession(sessionId) ?? null,
+            getSessions: () => this.sessionCache.getSessions(),
+            wake: (sessionId) => this.wakeForReceipt(sessionId),
+            sendMessage: (sessionId, payload) => this.sendMessage(sessionId, { ...payload, sentFrom: 'hapi-system' }),
+            delayMs: resolveMemberWaitingNoticeDelayMs(),
+            log: (message, detail) => console.warn(message, detail)
+        })
+        return this.memberWaitingNoticeService
+    }
+
+    /**
+     * Start a session the hub has something to post into (a reply or a notice),
+     * if it is not running: the same door a job's wake goes through. True once
+     * it is active, or when it was already; false when it could not be started
+     * now, or did not come up in time — what is waiting then waits for the
+     * machine to report in.
      */
     private async wakeForReceipt(sessionId: string): Promise<boolean> {
         const session = this.sessionCache.getSession(sessionId)
         const namespace = session?.namespace
         if (!session || !namespace) return false
         if (session.active) return true
-        const resume = await this.resumeSession(sessionId, namespace)
+        // A session that an OpenCode `/clear` continued in a replacement is not resumed: that is refused.
+        // The replacement is the session now, so that is what is started.
+        const replacedBy = session.metadata?.supersededBySessionId
+        const toStart = replacedBy && replacedBy !== session.id
+            ? this.sessionCache.getSession(replacedBy)
+            : session
+        if (!toStart) return false
+        if (toStart.active) return true
+        const resume = await this.resumeSession(toStart.id, namespace)
         if (resume.type !== 'success') return false
         return waitUntilSessionActive({
             getActive: () => this.sessionCache.getSession(resume.sessionId)?.active === true,
@@ -617,13 +655,15 @@ export class SyncEngine {
      * ahead of it.
      */
     private observeWatchedState(sessionId: string, before: WatchedState, after: Session | undefined): void {
-        if (!this.receiptService) return
-        const next = this.snapshotWatchedState(after)
-        this.receiptService.observe(sessionId, {
-            thinking: next.thinking,
-            active: next.active,
-            ...(after ? sessionWork(after) : { blocked: false, background: false })
-        })
+        if (this.receiptService) {
+            const next = this.snapshotWatchedState(after)
+            this.receiptService.observe(sessionId, {
+                thinking: next.thinking,
+                active: next.active,
+                ...(after ? sessionWork(after) : { blocked: false, background: false })
+            })
+        }
+        this.groupMemberWaitingNotices.observe(sessionId)
     }
 
     subscribe(listener: SyncEventListener): () => void {
@@ -1870,6 +1910,7 @@ export class SyncEngine {
                 this.requeuePendingJobTerminalWakes()
                 // And receipts that were waiting for a session on it.
                 this.receiptService?.retryPending()
+                this.memberWaitingNoticeService?.retryDeferred()
             }
             return
         }
@@ -2972,6 +3013,7 @@ export class SyncEngine {
             this.requeuePendingJobTerminalWakes()
             // And receipts that were waiting for a session on it.
             this.receiptService?.retryPending()
+            this.memberWaitingNoticeService?.retryDeferred()
         }
     }
 
@@ -3040,6 +3082,7 @@ export class SyncEngine {
         this.messageService.releaseMatureScheduledMessages(Date.now(), held)
         void this.reconcileOpenCodeClears()
         this.reconcileDerivedToolWork()
+        this.groupMemberWaitingNotices.sweep()
     }
 
     /**
