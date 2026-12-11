@@ -2724,6 +2724,7 @@ export class SessionCache {
         this.sessions.delete(sessionId)
         this.lastBroadcastAtBySessionId.delete(sessionId)
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
+        this.inputCompactionDeferredSessionIds.delete(sessionId)
         this.pendingThinkingUntilBySessionId.delete(sessionId)
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)

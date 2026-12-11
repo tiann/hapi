@@ -103,6 +103,34 @@ describe('SessionCache answered request inputs', () => {
         }
     })
 
+    it('clears deferred input compaction when deleting a session', async () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('legacy-deleted', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const callId = 'call-deleted'
+        store.messages.addMessage(stored.id, claudeCall(callId, question))
+        const db = (store as unknown as { db: RawDb }).db
+        db.run(
+            'UPDATE sessions SET agent_state = ? WHERE id = ?',
+            JSON.stringify({
+                requests: {},
+                completedRequests: {
+                    [callId]: { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }),
+            stored.id
+        )
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        cache.reloadAll()
+        const deferredIds = (cache as unknown as { inputCompactionDeferredSessionIds: Set<string> }).inputCompactionDeferredSessionIds
+        expect(deferredIds.has(stored.id)).toBe(true)
+
+        await cache.deleteSession(stored.id)
+
+        expect(deferredIds.has(stored.id)).toBe(false)
+        store.close()
+    })
+
     it('does not build the tool-call input index when no stored entry carries a copied input', () => {
         const store = new Store(':memory:')
         const stored = store.sessions.getOrCreateSession('cache-index-skip', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
