@@ -1,4 +1,5 @@
 import { RawJSONLines, RawJSONLinesSchema } from "../types";
+import { customTitleOf, type CustomTitleSync } from "./customTitle";
 import { basename, dirname } from "node:path";
 import { open, stat } from "node:fs/promises";
 import { logger } from "@/ui/logger";
@@ -17,16 +18,16 @@ const INTERNAL_CLAUDE_EVENT_TYPES = new Set([
     'queue-operation',
 ]);
 
-export async function createSessionScanner(opts: {
+type SessionScannerOptions = {
     sessionId: string | null;
     workingDirectory: string;
     onMessage: (message: RawJSONLines) => void;
-}) {
-    const scanner = new ClaudeSessionScanner({
-        sessionId: opts.sessionId,
-        workingDirectory: opts.workingDirectory,
-        onMessage: opts.onMessage
-    });
+    /** Receives Claude Code `/rename` titles: seed() for ones already written before the scanner read them. */
+    customTitles?: Pick<CustomTitleSync, 'seed' | 'observe'>;
+};
+
+export async function createSessionScanner(opts: SessionScannerOptions) {
+    const scanner = new ClaudeSessionScanner(opts);
 
     await scanner.start();
 
@@ -46,19 +47,24 @@ export type SessionScanner = ReturnType<typeof createSessionScanner>;
 class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
     private readonly projectDir: string;
     private readonly onMessage: (message: RawJSONLines) => void;
+    private readonly customTitles?: Pick<CustomTitleSync, 'seed' | 'observe'>;
     private readonly finishedSessions = new Set<string>();
     private readonly pendingSessions = new Set<string>();
     private currentSessionId: string | null;
     private readonly scannedSessions = new Set<string>();
+    // Sessions whose transcript was read at least once, under any path. Titles on
+    // a session's first read predate HAPI; a relocated file is not a first read.
+    private readonly titleBaselined = new Set<string>();
     // Subagent transcript path → spawning Agent/Task tool_use id, from its meta.json.
     private readonly subagentParents = new Map<string, string>();
     // Session id → transcript path, once Claude Code has relocated it.
     private readonly sessionFiles = new Map<string, string>();
 
-    constructor(opts: { sessionId: string | null; workingDirectory: string; onMessage: (message: RawJSONLines) => void }) {
+    constructor(opts: SessionScannerOptions) {
         super({ intervalMs: 3000 });
         this.projectDir = getProjectPath(opts.workingDirectory);
         this.onMessage = opts.onMessage;
+        this.customTitles = opts.customTitles;
         this.currentSessionId = opts.sessionId;
     }
 
@@ -88,7 +94,11 @@ class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
             return;
         }
         const sessionFile = await this.resolveSessionFile(this.currentSessionId);
-        const { events, nextCursor } = await readSessionLog(sessionFile, 0);
+        const { events, nextCursor, customTitle } = await readSessionLog(sessionFile, 0);
+        this.titleBaselined.add(this.currentSessionId);
+        if (customTitle) {
+            this.customTitles?.seed(customTitle);
+        }
         logger.debug(`[SESSION_SCANNER] Marking ${events.length} existing messages as processed from session ${this.currentSessionId}`);
         const keys = events.map((entry) => messageKey(entry.event));
         this.seedProcessedKeys(keys);
@@ -140,7 +150,16 @@ class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
         if (sessionId) {
             this.scannedSessions.add(sessionId);
         }
-        const { events, nextCursor } = await readSessionLog(filePath, cursor);
+        const { events, nextCursor, customTitle } = await readSessionLog(filePath, cursor);
+        const firstRead = sessionId !== null && !this.titleBaselined.has(sessionId);
+        if (sessionId) {
+            this.titleBaselined.add(sessionId);
+        }
+        // Pending (rotated-away) transcripts must not rename the active session.
+        if (customTitle && sessionId === this.currentSessionId) {
+            if (firstRead) this.customTitles?.seed(customTitle);
+            else this.customTitles?.observe(customTitle);
+        }
         return {
             events,
             nextCursor
@@ -249,7 +268,12 @@ function isCompleteJsonLine(segment: Buffer): boolean {
  * and the whole file is re-read (dedup by uuid in the base scanner absorbs any
  * re-sent events).
  */
-export async function readSessionLog(filePath: string, startByte: number): Promise<{ events: SessionFileScanEntry<RawJSONLines>[]; nextCursor: number }> {
+export async function readSessionLog(filePath: string, startByte: number): Promise<{
+    events: SessionFileScanEntry<RawJSONLines>[];
+    nextCursor: number;
+    /** Latest `/rename` title in the bytes read; not a conversation event. */
+    customTitle?: string;
+}> {
     let size: number;
     try {
         size = (await stat(filePath)).size;
@@ -313,12 +337,18 @@ export async function readSessionLog(filePath: string, startByte: number): Promi
     const text = chunk.subarray(0, readableEnd).toString('utf-8');
 
     const messages: SessionFileScanEntry<RawJSONLines>[] = [];
+    let customTitle: string | undefined;
     for (const l of text.split('\n')) {
         if (l.trim() === '') {
             continue;
         }
         try {
             const message = JSON.parse(l);
+            const title = customTitleOf(message);
+            if (title) {
+                customTitle = title;
+                continue;
+            }
             // Silently skip known internal Claude Code state/tracking events.
             if (message.type && INTERNAL_CLAUDE_EVENT_TYPES.has(message.type)) {
                 continue;
@@ -334,7 +364,7 @@ export async function readSessionLog(filePath: string, startByte: number): Promi
             continue;
         }
     }
-    return { events: messages, nextCursor };
+    return { events: messages, nextCursor, customTitle };
 }
 
 function isSubagentFile(filePath: string): boolean {

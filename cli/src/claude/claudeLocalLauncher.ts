@@ -65,7 +65,8 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             }
             stampContextWindow(message, session.localContextModel)
             toolResultImages.send(session.client, message)
-        }
+        },
+        customTitles: session.customTitles
     });
 
     const handleSessionFound = (sessionId: string) => {

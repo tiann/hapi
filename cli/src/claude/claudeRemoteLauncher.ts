@@ -16,7 +16,7 @@ import { RPC_METHODS } from "@hapi/protocol/rpcMethods";
 import { getClaudeNativeSlashCommand, parseSpecialCommand } from "@/parsers/specialCommands";
 import { deriveSpawnArgs, isSessionMaterialized } from './conversationHistory';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
-import { applySessionTitleFallback, readNativeSessionTitle, stripAttachmentReferences } from './utils/sessionTitleFallback';
+import { applySessionTitleFallback, readTranscriptTitles, stripAttachmentReferences } from './utils/sessionTitleFallback';
 import {
     RemoteLauncherBase,
     type RemoteLauncherDisplayContext,
@@ -485,6 +485,18 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
             // the process-affecting fields have no session getter, so they are
             // re-supplied from here.
             let lastDeliveredMode: EnhancedMode | null = null;
+            // Mirror Claude Code /rename: seed from the transcript once, then check its tail
+            // after every turn. Chained so the seed lands before the first observe.
+            let customTitleSync: Promise<void> = Promise.resolve();
+            const syncCustomTitle = (apply: (title: string | null) => void, tailBytes?: number) => {
+                const sessionId = session.sessionId;
+                if (!sessionId) return;
+                customTitleSync = customTitleSync
+                    .then(() => readTranscriptTitles(session.path, sessionId, tailBytes))
+                    .then(({ customTitle }) => apply(customTitle))
+                    .catch((error) => logger.debug('[remote]: custom-title sync failed', error));
+            };
+            syncCustomTitle((title) => session.customTitles.seed(title));
 
             let previousSessionId: string | null = null;
             let immediateFailureCount = 0;
@@ -794,10 +806,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onFirstResult: (initialMessage) => {
                             // SDK streams omit Claude Code's native ai-title; it is only in the transcript.
                             const sessionId = session.sessionId;
-                            void (sessionId ? readNativeSessionTitle(session.path, sessionId) : Promise.resolve(null))
-                                .then((nativeTitle) => applySessionTitleFallback(
+                            void (sessionId ? readTranscriptTitles(session.path, sessionId) : Promise.resolve(null))
+                                .then((titles) => applySessionTitleFallback(
                                     session.client,
-                                    nativeTitle ?? stripAttachmentReferences(initialMessage)
+                                    titles?.aiTitle ?? stripAttachmentReferences(initialMessage)
                                 ));
                         },
                         onResultAccepted: (keepClearHookPending = false) => {
@@ -829,6 +841,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             inFlightMessage = null;
                             clearHookSessionId = undefined;
                             session.consumeStartupResumeSessionAt?.();
+                            // A /rename (local command or not) ends its turn with the custom-title record.
+                            syncCustomTitle((title) => session.customTitles.observe(title), 64 * 1024);
 
                             await messageQueue.flush();
 

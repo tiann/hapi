@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { getHapiBlobsDir } from '@/constants/uploadPaths'
 import { describe, expect, it, vi } from 'vitest'
 import { getProjectPath } from './path'
-import { applySessionTitleFallback, createSessionTitleFallback, readNativeSessionTitle, stripAttachmentReferences } from './sessionTitleFallback'
+import { applySessionTitleFallback, createSessionTitleFallback, readTranscriptTitles, stripAttachmentReferences } from './sessionTitleFallback'
 
 describe('Claude session title fallback', () => {
     it('normalizes whitespace and truncates long initial messages', () => {
@@ -41,7 +41,7 @@ describe('Claude session title fallback', () => {
         expect(updateMetadata).toHaveReturnedWith(manualMetadata)
     })
 
-    it('reads the latest native ai-title from the transcript', async () => {
+    it('reads the latest ai-title and custom-title from the transcript', async () => {
         const configDir = await mkdtemp(join(tmpdir(), 'hapi-title-'))
         vi.stubEnv('CLAUDE_CONFIG_DIR', configDir)
         try {
@@ -50,12 +50,21 @@ describe('Claude session title fallback', () => {
             await writeFile(join(projectDir, 'abc.jsonl'), [
                 JSON.stringify({ type: 'user', message: { content: '@/tmp/hapi-blobs/x.png\n\nfix it' } }),
                 JSON.stringify({ type: 'ai-title', aiTitle: 'Old title' }),
+                JSON.stringify({ type: 'custom-title', customTitle: 'Old rename' }),
+                JSON.stringify({ type: 'user', message: { content: 'mentions "custom-title" in text' } }),
                 JSON.stringify({ type: 'ai-title', aiTitle: 'Fix route drawing' }),
+                JSON.stringify({ type: 'custom-title', customTitle: 'New rename' }),
                 '{"type":"ai-title","aiT'
             ].join('\n'))
 
-            expect(await readNativeSessionTitle('/work/app', 'abc')).toBe('Fix route drawing')
-            expect(await readNativeSessionTitle('/work/app', 'missing')).toBeNull()
+            expect(await readTranscriptTitles('/work/app', 'abc'))
+                .toEqual({ aiTitle: 'Fix route drawing', customTitle: 'New rename' })
+            // The tail cuts the first line it reaches; only whole lines count.
+            const tail = JSON.stringify({ type: 'custom-title', customTitle: 'New rename' }).length + 30
+            expect(await readTranscriptTitles('/work/app', 'abc', tail))
+                .toEqual({ aiTitle: null, customTitle: 'New rename' })
+            expect(await readTranscriptTitles('/work/app', 'missing'))
+                .toEqual({ aiTitle: null, customTitle: null })
         } finally {
             vi.unstubAllEnvs()
             await rm(configDir, { recursive: true, force: true })

@@ -1,4 +1,5 @@
 import { LocalPermissionBridge } from './utils/localPermissionBridge';
+import { CustomTitleSync } from './utils/customTitle';
 import { ApiClient, ApiSessionClient } from '@/lib';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { logger } from '@/ui/logger';
@@ -24,6 +25,8 @@ export class Session extends AgentSessionBase<EnhancedMode> {
     /** Interactive TUI hooks: mode tracking and native-dialog permission bridge. */
     readonly localHookSettingsPath: string;
     readonly localPermissionBridge: LocalPermissionBridge;
+    // Shared by the local and remote launchers so a mode switch keeps the last seen /rename.
+    readonly customTitles: CustomTitleSync;
     readonly startedBy: 'runner' | 'terminal';
     readonly startingMode: 'local' | 'remote';
     localLaunchFailure: LocalLaunchFailure | null = null;
@@ -107,6 +110,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.hookSettingsPath = opts.hookSettingsPath;
         this.localHookSettingsPath = opts.localHookSettingsPath ?? opts.hookSettingsPath;
         this.localPermissionBridge = new LocalPermissionBridge(opts.client);
+        this.customTitles = new CustomTitleSync(opts.client);
         this.startedBy = opts.startedBy;
         this.startingMode = opts.startingMode;
         this.beforeLocalLaunch = opts.beforeLocalLaunch;
