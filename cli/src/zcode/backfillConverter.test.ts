@@ -9,7 +9,7 @@ function rec(o: Record<string, unknown>): ZCodeMessageRecord {
 describe('backfillConverter', () => {
     it('converts a desktop-origin user prompt', () => {
         const m = convertRecordToWire(rec({
-            info: { messageId: 'u1', role: 'user', metadata: { inputIntent: { inputOrigin: 'desktop' } } },
+            info: { messageId: 'u1', role: 'user', time: { created: 1700000000000 }, metadata: { inputIntent: { inputOrigin: 'desktop' } } },
             parts: [{ type: 'text', text: 'hello world' }],
         }))
         expect(m).toEqual({
@@ -17,12 +17,13 @@ describe('backfillConverter', () => {
             role: 'user',
             messages: [{ type: 'message', message: 'hello world' }],
             inputOrigin: 'desktop',
+            createdAt: 1700000000000,
         })
     })
 
     it('walks assistant parts in order (reasoning/text/tool/result/compaction)', () => {
         const m = convertRecordToWire(rec({
-            info: { messageId: 'a1', role: 'assistant', parentMessageId: 'u1' },
+            info: { messageId: 'a1', role: 'assistant', parentMessageId: 'u1', time: { created: 1700000000005 } },
             parts: [
                 { type: 'step-start' },
                 { type: 'reasoning', partId: 'p1', text: 'thinking' },
@@ -34,6 +35,7 @@ describe('backfillConverter', () => {
         }))
         expect(m?.role).toBe('assistant')
         expect(m?.parentMessageId).toBe('u1')
+        expect(m?.createdAt).toBe(1700000000005)
         expect(m?.messages).toEqual([
             { type: 'reasoning', message: 'thinking', id: 'p1' },
             { type: 'message', message: 'answer' },

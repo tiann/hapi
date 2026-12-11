@@ -687,7 +687,7 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
     })
 
     const textRecord = (messageId: string, role: 'user' | 'assistant', text: string, extra: Record<string, unknown> = {}): unknown => ({
-        info: { messageId, role, ...extra },
+        info: { messageId, role, time: { created: 1700000000000 }, ...extra },
         parts: [{ type: 'text', text }],
     })
 
@@ -700,8 +700,10 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
         const { client, stop } = await startTurn('sess_native')
         try {
             expect((client.getMetadata().summary as { text?: string } | undefined)?.text).toBe('Hapi GitHub项目')
-            expect(client.sendUserMessage).toHaveBeenCalledWith('first prompt', undefined, 'backfill-m1')
-            expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'first reply' })
+            // User rows ride createdAt with NO localId (a localId would defer
+            // invoked_at to the consume ack and override the display position).
+            expect(client.sendUserMessage).toHaveBeenCalledWith('first prompt', undefined, undefined, 1700000000000)
+            expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'first reply' }, undefined, 1700000000000)
             // The cursor persists for idempotent re-attach (handoff bounce).
             expect((client.getMetadata() as { backfillCursor?: string }).backfillCursor).toBe('m2')
             // Live mirroring from attach time — no first send needed.
@@ -790,15 +792,15 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
 
     it('mirrors foreign-surface turns through the pull loop', async () => {
         const desktopUser = {
-            info: { messageId: 'du1', role: 'user', metadata: { inputIntent: { inputOrigin: 'desktop' } } },
+            info: { messageId: 'du1', role: 'user', time: { created: 1700000000001 }, metadata: { inputIntent: { inputOrigin: 'desktop' } } },
             parts: [{ type: 'text', text: 'typed on desktop' }],
         }
         const cliUser = {
-            info: { messageId: 'cu1', role: 'user', metadata: { inputIntent: { inputOrigin: 'cli' } } },
+            info: { messageId: 'cu1', role: 'user', time: { created: 1700000000002 }, metadata: { inputIntent: { inputOrigin: 'cli' } } },
             parts: [{ type: 'text', text: 'typed on phone' }],
         }
         const foreignAsst = {
-            info: { messageId: 'fa1', role: 'assistant', parentMessageId: 'du1' },
+            info: { messageId: 'fa1', role: 'assistant', parentMessageId: 'du1', time: { created: 1700000000003 } },
             parts: [{ type: 'text', text: 'desktop reply' }],
         }
         // Trailing synthetic reminder (converts to null) — once FINALIZED its
@@ -812,10 +814,10 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
         harness.pullMessagesResult = [[desktopUser, cliUser, foreignAsst, syntheticRec], [desktopUser, cliUser, foreignAsst, syntheticRec], []]
         const { client, stop } = await startTurn('sess_native')
         try {
-            await vi.waitFor(() => expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'desktop reply' }), { timeout: 8000 })
-            expect(client.sendUserMessage).toHaveBeenCalledWith('typed on desktop', undefined, 'backfill-du1')
+            await vi.waitFor(() => expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'desktop reply' }, undefined, 1700000000003), { timeout: 8000 })
+            expect(client.sendUserMessage).toHaveBeenCalledWith('typed on desktop', undefined, undefined, 1700000000001)
             // A phone-originated prompt already has a hub row — not mirrored.
-            expect(client.sendUserMessage).not.toHaveBeenCalledWith('typed on phone', undefined, 'backfill-cu1')
+            expect(client.sendUserMessage).not.toHaveBeenCalledWith('typed on phone', undefined, undefined, 1700000000002)
             // Tick 3 pulls after the finalized cursor (s0 = last batch record).
             await vi.waitFor(() => expect(harness.pullMessageCalls.length).toBeGreaterThanOrEqual(3), { timeout: 8000 })
             expect(harness.pullMessageCalls[2].afterMessageId).toBe('s0')
@@ -827,7 +829,7 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
 
     it('skips own-turn assistant messages during mirroring', async () => {
         const ownAsst = {
-            info: { messageId: 'oa1', role: 'assistant', parentMessageId: 'own-prompt' },
+            info: { messageId: 'oa1', role: 'assistant', parentMessageId: 'own-prompt', time: { created: 1700000000004 } },
             parts: [{ type: 'text', text: 'own reply' }],
         }
         // Stability model: ownAsst finalizes on its SECOND consecutive pull —
@@ -841,7 +843,7 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
             harness.turnStartedHandler?.('own-prompt')
             await vi.waitFor(() => expect(harness.pullMessageCalls.length).toBeGreaterThanOrEqual(3), { timeout: 8000 })
             await new Promise((resolve) => setTimeout(resolve, 100))
-            expect(client.sendAgentMessage).not.toHaveBeenCalledWith({ type: 'message', message: 'own reply' })
+            expect(client.sendAgentMessage).not.toHaveBeenCalledWith({ type: 'message', message: 'own reply' }, undefined, 1700000000004)
         } finally {
             await stop()
             harness.pullMessagesResult = []

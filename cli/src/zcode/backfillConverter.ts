@@ -34,6 +34,9 @@ export interface BackfillMessage {
     inputOrigin?: string
     /** `info.parentMessageId` — assistant records (own-turn dedupe). */
     parentMessageId?: string
+    /** `info.time.created` — native epoch ms; rides the hub socket `createdAt`
+     *  so replayed rows keep transcript chronology instead of arrival order. */
+    createdAt?: number
 }
 
 /** User-visible record filter (synthetic/model-only/hidden are injections). */
@@ -65,6 +68,8 @@ export function convertRecordToWire(record: ZCodeMessageRecord): BackfillMessage
     const messageId = typeof info.messageId === 'string' ? info.messageId : ''
     const parts = record.parts ?? []
 
+    const createdAt = typeof info.time?.created === 'number' ? info.time.created : undefined
+
     if (info.role === 'user') {
         const text = textOf(parts, 'text')
         if (!text) return null
@@ -74,6 +79,7 @@ export function convertRecordToWire(record: ZCodeMessageRecord): BackfillMessage
             role: 'user',
             messages: [{ type: 'message', message: text }],
             ...(typeof inputIntent?.inputOrigin === 'string' ? { inputOrigin: inputIntent.inputOrigin } : {}),
+            ...(createdAt !== undefined ? { createdAt } : {}),
         }
     }
 
@@ -127,6 +133,7 @@ export function convertRecordToWire(record: ZCodeMessageRecord): BackfillMessage
         role: 'assistant',
         messages: out,
         ...(typeof info.parentMessageId === 'string' ? { parentMessageId: info.parentMessageId } : {}),
+        ...(createdAt !== undefined ? { createdAt } : {}),
     }
 }
 

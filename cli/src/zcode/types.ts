@@ -395,6 +395,8 @@ export interface ZCodeMessageInfo {
     synthetic?: boolean
     /** `model-only` marks runtime injections (todo/system reminders) — probe. */
     visibility?: string
+    /** Epoch-ms creation time — replayed rows ride it as the hub `createdAt`. */
+    time?: { created?: number; [key: string]: unknown }
     [key: string]: unknown
 }
 

@@ -550,17 +550,21 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         if (m.role === 'user') {
             const first = m.messages[0];
             if (first?.type === 'message') {
-                session.client.sendUserMessage(first.message, undefined, `backfill-${m.messageId}`);
+                // Deliberately NO localId: the hub stamps invoked_at from the
+                // payload createdAt for localId-less rows, keeping the native
+                // chronology; a localId would defer invoked_at to the consume
+                // ack (= now) and override the message's display position.
+                session.client.sendUserMessage(first.message, undefined, undefined, m.createdAt);
             }
             return;
         }
         for (const wire of m.messages) {
             switch (wire.type) {
                 case 'message':
-                    session.client.sendAgentMessage({ type: 'message', message: wire.message });
+                    session.client.sendAgentMessage({ type: 'message', message: wire.message }, undefined, m.createdAt);
                     break;
                 case 'reasoning':
-                    session.client.sendAgentMessage({ type: 'reasoning', message: wire.message, id: wire.id });
+                    session.client.sendAgentMessage({ type: 'reasoning', message: wire.message, id: wire.id }, undefined, m.createdAt);
                     break;
                 case 'tool-call':
                     session.client.sendAgentMessage({
@@ -570,13 +574,13 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                         input: wire.input,
                         ...(wire.status !== undefined ? { status: wire.status } : {}),
                         ...(wire.nativeTitle !== undefined ? { nativeTitle: wire.nativeTitle } : {}),
-                    });
+                    }, undefined, m.createdAt);
                     break;
                 case 'tool-call-result':
-                    session.client.sendAgentMessage({ type: 'tool-call-result', callId: wire.callId, output: wire.output, is_error: wire.is_error });
+                    session.client.sendAgentMessage({ type: 'tool-call-result', callId: wire.callId, output: wire.output, is_error: wire.is_error }, undefined, m.createdAt);
                     break;
                 case 'system':
-                    session.client.sendAgentMessage({ type: 'system', subtype: wire.subtype, compactMetadata: wire.compactMetadata });
+                    session.client.sendAgentMessage({ type: 'system', subtype: wire.subtype, compactMetadata: wire.compactMetadata }, undefined, m.createdAt);
                     break;
             }
         }

@@ -1182,7 +1182,7 @@ if (isReconnect) {
         }
     }
 
-    sendUserMessage(text: string, meta?: MessageMeta, localId?: string): void {
+    sendUserMessage(text: string, meta?: MessageMeta, localId?: string, createdAt?: number): void {
         if (!text) {
             return
         }
@@ -1203,7 +1203,11 @@ if (isReconnect) {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                localId
+                localId,
+                // Origin timestamp (epoch ms) — the hub store honors it so
+                // backfilled replay keeps the transcript's own chronology
+                // instead of hub arrival order.
+                ...(createdAt !== undefined ? { createdAt } : {})
             })
             if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
         })
@@ -1218,7 +1222,7 @@ if (isReconnect) {
         void this.materialize()
     }
 
-    sendAgentMessage(body: unknown, localId?: string): void {
+    sendAgentMessage(body: unknown, localId?: string, createdAt?: number): void {
         const content = {
             role: 'agent',
             content: {
@@ -1233,7 +1237,8 @@ if (isReconnect) {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                localId
+                localId,
+                ...(createdAt !== undefined ? { createdAt } : {})
             })
             if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
         })

@@ -158,6 +158,17 @@ session/{create,resume,list,read,messages,events,subscribe,send,stop,usage,subag
 
 **活体终态**:d5cb6f02 上线即 msgs=6252(全史回填)+ projectPath=…/hapi + backfillCursor + model=qwen4-v100 + summary=Hapi GitHub项目;tick 日志 pulled/emitted/cursor 全程可见(调试行保留)。
 
+## 4.2 严格审核实录(2026-12-11 22:0x-22:3x,"是否真的对齐")
+
+**审核法**:hub sqlite 普查(zstd 解码)+ mirror tick 日志 + REST 探针 + 代码级契约核对。四个发现:
+
+1. **普查解码**:93% 行 UNPARSEABLE 是假警报——contentCodec:`≥256 字符 → zstd BLOB` + `TRUNCATE_STRING_LIMIT 64KB`(head+tail 截断,与 codex 路径同设计)。解码后 **bad=0**:tool-call 1859 / tool-call-result 1832(Δ27 = resume 的 interruptedToolCount,无 output ✓)/ reasoning 1705 / message 810 / user 70 / **compact_boundary 3**。`afterMessageId` 含锚点语义。
+2. **时间戳保真缺口**(修):HappyThread **逐条渲染 createdAt**(:672-687),hub 定位排序 = `COALESCE(invoked_at, created_at)`——回填 6275 条全 stamp 在 10s burst 里。链路核查:socket messageSchema **接受 createdAt**("only honored for agent messages (no localId)"= 当前调用方注释);addMessage 无 localId → `invoked_at = stampedAt`(Claude transcript import 先例)。**修**:converter 透传 `info.time.created` + apiSession sendUserMessage/sendAgentMessage 加 createdAt 参 + **backfill user 行去掉 localId**(带 localId → invoked_at 延迟到 consumed ack=now → 位置被覆写)。**活体:spread 10s → 1.6 天** ✓(773e2ca5,12-10T00:34 → 12-11T14:26)。
+3. **effort 白名单缺口**(修):HappyComposer `claudeEffortOptions` 的 flavor 白名单(grok/agy/kimi/copilot)漏 zcode → **落 Claude 预设**(与模型 picker 同款投毒);hook 选项形状 {value,label} vs prop {value,name}。修:白名单 + zcode + 形状对齐。
+4. **僵尸会话清理**:10 次 attach 重启 = 10 个 hub 会话(各 6143-6433 条全史)→ DELETE /api/sessions/:id 清 9+1(d94d57f9 首轮漏网)→ **14 会话终态**(12 旧无标题 + ws2 nihao + 773e2ca5 活体)。老 12 个留用户处置。
+
+**镜像活性终审**:773e2ca5 tick pulled=3 emitted=0(cursor 推进=reminder finalized 正确跳过;旁白长流式期间 pending,定身后 emit——d5cb6f02/d94d57f9 已证 emitted=1)。
+
 ## 5. 决策点
 
 | # | 决策 | 选项 | 推荐 |
