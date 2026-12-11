@@ -3601,6 +3601,21 @@ export function SessionList(props: {
     )
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
+    // Folds made while filtering last only as long as the filter, matching
+    // group headers. Persistent section collapse must not move underneath a
+    // click that isFiltering currently forces open.
+    const [filterRunningSectionCollapsed, setFilterRunningSectionCollapsed] = useState(false)
+    const [filterPinnedSectionCollapsed, setFilterPinnedSectionCollapsed] = useState(false)
+    const [filterBlockedSectionCollapsed, setFilterBlockedSectionCollapsed] = useState(false)
+    useEffect(() => {
+        if (isFiltering) return
+        setFilterRunningSectionCollapsed(false)
+        setFilterPinnedSectionCollapsed(false)
+        setFilterBlockedSectionCollapsed(false)
+    }, [isFiltering])
+    const runningSectionCollapsedNow = isFiltering ? filterRunningSectionCollapsed : runningSectionCollapsed
+    const pinnedSectionCollapsedNow = isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed
+    const blockedSectionCollapsedNow = isFiltering ? filterBlockedSectionCollapsed : blockedSectionCollapsed
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
     const previousSelection = useRef(selectedSessionId)
     const groupOverrides = ephemeralFilter ? filterCollapseOverrides : collapseOverrides
@@ -3750,7 +3765,7 @@ export function SessionList(props: {
                     className="group/running flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--app-secondary-bg)]"
                     role="button"
                     tabIndex={0}
-                    aria-expanded={!collapsed || isFiltering}
+                    aria-expanded={!collapsed}
                     onClick={onToggle}
                     onKeyDown={(event) => {
                         if (event.key === 'Enter' || event.key === ' ') {
@@ -3760,7 +3775,7 @@ export function SessionList(props: {
                     }}
                     title={t(titleKey)}
                 >
-                    <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={collapsed && !isFiltering} />
+                    <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={collapsed} />
                     <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                         <LowRatePulseDot
                             pulse={pulse}
@@ -3774,7 +3789,7 @@ export function SessionList(props: {
                         {count}
                     </span>
                 </div>
-                <CollapsiblePanel open={!collapsed || isFiltering}>
+                <CollapsiblePanel open={!collapsed}>
                     <div className="flex flex-col gap-0.5 py-1">
                         {bucketKeys.map((bucketKey) => {
                             const bucket = RUNNING_BUCKETS.find((b) => b.key === bucketKey)
@@ -4245,8 +4260,9 @@ export function SessionList(props: {
         const inRunning = [...runningSessions.jobs, ...runningSessions.working, ...runningSessions.pending]
             .some((session) => session.id === revealId)
         if (inRunning) {
-            if (runningSectionCollapsed && !isFiltering) {
-                setRunningSectionCollapsed(false)
+            if (runningSectionCollapsedNow) {
+                if (isFiltering) setFilterRunningSectionCollapsed(false)
+                else setRunningSectionCollapsed(false)
                 return
             }
             if (!target.pending) quickUnpinFocusRef.current = null
@@ -4259,8 +4275,9 @@ export function SessionList(props: {
         // which treats the move as a removal: focus landed on some other
         // control and the row stayed hidden behind a collapsed panel.
         if (blockedSectionSessions.some((session) => session.id === target.sessionId)) {
-            if (blockedSectionCollapsed && !isFiltering) {
-                setBlockedSectionCollapsed(false)
+            if (blockedSectionCollapsedNow) {
+                if (isFiltering) setFilterBlockedSectionCollapsed(false)
+                else setBlockedSectionCollapsed(false)
                 return
             }
             if (!target.pending) quickUnpinFocusRef.current = null
@@ -4603,6 +4620,8 @@ export function SessionList(props: {
         // inside a collapsed panel and appears to do nothing.
         setBlockedSectionCollapsed(false)
         setPinnedSectionCollapsed(false)
+        setFilterBlockedSectionCollapsed(false)
+        setFilterPinnedSectionCollapsed(false)
         setPendingBlockedScrollId(target.id)
     }
 
@@ -4751,20 +4770,18 @@ export function SessionList(props: {
             mounted,
             collapsedSections: [
                 {
-                    ids: blockedSectionCollapsed
+                    ids: blockedSectionCollapsedNow
                         ? blockedSectionSessions.map((session) => session.id)
                         : [],
                     headerRect: headerRect('blocked-section')
                 },
                 {
-                    // `isFiltering` forces Pinned open, matching its own
-                    // `aria-expanded`, so it is only truly collapsed without one.
-                    ids: pinnedSectionCollapsed && !isFiltering ? pinnedBlockedIds : [],
+                    ids: pinnedSectionCollapsedNow ? pinnedBlockedIds : [],
                     headerRect: headerRect('pinned-section')
                 }
             ]
         })
-    }, [blockedSectionCollapsed, blockedSectionSessions, pinnedSectionCollapsed, pinnedBlockedIds, isFiltering])
+    }, [blockedSectionCollapsedNow, blockedSectionSessions, pinnedSectionCollapsedNow, pinnedBlockedIds])
     useEffect(() => {
         const container = scrollContainerRef.current
         if (!container || blockedCount === 0) {
@@ -5221,17 +5238,21 @@ export function SessionList(props: {
                             className="group/pinned flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--app-secondary-bg)]"
                             role="button"
                             tabIndex={0}
-                            aria-expanded={!pinnedSectionCollapsed || isFiltering}
-                            onClick={() => setPinnedSectionCollapsed((value) => !value)}
+                            aria-expanded={!pinnedSectionCollapsedNow}
+                            onClick={() => {
+                                if (isFiltering) setFilterPinnedSectionCollapsed((value) => !value)
+                                else setPinnedSectionCollapsed((value) => !value)
+                            }}
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter' || event.key === ' ') {
                                     event.preventDefault()
-                                    setPinnedSectionCollapsed((value) => !value)
+                                    if (isFiltering) setFilterPinnedSectionCollapsed((value) => !value)
+                                    else setPinnedSectionCollapsed((value) => !value)
                                 }
                             }}
                             title={t('sessions.pinnedSection')}
                         >
-                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsed && !isFiltering} />
+                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsedNow} />
                             <PinnedSectionIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
                             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--app-fg)]">
                                 {t('sessions.pinnedSection')}
@@ -5240,7 +5261,7 @@ export function SessionList(props: {
                                 {globalPinnedSessions.length}
                             </span>
                         </div>
-                        <CollapsiblePanel open={!pinnedSectionCollapsed || isFiltering}>
+                        <CollapsiblePanel open={!pinnedSectionCollapsedNow}>
                                 <div className="flex flex-col gap-0.5 py-1">
                                     {globalPinnedSessions.map((s) => (
                                         <Fragment key={s.id}>
@@ -5283,17 +5304,21 @@ export function SessionList(props: {
                             className="group/blocked flex min-w-0 w-full select-none cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2 pr-2 transition-colors hover:bg-[var(--app-secondary-bg)]"
                             role="button"
                             tabIndex={0}
-                            aria-expanded={!blockedSectionCollapsed || isFiltering}
-                            onClick={() => setBlockedSectionCollapsed((value) => !value)}
+                            aria-expanded={!blockedSectionCollapsedNow}
+                            onClick={() => {
+                                if (isFiltering) setFilterBlockedSectionCollapsed((value) => !value)
+                                else setBlockedSectionCollapsed((value) => !value)
+                            }}
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter' || event.key === ' ') {
                                     event.preventDefault()
-                                    setBlockedSectionCollapsed((value) => !value)
+                                    if (isFiltering) setFilterBlockedSectionCollapsed((value) => !value)
+                                    else setBlockedSectionCollapsed((value) => !value)
                                 }
                             }}
                             title={t('sessions.blockedSection')}
                         >
-                            <ChevronIcon className="h-3.5 w-3.5 text-[var(--app-hint)] shrink-0" collapsed={blockedSectionCollapsed && !isFiltering} />
+                            <ChevronIcon className="h-3.5 w-3.5 text-[var(--app-hint)] shrink-0" collapsed={blockedSectionCollapsedNow} />
                             <span className="inline-flex min-w-0 items-center gap-1 text-[var(--app-badge-warning-text)]">
                                 <BlockedFlagIcon className="h-3.5 w-3.5 shrink-0" />
                                 <span className="min-w-0 truncate text-sm font-medium">
@@ -5310,7 +5335,7 @@ export function SessionList(props: {
                             buttons mounted and focusable, so a keyboard user tabbing
                             out of a collapsed header landed on invisible rows — one
                             dead tab stop per blocker. */}
-                        <CollapsiblePanel open={!blockedSectionCollapsed || isFiltering}>
+                        <CollapsiblePanel open={!blockedSectionCollapsedNow}>
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
                                     {blockedSectionSessions.map((s) => (
                                         <Fragment key={s.id}>
@@ -5353,8 +5378,11 @@ export function SessionList(props: {
                 {renderPinnedSection({
                     sectionKey: 'running-section',
                     titleKey: 'sessions.runningSection',
-                    collapsed: runningSectionCollapsed,
-                    onToggle: () => setRunningSectionCollapsed((value) => !value),
+                    collapsed: runningSectionCollapsedNow,
+                    onToggle: () => {
+                        if (isFiltering) setFilterRunningSectionCollapsed((value) => !value)
+                        else setRunningSectionCollapsed((value) => !value)
+                    },
                     pulse: true,
                     count: runningSessionTotal,
                     bucketKeys: ['jobs', 'working', 'pending'],

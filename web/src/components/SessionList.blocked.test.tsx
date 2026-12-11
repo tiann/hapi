@@ -191,6 +191,62 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(screen.getByTitle('Blocked').getAttribute('aria-expanded')).toBe('true')
     })
 
+    it('collapses Blocked immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
+        renderList([blocked('stuck-one'), makeSession({ id: 'fine-one' })])
+
+        const header = () => screen.getByTitle('Blocked')
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it('restores a Blocked section that was collapsed before Blocked only (#1996)', () => {
+        renderList([blocked('stuck-one')])
+
+        const header = () => screen.getByTitle('Blocked')
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+    })
+
+    it('collapses Pinned immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
+        renderList([
+            blocked('stuck-pin', { globalPinned: true }),
+            makeSession({ id: 'fine-pin', globalPinned: true }),
+            makeSession({ id: 'fine-one' })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+    })
+
     it('counts a session awaiting a permission prompt as blocked', () => {
         // Operator's rule: pending means the agent cannot proceed without them,
         // so it shares the count, the section and the row treatment.

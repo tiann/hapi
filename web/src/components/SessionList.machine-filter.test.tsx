@@ -589,6 +589,37 @@ describe('SessionList session filter menu', () => {
         expect(document.querySelector('[data-session-id="fine-one"]')).toBeNull()
     })
 
+    it('AND-composes Blocked only with Working only (#1996)', () => {
+        renderSessionList([
+            makeSession({
+                id: 'blocked-working',
+                active: true,
+                backgroundTaskCount: 1,
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/blocked-working', name: 'Blocked working session' }
+            }),
+            makeSession({
+                id: 'blocked-idle',
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/blocked-idle', name: 'Blocked idle session' }
+            }),
+            makeSession({
+                id: 'working-fine',
+                active: true,
+                thinking: true,
+                metadata: { path: '/work/working-fine', name: 'Working fine session' }
+            })
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+
+        expect(document.querySelector('[data-session-id="blocked-working"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="blocked-idle"]')).toBeNull()
+        expect(document.querySelector('[data-session-id="working-fine"]')).toBeNull()
+    })
+
     it('keeps the existing unread filter behavior behind the unified menu', () => {
         const readState = (readRevision: number) => ({ readRevision, manualUnread: false, version: 0 })
         renderSessionList([
