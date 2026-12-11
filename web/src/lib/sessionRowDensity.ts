@@ -25,14 +25,6 @@ export const SESSION_ROW_PARENT_AFFORDANCE_REM = 1.75
 
 export type SessionRowTimeReferent = 'lastActivity' | 'stoppedAt' | 'importedFromCodex'
 
-/**
- * Absolute calendar labels from formatSessionListDate (`YYYY/MM/DD`).
- * Prefixing those with "stopped"/"imported" wastes the age column.
- */
-export function isSessionRowAbsoluteDateLabel(label: string): boolean {
-    return /^\d{4}\/\d{2}\/\d{2}$/.test(label)
-}
-
 export function sessionRowTimeReferent(opts: {
     imported: boolean
     showStoppedTime: boolean
@@ -68,8 +60,9 @@ export function shouldShowSessionRowAge(opts: {
 
 /**
  * Visible age text names its referent when that referent is not last activity.
- * Last activity stays bare (`23h`). Absolute dates stay bare too — the tooltip
- * still names the referent. Hover titles remain the detail layer.
+ * Last activity stays bare (`23h`). Stop/import ages keep a short prefix even
+ * on absolute dates so touch users can tell them apart; the age column truncates
+ * under its max-width budget, and tooltips keep the full stamp.
  */
 export function sessionRowVisibleAge(opts: {
     referent: SessionRowTimeReferent
@@ -77,9 +70,6 @@ export function sessionRowVisibleAge(opts: {
     importAgeAlreadyNamed: boolean
     t: (key: string, params?: Record<string, string | number>) => string
 }): string {
-    if (isSessionRowAbsoluteDateLabel(opts.relativeLabel)) {
-        return opts.relativeLabel
-    }
     if (opts.referent === 'stoppedAt') {
         return opts.t('session.time.visible.stopped', { time: opts.relativeLabel })
     }

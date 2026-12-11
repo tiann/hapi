@@ -157,8 +157,37 @@ describe('SessionRowSummary density', () => {
         )
         age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/^\d{4}\/\d{2}\/\d{2}$/)
+        expect(age.textContent ?? '').toMatch(/^imported \d{4}\/\d{2}\/\d{2}$/)
         expect(age.getAttribute('title') ?? '').toMatch(/Imported from Codex/i)
+    })
+
+    it('lets a blocked badge truncate before the todo count on a crowded meta line', () => {
+        const since = Date.now() - 60_000
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        pendingRequestsCount: 1,
+                        pendingRequestKinds: ['permission'],
+                        pendingRequests: [{
+                            id: 'r-perm',
+                            kind: 'permission',
+                            tool: 'Bash',
+                            since,
+                        }],
+                        todoProgress: { completed: 12, total: 120 },
+                    })}
+                />
+            </I18nProvider>
+        )
+        const badge = screen.getByTestId('session-blocked-chip')
+        expect(badge.className).toContain('truncate')
+        expect(badge.className).toContain('min-w-0')
+        expect(badge.className).not.toContain('shrink-0')
+        const metaTrail = container.querySelector('.session-row-meta .ml-auto')
+        expect(metaTrail?.className ?? '').toContain('min-w-0')
+        expect(metaTrail?.className ?? '').not.toMatch(/(?:^|\s)shrink-0(?:\s|$)/)
     })
 
     it('hides the age while a turn is running unless unread', () => {

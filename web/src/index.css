@@ -496,7 +496,9 @@ html:has(.chat-scroll-y) #root {
 }
 .session-row-title {
     flex-basis: 55%;
-    min-width: 12rem;
+    /* Soft floor: 12rem on wide rows, but never more than 55% of the row
+       container so indented group members still fit a 280px sidebar. */
+    min-width: min(12rem, 55cqw);
 }
 .session-row-trailing {
     max-width: 40%;
@@ -541,7 +543,7 @@ html:has(.chat-scroll-y) #root {
     }
     .session-row-title {
         flex: 1 1 auto;
-        min-width: 12rem;
+        min-width: min(12rem, 55cqw);
         max-width: 100%;
     }
 }

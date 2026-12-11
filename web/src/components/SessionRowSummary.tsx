@@ -438,7 +438,7 @@ export function SessionRowSummary(props: {
                     {blocked && blockedLabel ? (
                         <span
                             data-testid="session-blocked-chip"
-                            className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
+                            className={`inline-flex min-w-0 max-w-[40%] truncate items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
                                 blocked.stale
                                     ? 'border-[var(--app-border)] text-[var(--app-hint)]'
                                     : sessionBlockedIsError(blocked)
@@ -467,11 +467,11 @@ export function SessionRowSummary(props: {
                     ) : (
                         <div className="min-w-0 flex-1" />
                     )}
-                    <div className="ml-auto flex min-w-0 max-w-[45%] shrink-0 flex-nowrap items-center justify-end gap-2 overflow-hidden text-xs">
+                    <div className="ml-auto flex min-w-0 max-w-[45%] flex-nowrap items-center justify-end gap-2 overflow-hidden text-xs">
                         {todoProgress ? (
-                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
-                                <BulbIcon className="h-3 w-3" />
-                                {todoProgress.completed}/{todoProgress.total}
+                            <span className="flex min-w-0 items-center gap-1 truncate text-[var(--app-hint)]">
+                                <BulbIcon className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{todoProgress.completed}/{todoProgress.total}</span>
                             </span>
                         ) : null}
                         {/* The blocked chip already names the reason; repeating

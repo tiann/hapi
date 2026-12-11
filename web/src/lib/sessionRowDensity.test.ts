@@ -27,7 +27,7 @@ describe('sessionRowDensity width budget', () => {
         expect(css).toContain('container-name: session-row')
         expect(css).toContain('@container session-row (max-width: 32rem)')
         expect(css).toContain('flex-basis: 55%')
-        expect(css).toContain(`min-width: ${SESSION_ROW_TITLE_MIN_REM}rem`)
+        expect(css).toMatch(new RegExp(`min-width:\\s*min\\(${SESSION_ROW_TITLE_MIN_REM}rem,\\s*55cqw\\)`))
         expect(css).toMatch(/\.session-row-trailing[\s\S]*max-width:\s*40%/)
     })
 
@@ -116,7 +116,7 @@ describe('sessionRowDensity relative time', () => {
             relativeLabel: '2026/12/04',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('2026/12/04')
+        })).toBe('stopped 2026/12/04')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
             relativeLabel: 'imported from Codex 3h',
@@ -134,7 +134,7 @@ describe('sessionRowDensity relative time', () => {
             relativeLabel: '2026/11/01',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('2026/11/01')
+        })).toBe('imported 2026/11/01')
     })
 
     it('hides the age while a turn is running unless the row is unread', () => {
