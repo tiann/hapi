@@ -37,8 +37,11 @@ export function ArchiveSessionDialog(props: ArchiveSessionDialogProps) {
             isPending={props.isPending}
             allowDismissWhilePending
             onBackgroundError={(message) => addToast({
-                title: t('dialog.archive.error'), body: message,
-                sessionId: props.sessionId, url: `/sessions/${props.sessionId}`
+                title: t('dialog.archive.error'),
+                body: `${props.sessionName} · ${message}`,
+                sessionId: props.sessionId,
+                sessionLinkLabel: t('session.action.view'),
+                url: '',
             })}
             destructive
             centerTitle

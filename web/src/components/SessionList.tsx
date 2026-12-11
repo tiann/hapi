@@ -2208,11 +2208,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 }
             })
         } catch (error) {
+            const message = error instanceof Error && error.message ? error.message : t('dialog.error.default')
             addToast({
                 title: t('dialog.archive.error'),
-                body: error instanceof Error ? error.message : t('dialog.error.default'),
+                body: `${getSessionTitle(s)} · ${message}`,
                 sessionId: s.id,
-                url: `/sessions/${s.id}`
+                sessionLinkLabel: t('session.action.view'),
+                url: '',
             })
         }
     }

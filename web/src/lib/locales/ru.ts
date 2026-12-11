@@ -366,6 +366,7 @@ export default {
   'session.archived.title': 'Сессия архивирована',
   'session.reopened.title': 'Сессия открыта заново',
   'session.action.enter': 'Перейти к сессии',
+  'session.action.view': 'Просмотреть сессию',
   'session.action.reopen': 'Открыть заново',
   'session.action.reopenCursorChecking': 'Проверка доступности данных чата Cursor на записанной машине.',
   'session.action.reopenCursorMissing': 'Данные чата Cursor больше недоступны на записанной машине.',

@@ -435,6 +435,7 @@ export default {
   'session.archived.title': 'セッションをアーカイブしました',
   'session.reopened.title': 'セッションを再開しました',
   'session.action.enter': 'セッションへ移動',
+  'session.action.view': 'セッションを表示',
   'session.action.reopen': '再開',
   'session.action.reopenCursorChecking': '記録されたマシン上で Cursor のチャットデータがまだ利用可能か確認しています。',
   'session.action.reopenCursorMissing': '記録されたマシン上の Cursor チャットデータは利用できなくなりました。',

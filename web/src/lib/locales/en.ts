@@ -490,6 +490,7 @@ export default {
   'session.archived.title': 'Session archived',
   'session.reopened.title': 'Session reopened',
   'session.action.enter': 'Enter session',
+  'session.action.view': 'View session',
   'session.action.reopen': 'Reopen',
   'session.action.reopenCursorChecking': 'Checking whether Cursor chat data is still available on the recorded machine.',
   'session.action.reopenCursorMissing': 'Cursor chat data is no longer available on the recorded machine.',

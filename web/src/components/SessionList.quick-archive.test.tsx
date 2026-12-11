@@ -172,8 +172,8 @@ describe('session row hover archive', () => {
         renderList([makeSession({ id: 'idle' })], { archiveSession } as Partial<ApiClient>)
 
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
-        await waitFor(() => expect(toasts.map(toast => [toast.title, toast.body])).toEqual([
-            ['Archive could not be confirmed', 'runner offline']
+        await waitFor(() => expect(toasts).toMatchObject([
+            { title: 'Archive could not be confirmed', body: 'Title idle · runner offline', sessionId: 'idle', sessionLinkLabel: 'View session' },
         ]))
     })
 
