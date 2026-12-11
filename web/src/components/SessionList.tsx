@@ -3848,7 +3848,7 @@ export function SessionList(props: {
                     event.stopPropagation()
                     onNew()
                 }}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] opacity-0 transition-opacity duration-150 group-hover/project:opacity-100 focus-visible:opacity-100 hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] opacity-70 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 transition-opacity duration-150 group-hover/project:opacity-100 focus-visible:opacity-100 hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                 title={t('sessions.group.new')}
                 aria-label={t('sessions.group.new')}
             >
