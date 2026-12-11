@@ -47,14 +47,13 @@ export function sessionRowTimeReferent(opts: {
 }
 
 /**
- * Relative age is last activity (or stop/import time). While a turn is
- * running the spinner already says "now"; unread still needs the age cue.
+ * Relative age is last activity (or stop/import time). Show whenever a
+ * timestamp exists — unread only controls emphasis, not visibility.
  */
-export function shouldShowSessionRowAge(opts: {
+export function shouldShowSessionRowAge(_opts: {
     thinking: boolean
     unread: boolean
 }): boolean {
-    if (opts.thinking && !opts.unread) return false
     return true
 }
 

@@ -734,7 +734,7 @@ describe('SessionRowSummary time label', () => {
             <I18nProvider><SessionRowSummary session={makeSummary({ ...quiet, active })} showStoppedTime={showStoppedTime} /></I18nProvider>
         )
         const view = render(row(false, true))
-        expect(screen.getByText('stopped 5m')).toBeInTheDocument()
+        expect(screen.getByText('stop 5m')).toBeInTheDocument()
 
         // Other callers (Active first off, mention tooltips) keep the activity time.
         view.rerender(row(false))

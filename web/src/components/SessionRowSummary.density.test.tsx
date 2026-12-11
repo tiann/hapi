@@ -49,20 +49,19 @@ describe('SessionRowSummary density', () => {
         expect(title.className).toContain('truncate')
     })
 
-    it('bounds the relative age so a long stop label cannot starve the title', () => {
+    it('keeps a compact age at its intrinsic width so the short label stays whole', () => {
         render(
             <I18nProvider>
                 <SessionRowSummary session={makeSummary({ thinking: false })} />
             </I18nProvider>
         )
         const age = screen.getByTestId('session-row-age')
-        expect(age.className).toContain('truncate')
-        expect(age.className).toContain('min-w-0')
-        expect(age.className).not.toContain('shrink-0')
+        expect(age.className).toContain('shrink-0')
+        expect(age.className).toContain('whitespace-nowrap')
+        expect(age.className).not.toContain('truncate')
         expect(age.getAttribute('title') ?? '').toMatch(/Last activity/)
         expect(age).toHaveAttribute('data-time-referent', 'lastActivity')
-        const trailing = age.parentElement
-        expect(trailing?.className ?? '').toMatch(/max-w-\[40%\]/)
+        expect(age.parentElement?.className ?? '').toContain('shrink-0')
     })
 
     it('labels stop time when a stopped row is ordered by it', () => {
@@ -83,7 +82,7 @@ describe('SessionRowSummary density', () => {
         const age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'stoppedAt')
         expect(age.getAttribute('title') ?? '').toMatch(/Stopped/)
-        expect(age.textContent ?? '').toMatch(/^stopped /)
+        expect(age.textContent ?? '').toMatch(/^stop /)
         expect(age.textContent ?? '').toMatch(/23h/)
         expect(age.textContent ?? '').not.toMatch(/ago/)
     })
@@ -107,7 +106,7 @@ describe('SessionRowSummary density', () => {
         const age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'lastActivity')
         expect(age.textContent ?? '').toMatch(/^5m$/)
-        expect(age.textContent ?? '').not.toMatch(/stopped/)
+        expect(age.textContent ?? '').not.toMatch(/stop/)
         expect(age.getAttribute('title') ?? '').toMatch(/Last activity/)
     })
 
@@ -120,7 +119,7 @@ describe('SessionRowSummary density', () => {
         expect(screen.getByTestId('session-row-age').textContent).toBe('23h')
     })
 
-    it('names recent import ages and leaves absolute import dates bare', () => {
+    it('names recent and absolute import ages with compact labels', () => {
         const { rerender } = render(
             <I18nProvider>
                 <SessionRowSummary
@@ -138,7 +137,7 @@ describe('SessionRowSummary density', () => {
         )
         let age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/imported from Codex/i)
+        expect(age.textContent ?? '').toMatch(/^Codex /)
 
         rerender(
             <I18nProvider>
@@ -157,11 +156,11 @@ describe('SessionRowSummary density', () => {
         )
         age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/^imported \d{4}\/\d{2}\/\d{2}$/)
+        expect(age.textContent ?? '').toMatch(/^imp \d{4}\/\d{2}\/\d{2}$/)
         expect(age.getAttribute('title') ?? '').toMatch(/Imported from Codex/i)
     })
 
-    it('lets a blocked badge truncate before the todo count on a crowded meta line', () => {
+    it('lets a blocked badge truncate while the todo count keeps its width', () => {
         const since = Date.now() - 60_000
         const { container } = render(
             <I18nProvider>
@@ -186,21 +185,14 @@ describe('SessionRowSummary density', () => {
         expect(badge.className).toContain('min-w-0')
         expect(badge.className).not.toContain('shrink-0')
         const metaTrail = container.querySelector('.session-row-meta .ml-auto')
-        expect(metaTrail?.className ?? '').toContain('min-w-0')
-        expect(metaTrail?.className ?? '').not.toMatch(/(?:^|\s)shrink-0(?:\s|$)/)
+        expect(metaTrail?.className ?? '').toContain('shrink-0')
+        expect(metaTrail?.textContent ?? '').toContain('12/120')
     })
 
-    it('hides the age while a turn is running unless unread', () => {
-        const { rerender } = render(
+    it('keeps the age while a turn is running after the row is read', () => {
+        render(
             <I18nProvider>
                 <SessionRowSummary session={makeSummary({ thinking: true, active: true })} />
-            </I18nProvider>
-        )
-        expect(screen.queryByTestId('session-row-age')).toBeNull()
-
-        rerender(
-            <I18nProvider>
-                <SessionRowSummary session={makeSummary({ thinking: false, active: true })} />
             </I18nProvider>
         )
         expect(screen.getByTestId('session-row-age')).toBeInTheDocument()
