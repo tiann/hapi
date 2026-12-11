@@ -755,6 +755,26 @@ describe('MessageService message pagination', () => {
         expect(page.page.hasMore).toBe(false)
     })
 
+    it('falls back to an inputless-only call across a page boundary', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-inputless-only-call')
+        const call = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call', callId: 'inputless-only-call', name: 'shell' } }
+        })
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call-result', callId: 'inputless-only-call', output: 'ok' } }
+        })
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([call.id, result.id, latest.id])
+        expect(page.page.nextBeforeSeq).toBe(call.seq)
+        expect(page.page.hasMore).toBe(false)
+    })
+
     it('extends a result page back to a call inside a nested message envelope', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-nested-call-envelope')

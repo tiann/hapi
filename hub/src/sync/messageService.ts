@@ -72,20 +72,21 @@ function contentContainsToolCallId(value: unknown, targetId: string): boolean {
     })
 }
 
-type ToolCallLinks = { callsWithInput: Set<string>; results: Set<string> }
+type ToolCallLinks = { calls: Set<string>; callsWithInput: Set<string>; results: Set<string> }
 
-/** Collect the input-bearing tool calls a stored row opens (Claude `tool_use`,
- *  ACP `tool-call`) and the calls whose results it carries (Claude
- *  `tool_result`, ACP `tool-call-result`). A matched block is not searched
- *  further: tool input and output are arbitrary payloads. */
+/** Collect the tool calls a stored row opens (Claude `tool_use`, ACP
+ *  `tool-call`) and the calls whose results it carries (Claude `tool_result`,
+ *  ACP `tool-call-result`). A matched block is not searched further: tool
+ *  input and output are arbitrary payloads. */
 function collectToolCallLinks(value: unknown, links: ToolCallLinks): void {
     for (const block of toolCallBlocks(value)) {
         if (!isObject(block)) continue
         if (block.type === 'tool-call' || block.type === 'tool_use') {
-            if (block.input != null) {
-                for (const field of TOOL_CALL_ID_FIELDS) {
-                    const id = block[field]
-                    if (typeof id === 'string' && id.length > 0) links.callsWithInput.add(id)
+            for (const field of TOOL_CALL_ID_FIELDS) {
+                const id = block[field]
+                if (typeof id === 'string' && id.length > 0) {
+                    links.calls.add(id)
+                    if (block.input != null) links.callsWithInput.add(id)
                 }
             }
             continue
@@ -301,23 +302,38 @@ export class MessageService {
     ): StoredMessageForDelivery[] {
         const oldest = pageRows[0]
         if (!oldest) return []
-        const pageLinks: ToolCallLinks = { callsWithInput: new Set(), results: new Set() }
+        const pageLinks: ToolCallLinks = { calls: new Set(), callsWithInput: new Set(), results: new Set() }
         for (const row of pageRows) collectToolCallLinks(row.content, pageLinks)
-        let missing = new Set([...pageLinks.results].filter((id) => !pageLinks.callsWithInput.has(id)))
+        const missing = new Set([...pageLinks.results].filter((id) => !pageLinks.callsWithInput.has(id)))
         if (missing.size === 0) return []
         const earlier = this.store.messages.getMessagesByPosition(sessionId, lookBack, messagePosition(oldest))
         // Every pass below walks these rows, so collect each row's links once.
         const rowLinks = earlier.map((row) => {
-            const links: ToolCallLinks = { callsWithInput: new Set(), results: new Set() }
+            const links: ToolCallLinks = { calls: new Set(), callsWithInput: new Set(), results: new Set() }
             collectToolCallLinks(row.content, links)
             return links
         })
-        let start = -1
-        for (let index = earlier.length - 1; index >= 0 && missing.size > 0; index -= 1) {
-            for (const id of rowLinks[index]!.callsWithInput) {
-                if (missing.delete(id)) start = index
+        const resolveMissingCalls = (needed: Set<string>, start: number): number => {
+            let nextStart = start
+            const newest = start === -1 ? earlier.length - 1 : start - 1
+            for (let index = newest; index >= 0 && needed.size > 0; index -= 1) {
+                for (const id of rowLinks[index]!.callsWithInput) {
+                    if (needed.delete(id) && (nextStart === -1 || index < nextStart)) nextStart = index
+                }
             }
+            if (needed.size > 0) {
+                // Calls without input still pair with their results when no
+                // input-bearing snapshot exists in the lookback window.
+                for (const id of pageLinks.calls) needed.delete(id)
+                for (let index = earlier.length - 1; index >= 0 && needed.size > 0; index -= 1) {
+                    for (const id of rowLinks[index]!.calls) {
+                        if (needed.delete(id) && (nextStart === -1 || index < nextStart)) nextStart = index
+                    }
+                }
+            }
+            return nextStart
         }
+        let start = resolveMissingCalls(missing, -1)
         while (start !== -1) {
             const resolved = new Set(pageLinks.callsWithInput)
             for (let index = earlier.length - 1; index >= start; index -= 1) {
@@ -330,17 +346,9 @@ export class MessageService {
                 }
             }
             if (!needed) break
-            missing = needed
-            let moved = false
-            for (let index = start - 1; index >= 0 && missing.size > 0; index -= 1) {
-                for (const id of rowLinks[index]!.callsWithInput) {
-                    if (missing.delete(id)) {
-                        start = index
-                        moved = true
-                    }
-                }
-            }
-            if (!moved) break
+            const nextStart = resolveMissingCalls(needed, start)
+            if (nextStart === start) break
+            start = nextStart
         }
         return start === -1 ? [] : earlier.slice(start)
     }
