@@ -352,4 +352,52 @@ out/host(spawn `app-server --stdio --prepare-storage`,presentationSurface:"deskt
 
 ---
 
-**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff(**TUI 运行时已从 source-server 发行包救活**)+ **P6 steering/todos/MCP/usage/fork-compact,93 单测 + 活体集成全绿**),P4 打出 `https://hapi.aimi-lab.top:8443` 公网入口,外加 **ZCode 桌面原生 WebRemoteControl 解剖+实测配对成功**(§11)——**三条遥控线就位,剩 C/D(手机 PWA)**。
+## 13. P5 窗口批次(2026-12-11):TUI 救活 / PR 跟进 / fork 边界 / relay 自托管评估
+
+### a. TUI 救活 ✅(详见 §10 救活记录)
+source-server 发行树 + esbuild dist + `~/.local/bin/zcode` wrapper;PTY harness 实测 resume→打字→**PTYOK** 全闭环。
+
+### b. PR #2864 跟进 ✅
+`git push origin feat/zcode-flavor`(`58f05c3..0394a1b`,后补 P5-c)→ PR 自动带上;body 追加 **Update (P5+P6)** 章节(handoff/steering/MCP 注入/usage/fork-compact + 测试表)。**现状:10+ commits,30 files,+5284/−2,MERGEABLE,OPEN**。
+
+### c. messageLocalId fork 边界 ✅(`a50adca`)
+**探针判决**(`/tmp/p6probe/boundary.mjs`):
+- fork target 是判别联合:`{kind:"turn",turnIndex} | {kind:"message",messageId} | {kind:"checkpoint",checkpointId} | {kind:"latestCheckpoint"}`(默认)
+- **fork@message 实测通过**:`copied 1 messages` → `sess_1e3ede09`
+- `session/messages` 记录**不回显 inputId**(keys: agent,messageId,model,role,semantics,sessionId,time,tools)→ 边界索引必须**客户端自建**
+- 每 turn 恰好 1 条 `real_user` user_prompt(+N 条 synthetic system_reminder + assistant 带 cost/tokens/finish)
+
+**实现**:backend `noteBoundarySend(localIds)`(send 时首批 localId 作 inputId 随送)+ `syncTurnBoundaries`(turn 后取最新未索引 real_user 消息映射整批 localId)+ `findBoundaryMessageId`;launcher ForkConversation 解析 messageLocalId → `{kind:"message",messageId}`(未映射回退 latestCheckpoint)+ PreviewForkBoundary 返回 `{cutBeforeLocalId}`。**测试 +8**(backend 4 + launcher 4)→ **101 passed | 2 skipped,tsc 0**。
+
+### d. relay 自托管评估 📋(可行,~1.5-2 周,协议 100% 可读)
+**取证面**(桌面 asar main @539k-600k + web client bundle):
+
+```
+Web client(静态可镜像):
+  https://zcode.z.ai/remote/v4 → HTML shell + 83 个 asset chunks(index 主包 4.8MB,React SPA)
+  ★ relayOrigin 是运行时 URL 参数(remoteControlToken + relayOrigin),
+    还带 localhost/私网白名单正则(V0t)——官方给自托管留了口子
+  登录:VITE_ZCODE_ENDPOINT_ORIGIN(构建期)+ /api/v1/oauth/token + clientId client_P8X5…
+
+Relay 协议(两端 bundle 都在手里):
+  桌面设备侧  wss://<origin>/api/v1/remote/ws2?token&mid
+              V2Http(Bearer JWT,{code:0,data} 信封):register(device_mid)/token(role:"device")/delete
+              /api/v1/remote/notification/events(回执 accepted|ignored|rejected)
+              auth_init → auth_challenge → auth_response{proof:calculateProof(passHash,nonce,role,sid)}
+              + heartbeat(jitter)/pair_status_query/kicked/reconnect
+  手机侧      wss://<origin>/ws/remote-control/window/<token>
+              POST /api/remote-control/platform/<token> {method,args}
+              GET  /api/remote-control/windows/bootstrap/<token>
+              POST /api/remote-control/windows/<token>/workspace-bridge → {wsUrl}(桥 WS)
+              POST /api/remote-control/windows/<token>/mobile-view-state
+  QR 链接     connectUrl = mD(deviceSid, remoteUrl) = Bb({baseUrl,deviceSid,deviceMid,deviceName,appVersion})
+  桌面指向    env:ZCODE_WEB_REMOTE_CONTROL_URL(remoteUrl/客户端 base)+
+              ZCODE_WEB_REMOTE_CONTROL_RELAY_WS_URL(中继 WS)
+```
+
+**分期**:P0 帧类型+auth proof 全量提取(2-3d)→ P1 web client 镜像上 VPS caddy(0.5d)→ P2 relay 服务(Bun:2 WS + ~8 HTTP + 路由 + auth,4-7d)→ P3 env override + QR 对自家 relay 实测(1-2d)。
+**价值判断**:C₀ 自托管 = 原生 UI 保真 + 自主 infra,但仍要 ZCode 账号 OAuth(登录面留云端,或改 client 构建)+ 每台桌面 363MB 运行时;hapi 线 = 全自主 + 多 flavor + P5 handoff,但 UI 保真靠 P6 级工作。**互补,不互斥。**
+
+---
+
+**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff(**TUI 运行时已从 source-server 发行包救活**)+ **P6 steering/todos/MCP/usage/fork-compact + fork 边界,101 单测 + 活体集成全绿**),P4 打出 `https://hapi.aimi-lab.top:8443` 公网入口,**原生 WebRemoteControl 解剖+配对成功+relay 协议面取证完毕**(§11/§13)——**三条遥控线就位,剩 C/D(手机 PWA)与可选的 relay 自托管**。
