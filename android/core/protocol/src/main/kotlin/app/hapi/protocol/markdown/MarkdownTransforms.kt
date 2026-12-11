@@ -426,10 +426,11 @@ object MarkdownTransforms {
      * Explicit `[label](target)` rewrite (web `rewriteFileLinkNode`): returns the
      * workspace file path a markdown link should open, or null when the target
      * must keep its URL semantics. `#fragment` / `?query` / `:line` suffixes are
-     * stripped; POSIX-absolute and scheme-bearing (colon) targets are rejected;
+     * stripped; canonical local file URLs become workspace-relative after
+     * containment checks; other POSIX-absolute and scheme-bearing targets are rejected;
      * Windows-absolute targets require an allowlisted extension.
      */
-    fun rewriteExplicitLinkTarget(url: String): String? {
+    fun rewriteExplicitLinkTarget(url: String, workspacePath: String? = null): String? {
         if (url.isEmpty()) return null
 
         val hashIdx = url.indexOf('#')
@@ -441,6 +442,16 @@ object MarkdownTransforms {
             else -> -1
         }
         val withoutMeta = if (cut >= 0) url.substring(0, cut) else url
+        if (withoutMeta.startsWith("file:///") && !withoutMeta.startsWith("file:////")) {
+            val root = workspacePath?.takeIf { it.startsWith('/') } ?: return null
+            val decoded = HrefPolicy.percentDecodeOrNull(withoutMeta.removePrefix("file://")) ?: return null
+            if (!hasKnownFileExtension(decoded)) return null
+            val path = resolvedAbsolutePath(stripLineSuffix(decoded)) ?: return null
+            val prefix = (resolvedAbsolutePath(root) ?: return null).trimEnd('/') + "/"
+            if (!path.startsWith(prefix)) return null
+            val relative = path.removePrefix(prefix)
+            return relative.takeIf { shouldLinkPath(it) }
+        }
         val target = stripLineSuffix(withoutMeta)
 
         if (isWindowsAbsolutePath(target)) {
@@ -450,5 +461,21 @@ object MarkdownTransforms {
         if (target.contains(':')) return null
         if (!shouldLinkPath(target)) return null
         return target
+    }
+
+    /** Lexical POSIX containment, independent of the phone's filesystem. */
+    private fun resolvedAbsolutePath(path: String): String? {
+        val parts = mutableListOf<String>()
+        for (part in path.replace('\\', '/').split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> {
+                    if (parts.isEmpty()) return null
+                    parts.removeAt(parts.lastIndex)
+                }
+                else -> parts += part
+            }
+        }
+        return "/" + parts.joinToString("/")
     }
 }

@@ -43,6 +43,7 @@ import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
 import {
     classifyScheme,
     denyOnlyTransform,
+    localFileHrefPath,
     hasScheme,
     isDeniedScheme,
     isExternalHttpHref,
@@ -213,9 +214,9 @@ export const MARKDOWN_COMPONENTS_BY_LANGUAGE = {
  * navigating in-app, so this must stay scoped to real http(s) URLs.
  */
 // ── URL sanitize transform (deny-only) ──────────────────────────────────────
-// Passed as urlTransform to MarkdownTextPrimitive. Only deny-listed schemes
-// are stripped; every other scheme (IANA + custom) passes through so the
-// <a href> is preserved for the onClick layer to handle.
+// Passed as urlTransform to MarkdownTextPrimitive. Local file URL candidates
+// survive for workspace checks in <A>; other deny-listed URLs are stripped.
+// IANA and custom schemes pass through for the onClick layer to handle.
 //
 // Uses classifyScheme as the single source of truth for scheme extraction so
 // that percent-encoded bypass patterns (jav%61script:, %6Aavascript:) are
@@ -575,9 +576,9 @@ function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessio
  *   FilePathAnchor; any other path-like href renders as inert (non-clickable)
  *   text so we never paint a blue link that SPA-404s.
  * - IANA safe schemes (https/http/mailto/irc/ircs/xmpp): navigate directly.
- * - Deny schemes (javascript/data/vbscript/file): silently block. denyOnlyTransform
- *   already strips the href to "", so href="" in DOM (belt-and-suspenders onClick
- *   guard also calls preventDefault).
+ * - Canonical local file URLs: strip file:// and apply workspace file checks.
+ * - Other deny schemes (javascript/data/vbscript/file): silently block;
+ *   denyOnlyTransform strips the href and onClick also prevents navigation.
  * - Custom schemes, NOT yet allowed by user: href="#" in DOM (not the live URL)
  *   so middle-click / drag-to-bar cannot bypass the dialog. Dialog opens on left-click
  *   via the shared UriConfirmContext (single dialog per markdown root).
@@ -780,8 +781,9 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
         return null
     })()
 
-    if (windowsPathFromHref || (href && !hasScheme(href))) {
-        const decision = classifyNoSchemeHref(windowsPathFromHref ?? href!, {
+    const localFilePath = localFileHrefPath(href ?? '')
+    if (localFilePath !== null || windowsPathFromHref || (href && !hasScheme(href))) {
+        const decision = classifyNoSchemeHref(localFilePath ?? windowsPathFromHref ?? href!, {
             workspacePath: chat?.metadata?.path ?? null,
         })
         if (decision.action === 'file') {
@@ -800,7 +802,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
             if (split) return split
             return <FilePathAnchor {...props} filePath={decision.path} sessionId={chat.sessionId} />
         }
-        if (decision.action === 'inert') {
+        if (decision.action === 'inert' || localFilePath !== null) {
             return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
         }
         // action === 'navigate' → fall through (only for non-Windows scheme-less SPA)

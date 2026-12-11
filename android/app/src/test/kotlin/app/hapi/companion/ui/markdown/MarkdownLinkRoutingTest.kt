@@ -59,8 +59,9 @@ class MarkdownLinkRoutingTest {
         error("no Link node in: $markdown")
     }
 
-    private fun render(markdown: String): AnnotatedString = buildAnnotatedString {
-        appendLink(firstLink(markdown), ctx)
+    private fun render(markdown: String, workspacePath: String? = null): AnnotatedString = buildAnnotatedString {
+        val context = InlineContext(ctx.colors, ctx.handler, ctx.media.copy(workspacePath = { workspacePath }))
+        appendLink(firstLink(markdown), context)
     }
 
     private fun linkTags(annotated: AnnotatedString): List<String> =
@@ -68,6 +69,22 @@ class MarkdownLinkRoutingTest {
             .map { it.item }
             .filterIsInstance<LinkAnnotation.Clickable>()
             .map { it.tag }
+
+    @Test
+    fun `local file URLs route through the workspace file viewer`() {
+        val root = "/home/ada/coding/hapi"
+        for (source in listOf("[file](file://$root/docs/a.md)", "<file://$root/docs/a.md>")) {
+            assertEquals(listOf("hapi-file:docs/a.md"), linkTags(render(source, root)))
+        }
+        val annotated = render("[file](file://$root/docs/a.md)", root)
+        val link = annotated.getLinkAnnotations(0, annotated.length).first().item as LinkAnnotation.Clickable
+        link.linkInteractionListener?.onClick(link)
+        assertEquals(listOf("file:docs/a.md"), events)
+        for (href in listOf("file:///etc/a.md", "file://$root/a.log", "file://host/share/a.md", "FILE://$root/a.md")) {
+            assertEquals(emptyList(), linkTags(render("[file]($href)", root)))
+        }
+        assertEquals(emptyList(), linkTags(render("[file](file://$root/docs/a.md)")))
+    }
 
     @Test
     fun `label equals destination session citation navigates to the session`() {

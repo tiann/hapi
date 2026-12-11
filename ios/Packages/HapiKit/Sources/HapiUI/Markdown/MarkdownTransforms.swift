@@ -9,8 +9,9 @@ import Foundation
 /// Known deltas vs the web (documented per function):
 /// - `disableIndentedCode` cannot disable the parser feature (cmark has no
 ///   such option), so it de-indents would-be indented-code lines instead.
-/// - Windows absolute paths are never linked on iOS (the web routes them
-///   through session-workspace containment which HapiUI does not have).
+/// - Windows absolute paths are never linked on iOS; POSIX containment uses a
+///   lexical check (non-Windows workspaces), while the web normalizes through
+///   its session-workspace resolver.
 public enum MarkdownTransforms {
 
     // MARK: - Table repair (remark-repair-tables.ts)
@@ -520,11 +521,12 @@ public enum MarkdownTransforms {
 
     /// Explicit `[label](relative/file.ext)` rewrite target (rewriteFileLinkNode
     /// port). Returns the file link for scheme-less repo-relative allowlisted
-    /// paths (with `#fragment` / `?query` / `:line` stripped); nil for
-    /// absolute / parent / scheme-bearing / non-file targets (fail closed).
+    /// paths (with `#fragment` / `?query` / `:line` stripped); canonical local
+    /// file URLs additionally require workspace containment and become relative;
+    /// nil for other absolute / parent / scheme-bearing / non-file targets.
     /// iOS delta: Windows absolute paths are rejected instead of deferred to
     /// containment; the line number is preserved on the link (the web drops it).
-    public static func fileLinkTarget(forExplicitHref href: String) -> FilePathLink? {
+    public static func fileLinkTarget(forExplicitHref href: String, workspacePath: String? = nil) -> FilePathLink? {
         guard !href.lowercased().hasPrefix("hapi-file:") else { return nil }
 
         // Strip #fragment / ?query so `file.md#section` can still rewrite.
@@ -540,12 +542,41 @@ public enum MarkdownTransforms {
         }
         if let cut { withoutMeta = String(href[..<cut]) }
 
+        if withoutMeta.hasPrefix("file:///"), !withoutMeta.hasPrefix("file:////") {
+            guard let workspacePath, workspacePath.hasPrefix("/"),
+                  let decoded = String(withoutMeta.dropFirst("file://".count)).removingPercentEncoding,
+                  hasKnownFileExtension(decoded),
+                  let path = resolvedAbsolutePath(stripLineSuffix(decoded)),
+                  let root = resolvedAbsolutePath(workspacePath)
+            else { return nil }
+            let prefix = root == "/" ? "/" : root + "/"
+            guard path.hasPrefix(prefix) else { return nil }
+            let relative = String(path.dropFirst(prefix.count))
+            guard shouldLinkPath(relative) else { return nil }
+            return FilePathLink(path: relative, line: lineNumber(fromSuffixOf: decoded))
+        }
+
         let target = stripLineSuffix(withoutMeta)
         if isWindowsAbsolutePath(target) { return nil }
         if target.hasPrefix("/") { return nil }
         if target.contains(":") { return nil }
         guard shouldLinkPath(target) else { return nil }
         return FilePathLink(path: target, line: lineNumber(fromSuffixOf: withoutMeta))
+    }
+
+    /// Lexical POSIX containment, independent of the phone's filesystem.
+    private static func resolvedAbsolutePath(_ path: String) -> String? {
+        var parts: [Substring] = []
+        for part in path.replacingOccurrences(of: "\\", with: "/").split(separator: "/") {
+            if part == "." { continue }
+            if part == ".." {
+                guard !parts.isEmpty else { return nil }
+                parts.removeLast()
+            } else {
+                parts.append(part)
+            }
+        }
+        return "/" + parts.joined(separator: "/")
     }
 
     // MARK: - Session citation links (remark-session-path-links.ts + sessionReference.ts)
