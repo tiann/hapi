@@ -55,6 +55,7 @@ WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
 | 21 | Bot Channel | Telegram flavor | channelReply/bot | 对应成立 | ✅ |
 | 22 | 推送通知 | PushNotificationsControl | mobilePush | web 已有 | ✅ |
 | 23 | 会话生命周期(启停/重启) | runner stop-session | session/lifecycle/* + session/stop | stop ✅;ensureReady/restart ❌ | 低 |
+| 24 | **遥控常驻桌面会话** | zcode --resume attach(§6) | session/resume(跨进程,共享 store) | ✅ runner-resume + REMOTEATTACH 往返活体验证 | ✅ |
 
 ## 3. 缺口实现计划(G1-G6,按价值排序)
 
@@ -116,3 +117,19 @@ WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
 1. **F1**:手机 PWA → 创建会话 → machine b7faefd1 应可见 → 建 zcode 会话 → runner spawn → 手机聊天
 2. **G1**:手机发 `/goal 把 hello.txt 改成 world` → 面板出现 goal → control turn 流式 → goal 完成/清除事件
 3. 既有:todos checklist 显示 / subagents 面板(Agent 工具调用时)/ steer 按钮 / fork 对话框 / usage 页
+
+## 6. Desktop Attach:遥控常驻桌面会话 ✅(2026-12-11 活体验证)
+
+桌面面与 hapi 面**共享同一 sessionStore** → `--resume <sess_…>` 让第二个进程挂上常驻桌面会话:
+
+```
+手机 PWA → hub(:3006) → runner WS → hapi CLI(PTY remote mode)→ app-server session/send
+                                          ↑ 同一会话,桌面窗口可并行在跑自己的 turn
+```
+
+- **启动**:`bun cli/src/index.ts zcode --resume sess_18054d6e-…`(cwd = 桌面 workspace 根);生产 runner = `node ~/.local/bin/zcode-attach.mjs`(node-pty + `cmd-resume.txt` 控制通道,`RESUME_ID` env 可换会话)
+- **跨进程 resume 成功**:loadSession 返回同 native id(无 fallback);hub 侧新会话 bd4fe4b0 出现在手机列表
+- **REMOTEATTACH 往返验证**:ping-peer 注入 → turn 305s(模型长 reasoning)→ `"text":"REMOTEATTACH"` stop → **hub 落库 44 条**(reasoning deltas + message deltas + 终态 event)+ TUI `[USAGE]` digest;与桌面面 turn 并发**无 lease 死锁**(turnId 区分)
+- **跨面可见性**:store 共享,桌面窗口不 live-mirror attach 面 turn(下一 turn/刷新后同步)——以手机/hub 为准
+- **回本地**:attach TUI space×2 = handoff(§13e 已验)
+- **取证王牌**:金矿 #11——`~/.zcode/cli/rollout/model-io-sess_<id>.jsonl` 两进程按会话共同追加,turnId/querySource/finishReason/response.text 直查(OVERVIEW §5/§15)

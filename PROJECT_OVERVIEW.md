@@ -118,6 +118,7 @@ Clients (Web/PWA · iOS · Android · Telegram)
 | 8 | **derper 占 80+443** | 443 不 offer acme-tls/1 → http-port 挪 8080,腾 80 给 caddy |
 | 9 | **手机 -101(ERR_CONNECTION_RESET)** | caddy 广播 `alt-svc: h3`(ma=30d)→ 手机缓存后转 QUIC → **SG 只有 TCP 8443** → UDP 黑洞 → 连接被重置。诊断:caddy access log(默认关,加 `log` 块;坑:validate 以 root 跑会创建 root:root 的 access.log → caddy 用户打不开)+ VPS `tcpdump udp port 8443`。修:`AuthorizeSecurityGroup --IpProtocol udp --PortRange 8443/8443` → 手机 PWA 全量 HTTP/3 加载 + 登录 + SSE + sw.js 全通 |
 | 10 | **裸终端 app-server exit 1** | zcode-server 树不带 `provider/zcode-builtin.json`;`W5s` 只搜 `<entry>/provider/` 与 `~/config/provider/`;桌面靠 spawn env 活着。修:从 `~/.zcode/v2/runtime/provider/…/zcode-builtin.json` 复制到两条路径(§10) |
+| 11 | **跨进程 turn 取证盲区**(attach 面 CLI log 静默、疑似卡死) | `~/.zcode/cli/rollout/model-io-sess_<id>.jsonl` **两进程按会话共同追加**(sessionId/turnId 字段)→ 直接查 turnId+finishReason+response.text 判决;"卡 305s"实为模型长 reasoning,非死锁。附坑:text delta 分块("REMOTE"+"ATTACH")→ hub `LIKE '%REMOTEATTACH%'` 全文查会漏(§15) |
 
 ---
 
@@ -478,4 +479,24 @@ boot → ping-peer 2135e067 注册 ✓ → send "PHONGOK" → 往返 ✓(+[USAGE
 
 ---
 
-**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff + P6 特性 + **G1 goal**),P4 公网入口 + **手机 PWA 全通(QUIC 修复)** + **runner systemd 守护(手机建会话)** + 原生 WebRemoteControl 对照矩阵(`ZCODE_UI_PARITY.md`)——**三条遥控线 + 手机创建会话就位,剩 G2-G6 缺口与 passkey/tailnet 复验**。
+## 15. Desktop Attach:遥控常驻桌面会话(2026-12-11 晚,活体验证 ✓)
+
+需求:**手机遥控目前这个 ZCode 桌面端对话**(sess_18054d6e,17M+ tokens 常驻会话)。
+
+### 机制
+桌面与 hapi 共享同一 sessionStore → `zcode --resume <sess_…>` 让**第二个进程**挂上去:agentCommandOptions:108(`--resume` → resumeSessionId)→ runZcode:168 → loop onSessionFound → launcher loadSession → `session/resume`。**跨进程 resume 成功**:hub session bd4fe4b0 建立,native id 进 metadata(loadSession 返回同 id,无 fallback 重建)。
+
+### 活体往返(REMOTEATTACH 探针)
+- runner:`~/.local/bin/zcode-attach.mjs`(固化副本;源 `/tmp/p6probe/runner-resume.mjs`,node-pty + `cmd-resume.txt` 控制通道,cwd=桌面 workspace 根,`RESUME_ID` env 可换会话,`node` 跑)
+- ping-peer 注入 "Reply with exactly: REMOTEATTACH" → 18:24:28 batch collected → session/send → **turn_30d15c75** 跑 305s(reasoning 里认出"这是遥控测试")→ `"text":"REMOTEATTACH"` finishReason=stop
+- **hub 落库 44 条**:reasoning deltas + message deltas(分两块 "REMOTE"/"ATTACH")+ 终态 event;TUI 侧 Turn complete + `[USAGE] 17271271 tokens · 1190 requests` digest
+- **并发无死锁**:桌面面(本对话 turn_1a196ad1)与 attach 面(turn_30d15c75)同会话并行 turn,共享模型后端,无 foreground lease 互卡
+- **ACK 落点**:`messages.invoked_at`(batch 收集时写入);`delivery_state` 留 'queued' 是 dispatch 过滤列,正常路径不迁移——徽章/消费态看 invoked_at
+
+### 运维注记
+- attach TUI **space×2 回本地**(handoff 路径,§13e 已验);跨面可见性:store 共享但桌面窗口不 live-mirror attach 面 turn(下一 turn/刷新后同步)——以手机/hub 为准
+- 手机 PWA 入口:hub 会话列表出现 bd4fe4b0(desktop attach)→ 直接聊
+
+---
+
+**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff + P6 特性 + **G1 goal** + **Desktop Attach 遥控常驻桌面会话**),P4 公网入口 + **手机 PWA 全通(QUIC 修复)** + **runner systemd 守护(手机建会话)** + 原生 WebRemoteControl 对照矩阵(`ZCODE_UI_PARITY.md`)——**三条遥控线 + 手机创建会话 + 桌面 attach 就位,剩 G3-G6 缺口与 passkey/tailnet 复验**。
