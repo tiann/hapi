@@ -49,21 +49,21 @@ describe('SessionRowSummary density', () => {
         expect(title.className).toContain('truncate')
     })
 
-    it('bounds the age column and keeps the trailing stamp measurable', () => {
+    it('keeps the full age label untruncated so the title yields first', () => {
         render(
             <I18nProvider>
                 <SessionRowSummary session={makeSummary({ thinking: false })} />
             </I18nProvider>
         )
         const age = screen.getByTestId('session-row-age')
-        expect(age.className).toContain('min-w-0')
+        expect(age.className).toContain('whitespace-nowrap')
         expect(age.getAttribute('title') ?? '').toMatch(/Last activity/)
         expect(age).toHaveAttribute('data-time-referent', 'lastActivity')
-        expect(age.parentElement?.className ?? '').toMatch(/max-w-\[42%\]/)
+        expect(age.parentElement?.className ?? '').toContain('shrink-0')
         expect(age.textContent ?? '').toMatch(/\S/)
     })
 
-    it('keeps the stop/import lead when the stamp must yield', () => {
+    it('keeps stop and import ages fully visible including the date stamp', () => {
         const stoppedAt = Date.now() - 10 * 24 * 60 * 60_000
         render(
             <I18nProvider>
@@ -79,8 +79,7 @@ describe('SessionRowSummary density', () => {
             </I18nProvider>
         )
         const age = screen.getByTestId('session-row-age')
-        expect(age.textContent ?? '').toMatch(/^stop /)
-        expect(age.querySelector('.shrink-0')?.textContent ?? '').toMatch(/^stop /)
+        expect(age.textContent ?? '').toMatch(/^stop \d{2}\/\d{2}/)
         expect(age.className).toContain('whitespace-nowrap')
     })
 

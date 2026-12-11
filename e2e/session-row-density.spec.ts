@@ -60,17 +60,14 @@ test.describe('session row density geometry (#2891)', () => {
 
         await page.evaluate(() => { document.documentElement.style.fontSize = '130%' })
         await expect(importedAge).toBeVisible()
-        // Import lead stays visible so the stamp is not mistaken for last activity.
-        await expect(importedAge).toHaveText(/^import /)
-        const lead = importedAge.locator('.shrink-0')
-        await expect(lead).toHaveText(/^import /)
-        const leadOverflow = await measureOverflow(lead)
-        expect(leadOverflow.scrollWidth).toBeLessThanOrEqual(leadOverflow.clientWidth + 1)
+        // Full import + MM/DD/YY stays measurable; title yields first.
+        await expect(importedAge).toHaveText(/^import \d{2}\/\d{2}\/\d{2}$/)
+        const ageOverflow = await measureOverflow(importedAge)
+        expect(ageOverflow.scrollWidth).toBeLessThanOrEqual(ageOverflow.clientWidth + 1)
         const importedTitle = members.locator('[data-session-row-id="density-imported-member"] [data-testid="session-row-title"]')
         const importedTitleBox = await importedTitle.boundingBox()
         expect(importedTitleBox).toBeTruthy()
-        expect(importedTitleBox!.width).toBeGreaterThan(40)
-        // Age stays on one line (no wrap into the PR chip band).
+        expect(importedTitleBox!.width).toBeGreaterThan(24)
         const importedAgeBox = await importedAge.boundingBox()
         expect(importedAgeBox).toBeTruthy()
         expect(importedAgeBox!.height).toBeLessThan(28)

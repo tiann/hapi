@@ -132,11 +132,21 @@ export function SessionPrChip(props: SessionPrChipProps) {
     const detail = formatGithubPrChipTitle(primary, display, t)
     const interactive = props.interactive !== false
     const chipClassName = cn(
-        'inline-flex min-w-0 max-w-full items-center justify-center truncate rounded-md border',
+        'inline-flex min-w-0 max-w-full items-center justify-center rounded-md border',
         'bg-[var(--app-subtle-bg)] px-1 py-0.5 text-[12px] font-medium leading-none',
         interactive ? 'hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]' : null,
         toneClass(display.tone)
     )
+    // Keep `#N` readable when a wide status glyph forces the 40% cap.
+    const numberMatch = glyph.match(/^(.*?)(#\d+)$/)
+    const chipPrefix = numberMatch?.[1] ?? glyph
+    const chipNumber = numberMatch?.[2] ?? ''
+    const chipChildren = chipNumber ? (
+        <>
+            <span className="min-w-0 truncate">{chipPrefix}</span>
+            <span className="shrink-0">{chipNumber}</span>
+        </>
+    ) : glyph
     const localizedStatus = localizePrStatusLabel(display.label, t)
     const chipLabel = localizedStatus
         ? t('session.item.prChipWithStatus', {
@@ -161,7 +171,7 @@ export function SessionPrChip(props: SessionPrChipProps) {
             onPointerDown={(event) => event.stopPropagation()}
             className={chipClassName}
         >
-            {glyph}
+            {chipChildren}
         </a>
     ) : (
         <span
@@ -170,9 +180,9 @@ export function SessionPrChip(props: SessionPrChipProps) {
             data-pr-stale={display.stale ? '1' : '0'}
             aria-describedby={tooltipId}
             title={detail}
-            className="inline-flex shrink-0"
+            className="inline-flex min-w-0 max-w-full"
         >
-            <span aria-hidden="true" className={chipClassName}>{glyph}</span>
+            <span aria-hidden="true" className={chipClassName}>{chipChildren}</span>
             <span className="sr-only">{`${chipLabel}. ${detail}`}</span>
         </span>
     )

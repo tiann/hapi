@@ -16,7 +16,6 @@ import { getSessionLastSeenAt, getSessionManualUnreadAt } from '@/lib/sessionLas
 import { formatAbsoluteDateTime, formatSessionRowRelativeTime } from '@/lib/relativeTime'
 import {
     SESSION_ROW_PARENT_AFFORDANCE_REM,
-    sessionRowAgeLeadKeep,
     sessionRowTimeReferent,
     sessionRowTimeTitle,
     sessionRowVisibleAge,
@@ -283,9 +282,6 @@ export function SessionRowSummary(props: {
             t,
         })
         : null
-    const ageParts = visibleAge && timeLabel
-        ? sessionRowAgeLeadKeep(visibleAge, timeLabel)
-        : null
     const emphasizeUnread = isUnread && !hasRunningWork
     const activityLabel = hasForegroundWork ? t('session.item.running') : t('session.item.background')
     const pendingRequestId = s.pendingRequests?.[0]?.id
@@ -375,69 +371,19 @@ export function SessionRowSummary(props: {
                                 {t('session.item.newActivity')}
                             </span>
                         ) : null}
-                        {requestKind && urgentAttention && nestedTooltips && attentionId ? (
-                            <SessionAttentionIndicator
-                                attention={attention}
-                                summary={s}
-                                label={attentionLabel ?? ''}
-                                tooltipId={attentionId}
-                                pendingRequestId={pendingRequestId}
-                            />
-                        ) : requestKind ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-[var(--app-badge-warning-text)]">
-                                <SessionRequestIcon
-                                    kind={requestKind}
-                                    label={attentionLabel ?? t('session.item.pending')}
-                                    requestId={pendingRequestId}
-                                />
-                                {!urgentAttention && !inRunningSection ? (
-                                    <span className="text-[11px] font-medium leading-none">{t('session.item.pending')}</span>
-                                ) : null}
-                            </span>
-                        ) : null}
-                        {hasScheduleTooltip && nestedTooltips && scheduleId ? (
-                            <HoverTooltip
-                                id={scheduleId}
-                                target={<ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />}
-                                side="bottom"
-                                align="start"
-                                className="shrink-0"
-                                revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
-                            >
-                                <span className="block">
-                                    <span className="block font-medium">{scheduledLabel}</span>
-                                    <span className="mt-1 block text-[var(--app-hint)]">
-                                        {formatScheduledTooltipDetail(s, t)}
-                                    </span>
-                                </span>
-                            </HoverTooltip>
-                        ) : hasScheduleTooltip ? (
-                            <span className="shrink-0" aria-label={scheduledLabel} title={scheduledLabel}>
-                                <ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />
-                            </span>
-                        ) : null}
                     </div>
                     {(showAge && visibleAge) || trailingClassName ? (
-                        <div className={`ml-auto flex min-w-0 max-w-[42%] flex-nowrap items-center justify-end gap-2 text-xs ${trailingClassName ?? ''}`}>
-                            {showAge && visibleAge && ageParts ? (
+                        <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 text-xs ${trailingClassName ?? ''}`}>
+                            {showAge && visibleAge ? (
                                 <span
-                                    className={`flex min-w-0 max-w-full flex-nowrap translate-y-[0.5px] whitespace-nowrap tabular-nums ${
+                                    className={`whitespace-nowrap translate-y-[0.5px] tabular-nums ${
                                         emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
                                     }`}
                                     title={timeTitle}
                                     data-testid="session-row-age"
                                     data-time-referent={timeReferent}
                                 >
-                                    {ageParts.lead ? (
-                                        <>
-                                            {/* Lead stays visible so touch users still see stop/import
-                                                when the 42% column is tight; the stamp yields first. */}
-                                            <span className="shrink-0">{ageParts.lead}</span>
-                                            <span className="min-w-0 truncate">{ageParts.keep}</span>
-                                        </>
-                                    ) : (
-                                        <span className="min-w-0 truncate">{ageParts.keep}</span>
-                                    )}
+                                    {visibleAge}
                                 </span>
                             ) : null}
                         </div>
@@ -484,6 +430,49 @@ export function SessionRowSummary(props: {
                         <div className="min-w-0 flex-1" />
                     )}
                     <div className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-1 overflow-visible text-xs">
+                        {/* Permission + schedule live on the meta trail so the
+                            title cluster cannot spill into Archive/Unpin. */}
+                        {requestKind && urgentAttention && nestedTooltips && attentionId ? (
+                            <SessionAttentionIndicator
+                                attention={attention}
+                                summary={s}
+                                label={attentionLabel ?? ''}
+                                tooltipId={attentionId}
+                                pendingRequestId={pendingRequestId}
+                            />
+                        ) : requestKind ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 text-[var(--app-badge-warning-text)]">
+                                <SessionRequestIcon
+                                    kind={requestKind}
+                                    label={attentionLabel ?? t('session.item.pending')}
+                                    requestId={pendingRequestId}
+                                />
+                                {!urgentAttention && !inRunningSection ? (
+                                    <span className="text-[11px] font-medium leading-none">{t('session.item.pending')}</span>
+                                ) : null}
+                            </span>
+                        ) : null}
+                        {hasScheduleTooltip && nestedTooltips && scheduleId ? (
+                            <HoverTooltip
+                                id={scheduleId}
+                                target={<ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />}
+                                side="bottom"
+                                align="end"
+                                className="shrink-0"
+                                revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
+                            >
+                                <span className="block">
+                                    <span className="block font-medium">{scheduledLabel}</span>
+                                    <span className="mt-1 block text-[var(--app-hint)]">
+                                        {formatScheduledTooltipDetail(s, t)}
+                                    </span>
+                                </span>
+                            </HoverTooltip>
+                        ) : hasScheduleTooltip ? (
+                            <span className="shrink-0" aria-label={scheduledLabel} title={scheduledLabel}>
+                                <ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />
+                            </span>
+                        ) : null}
                         {todoProgress ? (
                             <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
                                 <BulbIcon className="h-3 w-3" />

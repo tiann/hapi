@@ -496,10 +496,10 @@ html:has(.chat-scroll-y) #root {
 }
 .session-row-title {
     flex-basis: 55%;
-    /* Soft character floor so indicators + a long age cannot erase the title.
+    /* Soft floor so a full stop/import age can stay untruncated; title yields.
        Avoid container-query units: SessionRowSummary also mounts in the
        composer mention portal outside .session-list-row. */
-    min-width: 8ch;
+    min-width: 4ch;
 }
 .session-row-refs {
     display: flex;
@@ -557,7 +557,7 @@ html:has(.chat-scroll-y) #root {
     }
     .session-row-title {
         flex: 1 1 auto;
-        min-width: 8ch;
+        min-width: 4ch;
         max-width: 100%;
     }
 }
