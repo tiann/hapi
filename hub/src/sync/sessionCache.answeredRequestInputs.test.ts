@@ -221,17 +221,19 @@ describe('SessionCache answered request inputs', () => {
         const store = new Store(':memory:')
         const stored = store.sessions.getOrCreateSession(`index-inactive-${transition}`, { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
         const callInput = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
-        const copiedInput = { questions: [{ question: 'A different question', options: [{ label: 'B' }] }] }
         const callId = `call-${transition}`
         store.messages.addMessage(stored.id, claudeCall(callId, callInput))
         const completed = {
-            tool: 'AskUserQuestion', toolCallId: callId, arguments: copiedInput,
+            tool: 'AskUserQuestion', toolCallId: callId, arguments: callInput,
             createdAt: 1, completedAt: 2, status: 'approved'
         }
         const written = store.sessions.updateSessionAgentState(stored.id, {
             requests: {}, completedRequests: { 'request-1': completed }
         }, stored.agentStateVersion, 'default')
-        expect(written.result).toBe('success')
+        expect(written).toMatchObject({
+            result: 'success',
+            value: { completedRequests: { 'request-1': { arguments: null } } }
+        })
 
         const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
         const now = Date.now()

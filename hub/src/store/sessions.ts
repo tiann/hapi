@@ -9,7 +9,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
-import { copiedInputNeedsVerification, evictToolCallInputIndex, getToolCallInputIndex, invalidateToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
+import { copiedInputNeedsVerification, evictToolCallInputIndex, getToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
 export const EMPTY_CALL_INDEX: ToolCallInputIndex = new Map()
@@ -430,9 +430,6 @@ export function getOrCreateSession(
     if (!row) {
         throw new Error('Failed to create session')
     }
-    if (compactedAgentState !== null && !hasCopiedInputs(compactedAgentState)) {
-        invalidateToolCallInputIndex(db, id)
-    }
     return row
 }
 
@@ -576,9 +573,6 @@ export function adoptPreallocatedSession(
         const updated = getSessionByNamespace(db, id, namespace)
         if (!updated) {
             throw new Error('Failed to adopt preallocated session')
-        }
-        if (compactedAgentState !== null && !hasCopiedInputs(compactedAgentState)) {
-            invalidateToolCallInputIndex(db, id)
         }
         return updated
     })()
@@ -739,9 +733,6 @@ export function updateSessionAgentState(
             touch_updated_at: hasNewAgentStateRequest(safeJsonParse(prior?.agent_state ?? null), normalized) ? 1 : 0
         }
     })
-    if (result.result === 'success' && !hasCopiedInputs(result.value)) {
-        invalidateToolCallInputIndex(db, id)
-    }
     // On a version mismatch the value is the stored row's state as another
     // writer left it: verified compactions are already persisted there, and
     // an uncertain input is still full. Hand it back unchanged so the caller

@@ -260,29 +260,37 @@ describe('tool call input index', () => {
         }
     })
 
-    it('releases the index after the last copied input is compacted and rebuilds it on later access', () => {
+    it('reads the full transcript only for the first of successive verified completions in an active session', () => {
         const store = new Store(':memory:')
-        const session = store.sessions.getOrCreateSession('index-compaction-release', { path: '/tmp' }, null, 'default')
-        const input = { command: 'ls' }
-        const completed = {
-            tool: 'shell', toolCallId: 'call-1', arguments: input,
-            createdAt: 1, completedAt: 2, status: 'approved'
-        }
-        store.messages.addMessage(session.id, acpCall('call-1', input))
+        const session = store.sessions.getOrCreateSession('index-compaction-retention', { path: '/tmp' }, null, 'default')
+        expect(store.sessions.setSessionActive(session.id, true, Date.now(), 'default')).toBe(true)
         const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
         try {
-            const cached = store.messages.getToolCallInputIndex(session.id)
-            const written = store.sessions.updateSessionAgentState(session.id, {
-                requests: {}, completedRequests: { 'request-1': completed }
-            }, session.agentStateVersion, 'default')
-            expect(written.result).toBe('success')
-            expect(completedMap(ackedState(written))['request-1']?.arguments).toBeNull()
+            for (let step = 0; step < 3; step += 1) {
+                const callId = `call-${step}`
+                const requestId = `request-${step}`
+                const input = { command: `echo ${step}` }
+                store.messages.addMessage(session.id, acpCall(callId, input))
+                const written = store.sessions.updateSessionAgentState(session.id, {
+                    requests: {},
+                    completedRequests: {
+                        [requestId]: {
+                            tool: 'shell', toolCallId: callId, arguments: input,
+                            createdAt: step * 2 + 1, completedAt: step * 2 + 2, status: 'approved'
+                        }
+                    }
+                }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+                expect(written.result).toBe('success')
+                expect(completedMap(ackedState(written))[requestId]?.arguments).toBeNull()
+            }
 
-            const rebuilt = store.messages.getToolCallInputIndex(session.id)
-            expect(rebuilt).not.toBe(cached)
-            expect(rebuilt.get('call-1')?.input).toEqual(input)
-            expect(transcriptCarriesInput(completed, 'request-1', rebuilt)).toBe(true)
-            expect(transcriptReads).toHaveBeenCalledTimes(2)
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+            expect(store.sessions.getSession(session.id)?.active).toBe(true)
+            const index = store.messages.getToolCallInputIndex(session.id)
+            for (let step = 0; step < 3; step += 1) {
+                expect(index.get(`call-${step}`)?.input).toEqual({ command: `echo ${step}` })
+            }
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
         } finally {
             transcriptReads.mockRestore()
             store.close()
@@ -350,13 +358,13 @@ describe('tool call input index', () => {
 
         const finalState = store.sessions.getSession(session.id)?.agentState
         expect(completedMap(finalState)['request-late']?.arguments).toBeNull()
-        const rebuilt = store.messages.getToolCallInputIndex(session.id)
-        expect(rebuilt).not.toBe(index)
-        expect(rebuilt.get('late-call')?.input).toEqual(input)
+        const extended = store.messages.getToolCallInputIndex(session.id)
+        expect(extended).toBe(index)
+        expect(extended.get('late-call')?.input).toEqual(input)
         store.close()
     })
 
-    it('keeps an exempt completed input and releases the index', () => {
+    it('keeps an exempt completed input and extends the index from appended rows', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('index-exempt-write', { path: '/tmp' }, null, 'default')
         const question = { questions: [{ question: 'Pick one' }], isBlocking: false }
@@ -378,7 +386,7 @@ describe('tool call input index', () => {
 
         expect(written.result).toBe('success')
         expect(completedMap(ackedState(written))['request-async']?.arguments).toEqual(question)
-        expect(store.messages.getToolCallInputIndex(session.id)).not.toBe(index)
+        expect(store.messages.getToolCallInputIndex(session.id)).toBe(index)
         store.close()
     })
 

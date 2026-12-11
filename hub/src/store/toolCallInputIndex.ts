@@ -69,8 +69,9 @@ function messageHasSameToolCallInputs(beforeContent: unknown, afterContent: unkn
  * from rows after its cached head, without decoding the earlier transcript.
  * The message epoch changes for structural changes (rewinds, merges and
  * copies), and an in-place call id, name or input edit explicitly invalidates
- * the cache; either case builds a fresh map. Session deletion, completed input
- * compaction and inactivity release the cached map for a later cold build.
+ * the cache; either case builds a fresh map. Session deletion or end,
+ * inactivity expiry and refreshing an inactive session release the cached map
+ * for a later cold build.
  */
 export function getToolCallInputIndex(db: Database, sessionId: string): ToolCallInputIndex {
     const epoch = getMessageEpoch(db, sessionId)
