@@ -10,6 +10,7 @@ import { createFileToolCallLifetimeStore, type ToolCallLifetimeStore } from './t
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { toUrlSafeRequestId as rid } from './toolCallLifetimes';
 import type { StoredToolCallLifetime } from './toolCallLifetimes';
 
 // Some agents reuse tool call ids every turn (`question:0`,
@@ -239,14 +240,14 @@ describe('AcpSdkBackend tool call lifetimes', () => {
         expect(reusedId).not.toBe(abortedId);
 
         // The new question is pending under its own id; the aborted one stays settled.
-        expect(state().requests?.[reusedId!]).toMatchObject({ tool: expect.any(String), toolCallId: reusedId });
-        expect(state().completedRequests?.[reusedId!]).toBeUndefined();
-        expect(state().completedRequests?.[abortedId!]).toMatchObject({ status: 'canceled', decision: 'abort' });
+        expect(state().requests?.[rid(reusedId!)]).toMatchObject({ tool: expect.any(String), toolCallId: reusedId });
+        expect(state().completedRequests?.[rid(reusedId!)]).toBeUndefined();
+        expect(state().completedRequests?.[rid(abortedId!)]).toMatchObject({ status: 'canceled', decision: 'abort' });
 
-        await answer({ id: reusedId, approved: true, answers: { 0: ['b'] } });
+        await answer({ id: rid(reusedId!), approved: true, answers: { 0: ['b'] } });
         await expect(reusedForm).resolves.toEqual({ action: 'accept', content: { choice: 'b' } });
-        expect(state().completedRequests?.[reusedId!]).toMatchObject({ status: 'approved', answers: { 0: ['b'] } });
-        expect(state().completedRequests?.[abortedId!]).toMatchObject({ status: 'canceled' });
+        expect(state().completedRequests?.[rid(reusedId!)]).toMatchObject({ status: 'approved', answers: { 0: ['b'] } });
+        expect(state().completedRequests?.[rid(abortedId!)]).toMatchObject({ status: 'canceled' });
     });
 
     it('makes a reused question:0 answerable after an answered one whose result never arrived', async () => {
@@ -279,9 +280,9 @@ describe('AcpSdkBackend tool call lifetimes', () => {
 
         const calls = [...new Set(toolIds(messages, 'tool_call'))];
         expect(calls).toHaveLength(2);
-        expect(state().completedRequests?.[calls[0]]).toMatchObject({ status: 'approved' });
-        expect(state().requests?.[calls[1]]).toMatchObject({ toolCallId: calls[1] });
-        expect(state().completedRequests?.[calls[1]]).toBeUndefined();
+        expect(state().completedRequests?.[rid(calls[0])]).toMatchObject({ status: 'approved' });
+        expect(state().requests?.[rid(calls[1])]).toMatchObject({ toolCallId: calls[1] });
+        expect(state().completedRequests?.[rid(calls[1])]).toBeUndefined();
     });
 
     it('gives two shell:0 calls in different prompts two ids, each with its own result', async () => {
@@ -449,7 +450,7 @@ describe('AcpSdkBackend tool call lifetimes', () => {
 
         const calls = [...new Set(toolIds(messages, 'tool_call'))];
         expect(calls).toHaveLength(2);
-        expect(requests.map((request) => request.id)).toEqual(calls);
+        expect(requests.map((request) => request.id)).toEqual(calls.map(rid));
         expect(requests.map((request) => request.toolCallId)).toEqual(calls);
         await expect(Promise.all(agentAnswers)).resolves.toEqual([
             { outcome: { outcome: 'selected', optionId: 'once' } },
@@ -626,14 +627,14 @@ describe('AcpSdkBackend tool call lifetimes', () => {
         await prompt(before.backend, first);
         // The HAPI process dies without a clean exit.
         const [card] = toolIds(first, 'tool_call');
-        expect(Object.keys(stored.state().requests ?? {})).toEqual([card]);
+        expect(Object.keys(stored.state().requests ?? {})).toEqual([rid(card)]);
 
         // Restart: a new backend and writer bind to the stored session state.
         const after = makeBackend({ flavor: 'opencode', elicitationForm: true, toolCallLifetimeStore: store });
         new OpencodePermissionHandler(stored.session, after.backend, () => 'default');
         // No live buttons for a request nobody can answer any more.
         expect(stored.state().requests).toEqual({});
-        expect(stored.state().completedRequests?.[card]).toMatchObject({ status: 'canceled', toolCallId: card });
+        expect(stored.state().completedRequests?.[rid(card)]).toMatchObject({ status: 'canceled', toolCallId: card });
 
         let reAsked: Promise<FormElicitationResponse> | null = null;
         after.scriptPrompts(async () => {
@@ -644,7 +645,7 @@ describe('AcpSdkBackend tool call lifetimes', () => {
         await prompt(after.backend, []);
 
         const [pendingId] = Object.keys(stored.state().requests ?? {});
-        expect(pendingId).toMatch(new RegExp(`^${card}~`));
+        expect(pendingId).toMatch(new RegExp(`^${rid(card)}~`));
         expect(stored.state().requests?.[pendingId]).toMatchObject({ toolCallId: card });
         expect(stored.state().completedRequests?.[pendingId]).toBeUndefined();
         await stored.answer({ id: pendingId, approved: true, answers: { 0: ['b'] } });
@@ -718,8 +719,8 @@ describe('AcpSdkBackend tool call lifetimes', () => {
 
         const [card] = toolIds(messages, 'tool_call');
         expect(requests.map((request) => request.toolCallId)).toEqual([card, card]);
-        expect(requests[0].id).toBe(card);
-        expect(requests[1].id).not.toBe(card);
+        expect(requests[0].id).toBe(rid(card));
+        expect(requests[1].id).not.toBe(rid(card));
     });
 
     it('starts lifetimes afresh when the connection switches to another ACP session', async () => {
