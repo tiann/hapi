@@ -7,7 +7,8 @@ export type AppearancePreference = 'system' | 'dark' | 'light' | 'oled'
 const APPEARANCE_KEY = 'hapi-appearance'
 const THEME_COLORS: Record<ColorScheme, string> = {
     light: '#ffffff',
-    dark: '#1c1c1e',
+    // ZCode desktop alignment — Catppuccin Mocha base (Omarchy skin .theme-zai-dark).
+    dark: '#1e1e2e',
     oled: '#000000',
 }
 

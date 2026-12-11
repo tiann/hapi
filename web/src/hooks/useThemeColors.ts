@@ -97,13 +97,14 @@ const DEFAULT_HEX: Record<ThemeScheme, Record<ThemeColorKeyId, string>> = {
         userBubble: '#f2f4f6',
     },
     dark: {
-        background: '#1c1c1e',
-        surface: '#2b2f34',
-        text: '#ffffff',
-        hint: '#8e8e93',
-        accent: '#ffffff',
-        border: '#2a2a2c',
-        userBubble: '#2b2f34',
+        // Mirrors the Catppuccin Mocha [data-theme="dark"] defaults (ZCode desktop alignment).
+        background: '#1e1e2e',
+        surface: '#313244',
+        text: '#cdd6f4',
+        hint: '#a6adc8',
+        accent: '#f9e2af',
+        border: '#333446',
+        userBubble: '#2a2b3c',
     },
     oled: {
         background: '#000000',

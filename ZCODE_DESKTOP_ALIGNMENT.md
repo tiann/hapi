@@ -209,3 +209,62 @@ session/{create,resume,list,read,messages,events,subscribe,send,stop,usage,subag
 | web | `lib/sessionProjectLabel.ts` + SessionList | projectPath 偏好 |
 | web | SessionChat + modelOptions + HappyComposer | G-E effort options |
 | 测试 | backfillConverter.test + steer.test + backend.test + hub route | 转换器/窗口/去重/pull/标签/分页 |
+
+## 8. 视觉/壳级对齐(2026-12-11 23:0x-23:4x,"照它继续对齐直到完全对齐")
+
+P1-P4 让内容跑通;§8 让壳长得像桌面。
+
+### 8.0 参照源与验证环
+
+- **参照侧(桌面)**:主 agent 模型无视觉输入(Read/emitImage 的图被 provider 丢弃)→ **strata qwen4-master(:8081,视觉 on)当眼睛**:截图 → `/v1/messages` image block → 文本 teardown。`import -window 0xa00004` 经 XWayland 直拍 ZCode 窗口(GNOME Shell D-Bus 截图被 no-new-privs 拒;CUA bridge 未注入 MCP node_repl;sudo 装 xdotool 亦被进程树 NO_NEW_PRIVS 挡)。
+- **目标侧(PWA)**:IAB 浏览器 + `?token=<cliApiToken>`(hub `POST /auth` 校验 cliApiToken;自铸 JWT 只过 API 中间件,过不了 /auth)→ 列表/聊天截图 → strata。`getRegistrations().unregister` + `caches.delete` 清 SW 强制新 build。
+- **精确色板**:`~/.local/opt/ZCode/resources/app/omarchy.css`(QCode 皮肤注入壳 main.js,默认 omarchy,leveldb 无 qcode-skin 键)= **Catppuccin Mocha** 全套 `--color-*`(zai-dark/zai-light/palenight 三套)。
+- **布局常量**:asar 抽 `out/renderer/assets/styles-BEahjHZQ.css`(493KB)+ `styles-Cwfo78n0.js`(7.3MB):sidebar `R5n=360`/panel `I5n=480`、conversation `@min-[624px]/conversation:max-w-xl`、`.prose max-width:65ch`、用户气泡 `[data-v4-user-input-bubble]` 24px squircle+右上 12px、composer `.highspeed-composer-surface` radius 16 + `--color-input` 底 + diffusing/handoff/stable 三相 glow。
+
+### 8.1 色板映射(dark 块 → Mocha)
+
+`web/src/index.css [data-theme="dark"]` 整块重写(iOS 灰 → Catppuccin Mocha):
+
+| Token | 旧(iOS 灰) | 新(Mocha) | 源 |
+|---|---|---|---|
+| --app-bg | #1c1c1e | **#1e1e2e** | base |
+| --app-fg | #ffffff | **#cdd6f4** | text |
+| --app-hint | #8e8e93 | **#a6adc8** | subtext0 |
+| --app-link | #ffffff | **#89b4fa** | blue |
+| --app-button / -text | #ffffff / #111827 | **#f9e2af / #1e1e2e** | primary/brand |
+| --app-dialog-bg | #202226 | **#181825** | mantle |
+| --app-chat-user-surface-bg | #2b2f34 | **rgba(205,214,244,0.07)** | user-message-bubble |
+| --app-tool-card-bg / -hover | #2b2f34 / #343a41 | **#313244 / #45475a** | surface0/1 |
+| --app-border / -divider | rgba(255,255,255,.08) | **rgba(205,214,244,.12 / .1)** | border |
+| --app-code-bg | #2a2f35 | **#181825** | mantle |
+| --app-inline-code-fg | #f5f7fa | **#f5c2e7** | pink |
+| diff / git / badge | GitHub 系 | Mocha 绿/红/黄 | — |
+| --app-trajectory-*(新增) | — | user#89b4fa asst#a6e3a1 reason#cba6f7 tool#f9e2af result#94e2d5 | trajectory |
+
+同步点:`useTheme.ts THEME_COLORS.dark`→#1e1e2e;`useThemeColors.ts DEFAULT_HEX.dark`→Mocha 全套;`useColorTheme.ts` default 预设 preview dark→#1e1e2e。
+
+### 8.2 壳级对齐(已落地)
+
+| 项 | 改动 | 文件 |
+|---|---|---|
+| 用户气泡 24px squircle+右上12 | `rounded-2xl` → `rounded-3xl rounded-tr-xl` | messages/user-bubble.tsx |
+| send 按钮黄底(active) | `bg-black text-white`×7 → `bg-[var(--app-button)] text-[var(--app-button-text)]`;空 disabled `#C0C0C0` → `--app-secondary-bg/--app-hint`;preview 去 dark 覆盖;draft-voice hover:bg-black/90→opacity-90 | ComposerButtons.tsx |
+| reasoning 卡片外框 | group + `border border-[var(--app-border)]`;bg 0.04→0.07 | assistant-ui/reasoning.tsx + index.css |
+| sidebar 默认宽 360 | `defaultWidth: 400→360`(localStorage 有存值时仍以存值为准=resize 语义) | useSidebarResize.ts |
+| 选中行蓝调 | `color-mix(--app-fg 16%)` → `color-mix(--app-link 14%)`(桌面 --color-selected) | index.css:491 |
+
+### 8.3 验证实录(strata ×2 轮 + DOM 探针)
+
+- 轮1(Batch1 色板):聊天 teardown「紫调一致贯穿 base/surface/cards,无残留中性灰」✓;列表 base+绿点落位,黄强调稀疏(列表视图本无黄元素,正常)。
+- 轮2(Batch2):探针 `--app-bg #1e1e2e / --app-button #f9e2af / JS 新 bundle index-BJAhPbu_ / send active rgb(249,226,175)+#1e1e2e 箭头 disabled=false / sidebar localStorage 重存 360 / reasoning 框 present / 选中行蓝调`。strata 终验「**all six checks present, only cosmetic remain**」。
+
+### 8.4 余留 cosmetic(Batch 3 候选)
+
+- send 按钮 fill 模式 `rounded-r-[20px]` squircle vs 桌面圆形(unified button 设计取舍)
+- 选中行 tint 14% 偏弱(桌面同值;可加左 accent bar 提识别)
+- 会话状态卡顶 edge clip(滚动容器首卡 padding)
+- reasoning 卡底部内 whitespace(padding 不均)
+- composer 图标行间距局促 + 两枚橙色 FUE pip
+- `Yolo` 权限红偏饱和(可 tone 到 Mocha red 低强调)
+- 消息流 `--content-max-w` 960/1200 vs 桌面 576-900(仅宽屏桌面端浏览受影响;手机全宽无差)
+- 聊天头/会话行两线结构/分隔 small-caps(结构差异,两侧各自洽成)
