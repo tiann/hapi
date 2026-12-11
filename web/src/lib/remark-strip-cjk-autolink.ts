@@ -32,8 +32,8 @@ function emphasisType(delimiter: string | undefined): 'strong' | 'emphasis' | 'd
     return undefined
 }
 
-function punctuationBoundary(url: string): number {
-    const hostnameEnd = /^[a-z][a-z\d+.-]*:\/\/[\p{L}\p{N}-]+(?:[.。．｡][\p{L}\p{N}-]+)*/iu.exec(url)?.[0].length ?? 0
+function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, end: number) => boolean): number {
+    const hostnameEnd = /^[a-z][a-z\d+.-]*:\/\/[\p{L}\p{N}\p{M}-]+(?:[.。．｡][\p{L}\p{N}\p{M}-]+)*/iu.exec(url)?.[0].length ?? 0
     for (let i = 0; i < url.length; i++) {
         if (!CJK_PUNCT.test(url[i])) continue
         if (i < hostnameEnd && /[。．｡]/u.test(url[i])) continue
@@ -47,8 +47,12 @@ function punctuationBoundary(url: string): number {
             }
             const continuation = url.slice(end + 1)
             const inQuery = url.slice(0, i).includes('?') && !url.slice(0, i).includes('#')
-            if (depth === 0 && (/^(?:[/?#]|(?:[-_][\p{L}\p{N}._-]+)?\.[\p{L}\p{N}])/u.test(continuation)
-                || (inQuery && /^(?:$|&[\p{L}\p{N}._~-]+=|[、。，．；：！？　…｡､])/u.test(continuation)))) {
+            const closing = inQuery ? continuation.match(/^([*_~])\1*/)?.[0] : undefined
+            const afterClosing = closing ? continuation.slice(closing.length).replace(/^[.,:;!?'"]+/, '') : ''
+            const closesQuery = closing && (afterClosing === '' || CJK_PUNCT.test(afterClosing[0]))
+                && isClosingEmphasis(closing, end + 1 + closing.length)
+            if (depth === 0 && (/^(?:[/?#]|(?:[-_][\p{L}\p{N}._-]+)?\.[\p{L}\p{N}]|[-_][\p{L}\p{N}])/u.test(continuation)
+                || (inQuery && (/^(?:$|&[\p{L}\p{N}._~-]+=|[、。，．；：！？　…｡､])/u.test(continuation) || closesQuery)))) {
                 i = end
                 continue
             }
@@ -110,23 +114,23 @@ function visitLinks(node: MdastNode, source?: string): void {
         const textStart = textChild.position?.start.offset
         if (linkStart !== undefined && textStart !== undefined && linkStart !== textStart) continue
 
-        let boundary = punctuationBoundary(url)
-        if (boundary === -1) continue
-
-        const custom = !/^https?:\/\//i.test(url)
-        const candidate = url.slice(0, boundary).replace(TRAILING_CUSTOM_PUNCT, '')
-        const closing = candidate.match(/([*_~])\1*$/)?.[0]
-
         // Only pair entire, identical delimiter runs in adjacent siblings.
         const previous = children[i - 1]
         const previousText = previous?.type === 'text' ? previous.value : undefined
         const opening = previousText?.match(/([*_~])\1*$/)?.[0]
         const sourceSpan = getSourceSpan(child)
-        const closingEnd = candidate.length - (url.length - text.length)
-        const wrapper = opening === closing && opening
+        const wrapperType = (closing: string | undefined, end: number) => opening === closing && opening
             && (source === undefined || (canOpenEmphasis(source, sourceSpan?.start, opening)
-                && hasLiteralClosing(source, sourceSpan, text, closingEnd, opening)))
+                && hasLiteralClosing(source, sourceSpan, text, end - (url.length - text.length), opening)))
             ? emphasisType(opening) : undefined
+
+        let boundary = punctuationBoundary(url, (closing, end) => wrapperType(closing, end) !== undefined)
+        if (boundary === -1) continue
+
+        const custom = !/^https?:\/\//i.test(url)
+        const candidate = url.slice(0, boundary).replace(TRAILING_CUSTOM_PUNCT, '')
+        const closing = candidate.match(/([*_~])\1*$/)?.[0]
+        const wrapper = wrapperType(closing, candidate.length)
         if (!wrapper) {
             boundary += url.slice(boundary).match(CLOSING_BRACKETS_BEFORE_PUNCT)?.[0].length ?? 0
         }

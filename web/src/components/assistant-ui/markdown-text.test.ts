@@ -81,6 +81,16 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         }
     )
 
+    it.each([
+        ['**', 'strong'], ['__', 'strong'], ['*', 'em'], ['_', 'em'], ['~~', 'del'],
+    ])('preserves balanced query brackets before closing %s markers', (delimiter, tag) => {
+        for (const url of ['https://example.com/search?q=Note（第2版）', 'editor://open?file=Note（第2版）']) {
+            expect(render(`${delimiter}${url}${delimiter}，`)).toBe(
+                `<p><${tag}><a href="${encodeURI(url)}">${url}</a></${tag}>，</p>`
+            )
+        }
+    })
+
     it.each(['）', '】'])('preserves a closing %s before sentence punctuation', (bracket) => {
         const url = `https://example.com/路径${bracket}`
         expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
@@ -111,10 +121,17 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
     })
 
+    it.each(['。', '．', '｡'])('preserves hostname separator %s after a combining mark', (separator) => {
+        const url = `https://cafe\u0301${separator}com/docs`
+        expect(render(`${url}，`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，</p>`)
+    })
+
     it.each([
         'https://example.com/資料（改訂版）.pdf',
         'https://example.com/資料（改訂版）-final.pdf',
         'https://example.com/資料（改訂版）_v2.pdf',
+        'https://example.com/releases/build（arm64）-v2',
+        'https://example.com/releases/build（arm64）_v2',
         'https://example.com/files/設計－改訂.pdf',
     ])('preserves filename punctuation in the complete destination: %s', (url) => {
         expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
