@@ -89,6 +89,8 @@ export function TranscriptionProviderOnboard(props: {
     const [maxDurationError, setMaxDurationError] = useState<string | null>(null)
     const [maxDurationMessage, setMaxDurationMessage] = useState<string | null>(null)
     const [busy, setBusy] = useState(false)
+    // True until the first credential request settles, so seeded endpoint values cannot overwrite edits.
+    const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [message, setMessage] = useState<string | null>(null)
 
@@ -125,6 +127,8 @@ export function TranscriptionProviderOnboard(props: {
             setMaxDurationInput(String(next.elevenLabsMaxDurationSeconds?.value ?? VOICE_MAX_DURATION_DEFAULT_SECONDS))
         } catch {
             setStatus(null)
+        } finally {
+            setLoading(false)
         }
     }, [props.api])
 
@@ -307,7 +311,7 @@ export function TranscriptionProviderOnboard(props: {
                             value={baseUrl}
                             onChange={(event) => setBaseUrl(event.target.value)}
                             placeholder="http://127.0.0.1:8000/v1"
-                            disabled={busy || !baseUrlEditable}
+                            disabled={busy || loading || !baseUrlEditable}
                             className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-sm text-[var(--app-fg)]"
                         />
                     </label>
@@ -318,7 +322,7 @@ export function TranscriptionProviderOnboard(props: {
                             value={model}
                             onChange={(event) => setModel(event.target.value)}
                             placeholder="whisper-large-v3"
-                            disabled={busy || !modelEditable}
+                            disabled={busy || loading || !modelEditable}
                             className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-sm text-[var(--app-fg)]"
                         />
                     </label>
@@ -388,7 +392,7 @@ export function TranscriptionProviderOnboard(props: {
             {message ? <p className="text-xs text-[var(--app-hint)]">{message}</p> : null}
 
             <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button type="button" size="sm" disabled={busy || selected?.editable === false} onClick={() => void save()}>
+                <Button type="button" size="sm" disabled={busy || loading || selected?.editable === false} onClick={() => void save()}>
                     {t('settings.voice.credentials.save')}
                 </Button>
                 {(() => {
