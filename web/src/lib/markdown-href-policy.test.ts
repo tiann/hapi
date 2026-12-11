@@ -5,6 +5,70 @@ import {
     isKnownSpaHref,
     splitHrefMeta,
 } from '@/lib/markdown-href-policy'
+import { classifyScheme, denyOnlyTransform, localFileHrefPath } from '@/lib/markdown-uri-policy'
+
+describe('local file URL normalization', () => {
+    const workspacePath = '/home/ada/coding/hapi'
+
+    it.each([
+        ['docs/a.md', 'docs/a.md'],
+        ['src/a.ts:12:3#L12', 'src/a.ts'],
+        ['docs/a%20b.md?download=1', 'docs/a b.md'],
+        ['docs/%E4%B8%AD%E6%96%87.md', 'docs/中文.md'],
+    ])('normalizes %s before the existing file policy', (suffix, expected) => {
+        const href = `file://${workspacePath}/${suffix}`
+        const path = localFileHrefPath(denyOnlyTransform(href))
+        expect(path).toBe(`${workspacePath}/${suffix}`)
+        expect(classifyNoSchemeHref(path!, { workspacePath })).toEqual({
+            action: 'file', path: `${workspacePath}/${expected}`,
+        })
+    })
+
+    it.each([
+        '/etc/secret.md',
+        `${workspacePath}-other/a.md`,
+        `${workspacePath}/../secret.md`,
+        `${workspacePath}/%2e%2e/secret.md`,
+        ...['a.log', 'a.pdf', 'a.patch', 'a.diff', 'README', 'docs/', 'docs.md/'].map(p => `${workspacePath}/${p}`),
+    ])('keeps %s inert after normalization', (path) => {
+        expect(classifyNoSchemeHref(localFileHrefPath(denyOnlyTransform(`file://${path}`))!, { workspacePath }))
+            .toEqual({ action: 'inert' })
+    })
+
+    it('requires workspace metadata', () => {
+        expect(classifyNoSchemeHref(localFileHrefPath(`file://${workspacePath}/a.md`)!))
+            .toEqual({ action: 'inert' })
+    })
+
+    it.each([
+        'file://host/share/a.md', 'file://localhost/share/a.md', 'file:/abs/a.md', 'file://',
+        `FILE://${workspacePath}/a.md`, `File://${workspacePath}/a.md`,
+        ` file://${workspacePath}/a.md`, `\tfile://${workspacePath}/a.md`,
+        `file:///${workspacePath}/a.md`,
+    ])('retains the deny policy for %s', (href) => {
+        expect(localFileHrefPath(href)).toBeNull()
+        expect(denyOnlyTransform(href)).toBe('')
+    })
+
+    it('does not normalize encoded file schemes', () => {
+        const href = `file%3A//${workspacePath}/a.md`
+        expect(localFileHrefPath(href)).toBeNull()
+        expect(classifyScheme(href)).toBe('deny')
+    })
+
+    it('does not normalize a percent-encoded leading scheme character', () => {
+        const href = `%66ile://${workspacePath}/a.md`
+        expect(localFileHrefPath(href)).toBeNull()
+        expect(classifyScheme(href)).toBe('deny')
+        expect(denyOnlyTransform(href)).toBe('')
+    })
+
+    it('keeps malformed percent escapes inert', () => {
+        const href = `file://${workspacePath}/bad%zz.md`
+        expect(classifyNoSchemeHref(localFileHrefPath(denyOnlyTransform(href))!, { workspacePath }))
+            .toEqual({ action: 'inert' })
+    })
+})
 
 describe('splitHrefMeta', () => {
     it('strips #fragment for file targets', () => {
