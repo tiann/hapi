@@ -391,14 +391,34 @@ export interface ZCodeGoalView {
 export interface ZCodeMessageInfo {
     messageId?: string
     role?: string
-    semantics?: { origin?: string; kind?: string; [key: string]: unknown }
+    semantics?: { origin?: string; kind?: string; uiVisibility?: string; [key: string]: unknown }
     synthetic?: boolean
+    /** `model-only` marks runtime injections (todo/system reminders) — probe. */
+    visibility?: string
+    [key: string]: unknown
+}
+
+/** One message record as returned by `session/messages` / `session/resume`. */
+export interface ZCodeMessageRecord {
+    info?: ZCodeMessageInfo
+    /** Content parts: step-start | reasoning | text | tool | step-finish | timeline | compaction (probe census). */
+    parts?: Array<{ type?: string; text?: string; [key: string]: unknown }>
     [key: string]: unknown
 }
 
 export interface ZCodeMessagesResult {
-    messages?: Array<{ info?: ZCodeMessageInfo; [key: string]: unknown }>
+    messages?: ZCodeMessageRecord[]
     [key: string]: unknown
+}
+
+/**
+ * One user-visible message replayed into the hub transcript when a session
+ * is resumed (title sync + recent-message backfill).
+ */
+export interface ZCodeBackfillMessage {
+    messageId: string
+    role: 'user' | 'assistant'
+    text: string
 }
 
 // ============================================================================

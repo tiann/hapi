@@ -29,6 +29,9 @@ const harness = vi.hoisted(() => ({
     goalCalls: [] as Array<{ action: string; objective?: string }>,
     goalTarget: null as Record<string, unknown> | null,
     titleHandler: null as ((title: string, source?: string) => void) | null,
+    resumeTitle: null as string | null,
+    backfillMessages: [] as Array<{ messageId: string; role: 'user' | 'assistant'; text: string }>,
+    subscribeCalls: [] as string[],
 }))
 
 vi.mock('./utils/zcodeBackend', () => ({
@@ -56,8 +59,20 @@ vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
 function makeBackend() {
     return {
         async initialize(): Promise<void> {},
-        async newSession(): Promise<string> { return 'sess_1' },
+        async newSession(): Promise<string> {
+            // Mirrors the real backend: a fresh session clears the resume snapshot.
+            harness.resumeTitle = null
+            harness.backfillMessages = []
+            return 'sess_1'
+        },
         async loadSession(): Promise<string> { return 'sess_1' },
+        getResumeTitle(): string | undefined { return harness.resumeTitle ?? undefined },
+        getRecentMessages(count = 5): Array<{ messageId: string; role: 'user' | 'assistant'; text: string }> {
+            return harness.backfillMessages.slice(-count)
+        },
+        async subscribeToSession(sessionId: string): Promise<void> {
+            harness.subscribeCalls.push(sessionId)
+        },
         onSessionRecreated(): void {},
         onSteerEvent(handler: (kind: string, payload: unknown) => void): void {
             harness.steerHandler = handler
@@ -172,6 +187,7 @@ function createClientStub() {
         setSteerDeliveryState: vi.fn(async () => true),
         sendSessionEvent: (_event: unknown) => {},
         sendAgentMessage: vi.fn(),
+        sendUserMessage: vi.fn(),
         notePendingHubPromptEcho: vi.fn(),
         discardPendingHubPromptEcho: vi.fn(),
         discardPendingHubPromptEchoText: () => {},
@@ -181,7 +197,7 @@ function createClientStub() {
 
 const DEFAULT_MODE: ZcodeMode = { permissionMode: 'default' }
 
-async function startTurn() {
+async function startTurn(sessionId: string | null = null) {
     const client = createClientStub()
     const queue = new MessageQueue2<ZcodeMode>(zcodeBatchModeHash)
     const session = new ZcodeSession({
@@ -189,7 +205,7 @@ async function startTurn() {
         client: client as any,
         path: '/tmp/test',
         logPath: '/tmp/test.log',
-        sessionId: null,
+        sessionId,
         messageQueue: queue,
         onModeChange: () => {},
         mode: 'remote',
@@ -216,6 +232,7 @@ async function startTurn() {
     harness.goalCalls = []
     harness.goalTarget = null
     harness.titleHandler = null
+    harness.subscribeCalls = []
 
     queue.push('Run the probe', DEFAULT_MODE, 'first')
     const launched = zcodeRemoteLauncher(session as any, {})
@@ -631,6 +648,42 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
             expect((client.getMetadata().summary as { text?: string } | undefined)?.text).toBe('Generated Title')
         } finally {
             await stop()
+        }
+    })
+
+    it('backfills the native title and recent messages on resume', async () => {
+        harness.resumeTitle = 'Hapi GitHub项目'
+        harness.backfillMessages = [
+            { messageId: 'm1', role: 'user', text: 'first prompt' },
+            { messageId: 'm2', role: 'assistant', text: 'first reply' },
+        ]
+        const { client, stop } = await startTurn('sess_native')
+        try {
+            expect((client.getMetadata().summary as { text?: string } | undefined)?.text).toBe('Hapi GitHub项目')
+            expect(client.sendUserMessage).toHaveBeenCalledWith('first prompt', undefined, 'backfill-m1')
+            expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'first reply' })
+            // Live mirroring from attach time — no first send needed.
+            expect(harness.subscribeCalls).toEqual(['sess_1'])
+        } finally {
+            await stop()
+            harness.resumeTitle = null
+            harness.backfillMessages = []
+        }
+    })
+
+    it('does not backfill on the fresh-session path', async () => {
+        harness.resumeTitle = 'Stale Title'
+        harness.backfillMessages = [{ messageId: 'm9', role: 'user', text: 'stale' }]
+        const { client, stop } = await startTurn()
+        try {
+            // newSession clears the snapshot (real-backend semantics) → no title, no messages.
+            expect(client.sendUserMessage).not.toHaveBeenCalled()
+            expect(client.getMetadata().summary).toBeUndefined()
+            expect(harness.subscribeCalls).toEqual([])
+        } finally {
+            await stop()
+            harness.resumeTitle = null
+            harness.backfillMessages = []
         }
     })
 })

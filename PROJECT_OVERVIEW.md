@@ -503,9 +503,16 @@ boot → ping-peer 2135e067 注册 ✓ → send "PHONGOK" → 往返 ✓(+[USAGE
 - **并发无死锁**:桌面面(本对话 turn_1a196ad1)与 attach 面(turn_30d15c75)同会话并行 turn,共享模型后端,无 foreground lease 互卡
 - **ACK 落点**:`messages.invoked_at`(batch 收集时写入);`delivery_state` 留 'queued' 是 dispatch 过滤列,正常路径不迁移——徽章/消费态看 invoked_at
 
+### Resume Backfill(同晚追加:标题一致 + 最近 5 条 + 直播订阅)
+- 探针:`session/resume` 响应自带 `session.title/titleSource` + **全历史 messages**(活体 1887 条,visible 1478;record `{info, parts}`,parts 含 text/reasoning/tool/step-*/timeline/compaction)
+- 实现:backend `resumeSnapshot` + `getResumeTitle` + `getRecentMessages(5)`(过滤 synthetic/model-only/hidden,text 拼接,tool-only 轮跳过)+ `subscribeToSession`;launcher `applyNativeTitle`(onTitle 闭包提取,锁语义+去重)→ resume 后标题同步 + 回填发射(user→`sendUserMessage` localId `backfill-<messageId>`;assistant→`sendAgentMessage`)+ 订阅(isResume 守卫须在 onSessionFound 前捕获)
+- **直播镜像边界**:fan-out 绑定 turn 启动时点——订阅先于 turn → 全程镜像;turn 中途订阅 → 错过整轮,下个 turn 起点自愈。连带修:-32010 busy-retry 加**有界 send-retry 循环**(3s×300s,跨进程 turn 无事件喂 turnActive 时兜底)
+- **运维坑**:runner interval 让 node 在 PTY 死后变僵尸抢控制文件(kill 被吞 → 双挂);修 = onExit `process.exit(0)` + 按显式 pid 核对
+- 测试:125 passed | 2 skipped(+7),tsc 0;活体:c6e1d716 summary="Hapi GitHub项目" + 5 条回填 ✓
+
 ### 运维注记
 - attach TUI **space×2 回本地**(handoff 路径,§13e 已验);跨面可见性:store 共享但桌面窗口不 live-mirror attach 面 turn(下一 turn/刷新后同步)——以手机/hub 为准
-- 手机 PWA 入口:hub 会话列表出现 bd4fe4b0(desktop attach)→ 直接聊
+- 手机 PWA 入口:hub 会话列表的 attach 会话(标题=原生标题)→ 直接聊;细节见 `ZCODE_UI_PARITY.md` §6/§6.1
 
 ---
 

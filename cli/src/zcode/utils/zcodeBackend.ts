@@ -19,6 +19,7 @@ import {
     type ZCodePermissionContext,
 } from '../zcodePermissionConverter'
 import type {
+    ZCodeBackfillMessage,
     ZCodeCompactResult,
     ZCodeCreateSessionResult,
     ZCodeForkResult,
@@ -27,6 +28,7 @@ import type {
     ZCodeGoalTarget,
     ZCodeGoalView,
     ZCodeMessage,
+    ZCodeMessageRecord,
     ZCodeMessagesResult,
     ZCodeModelDescriptor,
     ZCodeStatePatch,
@@ -85,6 +87,14 @@ export class ZCodeSdkBackend implements AgentBackend {
     private turnActive = false
     /** MCP servers from the last newSession/loadSession, reused by cold-eviction recreation. */
     private lastMcpServers: McpServerStdio[] | undefined
+    /**
+     * Snapshot of the last `session/resume` response: native title + full
+     * message history. Feeds the resume backfill (title sync + recent
+     * visible messages). Probe-verified shapes: `session.title`/`titleSource`;
+     * records `{info, parts}` with `synthetic`/`visibility`/`semantics.uiVisibility`
+     * flags distinguishing runtime injections from user-visible messages.
+     */
+    private resumeSnapshot: { title?: string; messages: ZCodeMessageRecord[] } | null = null
     /**
      * Hub localId → ZCode messageId boundary index (fork-at-message support).
      * Built by `noteBoundarySend` + `syncTurnBoundaries`: each send notes its
@@ -290,6 +300,7 @@ export class ZCodeSdkBackend implements AgentBackend {
             ...(config.mcpServers?.length ? { mcpServers: config.mcpServers } : {}),
         })
         this.currentSessionId = res.session.sessionId
+        this.resumeSnapshot = null
         return this.currentSessionId
     }
 
@@ -301,7 +312,48 @@ export class ZCodeSdkBackend implements AgentBackend {
             ...(config.mcpServers?.length ? { mcpServers: config.mcpServers } : {}),
         })
         this.currentSessionId = res.session.sessionId
+        this.resumeSnapshot = {
+            title: typeof res.session?.title === 'string' && res.session.title.trim() ? res.session.title : undefined,
+            messages: Array.isArray(res.messages) ? (res.messages as ZCodeMessageRecord[]) : [],
+        }
         return this.currentSessionId
+    }
+
+    /** Native session title carried by the last resume response, if any. */
+    getResumeTitle(): string | undefined {
+        return this.resumeSnapshot?.title
+    }
+
+    /**
+     * The most recent `count` user-visible messages of the resumed session,
+     * text parts joined. Drops runtime injections (`synthetic`, `model-only`
+     * visibility, hidden uiVisibility — todo/system reminders) and messages
+     * without text (tool-call-only rounds).
+     */
+    getRecentMessages(count = 5): ZCodeBackfillMessage[] {
+        const snap = this.resumeSnapshot
+        if (!snap) return []
+        const out: ZCodeBackfillMessage[] = []
+        for (const record of snap.messages) {
+            const info = record.info
+            if (!info) continue
+            if (info.synthetic === true) continue
+            if (info.visibility === 'model-only') continue
+            if (info.semantics?.uiVisibility === 'hidden') continue
+            if (info.role !== 'user' && info.role !== 'assistant') continue
+            const text = (record.parts ?? [])
+                .filter((part) => part.type === 'text' && typeof part.text === 'string' && part.text.trim().length > 0)
+                .map((part) => part.text as string)
+                .join('\n\n')
+                .trim()
+            if (!text) continue
+            out.push({
+                messageId: typeof info.messageId === 'string' ? info.messageId : `msg_backfill_${out.length}`,
+                role: info.role,
+                text,
+            })
+        }
+        return out.slice(-Math.max(1, count))
     }
 
     async prompt(
@@ -345,9 +397,22 @@ export class ZCodeSdkBackend implements AgentBackend {
         } catch (error) {
             if (isPromptRunning(error)) {
                 logger.debug(`[zcode] Session ${sessionId} has a running turn; waiting it out`)
+                // Event-driven idle wait first (turnActive is fed by turn
+                // events when THIS process sees them), then a bounded
+                // send-retry loop: a cross-process desktop turn may not
+                // surface events to a mid-turn subscription, leaving
+                // turnActive false while the server still guards -32010.
                 await this.waitForIdleTurn()
-                await this.sendOnce(sessionId, text)
-                return
+                const deadline = Date.now() + 300_000
+                for (;;) {
+                    try {
+                        await this.sendOnce(sessionId, text)
+                        return
+                    } catch (retryError) {
+                        if (!isPromptRunning(retryError) || Date.now() >= deadline) throw retryError
+                        await new Promise((resolve) => setTimeout(resolve, 3_000))
+                    }
+                }
             }
             if (!isRuntimeNotReady(error)) throw error
             logger.debug(`[zcode] Session ${sessionId} runtime not ready (idle unload); resuming`)
@@ -383,6 +448,19 @@ export class ZCodeSdkBackend implements AgentBackend {
         this.currentSessionId = newId
         this.sessionRecreatedHandler?.(newId)
         return newId
+    }
+
+    /**
+     * Subscribe to a session's event stream without sending. Resume backfill
+     * uses it so turns started on ANOTHER surface (e.g. the desktop window of
+     * an attached session) flow to the hub from attach time, instead of only
+     * after the first remote send.
+     */
+    async subscribeToSession(sessionId: string): Promise<void> {
+        await this.transport.request('session/subscribe', {
+            sessionId,
+            deliveryKind: 'web-remote-replayable',
+        })
     }
 
     private async sendOnce(sessionId: string, text: string): Promise<void> {

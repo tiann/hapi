@@ -133,3 +133,15 @@ WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
 - **跨面可见性**:store 共享,桌面窗口不 live-mirror attach 面 turn(下一 turn/刷新后同步)——以手机/hub 为准
 - **回本地**:attach TUI space×2 = handoff(§13e 已验)
 - **取证王牌**:金矿 #11——`~/.zcode/cli/rollout/model-io-sess_<id>.jsonl` 两进程按会话共同追加,turnId/querySource/finishReason/response.text 直查(OVERVIEW §5/§15)
+
+### 6.1 Resume Backfill:标题一致 + 最近 5 条 + 直播订阅(2026-12-11 晚)
+
+**探针判决**:`session/resume` 响应自带 `{session.title, titleSource, messages}`——messages 是**全历史**(活体 1887 条:visible 1478 / synthetic+hidden 409;record 形状 `{info, parts}`,parts 类型 step-start/reasoning/text/tool/step-finish/timeline/compaction)。
+
+**实现**(backend + launcher,+7 测试 → 125 passed | 2 skipped,tsc 0):
+- backend:`resumeSnapshot`(loadSession 捕获 / newSession 清空)+ `getResumeTitle()` + `getRecentMessages(count=5)`(过滤 synthetic/model-only/uiVisibility hidden;text parts 拼接;tool-only 轮跳过;取最后 count 条)+ `subscribeToSession()`(只订阅不发送)
+- launcher:`applyNativeTitle()`(从 onTitle 闭包提取,锁语义 name/titleLocked/acpManualTitle + lastTitle 去重)→ resume 后 ①标题同步 ②回填发射(user → `sendUserMessage(text, undefined, 'backfill-<messageId>')`;assistant → `sendAgentMessage({type:'message'})`)③`subscribeToSession`(isResume 守卫——须在 onSessionFound 前捕获,否则新路径也命中)
+
+**直播镜像边界**(活体发现):事件 fan-out 绑定在 **turn 启动时点**——订阅先于 turn 启动 → 全程镜像(bd4fe4b0 收桌面 turn 448 条);**turn 中途订阅 → 错过整轮**,下个 turn 起点自愈。连带必修:-32010 busy-retry 依赖 turnActive(事件喂)→ 跨进程 turn 无事件时退化成立即重试即失败 → **有界 send-retry 循环**(3s × 300s 预算,waitForIdleTurn 之后兜底)。
+
+**运维坑**:runner 的 300ms 控制文件 interval 让 node 在 PTY 死后**变僵尸**(继续抢 cmd 文件 → kill 命令被僵尸吞 → 双挂)。修:onExit 显式 `process.exit(0)`;重启前按**显式 pid** 核对(`ps -eo pid,cmd | grep zcode --resume`)。

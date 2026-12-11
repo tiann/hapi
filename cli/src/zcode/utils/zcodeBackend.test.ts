@@ -769,6 +769,36 @@ describe('ZCodeSdkBackend — titles + goal control turns + busy retry', () => {
         await promptPromise
         expect(sends).toBe(2)
     })
+
+    it('retries sends through repeated -32010 when no turn events arrive', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        let sends = 0
+        fakeTransport.request.mockImplementation(async (method: string) => {
+            if (method === 'session/subscribe') return { eventSeq: 0, events: [], sessionId: 'sess_b' }
+            if (method === 'session/create') return { session: { sessionId: 'sess_b' } }
+            if (method === 'session/send') {
+                sends++
+                if (sends <= 2) throw new ZCodeRpcError('A prompt is already running for this session', -32010)
+                return { accepted: true }
+            }
+            return {}
+        })
+        await backend.newSession({ cwd: '/work', mcpServers: [] })
+
+        const promptPromise = backend.prompt('sess_b', [{ type: 'text', text: 'hi' }], () => {})
+        // turnActive stays false the whole time (a FOREIGN turn runs on
+        // another process and no events reach this subscription) — the
+        // bounded retry loop must carry the send through, not waitForIdleTurn.
+        // (sends races 1→2 within ms, so assert ranges, not exact counts.)
+        await vi.waitFor(() => expect(sends).toBeGreaterThanOrEqual(1), { timeout: 5000 })
+        await vi.waitFor(() => expect(sends).toBe(3), { timeout: 15000 })
+
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        eventHandler()({ method: 'computer-use/operation-event', params: { kind: 'turn-completed' } })
+        await promptPromise
+        expect(sends).toBe(3)
+    }, 20000)
 })
 
 describe('ZCodeSdkBackend — usage/stats (G3)', () => {
@@ -782,5 +812,83 @@ describe('ZCodeSdkBackend — usage/stats (G3)', () => {
         expect((stats.totals as { totalTokens?: number })?.totalTokens).toBe(42)
         const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'usage/stats')
         expect(call?.[1]).toEqual({ range: '7d', timeZone: 'Asia/Shanghai' })
+    })
+})
+
+describe('ZCodeSdkBackend — resume backfill (title + recent messages)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    // Probe-verified record shapes: visible user prompt, synthetic todo
+    // reminder (model-only + hidden uiVisibility), assistant message with
+    // step-start/reasoning/text parts, and a tool-call-only assistant round.
+    function resumeResponse() {
+        return {
+            session: { sessionId: 'sess_x', title: 'Hapi GitHub项目', titleSource: 'generated' },
+            messages: [
+                { info: { messageId: 'm1', role: 'user', semantics: { origin: 'real_user', uiVisibility: 'visible' } }, parts: [{ type: 'text', text: 'hello' }] },
+                { info: { messageId: 'm2', role: 'user', synthetic: true, visibility: 'model-only', semantics: { kind: 'todo_reminder', uiVisibility: 'hidden' } }, parts: [{ type: 'text', text: 'reminder noise' }] },
+                { info: { messageId: 'm3', role: 'assistant', semantics: { kind: 'assistant_response', uiVisibility: 'visible' } }, parts: [{ type: 'step-start' }, { type: 'reasoning', text: 'thinking' }, { type: 'text', text: 'reply one' }] },
+                { info: { messageId: 'm4', role: 'assistant' }, parts: [{ type: 'tool', name: 'Bash' }] },
+            ],
+        }
+    }
+
+    it('captures the native title and filters visible messages from the resume response', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue(resumeResponse())
+
+        const sid = await backend.loadSession({ cwd: '/work', sessionId: 'sess_x', mcpServers: [] })
+
+        expect(sid).toBe('sess_x')
+        expect(backend.getResumeTitle()).toBe('Hapi GitHub项目')
+        expect(backend.getRecentMessages(5)).toEqual([
+            { messageId: 'm1', role: 'user', text: 'hello' },
+            { messageId: 'm3', role: 'assistant', text: 'reply one' },
+        ])
+    })
+
+    it('keeps only the most recent count messages', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        const messages = Array.from({ length: 8 }, (_, i) => ({
+            info: { messageId: `m${i}`, role: 'user', semantics: { origin: 'real_user' } },
+            parts: [{ type: 'text', text: `prompt ${i}` }],
+        }))
+        fakeTransport.request.mockResolvedValue({ session: { sessionId: 'sess_x', title: 'T' }, messages })
+
+        await backend.loadSession({ cwd: '/work', sessionId: 'sess_x', mcpServers: [] })
+
+        const recent = backend.getRecentMessages(5)
+        expect(recent).toHaveLength(5)
+        expect(recent[0].text).toBe('prompt 3')
+        expect(recent[4].text).toBe('prompt 7')
+    })
+
+    it('clears the snapshot on newSession', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue(resumeResponse())
+        await backend.loadSession({ cwd: '/work', sessionId: 'sess_x', mcpServers: [] })
+        expect(backend.getResumeTitle()).toBe('Hapi GitHub项目')
+
+        fakeTransport.request.mockResolvedValue({ session: { sessionId: 'sess_new' } })
+        await backend.newSession({ cwd: '/work', mcpServers: [] })
+
+        expect(backend.getResumeTitle()).toBeUndefined()
+        expect(backend.getRecentMessages(5)).toEqual([])
+    })
+
+    it('subscribes to the session stream without sending', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ session: { sessionId: 'sess_x' } })
+
+        await backend.subscribeToSession('sess_x')
+
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/subscribe')
+        expect(call?.[1]).toEqual({ sessionId: 'sess_x', deliveryKind: 'web-remote-replayable' })
     })
 })

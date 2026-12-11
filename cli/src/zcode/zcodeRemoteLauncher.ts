@@ -20,6 +20,9 @@ import { zcodeBatchModeHash } from './utils/modeHash';
 
 const GOAL_ACTIONS = new Set(['show', 'set', 'replace', 'clear', 'pause', 'resume']);
 
+/** Recent native messages backfilled into the hub transcript on resume. */
+const RECENT_BACKFILL_COUNT = 5;
+
 /**
  * `/goal` chat command (mirrors the ZCode TUI's goal slash): bare `/goal`
  * shows, a reserved word dispatches the action, anything else sets the
@@ -158,20 +161,15 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         });
 
         // Native title sync: ZCode generates session titles (titleUpdated
-        // envelope family). Mirror the ACP convention — never overwrite a
-        // user `name`, a title lock, or a manual MCP title.
-        backend.onTitle((title) => {
-            if (title === this.lastTitle) return;
-            this.lastTitle = title;
-            session.client.updateMetadata((metadata) => {
-                if (metadata.name?.trim() || metadata.titleLocked || metadata.acpManualTitle) return metadata;
-                return { ...metadata, summary: { text: title, updatedAt: Date.now() } };
-            });
-            this.messageBuffer.addMessage(`[TITLE] ${title}`, 'system');
-        });
+        // envelope family) and carries the current one in the resume
+        // response. Mirror the ACP convention — never overwrite a user
+        // `name`, a title lock, or a manual MCP title.
+        backend.onTitle((title) => this.applyNativeTitle(title));
 
         const zcodeMcpServers = toMcpServerStdio(mcpServers);
         let zcodeSessionId: string;
+        // Captured before onSessionFound fills session.sessionId on both paths.
+        const isResume = Boolean(session.sessionId);
         if (session.sessionId) {
             try {
                 zcodeSessionId = await backend.loadSession({
@@ -191,6 +189,30 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         if (this.shouldExit) return;
         this.zcodeSessionId = zcodeSessionId;
         session.onSessionFound(zcodeSessionId);
+
+        // Resume backfill: mirror the native title and the most recent
+        // user-visible messages into the hub transcript, so a resumed
+        // (e.g. desktop-attached) session starts with context instead of
+        // an empty room. No-op on the fresh-session path (no snapshot).
+        this.applyNativeTitle(backend.getResumeTitle() ?? '');
+        for (const message of backend.getRecentMessages(RECENT_BACKFILL_COUNT)) {
+            if (message.role === 'user') {
+                session.client.sendUserMessage(message.text, undefined, `backfill-${message.messageId}`);
+            } else {
+                session.client.sendAgentMessage({ type: 'message', message: message.text });
+            }
+        }
+        if (isResume) {
+            // Live mirroring without waiting for a first send: subscribe now
+            // so turns started on another surface (the desktop window) flow
+            // to the hub from attach time.
+            try {
+                await backend.subscribeToSession(zcodeSessionId);
+            } catch (error) {
+                if (this.shouldExit) return;
+                logger.warn('[zcode-remote] resume subscribe failed (mirroring waits for first send)', error);
+            }
+        }
 
         // If the app-server cold-evicts this session (created but never prompted,
         // ~15-20 min idle), prompt() recreates it and fires this callback — sync
@@ -347,6 +369,21 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 this.happyServer = null;
             }
         }
+    }
+
+    /**
+     * Mirror a native ZCode title into hub metadata (ACP convention: never
+     * overwrite a user `name`, a title lock, or a manual MCP title) and note
+     * it in the TUI buffer. Deduped against the last applied title.
+     */
+    private applyNativeTitle(title: string): void {
+        if (!title || title === this.lastTitle) return;
+        this.lastTitle = title;
+        this.session.client.updateMetadata((metadata) => {
+            if (metadata.name?.trim() || metadata.titleLocked || metadata.acpManualTitle) return metadata;
+            return { ...metadata, summary: { text: title, updatedAt: Date.now() } };
+        });
+        this.messageBuffer.addMessage(`[TITLE] ${title}`, 'system');
     }
 
     private handleAgentMessage(message: AgentMessage): void {
