@@ -496,10 +496,10 @@ html:has(.chat-scroll-y) #root {
 }
 .session-row-title {
     flex-basis: 55%;
-    /* Shrink within the header; age keeps its compact intrinsic width.
+    /* Soft character floor so indicators + a long age cannot erase the title.
        Avoid container-query units: SessionRowSummary also mounts in the
        composer mention portal outside .session-list-row. */
-    min-width: 0;
+    min-width: 8ch;
 }
 .session-row-refs {
     display: flex;
@@ -517,8 +517,6 @@ html:has(.chat-scroll-y) #root {
     right: 0.5rem;
     z-index: 1;
     margin: 0;
-    max-height: 1.25rem;
-    overflow: hidden;
 }
 .session-list-row > [data-testid="session-group-summary"] {
     grid-column: 1;
@@ -546,7 +544,7 @@ html:has(.chat-scroll-y) #root {
     }
     .session-row-title {
         flex: 1 1 auto;
-        min-width: 0;
+        min-width: 8ch;
         max-width: 100%;
     }
 }

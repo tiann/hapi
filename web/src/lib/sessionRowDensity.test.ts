@@ -27,7 +27,7 @@ describe('sessionRowDensity width budget', () => {
         expect(css).toContain('container-name: session-row')
         expect(css).toContain('@container session-row (max-width: 32rem)')
         expect(css).toContain('flex-basis: 55%')
-        expect(css).toMatch(/\.session-row-title\s*\{[^}]*min-width:\s*0/)
+        expect(css).toMatch(/\.session-row-title\s*\{[^}]*min-width:\s*8ch/)
         expect(SESSION_ROW_TITLE_MIN_REM).toBe(12)
     })
 
@@ -45,7 +45,10 @@ describe('sessionRowDensity width budget', () => {
         expect(css).toMatch(/\.session-list-row\s*\{[^}]*display:\s*grid/)
         expect(css).toMatch(/\.session-row-refs[\s\S]*grid-row:\s*1/)
         expect(css).toMatch(/\.session-list-row\s*>\s*\.session-row-refs[\s\S]*top:\s*2\.25rem/)
-        expect(css).toMatch(/\.session-list-row\s*>\s*\.session-row-refs[\s\S]*max-height:\s*1\.25rem/)
+        const refsBlock = css.match(/\.session-list-row\s*>\s*\.session-row-refs\s*\{[^}]*\}/)?.[0] ?? ''
+        expect(refsBlock).toContain('top: 2.25rem')
+        expect(refsBlock).not.toContain('overflow: hidden')
+        expect(refsBlock).not.toContain('max-height:')
         expect(css).toMatch(/\.session-row-quick-action[\s\S]*z-index:\s*2/)
         expect(css).toMatch(/session-group-summary[\s\S]*grid-row:\s*2/)
         expect(css).toMatch(/session-group-summary[\s\S]*z-index:\s*2/)
@@ -101,7 +104,7 @@ describe('sessionRowDensity relative time', () => {
     it('keeps last-activity ages bare and names stop and import ages in the visible text', () => {
         const t = (key: string, params?: Record<string, string | number>) => {
             if (key === 'session.time.visible.stopped') return `stop ${params?.time}`
-            if (key === 'session.time.visible.imported') return `imp ${params?.time}`
+            if (key === 'session.time.visible.imported') return `import ${params?.time}`
             return key
         }
         expect(sessionRowVisibleAge({
@@ -118,28 +121,28 @@ describe('sessionRowDensity relative time', () => {
         })).toBe('stop 23h')
         expect(sessionRowVisibleAge({
             referent: 'stoppedAt',
-            relativeLabel: '2026/12/04',
+            relativeLabel: '12/04',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('stop 2026/12/04')
+        })).toBe('stop 12/04')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
-            relativeLabel: 'imp 3h',
+            relativeLabel: 'import 3h',
             importAgeAlreadyNamed: true,
             t,
-        })).toBe('imp 3h')
+        })).toBe('import 3h')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
             relativeLabel: '2w',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('imp 2w')
+        })).toBe('import 2w')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
-            relativeLabel: '2026/11/01',
+            relativeLabel: '11/01',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('imp 2026/11/01')
+        })).toBe('import 11/01')
     })
 
     it('keeps the age visible while a turn is running', () => {

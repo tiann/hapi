@@ -85,6 +85,10 @@ const stoppedMember = base({
     thinking: false,
     activeAt: NOW - 10 * 24 * 60 * 60_000,
     updatedAt: NOW - 10 * 24 * 60 * 60_000,
+    contentRevision: 2,
+    readState: { readRevision: 0, version: 0, manualUnread: false },
+    futureScheduledMessageCount: 1,
+    nextScheduledAt: NOW + 60 * 60_000,
     metadata: {
         path: '/work/density/member',
         name: 'Stopped member title that must stay readable on a narrow indented row',

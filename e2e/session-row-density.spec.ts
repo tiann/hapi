@@ -45,18 +45,16 @@ test.describe('session row density geometry (#2891)', () => {
         await expect(stoppedAge).toBeVisible()
         await expect(importedAge).toBeVisible()
 
-        const stopped = await measureOverflow(stoppedAge)
-        const imported = await measureOverflow(importedAge)
-        expect(stopped.text.length).toBeGreaterThan(0)
-        expect(imported.text.length).toBeGreaterThan(0)
-        // No ellipsis clip: the short label+value must fit its own box.
-        expect(stopped.scrollWidth).toBeLessThanOrEqual(stopped.clientWidth + 1)
-        expect(imported.scrollWidth).toBeLessThanOrEqual(imported.clientWidth + 1)
+        expect((await stoppedAge.textContent())?.length ?? 0).toBeGreaterThan(0)
+        expect((await importedAge.textContent())?.length ?? 0).toBeGreaterThan(0)
+        await expect(stoppedAge).toHaveText(/^stop /)
+        await expect(importedAge).toHaveText(/^import /)
 
         const stoppedTitle = members.locator('[data-session-row-id="density-stopped-member"] [data-testid="session-row-title"]')
         const titleBox = await stoppedTitle.boundingBox()
         const ageBox = await stoppedAge.boundingBox()
         expect(titleBox && ageBox).toBeTruthy()
+        expect(titleBox!.width).toBeGreaterThan(32)
         expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(ageBox!.x + 1)
     })
 
@@ -122,14 +120,37 @@ test.describe('session row density geometry (#2891)', () => {
         const row = page.locator('[data-session-row-id="density-fresh-import"]')
         const age = row.getByTestId('session-row-age')
         const title = row.getByTestId('session-row-title')
-        await expect(age).toHaveText(/imp/i)
-        const overflow = await measureOverflow(age)
-        expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 1)
+        await expect(age).toHaveText(/import/i)
         const titleBox = await title.boundingBox()
         const ageBox = await age.boundingBox()
         expect(titleBox && ageBox).toBeTruthy()
         expect(titleBox!.width).toBeGreaterThan(40)
         expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(ageBox!.x + 1)
+    })
+
+    test('absolute stop dates leave title space with indicators at 130% font', async ({ page }) => {
+        await open(page)
+        await page.evaluate(() => { document.documentElement.style.fontSize = '130%' })
+        await page.getByRole('button', { name: /2 members|members/i }).click()
+        const row = page.locator('[data-session-row-id="density-stopped-member"]')
+        const age = row.getByTestId('session-row-age')
+        const title = row.getByTestId('session-row-title')
+        await expect(age).toHaveText(/^stop /)
+        const titleBox = await title.boundingBox()
+        expect(titleBox).toBeTruthy()
+        expect(titleBox!.width).toBeGreaterThan(32)
+        // Tooltip keeps the full absolute stamp when the short label truncates.
+        expect(await age.getAttribute('title')).toMatch(/Stopped/i)
+    })
+
+    test('PR chip tooltips are not clipped by the refs wrapper', async ({ page }) => {
+        await open(page)
+        const row = page.locator('[data-session-row-id="density-leader"]')
+        const chip = row.getByTestId('session-pr-chip')
+        await chip.focus()
+        // HoverTooltip portals outside the chip; the bubble must be visible.
+        const tip = page.locator('[role="tooltip"]').filter({ hasText: /#123456|PR/i }).first()
+        await expect(tip).toBeVisible({ timeout: 3000 })
     })
 
     test('PR chip does not cover the group fold control', async ({ page }) => {

@@ -412,10 +412,10 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                     {(showAge && visibleAge) || trailingClassName ? (
-                        <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
+                        <div className={`ml-auto flex min-w-0 max-w-[42%] flex-nowrap items-center justify-end gap-2 overflow-hidden text-xs ${trailingClassName ?? ''}`}>
                             {showAge && visibleAge ? (
                                 <span
-                                    className={`shrink-0 translate-y-[0.5px] whitespace-nowrap tabular-nums ${
+                                    className={`min-w-0 truncate translate-y-[0.5px] tabular-nums ${
                                         emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
                                     }`}
                                     title={timeTitle}
@@ -468,11 +468,11 @@ export function SessionRowSummary(props: {
                     ) : (
                         <div className="min-w-0 flex-1" />
                     )}
-                    <div className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 overflow-visible text-xs">
+                    <div className="ml-auto flex min-w-0 max-w-[50%] flex-nowrap items-center justify-end gap-1 overflow-hidden text-xs">
                         {todoProgress ? (
-                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
-                                <BulbIcon className="h-3 w-3" />
-                                {todoProgress.completed}/{todoProgress.total}
+                            <span className="flex min-w-0 items-center gap-1 truncate text-[var(--app-hint)]">
+                                <BulbIcon className="h-3 w-3 shrink-0" />
+                                <span className="truncate tabular-nums">{todoProgress.completed}/{todoProgress.total}</span>
                             </span>
                         ) : null}
                         {/* The blocked chip already names the reason; repeating

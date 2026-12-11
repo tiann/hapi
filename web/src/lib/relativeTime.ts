@@ -6,6 +6,18 @@ export function formatSessionListDate(date: Date): string {
 }
 
 /**
+ * Compact calendar stamp for session-row ages. Same-year dates omit the year
+ * so a stop/import prefix still fits a 280px indented member at enlarged text.
+ * Tooltips keep the full absolute datetime.
+ */
+export function formatSessionRowAbsoluteDate(date: Date, now: Date = new Date()): string {
+    const month = String(date.getMonth() + 1).padStart(2, '0')
+    const day = String(date.getDate()).padStart(2, '0')
+    if (date.getFullYear() === now.getFullYear()) return `${month}/${day}`
+    return formatSessionListDate(date)
+}
+
+/**
  * Formats an epoch ms / s value as a localised "Nm ago" / "Nh ago" / date label.
  * Accepts both ms and seconds; values smaller than 1e12 are treated as seconds.
  *
@@ -46,7 +58,7 @@ export function formatSessionRowRelativeTime(
     if (hours < 24) return t('session.time.compact.hours', { n: hours })
     const days = Math.floor(hours / 24)
     if (days < 7) return t('session.time.compact.days', { n: days })
-    return formatSessionListDate(new Date(ms))
+    return formatSessionRowAbsoluteDate(new Date(ms))
 }
 
 /**

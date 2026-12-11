@@ -49,19 +49,18 @@ describe('SessionRowSummary density', () => {
         expect(title.className).toContain('truncate')
     })
 
-    it('keeps a compact age at its intrinsic width so the short label stays whole', () => {
+    it('bounds the age column so a long stop date cannot erase the title', () => {
         render(
             <I18nProvider>
                 <SessionRowSummary session={makeSummary({ thinking: false })} />
             </I18nProvider>
         )
         const age = screen.getByTestId('session-row-age')
-        expect(age.className).toContain('shrink-0')
-        expect(age.className).toContain('whitespace-nowrap')
-        expect(age.className).not.toContain('truncate')
+        expect(age.className).toContain('truncate')
+        expect(age.className).toContain('min-w-0')
         expect(age.getAttribute('title') ?? '').toMatch(/Last activity/)
         expect(age).toHaveAttribute('data-time-referent', 'lastActivity')
-        expect(age.parentElement?.className ?? '').toContain('shrink-0')
+        expect(age.parentElement?.className ?? '').toMatch(/max-w-\[42%\]/)
     })
 
     it('labels stop time when a stopped row is ordered by it', () => {
@@ -137,7 +136,7 @@ describe('SessionRowSummary density', () => {
         )
         let age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/^imp /)
+        expect(age.textContent ?? '').toMatch(/^import /)
 
         rerender(
             <I18nProvider>
@@ -156,11 +155,11 @@ describe('SessionRowSummary density', () => {
         )
         age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/^imp \d{4}\/\d{2}\/\d{2}$/)
+        expect(age.textContent ?? '').toMatch(/^import \d{2}\/\d{2}$/)
         expect(age.getAttribute('title') ?? '').toMatch(/Imported from Codex/i)
     })
 
-    it('lets a blocked badge truncate while the todo count keeps its width', () => {
+    it('lets a blocked badge truncate while the todo count can yield', () => {
         const since = Date.now() - 60_000
         const { container } = render(
             <I18nProvider>
@@ -185,7 +184,7 @@ describe('SessionRowSummary density', () => {
         expect(badge.className).toContain('min-w-0')
         expect(badge.className).not.toContain('shrink-0')
         const metaTrail = container.querySelector('.session-row-meta .ml-auto')
-        expect(metaTrail?.className ?? '').toContain('shrink-0')
+        expect(metaTrail?.className ?? '').toMatch(/max-w-\[50%\]/)
         expect(metaTrail?.textContent ?? '').toContain('12/120')
     })
 

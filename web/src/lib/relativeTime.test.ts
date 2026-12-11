@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatAbsoluteDateTime, formatRelativeTime, formatSessionListDate, formatSessionRowRelativeTime } from '@/lib/relativeTime'
+import {
+    formatAbsoluteDateTime,
+    formatRelativeTime,
+    formatSessionListDate,
+    formatSessionRowAbsoluteDate,
+    formatSessionRowRelativeTime,
+} from '@/lib/relativeTime'
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string
 
@@ -19,6 +25,16 @@ afterEach(() => {
 describe('formatSessionListDate', () => {
     it('zero-pads months and days', () => {
         expect(formatSessionListDate(new Date(2026, 6, 7))).toBe('2026/07/07')
+    })
+})
+
+describe('formatSessionRowAbsoluteDate', () => {
+    it('omits the year for same-year dates', () => {
+        expect(formatSessionRowAbsoluteDate(new Date(2026, 11, 4), new Date(2026, 11, 11))).toBe('12/04')
+    })
+
+    it('keeps the year for prior-year dates', () => {
+        expect(formatSessionRowAbsoluteDate(new Date(2025, 11, 4), new Date(2026, 11, 11))).toBe('2025/12/04')
     })
 })
 
@@ -90,6 +106,13 @@ describe('formatSessionRowRelativeTime', () => {
         expect(formatSessionRowRelativeTime(NOW - 3 * 60 * 60_000, keyed)).toBe('session.time.compact.hours:3')
         expect(formatSessionRowRelativeTime(NOW - 4 * 24 * 60 * 60_000, keyed)).toBe('session.time.compact.days:4')
         expect(formatSessionRowRelativeTime(NOW - 30_000, t)).toBe('session.time.justNow')
+    })
+
+    it('uses a compact same-year date after the relative window', () => {
+        const tenDaysAgo = NOW - 10 * 24 * 60 * 60_000
+        expect(formatSessionRowRelativeTime(tenDaysAgo, t)).toBe(
+            formatSessionRowAbsoluteDate(new Date(tenDaysAgo), new Date(NOW))
+        )
     })
 })
 
