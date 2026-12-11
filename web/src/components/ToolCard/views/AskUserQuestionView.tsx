@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import type { ToolViewProps } from '@/components/ToolCard/views/_all'
 import { parseAskUserQuestionInput } from '@/components/ToolCard/askUserQuestion'
 import { isCursorAskQuestionToolName, parseCursorAskQuestionInput } from '@/components/ToolCard/cursorAskQuestion'
@@ -129,7 +129,15 @@ export function AskUserQuestionView(props: ToolViewProps) {
     // render the answers directly
     if (questions.length === 0) {
         if (hasAnswers && answers) {
-            return renderFreeformAnswers(answers, '0')
+            return (
+                <>
+                    {Object.keys(answers).map(questionKey => (
+                        <Fragment key={questionKey}>
+                            {renderFreeformAnswers(answers, questionKey)}
+                        </Fragment>
+                    ))}
+                </>
+            )
         }
         return null
     }
