@@ -3613,6 +3613,13 @@ export function SessionList(props: {
         setFilterPinnedSectionCollapsed(false)
         setFilterBlockedSectionCollapsed(false)
     }, [isFiltering])
+    useEffect(() => {
+        if (!showBlockedOnly) return
+        // Another filter may already have collapsed these sections. Turning
+        // the blocked lens on has to reveal the matching rows.
+        setFilterBlockedSectionCollapsed(false)
+        setFilterPinnedSectionCollapsed(false)
+    }, [showBlockedOnly])
     const runningSectionCollapsedNow = isFiltering ? filterRunningSectionCollapsed : runningSectionCollapsed
     const pinnedSectionCollapsedNow = isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed
     const blockedSectionCollapsedNow = isFiltering ? filterBlockedSectionCollapsed : blockedSectionCollapsed

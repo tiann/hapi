@@ -226,6 +226,44 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(header().getAttribute('aria-expanded')).toBe('false')
     })
 
+    it('reopens Blocked when Blocked only is enabled after another filter collapsed it (#1996)', () => {
+        renderList([
+            blocked('stuck-working', { active: true, backgroundTaskCount: 1 }),
+            makeSession({ id: 'busy-one', active: true, thinking: true })
+        ])
+
+        const header = () => screen.getByTitle('Blocked')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="stuck-working"]')).toBeTruthy()
+    })
+
+    it('reopens Pinned when Blocked only is enabled after another filter collapsed it (#1996)', () => {
+        renderList([
+            blocked('stuck-pin', { active: true, backgroundTaskCount: 1, globalPinned: true }),
+            makeSession({ id: 'busy-pin', active: true, thinking: true, globalPinned: true })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="stuck-pin"]')).toBeTruthy()
+    })
+
     it('collapses Pinned immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
         renderList([
             blocked('stuck-pin', { globalPinned: true }),
