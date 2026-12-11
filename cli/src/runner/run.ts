@@ -53,6 +53,8 @@ import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewar
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
 import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
+import { z } from 'zod';
+import { captureDetachedScope, DetachedScopeSchema, refreshDetachedScope, stopDetachedScope } from './detachedScope';
 
 /**
  * Deduplicates a preallocated HAPI-row spawn only while its child is alive.
@@ -326,6 +328,37 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // tracking, so confirmed exit can be attributed to the requested HAPI row.
     const pidToRequestedSessionId = new Map<number, string>();
     const pidToConfirmedSessionId = new Map<number, string>();
+    // Detached DSH executions can outlive their leader. Retain the native
+    // session scope separately from wrapper tracking, including across restart.
+    const scopeFile = `${configuration.runnerStateFile}.detached-scopes.json`;
+    const scopeRecordSchema = z.object({
+      pid: z.number().int().positive(), sessionIds: z.array(z.string()), scope: DetachedScopeSchema.nullable(),
+    });
+    let scopeRecordsReadable = true;
+    const detachedScopes = (() => {
+      try {
+        const records = existsSync(scopeFile)
+          ? z.array(scopeRecordSchema).parse(JSON.parse(readFileSync(scopeFile, 'utf8'))) : [];
+        return new Map(records.map(record => [record.pid, record]));
+      } catch {
+        scopeRecordsReadable = false;
+        return new Map<number, z.infer<typeof scopeRecordSchema>>();
+      }
+    })();
+    const persistDetachedScopes = () => {
+      if (!scopeRecordsReadable) return;
+      const temporary = `${scopeFile}.${process.pid}.tmp`;
+      try {
+        writeFileSync(temporary, JSON.stringify([...detachedScopes.values()]));
+        renameSync(temporary, scopeFile);
+      } catch (error) { logger.debug('[RUNNER RUN] Failed to persist detached scopes', error); }
+    };
+    const refreshDetachedScopes = () => {
+      for (const entry of detachedScopes.values()) {
+        if (entry.scope) refreshDetachedScope(entry.scope);
+      }
+      persistDetachedScopes();
+    };
     // Generation-local: PIDs whose TrackedSession was dropped by webhook timeout.
     // Late runner webhooks may kill only these — never recovered shared roots
     // that merely appear in resume-processes after a runner restart (#1911).
@@ -520,6 +553,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         invalidateVerifiedExit(`PID-${pid}`);
         existingSession.happySessionId = sessionId;
         pidToConfirmedSessionId.set(pid, sessionId);
+        const scopeEntry = detachedScopes.get(pid);
+        if (scopeEntry) {
+          if (!scopeEntry.sessionIds.includes(sessionId)) scopeEntry.sessionIds.push(sessionId);
+          if (scopeEntry.scope) refreshDetachedScope(scopeEntry.scope);
+          persistDetachedScopes();
+        }
         const persisted = persistedResumeProcesses.get(pid);
         if (persisted) {
           persisted.confirmedSessionId = sessionId;
@@ -1002,6 +1041,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         };
 
         pidToTrackedSession.set(pid, trackedSession);
+        // Track only runner-spawned DSH children and their native session.
+        if (process.platform === 'linux' && agent === 'dsh') {
+          detachedScopes.set(pid, {
+            pid, sessionIds: trackedSession.requestedHappySessionId ? [trackedSession.requestedHappySessionId] : [],
+            scope: captureDetachedScope(pid),
+          });
+          persistDetachedScopes();
+        }
         if (trackedSession.requestedHappySessionId) {
           pidToRequestedSessionId.set(pid, trackedSession.requestedHappySessionId);
           const processStartMarker = getProcessStartMarker(pid);
@@ -1760,10 +1807,32 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       sessionId: string,
       opts?: { processStartMarker?: string }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
+      refreshDetachedScopes();
       const intentional = markIntentionalStop(sessionId);
       const terminated = new Set<number>();
       try {
-        return await attemptStopSession(sessionId, opts, terminated);
+        const result = await attemptStopSession(sessionId, opts, terminated);
+        if (result === 'still_alive') return result;
+        if (!scopeRecordsReadable) return 'still_alive';
+        const entries = [...detachedScopes.values()].filter(entry =>
+          entry.sessionIds.includes(sessionId) || sessionId === `PID-${entry.pid}`);
+        if (!entries.length) return result;
+        const runtimes = await readRuntimes({ strict: true }).catch(() => null);
+        if (runtimes === null) return 'still_alive';
+        let reaped = false;
+        for (const entry of entries) {
+          const tracked = pidToTrackedSession.get(entry.pid);
+          if (wrapperHasActiveSiblingRoots(runtimes, sessionId, entry.pid)
+              || Object.keys(tracked?.sharedSessions ?? {}).some(id => id !== sessionId)) continue;
+          if (!entry.scope || !await stopDetachedScope(entry.scope)) return 'still_alive';
+          for (const id of entry.sessionIds) rememberVerifiedExit(id);
+          rememberVerifiedExit(`PID-${entry.pid}`);
+          detachedScopes.delete(entry.pid);
+          persistDetachedScopes();
+          reaped = true;
+        }
+        if (reaped) rememberVerifiedExit(sessionId);
+        return reaped && result === 'unknown' ? 'stopped' : result;
       } finally {
         for (const pid of intentional.marked) {
           if (!(intentional.withExitListener.has(pid) && terminated.has(pid))) intentionallyStoppedPids.delete(pid);
@@ -1785,14 +1854,21 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     // Handle child process exit
     const onChildExited = (pid: number) => {
+      refreshDetachedScopes();
       pidToErrorAwaiter.get(pid)?.(`Session process PID ${pid} exited before startup was confirmed`);
       const session = pidToTrackedSession.get(pid);
-      for (const id of Object.keys(session?.sharedSessions ?? {})) rememberVerifiedExit(id);
       const requestedSessionId = session?.requestedHappySessionId ?? pidToRequestedSessionId.get(pid);
-      if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
       const confirmedSessionId = session?.happySessionId ?? pidToConfirmedSessionId.get(pid);
-      if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
-      rememberVerifiedExit(`PID-${pid}`);
+      const scopeEntry = detachedScopes.get(pid);
+      const scopeEmpty = !scopeEntry || Boolean(scopeEntry.scope && refreshDetachedScope(scopeEntry.scope) === 'empty');
+      if (scopeEmpty) {
+        for (const id of Object.keys(session?.sharedSessions ?? {})) rememberVerifiedExit(id);
+        if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
+        if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
+        rememberVerifiedExit(`PID-${pid}`);
+        detachedScopes.delete(pid);
+        persistDetachedScopes();
+      }
       logger.debug(`[RUNNER RUN] Removing exited process PID ${pid} from tracking`);
       const existingSessionId = existingSessionIdByChildPid.get(pid);
       if (existingSessionId) {
@@ -2010,6 +2086,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return;
       }
       heartbeatRunning = true;
+      refreshDetachedScopes();
 
       if (process.env.DEBUG) {
         logger.debug(`[RUNNER RUN] Health check started at ${new Date().toLocaleString()}`);

@@ -263,6 +263,91 @@ function createSessionWithMode(mode?: DshMode) {
 }
 
 describe('DshRemoteLauncher', () => {
+    it('closes during bridge startup without allocating a backend and waits for bridge teardown', async () => {
+        const { buildHapiMcpBridge } = await import('@/codex/utils/buildHapiMcpBridge')
+        let release!: () => void
+        const gate = new Promise<void>(resolve => { release = resolve })
+        const stop = vi.fn()
+        vi.mocked(buildHapiMcpBridge).mockImplementationOnce(async () => {
+            await gate
+            return { server: { url: 'http://unused', stop }, mcpServers: {} } as never
+        })
+        const launcher = new DshRemoteLauncher(createSession() as never)
+        const launched = launcher.launch()
+        await vi.waitFor(() => expect(buildHapiMcpBridge).toHaveBeenCalled())
+        const closed = launcher.close()
+        expect(launcher.close()).toBe(closed)
+        try {
+            expect(await settlesQuickly(closed)).toBe(false)
+        } finally { release() }
+        await Promise.all([launched, closed])
+        expect(harness.backends).toHaveLength(0)
+        expect(stop).toHaveBeenCalledTimes(1)
+    })
+
+    it('disconnects an opening ACP transport before waiting for initialize', async () => {
+        let enter!: () => void
+        const entered = new Promise<void>(resolve => { enter = resolve })
+        let cancelInitialize!: () => void
+        const initializing = new Promise<void>((_resolve, reject) => { cancelInitialize = () => reject(new Error('transport closed')) })
+        const { createDshBackend } = await import('./utils/dshBackend')
+        const original = vi.mocked(createDshBackend).getMockImplementation()!
+        vi.mocked(createDshBackend).mockImplementationOnce((...args) => {
+            const backend = original(...args)
+            vi.mocked(backend.initialize).mockImplementationOnce(async () => { enter(); await initializing })
+            vi.mocked(backend.disconnect).mockImplementationOnce(async () => { cancelInitialize() })
+            return backend
+        })
+        const launcher = new DshRemoteLauncher(createSession() as never)
+        const launched = launcher.launch()
+        await entered
+        await launcher.close()
+        await launched
+        expect(harness.backend!.disconnect).toHaveBeenCalledExactlyOnceWith({ waitForTransport: true })
+        expect(harness.backend!.newSession).not.toHaveBeenCalled()
+    })
+
+    it('waits for idle backend disconnect and closes the launcher permanently', async () => {
+        const session = createSession()
+        const launcher = new DshRemoteLauncher(session as never)
+        const launched = launcher.launch()
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalled())
+        let release!: () => void
+        harness.disconnectBlocker = new Promise<void>(resolve => { release = resolve })
+        const closed = launcher.close()
+        try {
+            expect(await settlesQuickly(closed)).toBe(false)
+            session.queue.push('late input', {})
+        } finally { release() }
+        await Promise.all([launched, closed])
+        expect(harness.prompts).toHaveLength(0)
+        expect(harness.backend!.disconnect).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not allocate resources when terminal close precedes launch', async () => {
+        const launcher = new DshRemoteLauncher(createSession() as never)
+        await launcher.close()
+        await expect(launcher.launch()).resolves.toBe('exit')
+        expect(harness.backends).toHaveLength(0)
+    })
+
+    it('waits for session/new to settle without publishing a late session after close', async () => {
+        let release!: () => void
+        harness.newSessionBlocker = new Promise<void>(resolve => { release = resolve })
+        const session = createSession()
+        const launcher = new DshRemoteLauncher(session as never)
+        const launched = launcher.launch()
+        await vi.waitFor(() => expect(harness.newSessionCalls).toHaveLength(1))
+        const closed = launcher.close()
+        try {
+            expect(await settlesQuickly(closed)).toBe(false)
+            expect(harness.backend!.disconnect).toHaveBeenCalledWith({ waitForTransport: true })
+        } finally { release() }
+        await Promise.all([launched, closed])
+        expect(session.onSessionFound).not.toHaveBeenCalled()
+        expect(harness.backend!.disconnect).toHaveBeenCalledTimes(1)
+    })
+
     afterEach(() => {
         harness.backend = null
         harness.backends = []
