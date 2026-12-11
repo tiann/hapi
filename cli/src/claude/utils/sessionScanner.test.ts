@@ -293,19 +293,26 @@ describe('sessionScanner', () => {
     const worktreeFile = join(worktreeDir, `${sessionId}.jsonl`)
     await mkdir(worktreeDir, { recursive: true })
     try {
+      const titles: Array<[string | null, boolean]> = []
       await writeFile(mainFile, line('before'))
       scanner = await createSessionScanner({
         sessionId: null,
         workingDirectory: testDir,
-        onMessage: (msg) => collectedMessages.push(msg)
+        onMessage: (msg) => collectedMessages.push(msg),
+        customTitles: {
+          seed: (t) => titles.push([t, true]),
+          observe: (t) => titles.push([t, false])
+        }
       })
       scanner.onNewSession(sessionId)
       const uuids = () => collectedMessages.map((m) => m.type === 'user' ? m.uuid : null)
       await vi.waitFor(() => expect(uuids()).toEqual(['before']), { timeout: 10000 })
 
+      // A first /rename landing in the relocated file is live, not historical.
       await rename(mainFile, worktreeFile)
-      await appendFile(worktreeFile, line('inside'))
+      await appendFile(worktreeFile, line('inside') + JSON.stringify({ type: 'custom-title', customTitle: 'Moved', sessionId }) + '\n')
       await vi.waitFor(() => expect(uuids()).toEqual(['before', 'inside']), { timeout: 10000 })
+      expect(titles).toEqual([['Moved', false]])
 
       await rename(worktreeFile, mainFile)
       await appendFile(mainFile, line('after'))

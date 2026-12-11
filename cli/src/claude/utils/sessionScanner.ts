@@ -52,6 +52,9 @@ class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
     private readonly pendingSessions = new Set<string>();
     private currentSessionId: string | null;
     private readonly scannedSessions = new Set<string>();
+    // Sessions whose transcript was read at least once, under any path. Titles on
+    // a session's first read predate HAPI; a relocated file is not a first read.
+    private readonly titleBaselined = new Set<string>();
     // Subagent transcript path → spawning Agent/Task tool_use id, from its meta.json.
     private readonly subagentParents = new Map<string, string>();
     // Session id → transcript path, once Claude Code has relocated it.
@@ -92,6 +95,7 @@ class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
         }
         const sessionFile = await this.resolveSessionFile(this.currentSessionId);
         const { events, nextCursor, customTitle } = await readSessionLog(sessionFile, 0);
+        this.titleBaselined.add(this.currentSessionId);
         if (customTitle) {
             this.customTitles?.seed(customTitle);
         }
@@ -147,11 +151,13 @@ class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
             this.scannedSessions.add(sessionId);
         }
         const { events, nextCursor, customTitle } = await readSessionLog(filePath, cursor);
+        const firstRead = sessionId !== null && !this.titleBaselined.has(sessionId);
+        if (sessionId) {
+            this.titleBaselined.add(sessionId);
+        }
         // Pending (rotated-away) transcripts must not rename the active session.
-        // A first read from the top (a session found after startup, or one Claude
-        // Code relocated) holds titles written before HAPI saw them.
         if (customTitle && sessionId === this.currentSessionId) {
-            if (cursor === 0) this.customTitles?.seed(customTitle);
+            if (firstRead) this.customTitles?.seed(customTitle);
             else this.customTitles?.observe(customTitle);
         }
         return {
