@@ -24,6 +24,7 @@ import { join, resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { logger } from '@/ui/logger';
+import { readProcessStartTime } from './cursorOverlayOwner';
 
 /** Historical fixed id — prefer {@link cursorHapiMcpServerId} so concurrent sessions do not share one key. */
 export const CURSOR_HAPI_MCP_SERVER_ID = 'hapi';
@@ -111,6 +112,9 @@ type McpServerEntry = {
 
 /** Marks HAPI-owned overlay entries so a later launch can prune dead PIDs. */
 export const HAPI_MCP_OVERLAY_PID_ENV = 'HAPI_MCP_OVERLAY_PID';
+
+/** Start time of the installing CLI, so a recycled pid cannot impersonate the owner. */
+export const HAPI_MCP_OVERLAY_PID_START_ENV = 'HAPI_MCP_OVERLAY_PID_START';
 
 type CursorMcpJson = {
     mcpServers?: Record<string, McpServerEntry>;
@@ -311,7 +315,7 @@ function comparableMcpEnv(env?: Record<string, string>): string {
     // treat any other env edit as a concurrent user change that must survive cleanup.
     return JSON.stringify(
         Object.entries(env ?? {})
-            .filter(([key]) => key !== HAPI_MCP_OVERLAY_PID_ENV)
+            .filter(([key]) => key !== HAPI_MCP_OVERLAY_PID_ENV && key !== HAPI_MCP_OVERLAY_PID_START_ENV)
             .sort(([left], [right]) => left.localeCompare(right)),
     );
 }
@@ -365,10 +369,16 @@ export function installCursorMcpOverlay(
 
     // Do not stamp HAPI_SESSION_ID / ORIGIN into mcp.json — those must come from
     // the Cursor agent env so a sibling overlay sees the *calling* chat identity.
+    // Cursor does not forward that env to MCP children. The bridge then accepts
+    // display_links only when this pid is still this process and an ancestor.
+    const overlayStart = readProcessStartTime(process.pid);
     const installedHapi: McpServerEntry = {
         command: bridge.command,
         args: [...bridge.args],
-        env: { [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid) },
+        env: {
+            [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
+            ...(overlayStart ? { [HAPI_MCP_OVERLAY_PID_START_ENV]: overlayStart } : {}),
+        },
     };
 
     let hadFile = false;

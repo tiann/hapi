@@ -41,6 +41,7 @@ import {
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
+import { overlayOwnerAllowsDisplayLinks, readOverlayOwnerHome } from '@/cursor/utils/cursorOverlayOwner';
 import {
   DISPLAY_LINKS_MCP_AUTH_ARG,
   ensureDisplayLinksToken,
@@ -131,7 +132,13 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
     // Fail closed: only the Cursor ACP launcher stamp counts. Do not fall back
     // to HAPI_SESSION_ID — a bare Cursor process loading a live overlay must
     // not advertise or load the target credential.
-    const originSessionId = process.env.HAPI_CURSOR_ORIGIN_SESSION_ID?.trim() || null;
+    // Cursor does not forward the launcher stamp to MCP children. When it is
+    // absent, the bound session counts only if the overlay owner pid is still
+    // that process and an ancestor of this bridge. A sibling loader's ancestor
+    // is the sibling CLI, and a bare Cursor has no owning CLI ancestor.
+    const stampedOrigin = process.env.HAPI_CURSOR_ORIGIN_SESSION_ID?.trim() || null;
+    const originSessionId = stampedOrigin
+        ?? (overlayOwnerAllowsDisplayLinks(bridgeSessionId) ? bridgeSessionId : null);
 
     // HAPI_DISABLE_PEER_TOOLS=1: drop peer tools even when explicitly listed,
     // so a wrapped agent cannot re-enable them via a stale --tools value.
@@ -441,8 +448,39 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                 }
                 let displayLinksAuthToken: string | null = null;
                 try {
-                  displayLinksAuthToken = readDisplayLinksToken(bridgeSessionId)
-                    ?? ensureDisplayLinksToken(bridgeSessionId);
+                  // Ancestry path: MCP children lack HAPI_HOME because Cursor
+                  // does not forward agent env. Read the overlay owner's home.
+                  // If that read fails, withhold. Do not fall back to
+                  // HAPI_SESSION_ID, $HOME, or the default home.
+                  let homeDir: string | undefined
+                  if (!stampedOrigin) {
+                    if (!overlayOwnerAllowsDisplayLinks(bridgeSessionId)) {
+                      return {
+                        content: [{
+                          type: 'text' as const,
+                          text: 'Failed to display links: display_links withheld (overlay owner is not this bridge ancestor, or owner home is unreadable)',
+                        }],
+                        isError: true,
+                      }
+                    }
+                    const ownerPid = Number(process.env.HAPI_MCP_OVERLAY_PID?.trim() ?? '')
+                    const ownerHome = readOverlayOwnerHome(ownerPid)
+                    if (!ownerHome) {
+                      return {
+                        content: [{
+                          type: 'text' as const,
+                          text: 'Failed to display links: display-links credential unavailable (overlay owner home unreadable)',
+                        }],
+                        isError: true,
+                      }
+                    }
+                    homeDir = ownerHome
+                  }
+                  displayLinksAuthToken = homeDir
+                    ? (readDisplayLinksToken(bridgeSessionId, homeDir)
+                      ?? ensureDisplayLinksToken(bridgeSessionId, homeDir))
+                    : (readDisplayLinksToken(bridgeSessionId)
+                      ?? ensureDisplayLinksToken(bridgeSessionId));
                 } catch (error) {
                   const detail = error instanceof Error ? error.message : String(error);
                   return {

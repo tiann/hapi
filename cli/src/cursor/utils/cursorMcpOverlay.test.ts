@@ -204,7 +204,10 @@ describe('installCursorMcpOverlay', () => {
         expect(merged.mcpServers[serverId]).toEqual({
             command: '/bin/hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
-            env: { [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid) },
+            env: {
+                [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
+                HAPI_MCP_OVERLAY_PID_START: expect.stringMatching(/^\d+$/),
+            },
         });
         expect(merged.mcpServers[CURSOR_HAPI_MCP_SERVER_ID]).toBeUndefined();
 
@@ -299,7 +302,10 @@ describe('installCursorMcpOverlay', () => {
         expect(afterA.mcpServers[idB]).toEqual({
             command: '/bin/hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:2222/'],
-            env: { [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid) },
+            env: {
+                [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
+                HAPI_MCP_OVERLAY_PID_START: expect.stringMatching(/^\d+$/),
+            },
         });
 
         handleB.cleanup();
