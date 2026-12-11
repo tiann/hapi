@@ -35,6 +35,16 @@ vi.mock('./AcpStdioTransport', () => {
 import { AcpSdkBackend } from './AcpSdkBackend';
 
 describe('AcpSdkBackend.initialize', () => {
+    it('uses the candidate timeout and rejects a mismatched protocol version', async () => {
+        const backend = new AcpSdkBackend({ command: 'agent', args: ['acp'] });
+        try {
+            await expect(backend.initialize({ timeoutMs: 17, expectedProtocolVersion: 2 }))
+                .rejects.toThrow('Unsupported ACP protocol version 1');
+        } finally {
+            await backend.disconnect();
+        }
+    });
+
     it('advertises Cursor-compatible parameterized model picker support', async () => {
         const backend = new AcpSdkBackend({ command: 'agent', args: ['acp'] });
 
