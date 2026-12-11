@@ -11,6 +11,8 @@ import { readSettings } from '@/persistence'
 import { isBunCompiled, projectPath } from '@/projectPath'
 import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
 import { assertValidDisplayLinksHubUrl, buildDisplayLinksToolName } from '@hapi/protocol'
+import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
+import { probeDisplayLinksPaintBase } from '@/commands/displayLinks'
 
 export type InlineMediaDoctorCheck = {
     ok: boolean
@@ -267,8 +269,8 @@ export async function runDoctorInlineMedia(): Promise<number> {
                 }
             }
             if (b.hapiDisplayLinksUrl) {
-                console.log(chalk.gray(`    display-links: ${b.hapiDisplayLinksUrl}`))
-                console.log(chalk.gray('    hapi display-links <href> [title]'))
+                console.log(chalk.gray(`    display-links advertised: ${b.hapiDisplayLinksUrl}`))
+                console.log(chalk.gray('    run hapi display-links <href> [title] inside the target wrapped session'))
             }
         }
     }
@@ -310,12 +312,34 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(chalk.gray('  3. Image shell fallback unavailable (packaged install / no repo checkout) — use MCP display_image / display_video / display_media'))
     }
 
-    // Core health: hub auth plus a live MCP bridge, dedicated shell listener, or session id.
+    // Advertised metadata is not current-terminal availability. Shell publishing
+    // is usable here only when the owning chat resolves and health confirms it.
+    const owningId = resolveDisplayLinksOwningSessionId()
+    let shellUsableHere = false
+    if (owningId) {
+        for (const bridge of withDisplayLinks) {
+            if (bridge.id !== owningId || !bridge.hapiDisplayLinksUrl) continue
+            try {
+                await probeDisplayLinksPaintBase(bridge.hapiDisplayLinksUrl, owningId)
+                shellUsableHere = true
+                break
+            } catch {
+                // Stale, unreachable, or another session's listener stays advertised only.
+            }
+        }
+    }
+    if (shellUsableHere) {
+        console.log(chalk.green('  Shell publishing is available from this terminal for the owning session.'))
+    }
+
+    // Core health: hub auth plus a live MCP bridge, a confirmed shell listener, or
+    // a session id when no dedicated listener is the only advertised path.
     // Repo shell helper is optional. Shell publishing is independent of MCP media.
+    const dedicatedOnly = withBridge.length === 0 && withDisplayLinks.length > 0
     const ok = jwt !== null && (
         withBridge.length > 0
-        || withDisplayLinks.length > 0
-        || Boolean(envSessionId)
+        || shellUsableHere
+        || (Boolean(envSessionId) && !dedicatedOnly)
     )
 
     if (ok) {
@@ -323,7 +347,9 @@ export async function runDoctorInlineMedia(): Promise<number> {
         return 0
     }
 
-    if (withBridge.length === 0 && withDisplayLinks.length === 0 && !envSessionId) {
+    if (dedicatedOnly) {
+        console.log(chalk.yellow('\n⚠ Dedicated display-links listener is advertised — run hapi display-links inside the target wrapped session.\n'))
+    } else if (withBridge.length === 0 && withDisplayLinks.length === 0 && !envSessionId) {
         console.log(chalk.yellow('\n⚠ No active session with hapiMcpUrl or hapiDisplayLinksUrl — start or resume a remote session first.\n'))
     } else {
         console.log(chalk.red('\n✗ Inline media checks failed — fix items marked ✗ above.\n'))

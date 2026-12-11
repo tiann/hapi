@@ -86,6 +86,7 @@ describe('doctorInlineMedia', () => {
 
 describe('runDoctorInlineMedia output', () => {
     const originalSessionId = process.env.HAPI_SESSION_ID
+    const originalOrigin = process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
     const originalCliToken = process.env.CLI_API_TOKEN
     let logSpy: ReturnType<typeof vi.spyOn>
     let output: string[]
@@ -126,6 +127,11 @@ describe('runDoctorInlineMedia output', () => {
         } else {
             process.env.HAPI_SESSION_ID = originalSessionId
         }
+        if (originalOrigin === undefined) {
+            delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        } else {
+            process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = originalOrigin
+        }
         if (originalCliToken === undefined) {
             delete process.env.CLI_API_TOKEN
         } else {
@@ -152,18 +158,20 @@ describe('runDoctorInlineMedia output', () => {
         expect(code).toBe(0)
     })
 
-    it('reports shell publishing when an active session has only the dedicated listener', async () => {
-        delete process.env.HAPI_SESSION_ID
-        const sessionId = '89ed118d-1111-2222-3333-444455556666'
-        vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+    function stubDedicatedOnlySession(options: {
+        sessionId: string
+        health?: { ok: boolean, sessionId: string } | 'refuse'
+    }): void {
+        vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
             const url = String(input)
+            const method = (init?.method ?? 'GET').toUpperCase()
             if (url.includes('/api/auth')) {
                 return jsonResponse({ token: 'test-jwt' })
             }
-            if (url.includes(`/api/sessions/${sessionId}`)) {
+            if (url.includes(`/api/sessions/${options.sessionId}`)) {
                 return jsonResponse({
                     session: {
-                        id: sessionId,
+                        id: options.sessionId,
                         active: true,
                         metadata: {
                             flavor: 'pi',
@@ -176,23 +184,69 @@ describe('runDoctorInlineMedia output', () => {
             if (url.includes('/api/sessions')) {
                 return jsonResponse({
                     sessions: [{
-                        id: sessionId,
+                        id: options.sessionId,
                         active: true,
                         metadata: { flavor: 'pi' },
                     }],
                 })
             }
+            if (url === 'http://127.0.0.1:4555/display-links' && method === 'GET') {
+                if (options.health === 'refuse') {
+                    throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4555'), { code: 'ECONNREFUSED' })
+                }
+                const health = options.health ?? { ok: true, sessionId: options.sessionId }
+                return jsonResponse(health)
+            }
             return new Response(`unexpected request: ${url}`, { status: 404 })
         }))
+    }
+
+    it('lists a dedicated listener as advertised when the current terminal has no owning session', async () => {
+        delete process.env.HAPI_SESSION_ID
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        stubDedicatedOnlySession({ sessionId })
 
         const code = await runDoctorInlineMedia()
         const text = stripAnsi(output.join('\n'))
 
         expect(text).toContain('http://127.0.0.1:4555/')
-        expect(text).toContain('hapi display-links <href> [title]')
-        expect(text).not.toContain('No active session with hapiMcpUrl')
-        expect(text).not.toContain('start or resume a remote session first')
+        expect(text).toMatch(/advertised/i)
+        expect(text).toMatch(/inside the target wrapped session/i)
+        expect(text).not.toContain('Inline media path available')
+        expect(code).not.toBe(0)
+    })
+
+    it('reports shell publishing available only when the owning session resolves and health matches', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        stubDedicatedOnlySession({ sessionId, health: { ok: true, sessionId } })
+
+        const code = await runDoctorInlineMedia()
+        const text = stripAnsi(output.join('\n'))
+
+        expect(text).toContain('http://127.0.0.1:4555/')
+        expect(text).toContain('Inline media path available')
         expect(code).toBe(0)
+    })
+
+    it('does not treat a mismatched or stale dedicated listener as usable from this terminal', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        stubDedicatedOnlySession({
+            sessionId,
+            health: { ok: true, sessionId: '00000000-1111-2222-3333-444455556666' },
+        })
+
+        const code = await runDoctorInlineMedia()
+        const text = stripAnsi(output.join('\n'))
+
+        expect(text).toContain('http://127.0.0.1:4555/')
+        expect(text).toMatch(/advertised/i)
+        expect(text).not.toContain('Inline media path available')
+        expect(code).not.toBe(0)
     })
 
     it('still reports a missing image helper script when a checkout exists but is incomplete', async () => {
