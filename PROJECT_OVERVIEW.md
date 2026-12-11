@@ -143,7 +143,7 @@ Clients (Web/PWA · iOS · Android · Telegram)
 | **P4-A** | master:systemd hub + serve + web build | ✅ |
 | **P4-B** | VPS:derper 腾口 + caddy + DNS-01 证书 + 公网入口 | ✅ |
 | **Toolkit** | 火山引擎 6 技能 + ve CLI | ✅ |
-| **P5** | 本地 handoff(`zcode tui --resume` 交接 + space-to-switch 接线) | ✅ 代码完成(见 §10 caveat) |
+| **P5** | 本地 handoff(`zcode tui --resume` 交接 + space-to-switch 接线) | ✅ 代码 + **TUI 运行时救活**(§10) |
 | **C₀** | ZCode 桌面**原生 WebRemoteControl** 手机遥控(见 §11) | ✅ 已验证(asar 解剖 + QR 配对实测) |
 | **C/D** | 手机 PWA 登录 + passkey + 双入口验证 | ⏳ 遗留 |
 | **P6** | steering / todos / MCP 注入 / usage / fork / compact(见 §12) | ✅ 代码+活体集成完成 |
@@ -193,6 +193,9 @@ xcaddy build v2.11.9 --with github.com/caddy-dns/volcengine \
 | 补丁版 libdns/volcengine | `~/local/libdns-volcengine`(master) |
 | 自编译 caddy 二进制 | `/tmp/caddy-volc2`(master)→ `/usr/bin/caddy`(VPS) |
 | P5 本地 handoff | `hapi/cli/src/zcode/zcodeLocal.ts` + `zcodeLocalLauncher.ts` + 测试 |
+| **zcode-server 发行树** | `~/.local/opt/zcode-server/zcode-server-linux-x64/`(363MB,node 22.16 + zcode.cjs + node_modules/@zcode/tui 源码 + 已构建 dist) |
+| **zcode PATH wrapper** | `~/.local/bin/zcode`(→ runtime/node + runtime/zcode.cjs) |
+| P6 探针工具 | `/tmp/p6probe/{probe.mjs,pty.mjs,srv.mjs,list.mjs}`(协议探针/PTY harness/app-server sanity/session list) |
 
 ---
 
@@ -219,13 +222,52 @@ xcaddy build v2.11.9 --with github.com/caddy-dns/volcengine \
 ```
 ZCode TUI 与 app-server **共享持久化会话库** → handoff 无需 kimi 式 wire 镜像(切回远程时 loadSession 自然接续)。镜像留 P6 可选。
 
-### ⚠️ TUI runtime caveat(环境形态,非代码 bug)
+### ⚠️ TUI runtime caveat(环境形态,非代码 bug)→ **✅ 已救活(2026-12-11)**
 `zcode tui` 的 **@zcode/tui 是私有 SEA asset**(`zcode-tui-runtime/node_modules/@zcode/tui/dist/index.js`):
 - `loadTuiRuntime`:`isSea()` 真 → 从 SEA blob 提取到 `~/.cache/zcode/sea-assets/0.18.4/<target>/<hash>/`;假 → 裸 `import("@zcode/tui")`
 - master 的 ZCode 是**桌面 app 形态**:node-bundle `zcode.cjs`(非 SEA,app-server works)+ Electron `ZCode/zcode`(219M GUI)
 - **实测**:npmjs 无 @zcode/tui/@zcode/cli(404 私有包)、全盘无 sea-assets 缓存、Electron 二进制的 NODE_SEA_BLOB 只是 node 常量字符串(障眼法)、无独立 SEA CLI ELF
 - **结论**:handoff 的 TUI 在**装了 SEA `zcode` CLI 的机器**上生效(resolveZcodeLaunch 命中 PATH → isSea → 提取);master 暂降级(远程遥控全程不受影响)
-- **救活路径**:ZCode 发行版的 SEA CLI 装到 PATH,或 HAPI_ZCODE_PATH 指向它
+
+### ✅ TUI 救活记录(source-server 发行树 + esbuild 自建 dist)
+**发现链**:桌面 asar 解剖 → `iye` agent manifest(`bundledResourceDir:"glm"`,native-binary,zcode.cjs node bundle)→ SSH 远程部署流(`[remote-assets]` 组件下载)→ host bundle 取证:`XT/DS` URL 构造 + `bk` 导入别名 `Ub as bk` → chunk-LKOZGWCO `Vre="source-server-release.json"`、`Ln=$i="4.2.0"`、`PN=["linux-x64",…]` → **manifest URL 定案**:
+
+```
+https://cdn-zcode.z.ai/zcode/electron/releases/4.2.0/source-server-release.json
+  → archives: zcode-server-linux-x64.tar.gz · 97,711,572B · sha256 c7fc9360…4398
+  → https://cdn-zcode.z.ai/zcode/electron/releases/4.2.0/zcode-server-linux-x64.tar.gz(200,长度吻合)
+```
+
+(踩坑:CDN 根 listing=403 Tengine、OSS bucket listing=AccessDenied、`zcode.z.ai/manifest-*.json`=Next SPA catch-all 283KB 假 200、codegeex.cn 国内 CDN 全境 NXDOMAIN(GSLB 不答)、`latest.yml` 在 `<ver>/<platformDir>/` 下)
+
+**包内结构**:`bin/zcode`(211B shell → runtime/node server-cli.js)+ `runtime/{node 22.16.0, zcode.cjs(与桌面字节级同一:sha256 cef22d5b…), server-cli.js, server-core.js, node_modules/}`——**`node_modules/@zcode/tui` 以源码形态随包**(130 文件:src/*.tsx+scripts/build.mjs,**无 dist/**);依赖 @mbears/opentui-core|react 0.2.15(+linux-x64 原生)、react 19.2.5、shiki、web-tree-sitter、ws、@zcode/contracts|i18n|shared(workspace 源码)全在包内。
+
+**救活三步**:
+```bash
+# 1. 解压整树(363MB)
+tar -xzf server.tar.gz -C ~/.local/opt/zcode-server/
+# 2. esbuild 构建 tui dist(build.mjs 同构:bundle src/index.ts,external=非 @zcode 依赖)
+cd ~/.local/opt/zcode-server/zcode-server-linux-x64/runtime/node_modules/@zcode/tui
+<hapi>/website/node_modules/.bin/esbuild src/index.ts --outfile=dist/index.js \
+  --bundle --format=esm --platform=node --target=node22 --sourcemap \
+  --external:@mbears/opentui-core --external:@mbears/opentui-react --external:react \
+  --external:react-devtools-core --external:shiki --external:web-tree-sitter --external:ws
+# → dist/index.js 2.1MB(46ms),export: runTui
+# 3. PATH wrapper(resolveZcodeLaunch 第 2 优先级命中)
+cat > ~/.local/bin/zcode << 'EOF'
+#!/bin/sh
+DIR="$HOME/.local/opt/zcode-server/zcode-server-linux-x64"
+exec "$DIR/runtime/node" "$DIR/runtime/zcode.cjs" "$@"
+EOF
+chmod +x ~/.local/bin/zcode
+```
+
+**验证**:
+- `zcode --version` → **0.18.4** ✓
+- **node-pty  harness**(`script -qec` 裸 PTY 不够——opentui 能力协商无响应,只画 splash):`--resume sess_b0a7e1b0` → 状态行 **"Session resumed."** → 打字 "Reply with exactly: PTYOK" → **input promoted → Thinking → Calling model → Streaming reasoning → "Thought Ready. turn …" → 渲染出 "PTYOK."** + qwen4-v100 | 35.8K(18%) 上下文条 ✓
+- `zcode app-server --surface terminal` 经 wrapper:session/create ✓(hapi 远程路径同树字节级一致,行为不变)
+
+**含义**:P5 handoff 在 master **全活**——`hapi zcode`(远程)→ 双击空格 → `zcode tui --resume`(真 TUI)→ 手机来消息 → 弹回。§10 caveat 撤销。
 
 ---
 
@@ -310,4 +352,4 @@ out/host(spawn `app-server --stdio --prepare-storage`,presentationSurface:"deskt
 
 ---
 
-**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff + **P6 steering/todos/MCP/usage/fork-compact,93 单测 + 活体集成全绿**),P4 打出 `https://hapi.aimi-lab.top:8443` 公网入口,外加 **ZCode 桌面原生 WebRemoteControl 解剖+实测配对成功**(§11)——**三条遥控线就位,剩 C/D(手机 PWA)**。
+**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff(**TUI 运行时已从 source-server 发行包救活**)+ **P6 steering/todos/MCP/usage/fork-compact,93 单测 + 活体集成全绿**),P4 打出 `https://hapi.aimi-lab.top:8443` 公网入口,外加 **ZCode 桌面原生 WebRemoteControl 解剖+实测配对成功**(§11)——**三条遥控线就位,剩 C/D(手机 PWA)**。
