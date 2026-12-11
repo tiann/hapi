@@ -1975,7 +1975,7 @@ function GroupSummaryLine(props: {
     )
     // Indented past the agent icon (row padding + icon + gap) to the title column.
     return (
-        <div className="-mt-1.5 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
+        <div className="mt-0 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
             {summary.open === null ? (
                 <span className="flex min-w-0 items-center gap-1 text-xs text-[var(--app-hint)]">
                     {content}

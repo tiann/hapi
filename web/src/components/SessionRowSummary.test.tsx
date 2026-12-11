@@ -806,10 +806,10 @@ describe('SessionRowSummary time label', () => {
                 })} />
             </I18nProvider>
         )
-        expect(screen.queryByText('just imported from Codex')).toBeNull()
+        expect(screen.queryByText('imp now')).toBeNull()
 
         act(() => { markCodexSessionsImported(['codex-thread']) })
-        expect(screen.getByText('just imported from Codex')).toBeInTheDocument()
+        expect(screen.getByText('imp now')).toBeInTheDocument()
     })
 })
 

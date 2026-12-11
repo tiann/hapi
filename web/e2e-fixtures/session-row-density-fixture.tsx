@@ -96,17 +96,32 @@ const stoppedMember = base({
 
 const importedMember = base({
     id: 'density-imported-member',
-    name: 'Imported Codex member that shows a compact Codex age',
+    name: 'Imported Codex member that shows a compact import age',
     active: true,
     thinking: false,
     updatedAt: NOW - 3 * 60 * 60_000,
     metadata: {
         path: '/work/density/import',
-        name: 'Imported Codex member that shows a compact Codex age',
+        name: 'Imported Codex member that shows a compact import age',
         flavor: 'codex',
         codexImportedAt: NOW - 3 * 60 * 60_000,
         externalRefs: [prRef],
         groupLeaderId: 'density-leader',
+    },
+})
+
+const freshImport = base({
+    id: 'density-fresh-import',
+    name: 'Fresh Codex import must leave title space',
+    path: '/work/density/fresh',
+    active: true,
+    thinking: false,
+    updatedAt: NOW - 10_000,
+    metadata: {
+        path: '/work/density/fresh',
+        name: 'Fresh Codex import must leave title space',
+        flavor: 'codex',
+        codexImportedAt: NOW - 10_000,
     },
 })
 
@@ -127,7 +142,7 @@ const thinkingRead = base({
     },
 })
 
-const sessions = [leader, stoppedMember, importedMember, thinkingRead]
+const sessions = [leader, stoppedMember, importedMember, thinkingRead, freshImport]
 
 const api = {
     getFeatures: async () => ({

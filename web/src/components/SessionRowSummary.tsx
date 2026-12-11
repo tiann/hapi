@@ -72,7 +72,8 @@ function formatCodexImportedRelativeTime(
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
     if (!Number.isFinite(ms)) return null
     const delta = Date.now() - ms
-    if (delta < 60_000) return { label: t('session.time.importedFromCodex.justNow'), named: true }
+    // Compact row labels (tooltips keep the long imported-from-Codex referent).
+    if (delta < 60_000) return { label: t('session.time.compact.imported.justNow'), named: true }
     const minutes = Math.floor(delta / 60_000)
     if (minutes < 60) return { label: t('session.time.compact.imported.minutes', { n: minutes }), named: true }
     const hours = Math.floor(minutes / 60)

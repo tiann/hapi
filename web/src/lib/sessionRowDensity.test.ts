@@ -45,8 +45,11 @@ describe('sessionRowDensity width budget', () => {
         expect(css).toMatch(/\.session-list-row\s*\{[^}]*display:\s*grid/)
         expect(css).toMatch(/\.session-row-refs[\s\S]*grid-row:\s*1/)
         expect(css).toMatch(/\.session-list-row\s*>\s*\.session-row-refs[\s\S]*top:\s*2\.25rem/)
+        expect(css).toMatch(/\.session-list-row\s*>\s*\.session-row-refs[\s\S]*max-height:\s*1\.25rem/)
         expect(css).toMatch(/\.session-row-quick-action[\s\S]*z-index:\s*2/)
         expect(css).toMatch(/session-group-summary[\s\S]*grid-row:\s*2/)
+        expect(css).toMatch(/session-group-summary[\s\S]*z-index:\s*2/)
+        expect(css).not.toMatch(/\.session-list-row:hover \.session-row-title\s*\{[^}]*padding-right:\s*var\(--session-row-action-span/)
         expect(css).toContain('--session-row-ref-reserve')
     })
 })
@@ -121,10 +124,10 @@ describe('sessionRowDensity relative time', () => {
         })).toBe('stop 2026/12/04')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
-            relativeLabel: 'Codex 3h',
+            relativeLabel: 'imp 3h',
             importAgeAlreadyNamed: true,
             t,
-        })).toBe('Codex 3h')
+        })).toBe('imp 3h')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
             relativeLabel: '2w',

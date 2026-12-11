@@ -137,7 +137,7 @@ describe('SessionRowSummary density', () => {
         )
         let age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/^Codex /)
+        expect(age.textContent ?? '').toMatch(/^imp /)
 
         rerender(
             <I18nProvider>
