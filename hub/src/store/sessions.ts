@@ -9,7 +9,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
-import { evictToolCallInputIndex, getToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
+import { copiedInputNeedsVerification, evictToolCallInputIndex, getToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
 export const EMPTY_CALL_INDEX: ToolCallInputIndex = new Map()
@@ -704,9 +704,8 @@ export function updateSessionAgentState(
         .get(id, namespace) as { agent_state: string | null, metadata: string | null } | undefined
     const storedState = safeJsonParse(prior?.agent_state ?? null)
     const storedCompleted = storedCompletedRequests(storedState)
-    // The map is memoized per message head/epoch, so this is two cheap reads
-    // on a write that does not add messages. Skip it when no completed input
-    // could need verification on either side of the merge.
+    // The map is memoized and extended from appended rows. Skip it when no
+    // completed input could need verification on either side of the merge.
     const index = hasCopiedInputs(agentState) || hasCopiedInputs(storedState)
         ? getToolCallInputIndex(db, id)
         : EMPTY_CALL_INDEX
@@ -747,12 +746,11 @@ function storedCompletedRequests(storedAgentState: unknown): Record<string, unkn
     return storedAgentState.completedRequests
 }
 
-/** Whether any answered entry in the state carries a copied input: the only
- *  state a verification can clear, so no index is needed without it. */
+/** Whether any answered entry carries a copied input that verification can
+ *  clear, so no index is needed without one. */
 export function hasCopiedInputs(agentState: unknown): boolean {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return false
-    return Object.values(agentState.completedRequests)
-        .some((entry) => isPlainObject(entry) && entry.arguments != null)
+    return Object.values(agentState.completedRequests).some(copiedInputNeedsVerification)
 }
 
 /**

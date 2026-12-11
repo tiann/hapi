@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { isObject } from '@hapi/protocol'
 import { stripFunctionsPrefix } from '../utils/toolName'
-import { getAllMessages, getMaxSeq, getMessageEpoch } from './messages'
+import { getAllMessages, getMaxSeq, getMessageEpoch, getMessagesAfterSeq } from './messages'
 import { toolCallBlocks } from './toolCallBlocks'
 
 /** One transcript call, indexed by every id field the link reader uses. */
@@ -25,26 +25,41 @@ const generationByDb = new WeakMap<Database, Map<string, number>>()
 
 const CALL_ID_FIELDS = ['id', 'callId', 'toolCallId', 'toolUseId', 'tool_use_id'] as const
 
+/** Add the restricted transcript blocks from one row to the index. Tool
+ *  input and output stay opaque, so a call-shaped record inside tool output
+ *  cannot prove that the transcript made that call. */
+function addMessageToIndex(index: ToolCallInputIndex, content: unknown): void {
+    for (const block of toolCallBlocks(content)) {
+        if (!isObject(block) || (block.type !== 'tool-call' && block.type !== 'tool_use')) continue
+        const name = typeof block.name === 'string' ? block.name : ''
+        const input = block.input
+        for (const field of CALL_ID_FIELDS) {
+            const id = block[field]
+            if (typeof id !== 'string' || id.length === 0) continue
+            const existing = index.get(id)
+            if (!existing) {
+                index.set(id, { name, input, ambiguous: false })
+            } else if (input != null) {
+                // A re-emitted call may first appear without input and
+                // gain it later; two different inputs for one id cannot
+                // prove which one the answer copied, so keep both out.
+                if (existing.input == null) {
+                    existing.input = input
+                } else if (!isDeepStrictEqual(existing.input, input)) {
+                    existing.ambiguous = true
+                }
+            }
+        }
+    }
+}
+
 /**
- * One pass over a session's transcript, keyed by tool-call id. Only the
- * restricted blocks the link reader uses are inspected: a call-shaped record
- * inside a tool's output is not a call the transcript made. Call ids include
- * every field the link reader recognises, so a Codex child question wrapped
- * in an `agent-run-trace` event is found by its `callId` as well as by the
- * event's own `id`.
- *
- * The map is memoized per session until the message head moves, the message
- * epoch changes (rewinds, merges and copies bump it), a tool-call row's
- * content is edited in place (`invalidateToolCallInputIndex` — the row keeps
- * its seq and the epoch, so the two key fields alone cannot see that swap),
- * or the session row is deleted (`evictToolCallInputIndex`, which also ages
- * the generation so a recreated session with the same id, head and epoch
- * cannot reuse the old map). Every mutation of a tool-call row's content
- * must invalidate the session's index before the next verification. This
- * memo keeps a live session from decoding its whole transcript on every
- * agent-state write or cache refresh: calling `getAllMessages` once per
- * completed entry would make a 766-entry session cost tens of seconds
- * instead of one scan.
+ * A cold index reads the transcript once. Later appends extend the same map
+ * from rows after its cached head, without decoding the earlier transcript.
+ * The message epoch changes for structural changes (rewinds, merges and
+ * copies), and an in-place tool-call edit explicitly invalidates the cache;
+ * either case builds a fresh map. Session deletion also ages the generation
+ * so a recreated session id cannot reuse the deleted session's index.
  */
 export function getToolCallInputIndex(db: Database, sessionId: string): ToolCallInputIndex {
     const epoch = getMessageEpoch(db, sessionId)
@@ -60,31 +75,16 @@ export function getToolCallInputIndex(db: Database, sessionId: string): ToolCall
         return cached.index
     }
 
-    const index: ToolCallInputIndex = new Map()
-    for (const message of getAllMessages(db, sessionId)) {
-        for (const block of toolCallBlocks(message.content)) {
-            if (!isObject(block) || (block.type !== 'tool-call' && block.type !== 'tool_use')) continue
-            const name = typeof block.name === 'string' ? block.name : ''
-            const input = block.input
-            for (const field of CALL_ID_FIELDS) {
-                const id = block[field]
-                if (typeof id !== 'string' || id.length === 0) continue
-                const existing = index.get(id)
-                if (!existing) {
-                    index.set(id, { name, input, ambiguous: false })
-                } else if (input != null) {
-                    // A re-emitted call may first appear without input and
-                    // gain it later; two different inputs for one id cannot
-                    // prove which one the answer copied, so keep both out.
-                    if (existing.input == null) {
-                        existing.input = input
-                    } else if (!isDeepStrictEqual(existing.input, input)) {
-                        existing.ambiguous = true
-                    }
-                }
-            }
-        }
+    let index: ToolCallInputIndex
+    let messages: ReturnType<typeof getAllMessages>
+    if (cached && cached.generation === generation && cached.epoch === epoch && cached.headSeq < headSeq) {
+        index = cached.index
+        messages = getMessagesAfterSeq(db, sessionId, cached.headSeq)
+    } else {
+        index = new Map()
+        messages = getAllMessages(db, sessionId)
     }
+    for (const message of messages) addMessageToIndex(index, message.content)
 
     sessions.set(sessionId, { epoch, headSeq, generation, index })
     return index
@@ -116,6 +116,15 @@ export function evictToolCallInputIndex(db: Database, sessionId: string): void {
     generations.set(sessionId, (generations.get(sessionId) ?? 0) + 1)
 }
 
+/** Whether an answered entry carries an input that transcript verification
+ *  may clear. Async questions retain their copy because their call can move
+ *  beyond every page while the question remains open across turns. */
+export function copiedInputNeedsVerification(entry: unknown): boolean {
+    if (!isObject(entry) || entry.arguments == null) return false
+    const tool = typeof entry.tool === 'string' ? stripFunctionsPrefix(entry.tool) : ''
+    return tool !== 'request_user_input'
+}
+
 /**
  * Whether a completed request's copied input is provably duplicated by its
  * transcript call. The identity rule matches the client contract: the
@@ -135,9 +144,7 @@ export function transcriptCarriesInput(
     requestId: string,
     index: ToolCallInputIndex
 ): boolean {
-    if (!isObject(entry) || entry.arguments == null) return false
-    const tool = typeof entry.tool === 'string' ? stripFunctionsPrefix(entry.tool) : ''
-    if (tool === 'request_user_input') return false
+    if (!isObject(entry) || !copiedInputNeedsVerification(entry)) return false
     const callId = typeof entry.toolCallId === 'string' && entry.toolCallId.length > 0
         ? entry.toolCallId
         : requestId

@@ -183,7 +183,66 @@ describe('tool call input index', () => {
         store.close()
     })
 
-    it('memoizes until the message head or epoch changes', () => {
+    it('extends the index from appended rows across interleaved agent-state writes', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('index-appended-writes', { path: '/tmp' }, null, 'default')
+        const input = { command: 'ls' }
+        const completed = {
+            tool: 'shell', toolCallId: 'late-call', arguments: input,
+            createdAt: 1, completedAt: 2, status: 'approved'
+        }
+        const initial = store.sessions.updateSessionAgentState(session.id, {
+            requests: {}, completedRequests: { 'request-late': completed }
+        }, session.agentStateVersion, 'default')
+        expect(initial.result).toBe('success')
+        expect(completedMap(ackedState(initial))['request-late']?.arguments).toEqual(input)
+        const index = store.messages.getToolCallInputIndex(session.id)
+
+        for (let step = 0; step < 12; step += 1) {
+            store.messages.addMessage(session.id, `filler-${step}`)
+            if (step === 5) store.messages.addMessage(session.id, acpCall('late-call', input))
+            const written = store.sessions.updateSessionAgentState(session.id, {
+                requests: step === 11
+                    ? { 'request-pending': { tool: 'AskUserQuestion', arguments: { questions: [] }, createdAt: 3 } }
+                    : {},
+                completedRequests: { 'request-late': completed }
+            }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+            expect(written.result).toBe('success')
+        }
+
+        const finalState = store.sessions.getSession(session.id)?.agentState
+        expect(completedMap(finalState)['request-late']?.arguments).toBeNull()
+        expect(store.messages.getToolCallInputIndex(session.id)).toBe(index)
+        store.close()
+    })
+
+    it('keeps the index stable when a head change is followed by an exempt completed input', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('index-exempt-write', { path: '/tmp' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one' }], isBlocking: false }
+        const completed = {
+            tool: 'request_user_input', toolCallId: 'async-call', arguments: question,
+            createdAt: 1, completedAt: 2, status: 'approved'
+        }
+        const index = store.messages.getToolCallInputIndex(session.id)
+        const initial = store.sessions.updateSessionAgentState(session.id, {
+            requests: {}, completedRequests: { 'request-async': completed }
+        }, session.agentStateVersion, 'default')
+        expect(initial.result).toBe('success')
+
+        store.messages.addMessage(session.id, 'new transcript head')
+        const written = store.sessions.updateSessionAgentState(session.id, {
+            requests: { 'request-pending': { tool: 'AskUserQuestion', arguments: { questions: [] }, createdAt: 3 } },
+            completedRequests: { 'request-async': completed }
+        }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+
+        expect(written.result).toBe('success')
+        expect(completedMap(ackedState(written))['request-async']?.arguments).toEqual(question)
+        expect(store.messages.getToolCallInputIndex(session.id)).toBe(index)
+        store.close()
+    })
+
+    it('memoizes unchanged heads and extends the same index from appended rows', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('index-memo', { path: '/tmp' }, null, 'default')
         const first = store.messages.getToolCallInputIndex(session.id)
@@ -191,7 +250,7 @@ describe('tool call input index', () => {
 
         store.messages.addMessage(session.id, claudeCall('late-call', { command: 'ls' }))
         const afterAppend = store.messages.getToolCallInputIndex(session.id)
-        expect(afterAppend).not.toBe(first)
+        expect(afterAppend).toBe(first)
         expect(afterAppend.has('late-call')).toBe(true)
         expect(store.messages.getToolCallInputIndex(session.id)).toBe(afterAppend)
 
