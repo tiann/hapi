@@ -421,7 +421,7 @@ export function SessionRowSummary(props: {
                         <div className={`ml-auto flex min-w-0 max-w-[42%] flex-nowrap items-center justify-end gap-2 text-xs ${trailingClassName ?? ''}`}>
                             {showAge && visibleAge && ageParts ? (
                                 <span
-                                    className={`flex min-w-0 max-w-full translate-y-[0.5px] tabular-nums ${
+                                    className={`flex min-w-0 max-w-full flex-nowrap translate-y-[0.5px] whitespace-nowrap tabular-nums ${
                                         emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
                                     }`}
                                     title={timeTitle}
@@ -430,11 +430,14 @@ export function SessionRowSummary(props: {
                                 >
                                     {ageParts.lead ? (
                                         <>
-                                            <span className="min-w-0 truncate">{ageParts.lead}</span>
-                                            <span className="shrink-0 whitespace-nowrap">{ageParts.keep}</span>
+                                            {/* Lead stays visible so touch users still see stop/import
+                                                when the 42% column is tight; the stamp yields first. */}
+                                            <span className="shrink-0">{ageParts.lead}</span>
+                                            <span className="min-w-0 truncate">{ageParts.keep}</span>
                                         </>
-                                    ) : ageParts.keep}
-
+                                    ) : (
+                                        <span className="min-w-0 truncate">{ageParts.keep}</span>
+                                    )}
                                 </span>
                             ) : null}
                         </div>

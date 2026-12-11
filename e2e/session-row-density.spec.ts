@@ -60,15 +60,20 @@ test.describe('session row density geometry (#2891)', () => {
 
         await page.evaluate(() => { document.documentElement.style.fontSize = '130%' })
         await expect(importedAge).toBeVisible()
-        // Trailing MM/DD/YY stamp stays measurable even if "import " ellipsizes.
-        const keep = importedAge.locator('.shrink-0')
-        await expect(keep).toHaveText(/^\d{2}\/\d{2}\/\d{2}$/)
-        const keepOverflow = await measureOverflow(keep)
-        expect(keepOverflow.scrollWidth).toBeLessThanOrEqual(keepOverflow.clientWidth + 1)
+        // Import lead stays visible so the stamp is not mistaken for last activity.
+        await expect(importedAge).toHaveText(/^import /)
+        const lead = importedAge.locator('.shrink-0')
+        await expect(lead).toHaveText(/^import /)
+        const leadOverflow = await measureOverflow(lead)
+        expect(leadOverflow.scrollWidth).toBeLessThanOrEqual(leadOverflow.clientWidth + 1)
         const importedTitle = members.locator('[data-session-row-id="density-imported-member"] [data-testid="session-row-title"]')
         const importedTitleBox = await importedTitle.boundingBox()
         expect(importedTitleBox).toBeTruthy()
         expect(importedTitleBox!.width).toBeGreaterThan(40)
+        // Age stays on one line (no wrap into the PR chip band).
+        const importedAgeBox = await importedAge.boundingBox()
+        expect(importedAgeBox).toBeTruthy()
+        expect(importedAgeBox!.height).toBeLessThan(28)
     })
 
     test('mention preview keeps title and Codex age from overlapping at 320px', async ({ page }) => {

@@ -63,7 +63,7 @@ describe('SessionRowSummary density', () => {
         expect(age.textContent ?? '').toMatch(/\S/)
     })
 
-    it('keeps the date stamp when a stop/import lead must yield', () => {
+    it('keeps the stop/import lead when the stamp must yield', () => {
         const stoppedAt = Date.now() - 10 * 24 * 60 * 60_000
         render(
             <I18nProvider>
@@ -80,7 +80,8 @@ describe('SessionRowSummary density', () => {
         )
         const age = screen.getByTestId('session-row-age')
         expect(age.textContent ?? '').toMatch(/^stop /)
-        expect(age.querySelector('.shrink-0')?.textContent ?? '').toMatch(/^\d{2}\/\d{2}/)
+        expect(age.querySelector('.shrink-0')?.textContent ?? '').toMatch(/^stop /)
+        expect(age.className).toContain('whitespace-nowrap')
     })
 
     it('labels stop time when a stopped row is ordered by it', () => {

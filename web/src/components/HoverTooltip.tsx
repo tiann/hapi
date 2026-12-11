@@ -65,7 +65,7 @@ export function HoverTooltip(props: {
                 props.className
             )}
         >
-            <span className="inline-flex">
+            <span className="inline-flex min-w-0 max-w-full">
                 {props.target}
             </span>
             <span
