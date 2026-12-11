@@ -1410,6 +1410,7 @@ export default {
   'settings.voice.credentials.saved': '已保存。提供商列表已更新。',
   'settings.voice.credentials.cleared': '已从 Hub 设置中清除。',
   'settings.voice.credentials.saveFailed': '无法保存凭据。',
+  'settings.voice.credentials.endpointIncomplete': '本地端点不完整，缺少：{fields}。',
   'settings.voice.credentials.configuredAs': '已通过 {source} 配置：{hint}',
   'settings.voice.credentials.source.env': '环境变量',
   'settings.voice.credentials.source.settings': '设置',

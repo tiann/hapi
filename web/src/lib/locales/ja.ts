@@ -1311,6 +1311,7 @@ export default {
   'settings.voice.credentials.saved': '保存しました。プロバイダー一覧を更新しました。',
   'settings.voice.credentials.cleared': 'hub の設定から削除しました。',
   'settings.voice.credentials.saveFailed': '認証情報を保存できませんでした。',
+  'settings.voice.credentials.endpointIncomplete': 'ローカルエンドポイントが不完全です。不足: {fields}。',
   'settings.voice.credentials.configuredAs': '{source} 経由で設定済み：{hint}',
   'settings.voice.credentials.source.env': '環境変数',
   'settings.voice.credentials.source.settings': '設定',

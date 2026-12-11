@@ -185,9 +185,21 @@ export function TranscriptionProviderOnboard(props: {
     }
 
     const save = async () => {
-        setBusy(true)
         setError(null)
         setMessage(null)
+        if (provider === 'openai-compatible') {
+            // Effective value = what the form will send, else what the hub already supplies (settings or env).
+            const effectiveBaseUrl = (baseUrlEditable ? baseUrl.trim() : '') || compatible?.baseUrl || ''
+            const effectiveModel = (modelEditable ? model.trim() : '') || compatible?.model || ''
+            const missing: string[] = []
+            if (!effectiveBaseUrl) missing.push(t('settings.voice.credentials.baseUrl'))
+            if (!effectiveModel) missing.push(t('settings.voice.credentials.model'))
+            if (missing.length > 0) {
+                setError(t('settings.voice.credentials.endpointIncomplete', { fields: missing.join(', ') }))
+                return
+            }
+        }
+        setBusy(true)
         try {
             const next = await props.api.updateTranscriptionCredentials(buildUpdate(false))
             setStatus(next)

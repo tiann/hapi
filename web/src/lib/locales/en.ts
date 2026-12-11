@@ -1412,6 +1412,7 @@ export default {
   'settings.voice.credentials.saved': 'Saved. Provider list updated.',
   'settings.voice.credentials.cleared': 'Cleared from hub settings.',
   'settings.voice.credentials.saveFailed': 'Could not save credentials.',
+  'settings.voice.credentials.endpointIncomplete': 'Local endpoint is incomplete. Missing: {fields}.',
   'settings.voice.credentials.configuredAs': 'Configured via {source}: {hint}',
   'settings.voice.credentials.source.env': 'environment',
   'settings.voice.credentials.source.settings': 'Settings',

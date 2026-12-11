@@ -1205,6 +1205,7 @@ export default {
   'settings.voice.credentials.saved': 'Сохранено. Список провайдеров обновлён.',
   'settings.voice.credentials.cleared': 'Удалено из настроек хаба.',
   'settings.voice.credentials.saveFailed': 'Не удалось сохранить учётные данные.',
+  'settings.voice.credentials.endpointIncomplete': 'Локальный адрес указан не полностью. Не хватает: {fields}.',
   'settings.voice.credentials.configuredAs': 'Настроено через {source}: {hint}',
   'settings.voice.credentials.source.env': 'окружение',
   'settings.voice.credentials.source.settings': 'Настройки',

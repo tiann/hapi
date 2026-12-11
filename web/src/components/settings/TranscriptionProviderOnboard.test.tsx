@@ -63,4 +63,63 @@ describe('TranscriptionProviderOnboard', () => {
         expect(baseUrl.value).toBe('http://127.0.0.1:8000/v1')
         expect(model.value).toBe('whisper-large-v3')
     })
+
+    function setup(next: TranscriptionCredentialStatus) {
+        const update = vi.fn(async () => next)
+        const api = {
+            fetchTranscriptionCredentials: vi.fn(async () => next),
+            updateTranscriptionCredentials: update,
+        } as unknown as ApiClient
+        render(
+            <I18nProvider>
+                <TranscriptionProviderOnboard api={api} mode="dictation" onConfigured={() => {}} />
+            </I18nProvider>
+        )
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: 'openai-compatible' } })
+        return update
+    }
+
+    function fresh(): TranscriptionCredentialStatus {
+        const base = status()
+        return {
+            ...base,
+            openaiCompatible: { ...base.openaiCompatible, configured: false, source: 'none', baseUrl: null, model: null },
+        }
+    }
+
+    async function clickSave() {
+        const save = screen.getByRole('button', { name: 'Save on hub' }) as HTMLButtonElement
+        await waitFor(() => expect(save.disabled).toBe(false))
+        fireEvent.click(save)
+    }
+
+    it('names the missing model and does not report success when only a base URL is entered', async () => {
+        const update = setup(fresh())
+        const baseUrl = screen.getByPlaceholderText('http://127.0.0.1:8000/v1') as HTMLInputElement
+        await waitFor(() => expect(baseUrl.disabled).toBe(false))
+        fireEvent.change(baseUrl, { target: { value: 'http://127.0.0.1:8000/v1' } })
+        await clickSave()
+        expect(await screen.findByText('Local endpoint is incomplete. Missing: Model.')).toBeTruthy()
+        expect(screen.queryByText('Saved. Provider list updated.')).toBeNull()
+        expect(update).not.toHaveBeenCalled()
+    })
+
+    it('names both fields when the endpoint is empty', async () => {
+        const update = setup(fresh())
+        await clickSave()
+        expect(await screen.findByText('Local endpoint is incomplete. Missing: Base URL, Model.')).toBeTruthy()
+        expect(update).not.toHaveBeenCalled()
+    })
+
+    it('counts env-managed values and keeps the API key optional', async () => {
+        const base = status()
+        const next: TranscriptionCredentialStatus = {
+            ...base,
+            openaiCompatible: { ...base.openaiCompatible, source: 'env', baseUrlEditable: false, modelEditable: false },
+        }
+        const update = setup(next)
+        await clickSave()
+        await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+        expect(await screen.findByText('Saved. Provider list updated.')).toBeTruthy()
+    })
 })
