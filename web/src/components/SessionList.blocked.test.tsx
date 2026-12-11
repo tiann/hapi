@@ -362,6 +362,36 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(document.querySelector('[data-session-id="pinned-beta"]')).toBeTruthy()
     })
 
+    it('reopens Pinned when Blocked only is cleared while Working only stays on (#1996)', () => {
+        renderList([
+            blocked('stuck-pin', { active: true, backgroundTaskCount: 1, globalPinned: true }),
+            makeSession({
+                id: 'busy-pin',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned: true,
+                metadata: { path: '/home/ubuntu', name: 'busy-pin', flavor: 'claude' }
+            })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="busy-pin"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        // Clearing the narrower lens brings the unblocked working pin back.
+        // Working only keeps the list filtered, so the temporary fold must
+        // not keep that newly included row hidden.
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="busy-pin"]')).toBeTruthy()
+    })
+
     it('collapses Pinned immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
         renderList([
             blocked('stuck-pin', { globalPinned: true }),

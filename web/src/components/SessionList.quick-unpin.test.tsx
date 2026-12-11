@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
@@ -425,6 +425,126 @@ describe('session row hover unpin', () => {
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
         expect(blockedPanel.getAttribute('data-open')).toBe('true')
         await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-pin/ })))
+    })
+
+    it('reopens a filtered-collapsed Blocked section and preserves focus on keyboard unpin (#1996)', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const now = Date.now()
+        markSessionSeen('global-pin-blocked-2', now)
+        markSessionSeen('already-blocked-2', now - 100)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'global-pin-blocked-2',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned,
+                updatedAt: now,
+                lastNotify: { status: 'blocked', at: now, note: 'needs a decision' },
+            }),
+            makeSession({
+                id: 'already-blocked-2',
+                // `active && thinking` reads as a live turn, not a report to
+                // trust (sessionAttention's own guard) — backgroundTaskCount
+                // satisfies "Working only" without contradicting "blocked".
+                active: true,
+                backgroundTaskCount: 1,
+                updatedAt: now - 100,
+                lastNotify: { status: 'blocked', at: now - 100, note: 'stuck' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        // Working only puts Blocked's effective collapse behind the
+        // *temporary* filter fold (filterBlockedSectionCollapsed), not the
+        // persistent one the round-25 test above exercises — the layout
+        // effect's own dependency array must track the effective value, not
+        // just the regular (persistent) one, or it never re-runs once the
+        // temporary fold flips.
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.keyDown(screen.getByRole('menu', { name: 'Sort and filter' }), { key: 'Escape' })
+        const blockedHeader = screen.getByTitle('Blocked')
+        fireEvent.click(blockedHeader)
+        const blockedPanel = blockedHeader.nextElementSibling as HTMLElement
+        expect(blockedPanel.getAttribute('data-open')).toBeNull()
+
+        const unpinButton = screen.getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('global-pin-blocked-2', 'none'))
+
+        await act(async () => finishUnpin())
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(screen.getByTitle('Blocked').nextElementSibling?.getAttribute('data-open')).toBe('true')
+        const movedRowButton = screen.getByRole('button', { name: /Title global-pin-blocked-2/ })
+        expect(document.activeElement).toBe(movedRowButton)
+    })
+
+    it('resolves a blocked member into Blocked directly even when its leader is separately pinned (#1996)', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const now = Date.now()
+        markSessionSeen('member-blocked', now)
+        markSessionSeen('leader-pinned', now - 100)
+        markSessionSeen('already-blocked', now - 200)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'member-blocked',
+                active: false,
+                globalPinned,
+                updatedAt: now,
+                lastNotify: { status: 'blocked', at: now, note: 'stuck' },
+                metadata: { path: '/work/quiet', name: 'Title member-blocked', groupLeaderId: 'leader-pinned' },
+            }),
+            makeSession({
+                id: 'leader-pinned',
+                active: false,
+                globalPinned: true,
+                updatedAt: now - 100,
+                metadata: { path: '/work/quiet', name: 'Group leader' },
+            }),
+            // Pinned sessions do not populate Blocked until unpinned — this
+            // unrelated, already-unpinned blocker is what makes the Blocked
+            // section exist at all before the keyboard unpin below.
+            makeSession({
+                id: 'already-blocked',
+                active: false,
+                updatedAt: now - 200,
+                lastNotify: { status: 'blocked', at: now - 200, note: 'stuck too' },
+                metadata: { path: '/work/other', name: 'Already blocked' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        // The member is both pinned and blocked; its leader is separately
+        // pinned. The reveal branch must not stop at the leader's own
+        // globally-pinned check — the member floats into Blocked on its own.
+        const blockedHeader = screen.getByTitle('Blocked')
+        fireEvent.click(blockedHeader)
+        const blockedPanel = blockedHeader.nextElementSibling as HTMLElement
+        expect(blockedPanel.getAttribute('data-open')).toBeNull()
+
+        const memberRow = document.querySelector('[data-session-row-id="member-blocked"]') as HTMLElement
+        const unpinButton = within(memberRow).getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-blocked', 'none'))
+
+        await act(async () => finishUnpin())
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryAllByRole('button', { name: 'Unpin' })).toHaveLength(1))
+        expect(blockedPanel.getAttribute('data-open')).toBe('true')
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-blocked/ })))
     })
 
     it('reveals a destination row past the preview limit and preserves focus on keyboard unpin', async () => {

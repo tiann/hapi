@@ -3614,12 +3614,15 @@ export function SessionList(props: {
         setFilterBlockedSectionCollapsed(false)
     }, [isFiltering])
     useEffect(() => {
-        if (!showBlockedOnly) return
-        // Another filter may already have collapsed these sections. Turning
-        // the blocked lens on has to reveal the matching rows.
+        if (!isFiltering) return
+        // Another filter may already have collapsed these sections. Blocked
+        // only changing in either direction changes which rows match the
+        // rest of the active filters — turning it on has to reveal rows that
+        // now qualify, and turning it off (with e.g. Working only still on)
+        // can newly include rows that were never in the narrower view.
         setFilterBlockedSectionCollapsed(false)
         setFilterPinnedSectionCollapsed(false)
-    }, [showBlockedOnly])
+    }, [showBlockedOnly, isFiltering])
     useEffect(() => {
         if (!isSearchFiltering) return
         // A fold made under another filter must not hide the new search matches.
@@ -4263,10 +4266,14 @@ export function SessionList(props: {
         }
 
         // An unpinned member returns to its group: reveal the member list,
-        // then the leader's row wherever it lives.
+        // then the leader's row wherever it lives. A member that is itself
+        // blocked floats into Blocked independently (#2730's exclusion from
+        // the leader's nested member list) — it never resolves through its
+        // leader, so the leader-nesting branch below must not run for it.
         const targetLeaderId = sessionGroupLayout.leaderIdByMember.get(target.sessionId)
-        const revealId = targetLeaderId ?? target.sessionId
-        if (targetLeaderId) {
+        const targetIsBlocked = blockedSectionSessions.some((session) => session.id === target.sessionId)
+        const revealId = (targetLeaderId && !targetIsBlocked) ? targetLeaderId : target.sessionId
+        if (targetLeaderId && !targetIsBlocked) {
             if (!isMemberListOpen(targetLeaderId, groupMembersByLeader.get(targetLeaderId) ?? [])) {
                 // The member's row mounts on the next pass; keep the target until then.
                 const setOverrides = isFiltering ? setFilterMemberListOverrides : setMemberListOverrides
@@ -4371,8 +4378,8 @@ export function SessionList(props: {
         }
         quickUnpinFocusRef.current = null
     }, [
-        globalPinnedSessions, runningSessions, groups, runningSectionCollapsed,
-        blockedSectionSessions, blockedSectionCollapsed,
+        globalPinnedSessions, runningSessions, groups, runningSectionCollapsed, runningSectionCollapsedNow,
+        blockedSectionSessions, blockedSectionCollapsed, blockedSectionCollapsedNow,
         collapseOverrides, filterCollapseOverrides, sessionVisibleCounts,
         isFiltering, ephemeralFilter, selectedSessionId, folderSelectedId, sessionPreviewLimit, rowPreviewIsUnread, rowHasWaitingMember,
         sessionGroupLayout, memberListOverrides, filterMemberListOverrides, savedOpenMemberLists,
