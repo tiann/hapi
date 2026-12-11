@@ -60,7 +60,7 @@ describe('session dialog title alignment', () => {
         await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue('Generated title'))
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-        await waitFor(() => expect(onUpdateSummary).toHaveBeenCalledWith('Generated title', false))
+        await waitFor(() => expect(onUpdateSummary).toHaveBeenCalledWith('Generated title', undefined))
         expect(onRename).not.toHaveBeenCalled()
     })
 
@@ -85,7 +85,7 @@ describe('session dialog title alignment', () => {
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'My own title' } })
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-        await waitFor(() => expect(onRename).toHaveBeenCalledWith('My own title', false))
+        await waitFor(() => expect(onRename).toHaveBeenCalledWith('My own title', undefined))
         expect(onUpdateSummary).not.toHaveBeenCalled()
     })
 
@@ -111,7 +111,7 @@ describe('session dialog title alignment', () => {
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Session' } })
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-        await waitFor(() => expect(onRename).toHaveBeenCalledWith('Session', false))
+        await waitFor(() => expect(onRename).toHaveBeenCalledWith('Session', undefined))
         expect(onUpdateSummary).not.toHaveBeenCalled()
     })
 
@@ -191,7 +191,7 @@ describe('session dialog title alignment', () => {
 
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Manual title' } })
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-        await waitFor(() => expect(onRename).toHaveBeenCalledWith('Manual title', false))
+        await waitFor(() => expect(onRename).toHaveBeenCalledWith('Manual title', undefined))
         expect(onUpdateSummary).not.toHaveBeenCalled()
 
         rerender(

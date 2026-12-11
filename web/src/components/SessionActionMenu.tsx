@@ -82,6 +82,8 @@ type SessionActionMenuProps = {
     translateInputEnabled?: boolean
     onForkSession?: () => void
     forkDisabledReason?: string
+    /** #1717: present only when the session currently reads as blocked. */
+    onMarkUnblocked?: () => void
     onSyncCodex?: () => void
     onSyncPi?: () => void
     onArchive: () => void
@@ -286,6 +288,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         translateInputEnabled = false,
         onForkSession,
         forkDisabledReason,
+        onMarkUnblocked,
         onSyncCodex,
         onSyncPi,
         onArchive,
@@ -357,6 +360,11 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         onForkSession?.()
     }
 
+    const handleMarkUnblocked = () => {
+        onClose()
+        onMarkUnblocked?.()
+    }
+
     const handleSyncCodex = () => {
         onClose()
         onSyncCodex?.()
@@ -384,6 +392,13 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
     return (
         <div
             ref={menuRef}
+            // Shares `data-session-id` with the row button it belongs to
+            // (SessionList.tsx): this menu renders as the button's SIBLING,
+            // not its descendant — it needs `position: fixed` to escape
+            // the row's own overflow clipping — so a focus-containment
+            // check keyed on the row button alone misses focus that moves
+            // in here (#1717 cold-review round 36).
+            data-session-id={sessionId}
             className="fixed z-50 box-border w-max max-w-[calc(100vw-16px)] max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-16px)] overflow-y-auto rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-lg animate-menu-pop"
             style={menuStyle}
         >
@@ -485,6 +500,26 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                         <OpenWindowIcon className="text-[var(--app-hint)]" />
                         {t('session.action.openSeparateWindow')}
                     </a>
+                ) : null}
+
+                {onMarkUnblocked ? (
+                    <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="session-action-mark-unblocked"
+                        className={`${baseItemClassName} hover:bg-[var(--app-subtle-bg)]`}
+                        onClick={handleMarkUnblocked}
+                    >
+                        <span
+                            aria-hidden="true"
+                            className="inline-flex h-[18px] w-[18px] items-center justify-center text-[var(--app-badge-warning-text)]"
+                        >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+                                <path d="M4 21V4h13l-2 4 2 4H4" />
+                            </svg>
+                        </span>
+                        {t('session.action.markUnblocked')}
+                    </button>
                 ) : null}
 
                 {readTarget ? <ReadAction session={readTarget} onClose={onClose}

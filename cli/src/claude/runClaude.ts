@@ -961,7 +961,13 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
 
             if (!specialCommand.prompt) {
                 if (localId) {
-                    session.emitMessagesConsumed([localId]);
+                    // Every other synchronous, locally-handled command
+                    // (Codex, Pi, OpenCode, Copilot) sets this — a bare
+                    // /plan only changes permission mode, it never reaches
+                    // the agent, so without it the hub recorded genuine
+                    // agent delivery and could clear an unanswered footer
+                    // (#1717 cold-review round 36).
+                    session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
                 }
                 logger.debugLargeJson('[start] /plan command applied without prompt:', message);
                 return;

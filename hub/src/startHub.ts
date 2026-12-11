@@ -5,6 +5,8 @@ import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
+import { readAgentTitlePolicy } from './config/agentTitlePolicy'
+import { clearNameOnceTitleLocks } from './config/clearNameOnceTitleLocks'
 import { getOrCreateHubId } from './config/hubId'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
@@ -178,6 +180,11 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         console.log(`[Hub] Tunnel: disabled (${relayFlag.source})`)
     }
 
+    // name_once enforcement is process-wide; load it before any metadata writes
+    // (CLI reconnect uses Socket.IO + GET /cli/sessions/:id, which never hit hub-settings).
+    const agentTitlePolicy = await readAgentTitlePolicy(config.dataDir)
+    console.log(`[Hub] agentTitlePolicy: ${agentTitlePolicy}`)
+
     const store = new Store(config.dbPath)
     const hubId = await getOrCreateHubId()
     const jwtSecret = await getOrCreateJwtSecret()
@@ -208,12 +215,41 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onSessionActivity: (sessionId, updatedAt) => syncEngine?.recordSessionActivity(sessionId, updatedAt),
         onAgentProgress: (sessionId, at) => syncEngine?.recordAgentProgress(sessionId, at),
         onSweepImmediateQueued: (sessionId, now) => syncEngine?.sweepImmediateQueuedOnSessionEnd(sessionId, now),
-        onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId)
+        onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId),
+        onPromptDelivered: (sessionId, deliveredAt) =>
+            syncEngine?.clearSessionLastNotifyOnDelivery(sessionId, deliveredAt),
+        onMaintenanceTurn: (sessionId) => syncEngine?.markMaintenanceTurn(sessionId)
     })
 
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
     // Accountable principal for A2A work-graph notify ingest (P3).
     syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
+    // #1717: hubs upgraded mid-flight would otherwise show no blocked chrome
+    // until every agent speaks again. Deferred off the startup path — it is a
+    // bounded catch-up scan, not something the first request should wait on.
+    setTimeout(() => {
+        syncEngine?.backfillRecentNotifySignals().catch((error) => {
+            console.error('[notify-backfill] failed', error)
+        })
+    }, 0)
+    // Reconcile leftover name_once padlocks after an interrupted allow_rename switch (#2831).
+    if (agentTitlePolicy === 'allow_rename') {
+        const cleared = await clearNameOnceTitleLocks(
+            syncEngine.getSessions(),
+            async (sessionId) => {
+                const live = syncEngine!.getSession(sessionId)?.metadata as {
+                    titleLocked?: boolean
+                    titleLockSource?: string
+                } | null | undefined
+                if (live?.titleLocked === true && live.titleLockSource === 'name_once') {
+                    await syncEngine!.renameSession(sessionId, undefined, false)
+                }
+            }
+        )
+        if (cleared > 0) {
+            console.log(`[Hub] Cleared ${cleared} stale name_once title lock(s)`)
+        }
+    }
 
     const androidPushConfig = resolveAndroidPushConfig(config)
     const notificationChannels: NotificationChannel[] = []

@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -488,9 +489,49 @@ class GeneratedMediaTest {
             assertTrue(file.name.endsWith(".pdf"), file.name)
             assertEquals("pdf-bytes", file.readText())
             // Atomic rename left no staging litter: exactly the final file.
-            val entries = file.parentFile.listFiles()
+            val entries = file.parentFile?.listFiles()
             assertEquals(listOf(file), entries?.toList())
         } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun fetchCancelsUnderlyingOkHttpCallWhenCoroutineIsCancelled() {
+        val server = MockWebServer()
+        // Never send headers so the call blocks on the wire until cancelled.
+        server.enqueue(
+            MockResponse()
+                .setHeadersDelay(30, java.util.concurrent.TimeUnit.SECONDS)
+                .setBody("never-arrives"),
+        )
+        server.start()
+        val client = OkHttpClient()
+        try {
+            val dir = File("build/tmp/generated-media-cancel").apply { deleteRecursively() }
+            runBlocking {
+                val job = this.launch {
+                    fetchGeneratedMediaFile(
+                        client,
+                        server.url("/api/media/slow").toString(),
+                        dir,
+                        "img-cancel",
+                        "video.mp4",
+                    )
+                }
+                // Let the request reach the server / enqueue on OkHttp.
+                server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)
+                val startMs = System.currentTimeMillis()
+                job.cancel()
+                job.join()
+                val elapsedMs = System.currentTimeMillis() - startMs
+                assertTrue(elapsedMs < 2_000L, "cancellation must abort OkHttp call promptly, took ${elapsedMs}ms")
+                assertEquals(0, client.dispatcher.runningCallsCount(), "OkHttp call must not linger after cancellation")
+                assertFalse(generatedMediaCacheFile(dir, "img-cancel", "video.mp4").exists())
+            }
+        } finally {
+            client.dispatcher.cancelAll()
+            client.dispatcher.executorService.shutdown()
             server.shutdown()
         }
     }
