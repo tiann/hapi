@@ -511,7 +511,8 @@ html:has(.chat-scroll-y) #root {
        (top-1.5 + h-7 ends at 2.125rem). Keep the chip inside the control
        so it cannot cover the group fold control on grid-row 2. Cap width so
        a long glyph profile cannot own the whole metadata line. Leave overflow
-       visible so HoverTooltip can paint below the chip. */
+       visible so HoverTooltip can paint below the chip; the chip link itself
+       truncates under max-width. */
     grid-column: 1;
     grid-row: 1;
     position: absolute;
@@ -520,9 +521,10 @@ html:has(.chat-scroll-y) #root {
     z-index: 2;
     margin: 0;
     max-width: 40%;
+    min-width: 0;
 }
-.session-list-row > .session-row-refs > [data-testid="session-pr-chip-wrap"],
-.session-list-row > .session-row-refs > [data-testid="session-pr-chip"] {
+.session-list-row > .session-row-refs [data-hover-tooltip-anchor],
+.session-list-row > .session-row-refs [data-testid="session-pr-chip"] {
     min-width: 0;
     max-width: 100%;
 }

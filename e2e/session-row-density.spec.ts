@@ -60,16 +60,15 @@ test.describe('session row density geometry (#2891)', () => {
 
         await page.evaluate(() => { document.documentElement.style.fontSize = '130%' })
         await expect(importedAge).toBeVisible()
-        const priorOverflow = await measureOverflow(importedAge)
-        expect(priorOverflow.text).toMatch(/^import \d{2}\/\d{2}\/\d{2}$/)
-        expect(priorOverflow.scrollWidth).toBeLessThanOrEqual(priorOverflow.clientWidth + 1)
-        expect(priorOverflow.clientWidth).toBeGreaterThan(40)
-        // Indicators stay inside the title cluster; they must not paint over the age.
-        const cluster = members.locator('[data-session-row-id="density-stopped-member"] .session-row-title-cluster')
-        const clusterBox = await cluster.boundingBox()
-        const ageAt130 = await stoppedAge.boundingBox()
-        expect(clusterBox && ageAt130).toBeTruthy()
-        expect(clusterBox!.x + clusterBox!.width).toBeLessThanOrEqual(ageAt130!.x + 1)
+        // Trailing MM/DD/YY stamp stays measurable even if "import " ellipsizes.
+        const keep = importedAge.locator('.shrink-0')
+        await expect(keep).toHaveText(/^\d{2}\/\d{2}\/\d{2}$/)
+        const keepOverflow = await measureOverflow(keep)
+        expect(keepOverflow.scrollWidth).toBeLessThanOrEqual(keepOverflow.clientWidth + 1)
+        const importedTitle = members.locator('[data-session-row-id="density-imported-member"] [data-testid="session-row-title"]')
+        const importedTitleBox = await importedTitle.boundingBox()
+        expect(importedTitleBox).toBeTruthy()
+        expect(importedTitleBox!.width).toBeGreaterThan(40)
     })
 
     test('mention preview keeps title and Codex age from overlapping at 320px', async ({ page }) => {
@@ -133,15 +132,13 @@ test.describe('session row density geometry (#2891)', () => {
         await page.evaluate(() => { document.documentElement.style.fontSize = '130%' })
         const row = page.locator('[data-session-row-id="density-fresh-import"]')
         const age = row.getByTestId('session-row-age')
-        const cluster = row.locator('.session-row-title-cluster')
+        const title = row.getByTestId('session-row-title')
         await expect(age).toHaveText(/^import /i)
-        const clusterBox = await cluster.boundingBox()
+        const titleBox = await title.boundingBox()
         const ageBox = await age.boundingBox()
-        expect(clusterBox && ageBox).toBeTruthy()
-        expect(clusterBox!.width).toBeGreaterThan(40)
-        // Cluster clips indicators; compare cluster edge to age, not the
-        // title element's unclipped flex min-width box.
-        expect(clusterBox!.x + clusterBox!.width).toBeLessThanOrEqual(ageBox!.x + 1)
+        expect(titleBox && ageBox).toBeTruthy()
+        expect(titleBox!.width).toBeGreaterThan(40)
+        expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(ageBox!.x + 1)
     })
 
     test('absolute stop dates leave title space with indicators at 130% font', async ({ page }) => {

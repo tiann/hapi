@@ -734,13 +734,13 @@ describe('SessionRowSummary time label', () => {
             <I18nProvider><SessionRowSummary session={makeSummary({ ...quiet, active })} showStoppedTime={showStoppedTime} /></I18nProvider>
         )
         const view = render(row(false, true))
-        expect(screen.getByText('stop 5m')).toBeInTheDocument()
+        expect(screen.getByTestId('session-row-age')).toHaveTextContent('stop 5m')
 
         // Other callers (Active first off, mention tooltips) keep the activity time.
         view.rerender(row(false))
-        expect(screen.getByText('12h')).toBeInTheDocument()
+        expect(screen.getByTestId('session-row-age')).toHaveTextContent('12h')
         view.rerender(row(true, true))
-        expect(screen.getByText('12h')).toBeInTheDocument()
+        expect(screen.getByTestId('session-row-age')).toHaveTextContent('12h')
     })
 
     it('dates a stopped-age tooltip from the stop time the row displays', () => {
@@ -775,11 +775,11 @@ describe('SessionRowSummary time label', () => {
                 <SessionRowSummary session={makeSummary({ updatedAt: 1_800_000_000_000, backgroundTaskCount: 0 })} />
             </I18nProvider>
         )
-        expect(screen.getByText('just now')).toBeInTheDocument()
-        expect(screen.getByText('just now')).toHaveClass('translate-y-[0.5px]')
+        expect(screen.getByTestId('session-row-age')).toHaveTextContent('just now')
+        expect(screen.getByTestId('session-row-age')).toHaveClass('translate-y-[0.5px]')
 
         act(() => { vi.advanceTimersByTime(2 * 60_000) })
-        expect(screen.getByText('2m')).toBeInTheDocument()
+        expect(screen.getByTestId('session-row-age')).toHaveTextContent('2m')
     })
 
     it('accents the time for unread output only once work stops', () => {
@@ -788,12 +788,12 @@ describe('SessionRowSummary time label', () => {
         let session = makeSummary({ updatedAt: 1_800_000_000_000, contentRevision: 2, thinking: true, backgroundTaskCount: 0 })
         const row = () => <I18nProvider><SessionRowSummary session={session} /></I18nProvider>
         const view = render(row())
-        expect(screen.getByText('just now')).toHaveClass('text-[var(--app-hint)]')
-        expect(screen.getByText('just now')).not.toHaveClass('font-semibold')
+        expect(screen.getByTestId('session-row-age')).toHaveClass('text-[var(--app-hint)]')
+        expect(screen.getByTestId('session-row-age')).not.toHaveClass('font-semibold')
 
         session = { ...session, thinking: false }
         view.rerender(row())
-        expect(screen.getByText('just now')).toHaveClass('font-semibold', 'text-[var(--app-link)]')
+        expect(screen.getByTestId('session-row-age')).toHaveClass('font-semibold', 'text-[var(--app-link)]')
     })
 
     it('shows a Codex import marker set after the first render', () => {
@@ -806,10 +806,10 @@ describe('SessionRowSummary time label', () => {
                 })} />
             </I18nProvider>
         )
-        expect(screen.queryByText('import now')).toBeNull()
+        expect(screen.getByTestId('session-row-age')).not.toHaveTextContent(/^import /)
 
         act(() => { markCodexSessionsImported(['codex-thread']) })
-        expect(screen.getByText('import now')).toBeInTheDocument()
+        expect(screen.getByTestId('session-row-age')).toHaveTextContent('import now')
     })
 })
 

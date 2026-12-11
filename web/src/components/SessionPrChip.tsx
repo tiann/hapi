@@ -132,7 +132,7 @@ export function SessionPrChip(props: SessionPrChipProps) {
     const detail = formatGithubPrChipTitle(primary, display, t)
     const interactive = props.interactive !== false
     const chipClassName = cn(
-        'inline-flex min-w-[1.35rem] shrink-0 items-center justify-center rounded-md border',
+        'inline-flex min-w-0 max-w-full items-center justify-center truncate rounded-md border',
         'bg-[var(--app-subtle-bg)] px-1 py-0.5 text-[12px] font-medium leading-none',
         interactive ? 'hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]' : null,
         toneClass(display.tone)
@@ -187,7 +187,7 @@ export function SessionPrChip(props: SessionPrChipProps) {
             revealOnParentFocusClass={
                 interactive ? undefined : SESSION_ROW_TOOLTIP_FOCUS_CLASS
             }
-            className={cn('relative z-20 shrink-0 overflow-visible', props.className)}
+            className={cn('relative z-20 min-w-0 max-w-full overflow-visible', props.className)}
             tooltipClassName="max-w-[18rem] whitespace-normal"
             target={chip}
         >

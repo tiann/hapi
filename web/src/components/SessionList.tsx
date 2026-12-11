@@ -2407,7 +2407,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
                         data-testid="session-pr-chip-wrap"
-                        className="session-row-refs flex shrink-0 items-center pr-2"
+                        className="session-row-refs flex min-w-0 max-w-[40%] items-center overflow-visible pr-2"
                     >
                         <SessionPrChip
                             refs={s.metadata?.externalRefs}

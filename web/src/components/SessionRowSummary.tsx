@@ -16,6 +16,7 @@ import { getSessionLastSeenAt, getSessionManualUnreadAt } from '@/lib/sessionLas
 import { formatAbsoluteDateTime, formatSessionRowRelativeTime } from '@/lib/relativeTime'
 import {
     SESSION_ROW_PARENT_AFFORDANCE_REM,
+    sessionRowAgeLeadKeep,
     sessionRowTimeReferent,
     sessionRowTimeTitle,
     sessionRowVisibleAge,
@@ -282,6 +283,9 @@ export function SessionRowSummary(props: {
             t,
         })
         : null
+    const ageParts = visibleAge && timeLabel
+        ? sessionRowAgeLeadKeep(visibleAge, timeLabel)
+        : null
     const emphasizeUnread = isUnread && !hasRunningWork
     const activityLabel = hasForegroundWork ? t('session.item.running') : t('session.item.background')
     const pendingRequestId = s.pendingRequests?.[0]?.id
@@ -336,10 +340,9 @@ export function SessionRowSummary(props: {
                 {/* Fade the disconnected title, keeping activity/unread indicators
                     and outliving job progress at full contrast. */}
                     <div className="session-row-header flex min-w-0 flex-nowrap items-center gap-x-2">
-                    {/* overflow-hidden: shrink-0 indicators must clip inside the
-                        cluster instead of painting over the age sibling when the
-                        8ch title floor + icons exceed the remaining width. */}
-                    <div className="session-row-title-cluster flex min-w-0 flex-1 flex-nowrap items-center gap-x-2 overflow-hidden">
+                    {/* No overflow-hidden here: HoverTooltip for permission /
+                        schedule lives inside this cluster and must paint. */}
+                    <div className="session-row-title-cluster flex min-w-0 flex-1 flex-nowrap items-center gap-x-2">
                         <div
                             className={`session-row-title min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
                             title={sessionName}
@@ -415,17 +418,23 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                     {(showAge && visibleAge) || trailingClassName ? (
-                        <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 text-xs ${trailingClassName ?? ''}`}>
-                            {showAge && visibleAge ? (
+                        <div className={`ml-auto flex min-w-0 max-w-[42%] flex-nowrap items-center justify-end gap-2 text-xs ${trailingClassName ?? ''}`}>
+                            {showAge && visibleAge && ageParts ? (
                                 <span
-                                    className={`whitespace-nowrap translate-y-[0.5px] tabular-nums ${
+                                    className={`flex min-w-0 max-w-full translate-y-[0.5px] tabular-nums ${
                                         emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
                                     }`}
                                     title={timeTitle}
                                     data-testid="session-row-age"
                                     data-time-referent={timeReferent}
                                 >
-                                    {visibleAge}
+                                    {ageParts.lead ? (
+                                        <>
+                                            <span className="min-w-0 truncate">{ageParts.lead}</span>
+                                            <span className="shrink-0 whitespace-nowrap">{ageParts.keep}</span>
+                                        </>
+                                    ) : ageParts.keep}
+
                                 </span>
                             ) : null}
                         </div>

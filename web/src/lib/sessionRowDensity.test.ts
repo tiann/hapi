@@ -6,6 +6,7 @@ import {
     SESSION_ROW_PARENT_AFFORDANCE_REM,
     SESSION_ROW_TITLE_MIN_REM,
     SESSION_ROW_TITLE_MIN_SHARE,
+    sessionRowAgeLeadKeep,
     sessionRowTimeReferent,
     sessionRowVisibleAge,
     shouldShowSessionRowAge,
@@ -151,5 +152,14 @@ describe('sessionRowDensity relative time', () => {
         expect(shouldShowSessionRowAge({ thinking: true, unread: false })).toBe(true)
         expect(shouldShowSessionRowAge({ thinking: true, unread: true })).toBe(true)
         expect(shouldShowSessionRowAge({ thinking: false, unread: false })).toBe(true)
+    })
+
+    it('keeps the trailing stamp when an age lead must ellipsize', () => {
+        expect(sessionRowAgeLeadKeep('import 12/04/25', '12/04/25')).toEqual({ lead: 'import ', keep: '12/04/25' })
+        expect(sessionRowAgeLeadKeep('stop 12/04', '12/04')).toEqual({ lead: 'stop ', keep: '12/04' })
+        expect(sessionRowAgeLeadKeep('23h', '23h')).toEqual({ lead: '', keep: '23h' })
+        expect(sessionRowAgeLeadKeep('just now', 'just now')).toEqual({ lead: '', keep: 'just now' })
+        // Already-named import ages (`import 3h`) keep the whole string as stamp.
+        expect(sessionRowAgeLeadKeep('import 3h', 'import 3h')).toEqual({ lead: '', keep: 'import 3h' })
     })
 })

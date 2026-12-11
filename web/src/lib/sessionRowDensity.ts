@@ -78,6 +78,19 @@ export function sessionRowVisibleAge(opts: {
     return opts.relativeLabel
 }
 
+/**
+ * Split a visible age so a stop/import lead can ellipsize while the stamp
+ * (`relativeLabel`) stays measurable inside a max-width budget. Bare ages
+ * (`23h`, `just now`) stay in `keep` with an empty lead.
+ */
+export function sessionRowAgeLeadKeep(visibleAge: string, stamp: string): { lead: string; keep: string } {
+    if (!stamp || visibleAge === stamp) return { lead: '', keep: visibleAge }
+    if (visibleAge.endsWith(stamp)) {
+        return { lead: visibleAge.slice(0, visibleAge.length - stamp.length), keep: stamp }
+    }
+    return { lead: '', keep: visibleAge }
+}
+
 export function sessionRowTimeTitle(
     referent: SessionRowTimeReferent,
     absolute: string | null,
