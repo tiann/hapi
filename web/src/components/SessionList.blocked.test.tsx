@@ -338,6 +338,30 @@ describe('SessionList blocked chrome (#1717)', () => {
         }
     })
 
+    it('reopens Pinned when switching to Exclude mode without editing the query (#1996)', () => {
+        renderList([
+            makeSession({ id: 'pinned-alpha', globalPinned: true, metadata: { path: '/home/ubuntu', name: 'Alpha', flavor: 'claude' } }),
+            makeSession({ id: 'pinned-beta', globalPinned: true, metadata: { path: '/home/ubuntu', name: 'Beta', flavor: 'claude' } })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Alpha' } })
+        expect(document.querySelector('[data-session-id="pinned-alpha"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="pinned-beta"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        // The query text never changes — only match mode does — so the fold
+        // reset must not depend solely on the query/date inputs either.
+        fireEvent.click(screen.getByRole('button', { name: 'Search scope' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Exclude' }))
+
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="pinned-beta"]')).toBeTruthy()
+    })
+
     it('collapses Pinned immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
         renderList([
             blocked('stuck-pin', { globalPinned: true }),

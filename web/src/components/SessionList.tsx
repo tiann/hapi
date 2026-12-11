@@ -3626,11 +3626,15 @@ export function SessionList(props: {
         // `isSearchFiltering` alone is not enough: a text query starting (or
         // changing) while a date range is already active — or vice versa —
         // leaves it `true` throughout, so the effect must also react to the
-        // underlying query/range inputs, not just their combined boolean.
+        // underlying query/range inputs. Match mode (default/exclude) and
+        // search mode (metadata/content) change which rows match without
+        // touching the query or dates at all, so they need the same
+        // treatment — a query held steady while toggling Exclude must still
+        // reveal whatever newly matches.
         setFilterRunningSectionCollapsed(false)
         setFilterPinnedSectionCollapsed(false)
         setFilterBlockedSectionCollapsed(false)
-    }, [isSearchFiltering, normalizedQuery, customStart, customEnd])
+    }, [isSearchFiltering, normalizedQuery, customStart, customEnd, searchMode, searchMatchMode])
     const runningSectionCollapsedNow = isFiltering ? filterRunningSectionCollapsed : runningSectionCollapsed
     const pinnedSectionCollapsedNow = isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed
     const blockedSectionCollapsedNow = isFiltering ? filterBlockedSectionCollapsed : blockedSectionCollapsed
@@ -4292,11 +4296,30 @@ export function SessionList(props: {
         // know about, so it fell through to the generic fallback below,
         // which treats the move as a removal: focus landed on some other
         // control and the row stayed hidden behind a collapsed panel.
-        if (blockedSectionSessions.some((session) => session.id === target.sessionId)) {
+        // `revealId` covers the case where the unpinned member itself isn't
+        // blocked but renders nested under a leader that is — the member-list
+        // branch above already opened that nesting; this still needs to
+        // reveal the Blocked section itself (#1996 cold-review).
+        if (blockedSectionSessions.some((session) => session.id === target.sessionId || session.id === revealId)) {
             if (blockedSectionCollapsedNow) {
                 if (isFiltering) setFilterBlockedSectionCollapsed(false)
                 else setBlockedSectionCollapsed(false)
                 return
+            }
+            // The member's own row only reacts to its nearest CollapsiblePanel
+            // ancestor (the member list) opening — it has no dependency on the
+            // outer Blocked section's panel, which can still be closed on the
+            // pass where the member list first opens and never reopen again
+            // once both are open (nothing in the row's own deps changes after
+            // that). Focus from here once the Blocked section is confirmed
+            // open, the same way the generic fallback below finds a row.
+            if (revealId !== target.sessionId) {
+                const row = scrollContainerRef.current?.querySelector<HTMLElement>(
+                    `button[data-session-scroll-anchor][data-session-id="${target.sessionId}"]`
+                )
+                if (row && !row.closest('.collapsible-panel:not([data-open])') && document.activeElement !== row) {
+                    row.focus({ preventScroll: true })
+                }
             }
             if (!target.pending) quickUnpinFocusRef.current = null
             return

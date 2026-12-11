@@ -379,6 +379,54 @@ describe('session row hover unpin', () => {
         await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-pin/ })))
     })
 
+    it('reveals Blocked and preserves focus when keyboard-unpinning a pinned member whose leader is blocked (#1996)', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const now = Date.now()
+        markSessionSeen('member-pin', now)
+        markSessionSeen('leader', now - 100)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'member-pin',
+                active: false,
+                globalPinned,
+                updatedAt: now,
+                metadata: { path: '/work/quiet', name: 'Title member-pin', groupLeaderId: 'leader' },
+            }),
+            makeSession({
+                id: 'leader',
+                active: false,
+                updatedAt: now - 100,
+                lastNotify: { status: 'blocked', at: now - 100, note: 'stuck' },
+                metadata: { path: '/work/quiet', name: 'Group leader' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        // The member itself is not blocked — only its leader is — so the
+        // reveal branch must resolve the destination from the leader's ID,
+        // not the unpinned member's own ID.
+        const blockedHeader = screen.getByTitle('Blocked')
+        fireEvent.click(blockedHeader)
+        const blockedPanel = blockedHeader.nextElementSibling as HTMLElement
+        expect(blockedPanel.getAttribute('data-open')).toBeNull()
+
+        const unpinButton = screen.getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-pin', 'none'))
+
+        await act(async () => finishUnpin())
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(blockedPanel.getAttribute('data-open')).toBe('true')
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-pin/ })))
+    })
+
     it('reveals a destination row past the preview limit and preserves focus on keyboard unpin', async () => {
         let finishUnpin: () => void = () => {}
         const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
