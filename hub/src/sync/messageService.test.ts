@@ -725,6 +725,44 @@ describe('MessageService message pagination', () => {
         expect(older.page.hasMore).toBe(false)
     })
 
+    it('extends a result page back to a call inside a nested message envelope', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-nested-call-envelope')
+        const call = store.messages.addMessage(session.id, {
+            data: { message: claudeToolUse('nested-call') }
+        })
+        const result = store.messages.addMessage(session.id, claudeToolResult('nested-call'))
+        const newer = store.messages.addMessage(session.id, agentText('newer'))
+
+        const older = makeService(store).getMessagesPage(session.id, {
+            limit: 1,
+            before: { at: newer.invokedAt ?? newer.createdAt, seq: newer.seq }
+        })
+
+        expect(older.messages.map((message) => message.id)).toEqual([call.id, result.id])
+        expect(older.page.nextBeforeSeq).toBe(call.seq)
+        expect(older.page.hasMore).toBe(false)
+    })
+
+    it('extends a nested result back to its direct call', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-nested-result-envelope')
+        const call = store.messages.addMessage(session.id, claudeToolUse('nested-result-call'))
+        const result = store.messages.addMessage(session.id, {
+            data: { message: claudeToolResult('nested-result-call') }
+        })
+        const newer = store.messages.addMessage(session.id, agentText('newer'))
+
+        const older = makeService(store).getMessagesPage(session.id, {
+            limit: 1,
+            before: { at: newer.invokedAt ?? newer.createdAt, seq: newer.seq }
+        })
+
+        expect(older.messages.map((message) => message.id)).toEqual([call.id, result.id])
+        expect(older.page.nextBeforeSeq).toBe(call.seq)
+        expect(older.page.hasMore).toBe(false)
+    })
+
     it('extends an older page back to the Codex child-trace tool call behind a result', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-paired-child-trace')

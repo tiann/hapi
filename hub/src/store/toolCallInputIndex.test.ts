@@ -79,6 +79,26 @@ describe('tool call input index', () => {
         store.close()
     })
 
+    it('verifies copied inputs through supported nested message envelopes', () => {
+        const store = new Store(':memory:')
+        const question = { questions: [{ question: 'Pick one' }] }
+        const envelopes = [
+            ['message', (record: unknown) => ({ message: record })],
+            ['data.message', (record: unknown) => ({ data: { message: record } })],
+            ['payload.message', (record: unknown) => ({ payload: { message: record } })]
+        ] as const
+        for (const [kind, wrap] of envelopes) {
+            const session = store.sessions.getOrCreateSession(`index-envelope-${kind}`, { path: '/tmp' }, null, 'default')
+            store.messages.addMessage(session.id, wrap(claudeCall('nested-call', question)))
+            const index = store.messages.getToolCallInputIndex(session.id)
+            expect(transcriptCarriesInput(
+                { tool: 'AskUserQuestion', toolCallId: 'nested-call', arguments: question },
+                'other-id', index
+            )).toBe(true)
+        }
+        store.close()
+    })
+
     it('finds a Codex child-trace call by its callId and ignores a call inside tool output', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('index-child-trace', { path: '/tmp' }, null, 'default')

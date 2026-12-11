@@ -1,5 +1,5 @@
 import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from '@hapi/protocol'
-import { isRoleWrappedRecord } from '@hapi/protocol/messages'
+import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 
 /**
  * The blocks of a stored row's own content where a tool call or its result
@@ -14,7 +14,8 @@ import { isRoleWrappedRecord } from '@hapi/protocol/messages'
  * call hides the real one from the page extension and from input verification.
  */
 export function toolCallBlocks(content: unknown): unknown[] {
-    const payload = isRoleWrappedRecord(content) ? content.content : content
+    const record = unwrapRoleWrappedRecordEnvelope(content)
+    const payload = record ? record.content : content
     if (Array.isArray(payload)) return payload
     if (!isObject(payload)) return []
     if (payload.type === 'output') {
