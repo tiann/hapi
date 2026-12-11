@@ -503,10 +503,10 @@ describe('ZCodeSdkBackend — usage / fork / compact / subagents (P6/P4)', () =>
         await backend.initialize()
         fakeTransport.request.mockResolvedValue({ forkedSessionId: 'sess_b' })
 
-        await backend.forkSession('sess_a', { kind: 'message', targetMessageId: 'msg_9' })
+        await backend.forkSession('sess_a', { kind: 'message', messageId: 'msg_9' })
 
         const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/fork')
-        expect(call?.[1]).toEqual({ sessionId: 'sess_a', target: { kind: 'message', targetMessageId: 'msg_9' } })
+        expect(call?.[1]).toEqual({ sessionId: 'sess_a', target: { kind: 'message', messageId: 'msg_9' } })
     })
 
     it('requests session/compact with trimmed instructions, omitting empty ones', async () => {
@@ -531,5 +531,109 @@ describe('ZCodeSdkBackend — usage / fork / compact / subagents (P6/P4)', () =>
 
         const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/subagents')
         expect(call?.[1]).toEqual({ sessionId: 'sess_g' })
+    })
+})
+
+describe('ZCodeSdkBackend — message boundary index (P5-c)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    it('rides the first localId as inputId and maps the batch after the turn', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockImplementation(async (method: string, params: Record<string, unknown> | undefined) => {
+            if (method === 'session/create') return { session: { sessionId: 'sess_b' } }
+            if (method === 'session/messages') {
+                return {
+                    messages: [
+                        { info: { messageId: 'msg_old', role: 'user', semantics: { origin: 'real_user' } } },
+                        { info: { messageId: 'msg_syn', role: 'user', semantics: { origin: 'agent_runtime' }, synthetic: true } },
+                        { info: { messageId: 'msg_new', role: 'user', semantics: { origin: 'real_user' } } },
+                        { info: { messageId: 'msg_asst', role: 'assistant', semantics: { origin: 'agent_runtime' } } },
+                    ],
+                }
+            }
+            return { accepted: true, sessionId: params?.sessionId }
+        })
+        await backend.newSession({ cwd: '/work', mcpServers: [] })
+
+        backend.noteBoundarySend(['local-1', 'local-2'])
+        const promptPromise = backend.prompt('sess_b', [{ type: 'text', text: 'hi' }], () => {})
+
+        await vi.waitFor(() => {
+            const sendCall = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/send')
+            expect(sendCall?.[1]).toMatchObject({ inputId: 'local-1' })
+        })
+        eventHandler()({ method: 'session/event', params: { payload: { stopReason: 'stop' } } })
+        await promptPromise
+
+        await backend.syncTurnBoundaries('sess_b')
+
+        expect(backend.findBoundaryMessageId('local-1')).toBe('msg_new')
+        expect(backend.findBoundaryMessageId('local-2')).toBe('msg_new')
+        expect(backend.findBoundaryMessageId('local-9')).toBeNull()
+    })
+
+    it('is a no-op when no send was noted', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockImplementation(async (method: string) => {
+            if (method === 'session/create') return { session: { sessionId: 'sess_b' } }
+            return { messages: [] }
+        })
+
+        await backend.syncTurnBoundaries('sess_b')
+
+        expect(requestedMethods()).not.toContain('session/messages')
+    })
+
+    it('does not re-map an already-indexed message', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockImplementation(async (method: string) => {
+            if (method === 'session/create') return { session: { sessionId: 'sess_b' } }
+            if (method === 'session/messages') {
+                return {
+                    messages: [
+                        { info: { messageId: 'msg_x', role: 'user', semantics: { origin: 'real_user' } } },
+                    ],
+                }
+            }
+            return { accepted: true }
+        })
+        await backend.newSession({ cwd: '/work', mcpServers: [] })
+
+        backend.noteBoundarySend(['local-1'])
+        const p1 = backend.prompt('sess_b', [{ type: 'text', text: 'hi' }], () => {})
+        eventHandler()({ method: 'session/event', params: { payload: { stopReason: 'stop' } } })
+        await p1
+        await backend.syncTurnBoundaries('sess_b')
+        expect(backend.findBoundaryMessageId('local-1')).toBe('msg_x')
+
+        // Second turn, same (already indexed) message list → no new mapping,
+        // and the pending localId stays unmapped rather than stealing msg_x.
+        backend.noteBoundarySend(['local-2'])
+        const p2 = backend.prompt('sess_b', [{ type: 'text', text: 'again' }], () => {})
+        eventHandler()({ method: 'session/event', params: { payload: { stopReason: 'stop' } } })
+        await p2
+        await backend.syncTurnBoundaries('sess_b')
+        expect(backend.findBoundaryMessageId('local-2')).toBeNull()
+    })
+
+    it('swallows a messages query failure (best-effort)', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockImplementation(async (method: string) => {
+            if (method === 'session/create') return { session: { sessionId: 'sess_b' } }
+            if (method === 'session/messages') throw new ZCodeRpcError('boom', -32603)
+            return { accepted: true }
+        })
+        await backend.newSession({ cwd: '/work', mcpServers: [] })
+        backend.noteBoundarySend(['local-1'])
+
+        await backend.syncTurnBoundaries('sess_b')
+
+        expect(backend.findBoundaryMessageId('local-1')).toBeNull()
     })
 })

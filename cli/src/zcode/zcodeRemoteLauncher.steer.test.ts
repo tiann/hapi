@@ -19,9 +19,13 @@ const harness = vi.hoisted(() => ({
     promptSessionIds: [] as string[],
     pendingDecision: false,
     forkCalls: [] as string[],
+    forkTargets: [] as unknown[],
     compactCalls: [] as Array<[string, string | undefined]>,
     usageCalls: [] as string[],
     subagentCalls: [] as string[],
+    boundaryNotes: [] as string[][],
+    boundarySyncs: 0,
+    boundaryMap: new Map<string, string>(),
 }))
 
 vi.mock('./utils/zcodeBackend', () => ({
@@ -70,9 +74,25 @@ function makeBackend() {
             harness.usageCalls.push(sessionId)
             return { sessionId, totalTokens: 100, modelRequestCount: 2 }
         },
-        async forkSession(sessionId: string): Promise<unknown> {
+        async forkSession(sessionId: string, target?: unknown): Promise<unknown> {
             harness.forkCalls.push(sessionId)
-            return { forkedSessionId: 'sess_fork', parentSessionId: sessionId, targetCheckpointId: 'cp_1' }
+            harness.forkTargets.push(target)
+            return {
+                forkedSessionId: 'sess_fork',
+                parentSessionId: sessionId,
+                ...(target && typeof target === 'object' && 'messageId' in target
+                    ? { targetMessageId: String((target as { messageId: string }).messageId) }
+                    : { targetCheckpointId: 'cp_1' }),
+            }
+        },
+        noteBoundarySend(localIds: string[]): void {
+            harness.boundaryNotes.push(localIds)
+        },
+        async syncTurnBoundaries(): Promise<void> {
+            harness.boundarySyncs++
+        },
+        findBoundaryMessageId(localId: string): string | null {
+            return harness.boundaryMap.get(localId) ?? null
         },
         async compactSession(sessionId: string, instructions?: string): Promise<unknown> {
             harness.compactCalls.push([sessionId, instructions])
@@ -154,9 +174,13 @@ async function startTurn() {
     harness.endTurn = null
     harness.pendingDecision = false
     harness.forkCalls = []
+    harness.forkTargets = []
     harness.compactCalls = []
     harness.usageCalls = []
     harness.subagentCalls = []
+    harness.boundaryNotes = []
+    harness.boundarySyncs = 0
+    harness.boundaryMap = new Map()
 
     queue.push('Run the probe', DEFAULT_MODE, 'first')
     const launched = zcodeRemoteLauncher(session as any, {})
@@ -305,6 +329,7 @@ describe('zcodeRemoteLauncher fork/compact/usage', () => {
 
             const result = await fork() as { nativeSessionId: string; sessionId: string; targetCheckpointId?: string }
             expect(harness.forkCalls).toEqual(['sess_1'])
+            expect(harness.forkTargets).toEqual([undefined]) // latest checkpoint default
             expect(result.nativeSessionId).toBe('sess_fork')
             expect(result.sessionId).toBe(session.sessionId)
             expect(result.targetCheckpointId).toBe('cp_1')
@@ -347,6 +372,60 @@ describe('zcodeRemoteLauncher fork/compact/usage', () => {
             harness.endTurn!()
             await vi.waitFor(() => expect(harness.usageCalls.length).toBe(1))
             expect(harness.subagentCalls.length).toBe(1)
+        } finally {
+            await stop()
+        }
+    })
+
+    it('notes boundary localIds per prompt and syncs after the turn', async () => {
+        const { stop } = await startTurn()
+        try {
+            harness.endTurn!()
+            await vi.waitFor(() => expect(harness.boundarySyncs).toBe(1))
+            expect(harness.boundaryNotes).toEqual([['first']])
+        } finally {
+            await stop()
+        }
+    })
+
+    it('forks at a mapped message boundary', async () => {
+        const { client, stop } = await startTurn()
+        try {
+            harness.boundaryMap.set('local-9', 'msg_9')
+            harness.endTurn!()
+            await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(false))
+
+            const result = await client.rpcHandlers.get(RPC_METHODS.ForkConversation)!({ messageLocalId: 'local-9' }) as
+                { nativeSessionId: string; targetMessageId?: string }
+            expect(harness.forkTargets).toEqual([{ kind: 'message', messageId: 'msg_9' }])
+            expect(result.nativeSessionId).toBe('sess_fork')
+            expect(result.targetMessageId).toBe('msg_9')
+        } finally {
+            await stop()
+        }
+    })
+
+    it('falls back to the latest checkpoint for an unmapped messageLocalId', async () => {
+        const { client, stop } = await startTurn()
+        try {
+            harness.endTurn!()
+            await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(false))
+
+            await client.rpcHandlers.get(RPC_METHODS.ForkConversation)!({ messageLocalId: 'local-x' })
+            expect(harness.forkTargets).toEqual([undefined])
+        } finally {
+            await stop()
+        }
+    })
+
+    it('previews a mapped boundary and an empty one otherwise', async () => {
+        const { client, stop } = await startTurn()
+        try {
+            harness.boundaryMap.set('local-9', 'msg_9')
+            const preview = client.rpcHandlers.get(RPC_METHODS.PreviewForkBoundary)!
+            expect(await preview({ mode: 'message', messageLocalId: 'local-9' })).toEqual({ cutBeforeLocalId: 'local-9' })
+            expect(await preview({ mode: 'message', messageLocalId: 'local-x' })).toEqual({})
+            expect(await preview({ mode: 'current' })).toEqual({})
         } finally {
             await stop()
         }

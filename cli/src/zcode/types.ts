@@ -299,13 +299,15 @@ export interface ZCodeSteerDrainedPayload {
     [key: string]: unknown
 }
 
-/** `session/fork` target selector (server defaults to `{kind:"latestCheckpoint"}`). */
-export interface ZCodeForkTarget {
-    kind?: string
-    targetCheckpointId?: string
-    targetMessageId?: string
-    [key: string]: unknown
-}
+/**
+ * `session/fork` target selector (discriminated union `aFr` in the bundle;
+ * server defaults to `{kind:"latestCheckpoint"}`).
+ */
+export type ZCodeForkTarget =
+    | { kind: 'turn'; turnIndex: number }
+    | { kind: 'message'; messageId: string }
+    | { kind: 'checkpoint'; checkpointId: string }
+    | { kind: 'latestCheckpoint' }
 
 /** `session/fork` result (probe-verified shape). */
 export interface ZCodeForkResult {
@@ -332,6 +334,28 @@ export interface ZCodeSubagentsResult {
     running?: unknown[]
     ended?: { total?: number; items?: unknown[] }
     revision?: number
+    [key: string]: unknown
+}
+
+// ============================================================================
+// P6: message records (session/messages) + boundary mapping
+//
+// Probe-verified: a message record's `info` carries messageId/role/semantics
+// but NOT the send-time inputId — hub localId → ZCode messageId mapping is
+// built client-side: each send notes its batch localIds, and after the turn
+// the newest unindexed `real_user` prompt is mapped to them.
+// ============================================================================
+
+export interface ZCodeMessageInfo {
+    messageId?: string
+    role?: string
+    semantics?: { origin?: string; kind?: string; [key: string]: unknown }
+    synthetic?: boolean
+    [key: string]: unknown
+}
+
+export interface ZCodeMessagesResult {
+    messages?: Array<{ info?: ZCodeMessageInfo; [key: string]: unknown }>
     [key: string]: unknown
 }
 

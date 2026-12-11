@@ -24,6 +24,7 @@ import type {
     ZCodeForkResult,
     ZCodeForkTarget,
     ZCodeMessage,
+    ZCodeMessagesResult,
     ZCodeModelDescriptor,
     ZCodeStatePatch,
     ZCodeSteerDrainedPayload,
@@ -81,6 +82,15 @@ export class ZCodeSdkBackend implements AgentBackend {
     private turnActive = false
     /** MCP servers from the last newSession/loadSession, reused by cold-eviction recreation. */
     private lastMcpServers: McpServerStdio[] | undefined
+    /**
+     * Hub localId → ZCode messageId boundary index (fork-at-message support).
+     * Built by `noteBoundarySend` + `syncTurnBoundaries`: each send notes its
+     * batch localIds, and after the turn the newest unindexed `real_user`
+     * prompt is mapped to them (message records don't echo inputId — probe).
+     */
+    private readonly boundaryIndex = new Map<string, string>()
+    private readonly indexedMessageIds = new Set<string>()
+    private pendingBoundary: { localIds: string[] } | null = null
     private steerEventHandler:
         | ((kind: 'queued' | 'drained', payload: ZCodeSteerQueuedPayload | ZCodeSteerDrainedPayload) => void)
         | null = null
@@ -346,7 +356,61 @@ export class ZCodeSdkBackend implements AgentBackend {
             sessionId,
             deliveryKind: 'web-remote-replayable',
         })
-        await this.transport.request('session/send', { sessionId, content: text })
+        // The batch's first localId rides as inputId (server-side echo/dedup);
+        // the boundary index itself is built client-side after the turn.
+        const inputId = this.pendingBoundary?.localIds[0]
+        await this.transport.request('session/send', {
+            sessionId,
+            content: text,
+            ...(inputId ? { inputId } : {}),
+        })
+    }
+
+    /**
+     * Note the queue localIds carried by the next `prompt()` send, so
+     * `syncTurnBoundaries` can map them to the user_prompt message the turn
+     * creates once it finishes.
+     */
+    noteBoundarySend(localIds: string[]): void {
+        this.pendingBoundary = localIds.length > 0 ? { localIds: [...localIds] } : null
+    }
+
+    /**
+     * Map the pending send's localIds to the newest unindexed `real_user`
+     * prompt message. Call after a turn completes (best-effort: a failure
+     * just leaves those boundaries unmapped, and forks fall back to the
+     * latest checkpoint).
+     */
+    async syncTurnBoundaries(sessionId: string): Promise<void> {
+        const pending = this.pendingBoundary
+        if (!pending || pending.localIds.length === 0) return
+        this.pendingBoundary = null
+        try {
+            const res = await this.transport.request<ZCodeMessagesResult>('session/messages', {
+                sessionId,
+                limit: 200,
+            })
+            // Oldest-first; the turn's prompt is the newest unindexed real_user.
+            const candidates = (res.messages ?? [])
+                .map((m) => m.info)
+                .filter((info) =>
+                    info
+                    && info.role === 'user'
+                    && info.semantics?.origin === 'real_user'
+                    && typeof info.messageId === 'string'
+                    && !this.indexedMessageIds.has(info.messageId))
+            const target = candidates[candidates.length - 1]
+            if (!target?.messageId) return
+            for (const localId of pending.localIds) this.boundaryIndex.set(localId, target.messageId)
+            this.indexedMessageIds.add(target.messageId)
+        } catch (error) {
+            logger.debug('[zcode] boundary sync failed', error)
+        }
+    }
+
+    /** The ZCode messageId a hub localId forks at, if the index knows it. */
+    findBoundaryMessageId(localId: string): string | null {
+        return this.boundaryIndex.get(localId) ?? null
     }
 
     async cancelPrompt(sessionId: string): Promise<void> {

@@ -239,6 +239,12 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 if (special.type === 'compact') {
                     await this.runCompactTurn(zcodeSessionId, special.originalMessage ?? batch.message);
                 } else {
+                    // Boundary index: map this batch's hub localIds to the
+                    // user_prompt message the turn creates (fork-at-message).
+                    const localIds = batch.items
+                        .map((item) => item.localId)
+                        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+                    backend.noteBoundarySend(localIds);
                     await backend.prompt(zcodeSessionId, promptContent, (message: AgentMessage) => {
                         this.handleAgentMessage(message);
                     });
@@ -255,6 +261,9 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 this.setSteeringActive(false);
                 session.onThinkingChange(false);
                 await this.permissionHandler?.cancelAll('Prompt finished');
+                await backend.syncTurnBoundaries(zcodeSessionId).catch((error) => {
+                    logger.debug('[zcode-remote] boundary sync failed', error);
+                });
                 await this.recordTurnUsage(zcodeSessionId);
                 await this.recordSubagentDigest(zcodeSessionId);
                 if (session.queue.size() === 0 && !this.shouldExit) sendReady();
@@ -479,28 +488,45 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
             const currentSessionId = this.zcodeSessionId;
             if (!backend || !currentSessionId) throw new Error('No active ZCode session to fork');
             if (this.steerTarget) throw new Error('Session is busy');
+            // Message-level boundary: fork at the user_prompt message this
+            // localId's turn created (boundary index). Unmapped ids fall back
+            // to the latest checkpoint.
+            let target;
             if (typeof parsed.messageLocalId === 'string' && parsed.messageLocalId && !parsed.latestCompleted) {
-                logger.debug('[zcode-remote] message-level fork boundary requested; falling back to latest checkpoint');
+                const messageId = backend.findBoundaryMessageId(parsed.messageLocalId);
+                if (messageId) {
+                    target = { kind: 'message' as const, messageId };
+                    logger.debug(`[zcode-remote] Fork boundary ${parsed.messageLocalId} → ${messageId}`);
+                } else {
+                    logger.debug('[zcode-remote] no boundary mapping for messageLocalId; forking from latest checkpoint');
+                }
             }
-            const result = await backend.forkSession(currentSessionId);
+            const result = await backend.forkSession(currentSessionId, target);
             if (!result.forkedSessionId) throw new Error('Fork returned no forkedSessionId');
             logger.debug(`[zcode-remote] Forked ${currentSessionId} → ${result.forkedSessionId}`);
             this.zcodeSessionId = result.forkedSessionId;
             session.onSessionFound(result.forkedSessionId);
-            this.messageBuffer.addMessage(`[FORK] Forked from checkpoint ${result.targetCheckpointId ?? 'latest'}`, 'system');
+            this.messageBuffer.addMessage(
+                ` [FORK] ${target?.kind === 'message' ? `Forked at message ${target.messageId.slice(0, 18)}…` : `Forked from checkpoint ${result.targetCheckpointId ?? 'latest'}`}`,
+                'system',
+            );
             return {
                 nativeSessionId: result.forkedSessionId,
                 sessionId: session.sessionId,
                 ...(result.targetCheckpointId ? { targetCheckpointId: result.targetCheckpointId } : {}),
+                ...(result.targetMessageId ? { targetMessageId: result.targetMessageId } : {}),
             };
         });
 
         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.PreviewForkBoundary, async (raw: unknown) => {
-            const parsed = (raw ?? {}) as { mode?: unknown };
-            // No turn-level pins in v1: the honest answer is the latest
-            // checkpoint (whole-history cut), which is what ForkConversation
-            // performs. mode 'message' without a boundary still previews fine.
-            logger.debug(`[zcode-remote] PreviewForkBoundary mode=${String(parsed.mode)} → latest checkpoint`);
+            const parsed = (raw ?? {}) as { mode?: unknown; messageLocalId?: unknown };
+            const backend = this.backend;
+            if (parsed.mode === 'message' && typeof parsed.messageLocalId === 'string' && parsed.messageLocalId && backend) {
+                const messageId = backend.findBoundaryMessageId(parsed.messageLocalId);
+                if (messageId) return { cutBeforeLocalId: parsed.messageLocalId };
+                // Unmapped boundary: the confirm would fall back to the latest
+                // checkpoint — preview honestly without a pin.
+            }
             return {};
         });
     }
