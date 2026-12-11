@@ -33,6 +33,7 @@ vi.mock('@/api/hubExtraHeaders', () => ({
 }));
 
 import { configuration } from '@/configuration'
+import { readSettings } from '@/persistence'
 import {
     formatInlineMediaCommand,
     inlineMediaHelperScriptPath,
@@ -375,6 +376,100 @@ describe('runDoctorInlineMedia output', () => {
         expect(text).toMatch(/advertised/i)
         expect(text).not.toContain('Inline media path available')
         expect(code).not.toBe(0)
+    })
+
+    it('authenticates against a saved remote hub when HAPI_API_URL is unset', async () => {
+        const previousUrl = configuration.apiUrl
+        const previousEnv = process.env.HAPI_API_URL
+        delete process.env.HAPI_API_URL
+        configuration._setApiUrl('http://localhost:3006')
+        vi.mocked(readSettings).mockResolvedValue({
+            cliApiToken: 'test-token',
+            apiUrl: 'https://hub.example.test/',
+        })
+        const seen: string[] = []
+        vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+            const url = String(input)
+            seen.push(url)
+            if (url.includes('/api/auth')) {
+                return jsonResponse({ token: 'test-jwt' })
+            }
+            if (url.includes('/api/sessions')) {
+                return jsonResponse({ sessions: [] })
+            }
+            return new Response(`unexpected request: ${url}`, { status: 404 })
+        }))
+
+        try {
+            await runDoctorInlineMedia()
+            expect(seen.some((url) => url.startsWith('https://hub.example.test/api/auth'))).toBe(true)
+            expect(seen.some((url) => url.includes('localhost:3006'))).toBe(false)
+            expect(seen.some((url) => url.startsWith('https://hub.example.test/api/sessions'))).toBe(true)
+            const text = stripAnsi(output.join('\n'))
+            expect(text).toContain('Hub auth: https://hub.example.test')
+            expect(text).not.toContain('Hub auth: http://localhost:3006')
+        } finally {
+            vi.mocked(readSettings).mockResolvedValue({ cliApiToken: 'test-token' })
+            configuration._setApiUrl(previousUrl)
+            if (previousEnv === undefined) delete process.env.HAPI_API_URL
+            else process.env.HAPI_API_URL = previousEnv
+        }
+    })
+
+    it('loads saved extra headers for hub requests when HAPI_EXTRA_HEADERS_JSON is unset', async () => {
+        const previousHeaders = { ...configuration.extraHeaders }
+        const previousEnv = process.env.HAPI_EXTRA_HEADERS_JSON
+        delete process.env.HAPI_EXTRA_HEADERS_JSON
+        vi.mocked(readSettings).mockResolvedValue({
+            cliApiToken: 'test-token',
+            extraHeaders: { 'X-Hub-Gate': 'saved' },
+        })
+
+        try {
+            await runDoctorInlineMedia()
+            expect(configuration.extraHeaders['X-Hub-Gate']).toBe('saved')
+        } finally {
+            configuration._setExtraHeaders(previousHeaders)
+            vi.mocked(readSettings).mockResolvedValue({ cliApiToken: 'test-token' })
+            if (previousEnv === undefined) delete process.env.HAPI_EXTRA_HEADERS_JSON
+            else process.env.HAPI_EXTRA_HEADERS_JSON = previousEnv
+        }
+    })
+
+    it('finds the owning session by id when it is outside the capped overview list', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const cred = withTerminalCredential(sessionId)
+        stubDedicatedOnlySession({ sessionId, health: { ok: true, sessionId } })
+        const inner = globalThis.fetch
+        const seen: string[] = []
+        vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+            const url = String(input)
+            seen.push(url)
+            if (url.includes('/api/sessions') && !url.includes(`/api/sessions/${sessionId}`)) {
+                return jsonResponse({
+                    sessions: Array.from({ length: 200 }, (_, index) => ({
+                        id: `inactive-${index}`,
+                        active: false,
+                        metadata: {},
+                    })),
+                })
+            }
+            return inner(input as Parameters<typeof fetch>[0], init)
+        }))
+
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
+
+            expect(seen.some((url) => url.includes(`/api/sessions/${sessionId}`))).toBe(true)
+            expect(text).toContain('Shell publishing is available from this terminal')
+            expect(text).toContain('Inline media path available')
+            expect(code).toBe(0)
+        } finally {
+            restoreHome(cred.home, cred.previousHome)
+        }
     })
 
     it('probes sessions with the normalized hub URL when the configured URL ends in a slash', async () => {

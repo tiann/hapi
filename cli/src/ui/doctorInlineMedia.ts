@@ -13,7 +13,9 @@ import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
 import { assertValidDisplayLinksHubUrl, buildDisplayLinksToolName } from '@hapi/protocol'
 import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
 import { displayLinksCredentialAccessible, readDisplayLinksToken } from '@/claude/utils/displayLinksAuth'
-import { listDisplayLinksPaintBases, probeDisplayLinksCredentialAccepted, probeDisplayLinksPaintBase } from '@/commands/displayLinks'
+import { assertNonBlankHapiApiUrlOverride, listDisplayLinksPaintBases, probeDisplayLinksCredentialAccepted, probeDisplayLinksPaintBase } from '@/commands/displayLinks'
+import { initializeApiUrl } from '@/ui/apiUrlInit'
+import { initializeExtraHeaders } from '@/ui/extraHeadersInit'
 
 /**
  * Conditions under which doctor may report display-links publishable from the
@@ -231,6 +233,31 @@ export function formatInlineMediaCommand(
     return `cd ${q(scriptDir)} && bun scripts/tooling/hapi-display-image.mjs ${q(sessionPrefix)} ${q(samplePath)} "title"`
 }
 
+async function fetchOwningDisplayLinksBridge(
+    jwt: string,
+    hubBase: string,
+    owningSessionId: string,
+): Promise<{ id: string, hapiDisplayLinksUrl: string | null, hapiMcpUrl: string | null } | null> {
+    const detailRes = await fetch(
+        `${hubBase}/api/sessions/${encodeURIComponent(owningSessionId)}`,
+        { headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }) },
+    )
+    if (!detailRes.ok) {
+        return null
+    }
+    const detailBody = (await detailRes.json()) as { session?: unknown }
+    const detailRow = asRecord(detailBody.session) ?? asRecord(detailBody)
+    const detailMeta = asRecord(detailRow?.metadata)
+    const id = typeof detailRow?.id === 'string' ? detailRow.id : owningSessionId
+    return {
+        id,
+        hapiMcpUrl: detailMeta && typeof detailMeta.hapiMcpUrl === 'string' ? detailMeta.hapiMcpUrl : null,
+        hapiDisplayLinksUrl: detailMeta && typeof detailMeta.hapiDisplayLinksUrl === 'string'
+            ? detailMeta.hapiDisplayLinksUrl
+            : null,
+    }
+}
+
 export async function collectInlineMediaSessionBridges(
     jwt: string,
     hubBase: string,
@@ -331,6 +358,11 @@ export async function runDoctorInlineMedia(): Promise<number> {
     let jwt: string | null = null
     let hubBase = ''
     try {
+        // Same precedence as `hapi display-links`: refuse a blank hub override,
+        // then load the saved hub URL and extra headers without prompting.
+        assertNonBlankHapiApiUrlOverride()
+        await initializeApiUrl()
+        await initializeExtraHeaders()
         // Resolve once and reuse for auth plus session probes. A configured
         // trailing slash must not turn session GETs into `//api/sessions`.
         hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
@@ -435,8 +467,22 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
 
     // Advertised metadata is not current-terminal availability. Doctor reports
-    // publishable only when every enumerated condition holds.
-    const readiness = await evaluateDisplayLinksPublishReadiness(bridges)
+    // publishable only when every enumerated condition holds. Look up the
+    // owning session by id, matching `hapi display-links`, so a capped overview
+    // cannot hide a live listener.
+    const owningId = resolveDisplayLinksOwningSessionId().trim() || null
+    let owningBridges: Array<{ id: string, hapiDisplayLinksUrl?: string | null, hapiMcpUrl?: string | null }> = []
+    if (owningId) {
+        try {
+            const owning = await fetchOwningDisplayLinksBridge(jwt, hubBase, owningId)
+            if (owning) {
+                owningBridges = [owning]
+            }
+        } catch {
+            owningBridges = []
+        }
+    }
+    const readiness = await evaluateDisplayLinksPublishReadiness(owningBridges, owningId)
     const shellUsableHere = readiness.publishable
     const listenerReachable = readiness.conditions.listenerReachable
     console.log(chalk.bold('\nDisplay-links publish readiness'))
