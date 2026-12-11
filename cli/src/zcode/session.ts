@@ -16,6 +16,8 @@ type LocalLaunchFailure = {
  */
 export class ZcodeSession extends AgentSessionBase<ZcodeMode> {
     readonly startedBy: 'runner' | 'terminal';
+    /** Mode the session was launched in; drives the local-launch failure policy. */
+    readonly startingMode: 'local' | 'remote';
     localLaunchFailure: LocalLaunchFailure | null = null;
 
     constructor(opts: {
@@ -28,6 +30,7 @@ export class ZcodeSession extends AgentSessionBase<ZcodeMode> {
         onModeChange: (mode: 'local' | 'remote') => void;
         mode?: 'local' | 'remote';
         startedBy: 'runner' | 'terminal';
+        startingMode?: 'local' | 'remote';
         permissionMode?: PermissionMode;
         model?: SessionModel;
         effort?: SessionEffort;
@@ -55,6 +58,7 @@ export class ZcodeSession extends AgentSessionBase<ZcodeMode> {
         });
 
         this.startedBy = opts.startedBy;
+        this.startingMode = opts.startingMode ?? 'remote';
         this.permissionMode = opts.permissionMode;
         this.model = opts.model;
         this.effort = opts.effort;

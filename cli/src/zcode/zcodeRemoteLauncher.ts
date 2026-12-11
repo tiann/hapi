@@ -43,6 +43,11 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     public async launch(): Promise<RemoteLauncherExitReason> {
         const running = this.start({
             onExit: () => this.handleExitFromUi(),
+            // Space-to-switch-to-local in the remote display: hands the session
+            // to zcodeLocalLauncher (native `zcode tui --resume`) instead of
+            // bouncing straight back to remote. Same requestExit('switch') path
+            // the RPC onSwitch handler uses.
+            onSwitchToLocal: () => this.handleSwitchRequest(),
         }).catch((error) => {
             if (!this.shutdownRequested) throw error;
             logger.debug('[zcode-remote] Launcher failed during shutdown', error);
