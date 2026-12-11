@@ -55,9 +55,15 @@ object SessionListFilters {
             // The hub does not merge two live Claude sessions. Keep the active
             // loser reachable, including a flavorless row whose resolved id
             // still came from the Claude field.
+            // A group that pairs a labeled row with a legacy one holds two live
+            // processes the hub keeps apart: keep every live row of such a
+            // group reachable.
+            val mixesLabeledAndLegacy = sorted.any { NativeIdDedup.isKnownFlavor(it.metadata?.flavor) } &&
+                sorted.any { !NativeIdDedup.isKnownFlavor(it.metadata?.flavor) }
             for (duplicate in sorted) {
                 if (duplicate === winner) continue
-                if (duplicate.active && duplicate.metadata?.nativeIdDedup?.field == CLAUDE_SESSION_ID_FIELD) {
+                val liveClaude = duplicate.metadata?.nativeIdDedup?.field == CLAUDE_SESSION_ID_FIELD
+                if (duplicate.active && (liveClaude || mixesLabeledAndLegacy)) {
                     result += duplicate
                 }
             }

@@ -43,6 +43,13 @@ object NativeIdDedup {
     /** Every known flavor, including those never merged by raw id. */
     private val KNOWN_FLAVORS: Set<String> = DEDUP_FIELD_BY_FLAVOR.keys + setOf("kimi", "dsh")
 
+    /**
+     * `isKnownFlavor` (`shared/src/flavors.ts`): the flavor declares its own
+     * native id field. A row without one is a legacy row the hub resolves by
+     * the legacy dedup order.
+     */
+    fun isKnownFlavor(flavor: String?): Boolean = flavor != null && flavor in KNOWN_FLAVORS
+
     /** Hub legacy dedup order for rows without a known flavor (not the summary display order). */
     private val LEGACY_DEDUP_FIELDS: List<String> = listOf(
         "codexSessionId", "claudeSessionId", "geminiSessionId", "opencodeSessionId",

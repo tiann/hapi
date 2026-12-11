@@ -170,6 +170,7 @@ import {
     DEFAULT_PR_CHIP_DISPLAY,
     getNativeSessionIdField,
     getPrimaryGithubPrRef,
+    isKnownFlavor,
     isMachineScopedNativeIdField,
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
@@ -653,6 +654,16 @@ export function getSessionDedupKey(session: SessionSummary): string | null {
     return JSON.stringify([identity.field, identity.machineId, identity.value, identity.bindingId])
 }
 
+/** A row the hub resolves by the native id field its own flavor declares. */
+function isLabeledSession(session: SessionSummary): boolean {
+    return isKnownFlavor(session.metadata?.flavor)
+}
+
+/** A row without a known flavor: the hub resolves it by the legacy field order. */
+function isLegacySession(session: SessionSummary): boolean {
+    return !isKnownFlavor(session.metadata?.flavor)
+}
+
 export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selectedSessionId?: string | null): SessionSummary[] {
     const byAgentId = new Map<string, SessionSummary[]>()
     const result: SessionSummary[] = []
@@ -694,9 +705,16 @@ export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selecte
         // hiding it would leave no way to reach (or stop) it. Read the field
         // the hub resolved, not the flavor: a flavorless row with a Claude id
         // shares the group with a labeled one.
+        // A group that pairs a labeled row with a legacy one holds two live
+        // processes the hub keeps apart: keep every live row of such a group
+        // reachable.
+        const mixesLabeledAndLegacy = group.some(isLabeledSession) && group.some(isLegacySession)
         for (const duplicate of group) {
             if (duplicate === winner) continue
-            if (hasRunningAttachedJob(duplicate) || (duplicate.active && duplicate.metadata?.nativeIdDedup?.field === getNativeSessionIdField('claude'))) {
+            if (hasRunningAttachedJob(duplicate) || (duplicate.active && (
+                duplicate.metadata?.nativeIdDedup?.field === getNativeSessionIdField('claude')
+                || mixesLabeledAndLegacy
+            ))) {
                 result.push(duplicate)
             }
         }
