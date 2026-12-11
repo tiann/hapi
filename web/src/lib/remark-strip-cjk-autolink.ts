@@ -4,6 +4,8 @@
  * GFM can swallow punctuation, following prose and closing emphasis delimiters
  * into a URL. Move the suffix out and repair a matching emphasis wrapper.
  */
+import { decodeSourceSpan, getSourceSpan, type SourceSpan } from './markdown-source-spans'
+
 // Use prose punctuation rather than fullwidth character ranges: filenames
 // can contain fullwidth hyphens and other non-boundary characters.
 const CJK_PUNCT = /[、。，．；：！？　（）［］｛｝＜＞〈〉《》「」『』【】〔〕〖〗〘〙〚〛｟｠｢｣“”‘’…｡､]/u
@@ -19,8 +21,8 @@ interface MdastNode {
     url?: string
     value?: string
     children?: MdastNode[]
-    position?: { start: { offset?: number } }
-    data?: { autolinkStart?: number }
+    position?: { start: { offset?: number }; end: { offset?: number } }
+    data?: { sourceSpan?: SourceSpan }
 }
 
 function emphasisType(delimiter: string | undefined): 'strong' | 'emphasis' | 'delete' | undefined {
@@ -43,7 +45,10 @@ function punctuationBoundary(url: string): number {
                 if (url[end] === url[i]) depth++
                 if (url[end] === closer && --depth === 0) break
             }
-            if (depth === 0 && /^(?:[/?#]|(?:[-_][\p{L}\p{N}._-]+)?\.[\p{L}\p{N}])/u.test(url.slice(end + 1))) {
+            const continuation = url.slice(end + 1)
+            const inQuery = url.slice(0, i).includes('?') && !url.slice(0, i).includes('#')
+            if (depth === 0 && (/^(?:[/?#]|(?:[-_][\p{L}\p{N}._-]+)?\.[\p{L}\p{N}])/u.test(continuation)
+                || (inQuery && /^&[\p{L}\p{N}._~-]+=/u.test(continuation)))) {
                 i = end
                 continue
             }
@@ -51,6 +56,14 @@ function punctuationBoundary(url: string): number {
         return i
     }
     return -1
+}
+
+function hasLiteralClosing(source: string, span: SourceSpan | undefined, text: string, end: number, closing: string): boolean {
+    if (!span) return false
+    const decoded = decodeSourceSpan(source, span)
+    if (decoded.value !== text) return false
+    const raw = decoded.sourceSpan(end - closing.length, end)
+    return source.slice(raw.start, raw.end) === closing
 }
 
 function canOpenEmphasis(source: string, start: number | undefined, opening: string): boolean {
@@ -105,9 +118,11 @@ function visitLinks(node: MdastNode, source?: string): void {
         const previous = children[i - 1]
         const previousText = previous?.type === 'text' ? previous.value : undefined
         const opening = previousText?.match(/([*_~])\1*$/)?.[0]
-        const sourceStart = linkStart ?? child.data?.autolinkStart
+        const sourceSpan = getSourceSpan(child)
+        const closingEnd = candidate.length - (url.length - text.length)
         const wrapper = opening === closing && opening
-            && (source === undefined || canOpenEmphasis(source, sourceStart, opening))
+            && (source === undefined || (canOpenEmphasis(source, sourceSpan?.start, opening)
+                && hasLiteralClosing(source, sourceSpan, text, closingEnd, opening)))
             ? emphasisType(opening) : undefined
         if (!wrapper) {
             boundary += url.slice(boundary).match(CLOSING_BRACKETS_BEFORE_PUNCT)?.[0].length ?? 0
