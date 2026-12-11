@@ -33,6 +33,7 @@ vi.mock('../codexAppServerClient', () => ({
         async initialize() { this.initialized = true; }
         isInitialized() { return this.initialized; }
         async disconnect() { this.initialized = false; }
+        async readConfig() { return { config: {} }; }
         async request(method: string, params: Record<string, unknown> = {}) {
             if (method === 'thread/read' || method === 'thread/resume') return { ...this.settings, thread: structuredClone(this.thread) };
             if (method === 'thread/list') return { data: [] };
@@ -70,7 +71,8 @@ afterEach(async () => {
 
 async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; create?: RootHost['create'];
     attached?: boolean; beforeSubscribe?: RootHost['beforeSubscribe']; validateHistory?: RootHost['validateHistory']; initialState?: AgentState;
-    resumeSettings?: Record<string, unknown>; metadata?: Partial<Metadata>; turns?: NativeTurn[]; metadataFlushed?: boolean }) {
+    resumeSettings?: Record<string, unknown>; metadata?: Partial<Metadata>; turns?: NativeTurn[]; metadataFlushed?: boolean;
+    sessionId?: string; mcpServers?: Record<string, unknown> }) {
     const directory = await mkdtemp(join(tmpdir(), 'hapi-shared-root-'));
     let state: AgentState = opts?.initialState ?? { steeringActive: true };
     let metadata: Metadata = { path: directory, host: 'test', flavor: 'codex', ...opts?.metadata };
@@ -87,7 +89,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
     const sessionReady = vi.fn();
     const hubArchivedListeners: Array<() => void> = [];
     const session = {
-        sessionId: 'sid', getMetadata: () => metadata,
+        sessionId: opts?.sessionId ?? 'sid', getMetadata: () => metadata,
         hubArchived: opts?.hubArchived ?? false,
         updateMetadata: (fn: (value: Metadata) => Metadata) => { metadata = fn(metadata); },
         updateAgentState: updateState, keepAlive() {},
@@ -111,6 +113,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
         end
     } satisfies RootHost);
     cleanups.push(async () => { await root.close(false); await rm(directory, { recursive: true, force: true }); });
+    vi.spyOn(root.client, 'readConfig').mockResolvedValue({ config: { mcp_servers: opts?.mcpServers ?? {} } });
     await root.prepare();
     if (opts?.turns) (root.client as unknown as { thread: { turns: NativeTurn[] } }).thread.turns = opts.turns;
     await root.bind('thread', { model: 'mock', thread: { turns: [] }, ...opts?.resumeSettings }, opts?.attached ?? false);
@@ -125,7 +128,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
     };
     return {
 session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
-        ledger: async () => JSON.parse(await readFile(join(directory, 'sid.queue.json'), 'utf8')),
+        ledger: async () => JSON.parse(await readFile(join(directory, `${session.sessionId}.queue.json`), 'utf8')),
         retry: (id: string) => retryMessage?.(id),
         submit: (text: string, id: string) => userMessage?.({ role: 'user', content: { type: 'text', text } }, id), metadata: () => metadata, state: () => state, updateState,
         drain: () => (root as unknown as { notifications: Promise<void> }).notifications,
@@ -135,6 +138,71 @@ session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
         end,
     };
 }
+
+it('injects each root identity into configured user stdio MCP servers without replacing their configuration', async () => {
+    const mcpServers = {
+        notes: { command: 'notes-mcp', args: ['--stdio'], env: { KEEP: 'value' } },
+        search: { command: 'search-mcp' },
+        remote: { url: 'https://example.invalid/mcp' }
+    };
+    const first = await fixture({ sessionId: 'root-a', mcpServers });
+    const second = await fixture({ sessionId: 'root-b', mcpServers });
+    const config = {
+        model_reasoning_effort: 'high',
+        'mcp_servers.notes.env.OTHER': 'preserved',
+        'mcp_servers.notes.env.HAPI_SESSION_ID': 'stale'
+    };
+
+    expect(first.root.config({ config }).config).toEqual({
+        ...config,
+        'mcp_servers.hapi': first.root.bridge.mcpServers.hapi,
+        'shell_environment_policy.set.HAPI_SESSION_ID': 'root-a',
+        'mcp_servers.notes.env.HAPI_SESSION_ID': 'root-a',
+        'mcp_servers.search.env.HAPI_SESSION_ID': 'root-a'
+    });
+    expect(second.root.config({ config }).config).toEqual({
+        ...config,
+        'mcp_servers.hapi': second.root.bridge.mcpServers.hapi,
+        'shell_environment_policy.set.HAPI_SESSION_ID': 'root-b',
+        'mcp_servers.notes.env.HAPI_SESSION_ID': 'root-b',
+        'mcp_servers.search.env.HAPI_SESSION_ID': 'root-b'
+    });
+    expect(config['mcp_servers.notes.env.HAPI_SESSION_ID']).toBe('stale');
+    expect(mcpServers.notes).toEqual({ command: 'notes-mcp', args: ['--stdio'], env: { KEEP: 'value' } });
+    expect(first.root.client.readConfig).toHaveBeenCalledWith({ cwd: first.metadata().path, includeLayers: false });
+    expect(second.root.client.readConfig).toHaveBeenCalledWith({ cwd: second.metadata().path, includeLayers: false });
+});
+
+it('retains the root identity when request config overrides an MCP table or env map', async () => {
+    const f = await fixture({ sessionId: 'root-a', mcpServers: {
+        notes: { command: 'notes-mcp' }
+    } });
+    const server = { command: 'extra-mcp', args: ['--stdio'], env: { KEEP: 'value', HAPI_SESSION_ID: 'stale' } };
+    const remote = { url: 'https://example.invalid/mcp' };
+    const inputs = [
+        { mcp_servers: { extra: server, remote } },
+        { 'mcp_servers.extra': server, 'mcp_servers.remote': remote },
+        { 'mcp_servers.extra.command': server.command, 'mcp_servers.extra.args': server.args, 'mcp_servers.extra.env': server.env }
+    ];
+    const expectedEnv = { KEEP: 'value', HAPI_SESSION_ID: 'root-a' };
+    const expectedServer = { ...server, env: expectedEnv };
+    const table = f.root.config({ config: inputs[0] }).config;
+    expect(table).toMatchObject({
+        mcp_servers: { extra: expectedServer, remote, notes: { env: { HAPI_SESSION_ID: 'root-a' } } }
+    });
+    expect(table).not.toHaveProperty(['mcp_servers.remote.env.HAPI_SESSION_ID']);
+    expect(f.root.config({ config: inputs[1] }).config).toMatchObject({
+        'mcp_servers.extra': expectedServer,
+        'mcp_servers.remote': remote,
+        'mcp_servers.notes.env.HAPI_SESSION_ID': 'root-a'
+    });
+    expect(f.root.config({ config: inputs[2] }).config).toMatchObject({
+        'mcp_servers.extra.command': server.command,
+        'mcp_servers.extra.args': server.args,
+        'mcp_servers.extra.env': expectedEnv
+    });
+    expect(server.env).toEqual({ KEEP: 'value', HAPI_SESSION_ID: 'stale' });
+});
 
 it.each([['completed'], ['completed', 'failed'], ['failed', 'completed']])(
     'keeps queued child lifecycle ordered when history already contains terminal turns: %j', async (...statuses) => {
@@ -195,6 +263,7 @@ describe('externally attached root', () => {
             expect(calls).toHaveBeenCalledWith('thread/resume', { threadId: 'thread' });
             expect(calls.mock.calls.some(([method]) => ['thread/start', 'thread/settings/update', 'thread/metadata/update'].includes(method))).toBe(false);
             expect(() => f.root.config({})).toThrow('cannot inject');
+            expect(f.root.client.readConfig).not.toHaveBeenCalled();
             expect(f.metadata().capabilities).toMatchObject({ terminal: false, conversationHistory: {
                 forkCurrent: false, forkAtMessage: false, forkLatestCompleted: false, rewindToMessage: false } });
             await expect(f.rpc.get(RPC_METHODS.ClearConversation)!({})).rejects.toThrow('owning desktop');

@@ -50,6 +50,7 @@ export class SharedCodexRoot {
     readonly client: CodexAppServerClient;
     readonly session: ApiSessionClient;
     bridge!: HapiMcpBridge;
+    private stdioMcpServers: string[] = [];
     threadId = '';
     private permissions!: SharedCodexPermissions;
     private asyncQuestions!: SharedCodexAsyncQuestions;
@@ -216,6 +217,12 @@ export class SharedCodexRoot {
         if (!this.host.attached) this.bridge = await buildHapiMcpBridge(this.session, { exportSessionEnv: false, emitTitleSummary: false,
             skillLookup: { workingDirectory: this.bootstrap.workingDirectory, flavor: 'codex' } });
         await initializeSharedClient(this.client);
+        if (!this.host.attached) {
+            const { config } = await this.client.readConfig({ cwd: this.bootstrap.workingDirectory, includeLayers: false });
+            this.stdioMcpServers = Object.entries(record(config.mcp_servers))
+                .filter(([name, server]) => name !== 'hapi' && typeof record(server).command === 'string')
+                .map(([name]) => name);
+        }
         this.asyncQuestions = new SharedCodexAsyncQuestions(this.session, (threadId, text, id) => this.submitQuestionAnswer(threadId, text, id),
             this.bootstrap.sessionInfo.agentState?.completedRequests);
         this.permissions = new SharedCodexPermissions(this.session, this.client, this.host.generation, reply => this.asyncQuestions.answer(reply), this.userWaitFor);
@@ -273,10 +280,47 @@ export class SharedCodexRoot {
     }
     config(params: Record<string, unknown>): Record<string, unknown> {
         if (this.host.attached) throw new Error('An attached runtime cannot inject native configuration');
+        const config = { ...record(params.config) };
+        const sessionId = this.session.sessionId;
+        const stdio = new Set(this.stdioMcpServers);
+        const mcpServers = Object.hasOwn(config, 'mcp_servers') ? { ...record(config.mcp_servers) } : undefined;
+        // A thread request can also supply MCP configuration overrides.
+        const updateTransport = (name: string, value: unknown) => {
+            const server = record(value);
+            if (typeof server.command === 'string') stdio.add(name);
+            else if (typeof server.url === 'string') stdio.delete(name);
+        };
+        for (const [name, server] of Object.entries(mcpServers ?? {})) updateTransport(name, server);
+        for (const [key, value] of Object.entries(config)) {
+            const match = /^mcp_servers\.([^.]+)(?:\.(command|url))?$/.exec(key);
+            if (match) updateTransport(match[1], match[2] ? { [match[2]]: value } : value);
+        }
+        stdio.delete('hapi');
+
+        // The shared engine has no root identity. Bind each user's stdio server
+        // to this root without replacing its existing command, args or env.
+        // Amend existing table overrides rather than adding a competing dotted
+        // override: app-server does not guarantee their application order.
+        const withEnv = (env: unknown) => ({ ...record(env), HAPI_SESSION_ID: sessionId });
+        const withServerEnv = (value: unknown) => ({ ...record(value), env: withEnv(record(value).env) });
+        for (const name of stdio) {
+            const path = `mcp_servers.${name}`;
+            const envPath = `${path}.env`;
+            const idPath = `${envPath}.HAPI_SESSION_ID`;
+            let covered = false;
+            if (mcpServers) { mcpServers[name] = withServerEnv(mcpServers[name]); covered = true; }
+            if (Object.hasOwn(config, path)) { config[path] = withServerEnv(config[path]); covered = true; }
+            if (Object.hasOwn(config, envPath)) { config[envPath] = withEnv(config[envPath]); covered = true; }
+            if (!covered || Object.hasOwn(config, idPath)) config[idPath] = sessionId;
+        }
+        if (mcpServers) {
+            mcpServers.hapi = this.bridge.mcpServers.hapi;
+            config.mcp_servers = mcpServers;
+        }
+        if (!mcpServers || Object.hasOwn(config, 'mcp_servers.hapi')) config['mcp_servers.hapi'] = this.bridge.mcpServers.hapi;
         return { ...params, cwd: params.cwd ?? this.bootstrap.workingDirectory,
             developerInstructions: params.developerInstructions ?? getCodexSystemPrompt(), config: {
-            ...record(params.config), 'mcp_servers.hapi': this.bridge.mcpServers.hapi,
-            'shell_environment_policy.set.HAPI_SESSION_ID': this.session.sessionId
+            ...config, 'shell_environment_policy.set.HAPI_SESSION_ID': sessionId
         } };
     }
     async bind(threadId: string, response: Record<string, unknown>, subscribe: boolean): Promise<void> {
