@@ -58,6 +58,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
     const attempted: string[] = []
     const fail = (reason: string): Error => new Error(`${reason}. Tried: ${attempted.map(p => JSON.stringify(p)).join(', ')}`)
     let permissionError: string | undefined
+    let directoryError: string | undefined
 
     for (const root of isAbsolute(path) ? [roots[0]] : roots) {
         if (!await resolveRoot(root)) continue
@@ -77,7 +78,11 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         try {
             const realPath = await realpath(candidate)
             let canonicalRootAllowed = false
-            for (const allowedRoot of roots) {
+            // Check resolved roots before waiting on unrelated optional roots.
+            for (const allowedRoot of [
+                ...roots.filter(root => root.realPath !== undefined),
+                ...roots.filter(root => root.realPath === undefined),
+            ]) {
                 const canonicalRoot = await resolveRoot(allowedRoot)
                 // Canonical paths retain case distinctions, including in
                 // case-sensitive directories on Windows.
@@ -89,11 +94,15 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             if (!canonicalRootAllowed) {
                 throw new Error('Access denied: resolved path is outside the allowed read roots')
             }
-            const stats = maxBytes === undefined ? await stat(realPath) : undefined
+            const stats = await stat(realPath)
+            if (stats.isDirectory()) {
+                directoryError ??= 'Path is not a regular file (EISDIR)'
+                continue
+            }
             const buffer = maxBytes === undefined
                 ? await readFile(realPath)
                 : await readBoundedRegularFile(realPath, maxBytes)
-            const finalStats = maxBytes === undefined ? stats! : await stat(realPath)
+            const finalStats = maxBytes === undefined ? stats : await stat(realPath)
             return {
                 success: true,
                 content: buffer.toString('base64'),
@@ -110,7 +119,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             throw fail(getErrorMessage(error, 'Failed to read file'))
         }
     }
-    throw fail(permissionError ?? 'File not found (ENOENT)')
+    throw fail(permissionError ?? directoryError ?? 'File not found (ENOENT)')
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
