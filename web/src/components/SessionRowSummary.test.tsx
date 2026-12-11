@@ -743,6 +743,30 @@ describe('SessionRowSummary time label', () => {
         expect(screen.getByText('12h')).toBeInTheDocument()
     })
 
+    it('dates a stopped-age tooltip from the stop time the row displays', () => {
+        vi.useFakeTimers()
+        const now = 1_800_000_000_000
+        vi.setSystemTime(now)
+        const updatedAt = now - 12 * 60 * 60_000
+        const activeAt = now - 5 * 60_000
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        active: false,
+                        updatedAt,
+                        activeAt,
+                        backgroundTaskCount: 0,
+                    })}
+                    showStoppedTime
+                />
+            </I18nProvider>
+        )
+        const title = screen.getByTestId('session-row-age').getAttribute('title') ?? ''
+        expect(title).toContain(new Date(activeAt).toLocaleString())
+        expect(title).not.toContain(new Date(updatedAt).toLocaleString())
+    })
+
     it('advances the relative time without a parent render', () => {
         vi.useFakeTimers()
         vi.setSystemTime(1_800_000_000_000)
