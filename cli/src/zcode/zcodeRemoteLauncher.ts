@@ -347,13 +347,20 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleAbort(leavingRemote = false): Promise<void> {
+        const backend = this.backend;
+        // Cancel the in-flight prompt BEFORE unblocking the loop: this abort
+        // releases runMainLoop, whose start() finally runs cleanup →
+        // disconnectBackend → transport.rejectAll. A cancelPrompt still in
+        // flight at that point rejects with "ZCode backend disconnected", and
+        // on the ink space-switch path (fire-and-forget onSwitchToLocal)
+        // surfaces as an unhandledRejection that crashes the runner before the
+        // TUI child ever renders (P5-e E2E finding).
+        if (backend && this.zcodeSessionId) {
+            await backend.cancelPrompt(this.zcodeSessionId);
+        }
         if (leavingRemote) {
             this.abortController.abort();
             this.abortController = new AbortController();
-        }
-        const backend = this.backend;
-        if (backend && this.zcodeSessionId) {
-            await backend.cancelPrompt(this.zcodeSessionId);
         }
         await this.permissionHandler?.cancelAll('User aborted');
         this.session.sendSessionEvent({ type: 'message', message: 'Session aborted' });
@@ -367,11 +374,22 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleExitFromUi(): Promise<void> {
-        await this.requestExit('exit', () => this.handleAbort(true));
+        // The UI path calls this fire-and-forget; a rejected teardown
+        // (e.g. cancelPrompt racing disconnect's rejectAll) must not become
+        // an unhandledRejection.
+        try {
+            await this.requestExit('exit', () => this.handleAbort(true));
+        } catch (error) {
+            logger.debug('[zcode-remote] exit teardown rejected', error);
+        }
     }
 
     private async handleSwitchRequest(): Promise<void> {
-        await this.requestExit('switch', () => this.handleAbort(true));
+        try {
+            await this.requestExit('switch', () => this.handleAbort(true));
+        } catch (error) {
+            logger.debug('[zcode-remote] switch teardown rejected', error);
+        }
     }
 
     // -------------------------------------------------------------------------
