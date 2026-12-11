@@ -352,7 +352,7 @@ out/host(spawn `app-server --stdio --prepare-storage`,presentationSurface:"deskt
 
 ---
 
-## 13. P5 窗口批次(2026-12-11):TUI 救活 / PR 跟进 / fork 边界 / relay 自托管评估
+## 13. P5 窗口批次(2026-12-11):TUI 救活 / PR 跟进 / fork 边界 / relay 评估 / 真机 handoff 验收
 
 ### a. TUI 救活 ✅(详见 §10 救活记录)
 source-server 发行树 + esbuild dist + `~/.local/bin/zcode` wrapper;PTY harness 实测 resume→打字→**PTYOK** 全闭环。
@@ -397,6 +397,35 @@ Relay 协议(两端 bundle 都在手里):
 
 **分期**:P0 帧类型+auth proof 全量提取(2-3d)→ P1 web client 镜像上 VPS caddy(0.5d)→ P2 relay 服务(Bun:2 WS + ~8 HTTP + 路由 + auth,4-7d)→ P3 env override + QR 对自家 relay 实测(1-2d)。
 **价值判断**:C₀ 自托管 = 原生 UI 保真 + 自主 infra,但仍要 ZCode 账号 OAuth(登录面留云端,或改 client 构建)+ 每台桌面 363MB 运行时;hapi 线 = 全自主 + 多 flavor + P5 handoff,但 UI 保真靠 P6 级工作。**互补,不互斥。**
+
+### e. 真机 handoff 验收 ✅(E2E 全闭环 + 揪出一个 teardown 竞态)
+
+**Harness**:`/tmp/p6probe/handoff.mjs` —— node-pty 驱动 `bun src/index.ts zcode`(cwd=会话工作区)+ `ping-peer` 发现/注入 + 空格×2 按键,全时序脚本化。
+
+**通过时间线**(v4):
+```
+boot 15.5KB pressSpace ✓ → ping-peer --list(93400592…,flavor=zcode)
+→ send#1 "HANDOFFOK" ✓(remote turn 渲染 + P6 [USAGE] 行实测上屏)
+→ space×2 → +321KB TUI 帧、"Type a prompt" ✓(TUI 接管)
+→ TUI 打字 → "TUIOK" ✓(TUI 内模型 turn)
+→ send#2 → ping-peer 报 "target is controlled locally"(本地模式 hub 侧可见!)
+→ doSwitch 弹回 → "BOUNCEOK" ✓
+```
+
+**两轮取证(竞态)**:
+- **v2 单空格不切**:`useSwitchControls` = **空格×2 确认制**——首空格武装 15s 确认窗("Press space **again**…"),二次空格触发 `onSwitch()`;**任何可打印输入取消确认**(v2 的 TUI 文本恰好吞掉确认态)
+- **v3 空格×2 触发了但 5ms 后进程死**:spawn 日志完美(`[ZcodeLocal] Spawning zcode tui --resume sess_…`)→ `[zcode] Unhandled error: {}` → cleanup → socket disconnect;TUI 子进程零帧(PTY master 随进程关闭)。**markCrash 临时补丁**抓栈:
+  ```
+  error: ZCode backend disconnected
+      at disconnect (zcodeBackend.ts:543 ← transport.rejectAll)
+      at disconnectBackend ← cleanup ← start finally (RemoteLauncherBase)
+  ```
+- **根因**:`handleAbort(leavingRemote=true)` **先 abort 后 cancelPrompt**——abort 立刻解锁 runMainLoop 的 `waitForDeferredBatch` → start() finally → cleanup → `disconnectBackend` → `rejectAll` 与**在途 `session/stop`** 竞态 → cancelPrompt 被 reject → 沿 `requestExit` 的 handler await 链上抛 → ink 侧 `onSwitchToLocal: () => this.handleSwitchRequest()` 是 **fire-and-forget** → unhandledRejection → markCrash → cleanupAndExit(1)
+- **为何只有空格路径中枪**:claude/grok 的 handleAbort 走进程 kill(无在途 RPC);RPC Switch 路径被 rpcHandlerManager **await**(rejection 变 RPC 错误应答)
+- **修复**(zcodeRemoteLauncher.ts +24/−6):① `handleAbort` **先 cancelPrompt 后 abort**(根因);② `handleExitFromUi/handleSwitchRequest` try/catch + debug log(纵深防御)
+- **对照实验**:`destroy stdin + inherit spawn` 最小 repro 在 **node/bun 双运行时**下 TUI 均存活(排除 stdinLifecycle 嫌疑);单独 `zcode tui --resume` → PTYOK×4(排除 TUI 侧)
+
+**验收判定**:P5 handoff **双向全闭环**(remote↔local)+ P6 usage 行上屏 + hub 侧 controlled-locally 状态可见。修复后套件 101 passed | 2 skipped,tsc 0。
 
 ---
 
