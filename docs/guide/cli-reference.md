@@ -202,6 +202,10 @@ hapi ping-peer <session> "<message>"
 hapi ping-peer <session> --message-file <path|->  # - reads stdin
 ```
 
+Each row of the list shows `busy`, `idle` or `inactive`, followed by
+`[waiting]` while the session is held up on a permission or a question and
+`[background]` while it has tasks running in the background.
+
 | Flag | Description |
 |------|-------------|
 | `--delivery-mode auto\|queue\|steer` | `auto` (default) steers an active turn when the target supports it, otherwise queues. `steer` requires an active turn; `queue` waits for the current turn. |
@@ -209,9 +213,10 @@ hapi ping-peer <session> --message-file <path|->  # - reads stdin
 
 ### `hapi inspect-peer <session>`
 
-Reads another session's metadata and recent messages without changing it.
+Reads another session's metadata, the permission and question requests it
+is waiting on (oldest first), and its recent messages, without changing it.
 `--limit <n>` sets the number of messages. It does not resume inactive
-sessions.
+sessions, and it cannot answer a request for the other session.
 
 ### `hapi spawn-peer`
 
