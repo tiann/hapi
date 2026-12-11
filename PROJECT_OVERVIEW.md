@@ -116,6 +116,7 @@ Clients (Web/PWA · iOS · Android · Telegram)
 | 6 | **caddy staging 横跳 + order-pending 竞态** | 清 staging storage + 重启回 production + 复用已 valid authz |
 | 7 | **caddy 默认配置坑** | apt postinst 已 start caddy;`enable --now` 对 active 服务 no-op → 必须 `restart` |
 | 8 | **derper 占 80+443** | 443 不 offer acme-tls/1 → http-port 挪 8080,腾 80 给 caddy |
+| 9 | **手机 -101(ERR_CONNECTION_RESET)** | caddy 广播 `alt-svc: h3`(ma=30d)→ 手机缓存后转 QUIC → **SG 只有 TCP 8443** → UDP 黑洞 → 连接被重置。诊断:caddy access log(默认关,加 `log` 块;坑:validate 以 root 跑会创建 root:root 的 access.log → caddy 用户打不开)+ VPS `tcpdump udp port 8443`。修:`AuthorizeSecurityGroup --IpProtocol udp --PortRange 8443/8443` → 手机 PWA 全量 HTTP/3 加载 + 登录 + SSE + sw.js 全通 |
 
 ---
 
@@ -174,6 +175,10 @@ ve dns CreateRecord --ZID 250428 --Host hapi --Type A --Line default --TTL 600 -
 # caddy 自编译(master)
 xcaddy build v2.11.9 --with github.com/caddy-dns/volcengine \
   --replace github.com/libdns/volcengine=~/local/libdns-volcengine --output /tmp/caddy-volc2
+
+# VPS 安全组补 UDP 8443(caddy HTTP/3 QUIC,金坑 #9)
+aliyun ecs AuthorizeSecurityGroup --RegionId cn-heyuan --SecurityGroupId sg-f8zfjjx3g0mz7bgbul4i \
+  --IpProtocol udp --PortRange 8443/8443 --SourceCidrIp 0.0.0.0/0 --Policy accept
 ```
 
 ---
