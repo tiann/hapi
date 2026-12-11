@@ -33,6 +33,11 @@ export function formatToolCallLifetimeId(agentToolCallId: string, uuid: string =
     return `${agentToolCallId}${LIFETIME_SEPARATOR}${uuid}`;
 }
 
+/** Replaces every character that is not safe in a URL path segment (`#`, `/`, `?`, `%`, ...) with `_`. */
+export function toUrlSafeRequestId(id: string): string {
+    return id.replace(/[^A-Za-z0-9._~:-]/g, '_');
+}
+
 /** The agent id inside a lifetime id, or null for any other (legacy) id. */
 export function parseToolCallLifetimeId(id: string): string | null {
     const match = LIFETIME_ID_PATTERN.exec(id);
@@ -171,8 +176,10 @@ export class AcpToolCallLifetimes {
     allocateRequestId(lifetimeId: string): string {
         const lifetime = this.byId(lifetimeId);
         const index = lifetime ? lifetime.requests++ : 1;
-        // `~` is unreserved in URLs; request ids travel in permission routes.
-        return index === 0 ? lifetimeId : `${lifetimeId}~${randomUUID()}`;
+        // Request ids travel as a path segment in permission routes, so keep them
+        // to URL-safe characters (`#` would start a fragment). `~` is unreserved.
+        const base = toUrlSafeRequestId(lifetimeId);
+        return index === 0 ? base : `${base}~${randomUUID()}`;
     }
 
     /**
