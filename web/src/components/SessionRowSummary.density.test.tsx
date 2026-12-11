@@ -253,6 +253,28 @@ describe('SessionRowSummary density', () => {
         expect(scheduleTip.className).not.toContain('right-0')
     })
 
+    it('opens a schedule-only tooltip to the end so the list viewport does not clip it', () => {
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        futureScheduledMessageCount: 1,
+                        nextScheduledAt: Date.now() + 60 * 60_000,
+                    })}
+                    nestedTooltips
+                />
+            </I18nProvider>
+        )
+        const scheduleTip = Array.from(container.querySelectorAll('[role="tooltip"]')).find((el) =>
+            (el.textContent ?? '').toLowerCase().includes('sched')
+            || (el.id ?? '').includes('schedule')
+        )
+        expect(scheduleTip).toBeTruthy()
+        expect(scheduleTip!.className).toContain('right-0')
+        expect(scheduleTip!.className).not.toContain('left-0')
+    })
+
     it('keeps the age while a turn is running after the row is read', () => {
         render(
             <I18nProvider>

@@ -33,6 +33,35 @@ function boxesOverlap(a: { x: number; y: number; width: number; height: number }
         && a.y + a.height > b.y
 }
 
+/** True when every client rect of the node's text sits inside overflow clip ancestors. */
+async function tooltipTextPaintsInsideClip(locator: Locator) {
+    return locator.evaluate((el) => {
+        if (!(el as HTMLElement).offsetHeight) return false
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0)
+        if (rects.length === 0) return false
+        let node: Element | null = el.parentElement
+        while (node) {
+            const style = getComputedStyle(node)
+            const clips = /(auto|scroll|hidden|clip)/.test(style.overflowX)
+                || /(auto|scroll|hidden|clip)/.test(style.overflowY)
+                || /(auto|scroll|hidden|clip)/.test(style.overflow)
+            if (clips) {
+                const box = node.getBoundingClientRect()
+                return rects.every((r) =>
+                    r.left >= box.left - 1
+                    && r.right <= box.right + 1
+                    && r.top >= box.top - 1
+                    && r.bottom <= box.bottom + 1
+                )
+            }
+            node = node.parentElement
+        }
+        return true
+    })
+}
+
 test.describe('session row density geometry (#2891)', () => {
     test('compact ages stay unclipped on a 280px indented member row', async ({ page }) => {
         await open(page)
@@ -134,14 +163,12 @@ test.describe('session row density geometry (#2891)', () => {
         expect(scheduleCls ?? '').toContain('left-0')
         expect(scheduleCls ?? '').not.toMatch(/(?:^|\s)right-0(?:\s|$)/)
         expect(permissionCls ?? '').toContain('right-0')
-        // Row focus must actually paint the bubbles (not clip them to zero size).
+        // Permission keep: start-align so schedule does not cover permission.
+        // Clip-inside is required on schedule-only rows (clock at the list edge).
         await expect(scheduleTip).toBeVisible()
         await expect(permissionTip).toBeVisible()
-        const scheduleBox = await scheduleTip.boundingBox()
-        const permissionBox = await permissionTip.boundingBox()
-        expect(scheduleBox && permissionBox).toBeTruthy()
-        expect(scheduleBox!.height).toBeGreaterThan(8)
-        expect(permissionBox!.height).toBeGreaterThan(8)
+        await expect(scheduleTip.getByText(/Fires /)).toBeVisible()
+        await expect(permissionTip.getByText(/Bash/)).toBeVisible()
         // Archive is reachable on keyboard focus without covering the PR chip.
         const archive = row.getByRole('button', { name: /archive/i })
         await expect(archive).toBeVisible()
@@ -150,6 +177,33 @@ test.describe('session row density geometry (#2891)', () => {
         const chipBox = await chip.boundingBox()
         expect(archiveBox && chipBox).toBeTruthy()
         expect(boxesOverlap(archiveBox!, chipBox!)).toBe(false)
+    })
+
+    test('schedule-only row: firing time paints inside the list viewport', async ({ page }) => {
+        await open(page)
+        const row = page.locator('[data-session-row-id="density-schedule-only"]')
+        await expect(row).toBeVisible()
+        const clock = row.locator('[data-hover-tooltip-anchor]').last()
+        await clock.hover()
+        const scheduleTip = row.locator('[role="tooltip"]').filter({ hasText: /Scheduled message/i })
+        await expect(scheduleTip).toBeVisible()
+        await expect(scheduleTip.getByText(/Fires /)).toBeVisible()
+        const cls = await scheduleTip.getAttribute('class')
+        expect(cls ?? '').toContain('right-0')
+        expect(await tooltipTextPaintsInsideClip(scheduleTip)).toBe(true)
+        await row.locator('.session-row-control').focus()
+        await expect(scheduleTip.getByText(/Fires /)).toBeVisible()
+        expect(await tooltipTextPaintsInsideClip(scheduleTip)).toBe(true)
+    })
+
+    test('Russian compact ages are day-first with a dot separator', async ({ page }) => {
+        await open(page, 'ru')
+        await page.getByRole('button', { name: /Участников/i }).click()
+        const age = page.locator('[data-session-row-id="density-stopped-member"] [data-testid="session-row-age"]')
+        await expect(age).toBeVisible()
+        // Stopped 10 days ago: compact stamp, not MM/DD. Russian Intl uses DD.MM.
+        await expect(age).toHaveText(/\d{2}\.\d{2}/)
+        await expect(age).not.toHaveText(/\d{2}\/\d{2}/)
     })
 
     test('keyboard focus: member PR chip keeps full detail in title when panel may clip the bubble', async ({ page }) => {

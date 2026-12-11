@@ -138,6 +138,24 @@ const freshImport = base({
     },
 })
 
+// Schedule-only: clock is the rightmost meta icon (no permission, todos, or PR).
+const scheduleOnly = base({
+    id: 'density-schedule-only',
+    name: 'Scheduled session with no todos or PR chip',
+    path: '/work/density/schedule',
+    active: true,
+    thinking: false,
+    updatedAt: NOW - 2 * 60 * 60_000,
+    activeAt: NOW - 2 * 60 * 60_000,
+    futureScheduledMessageCount: 1,
+    nextScheduledAt: NOW + 60 * 60_000,
+    metadata: {
+        path: '/work/density/schedule',
+        name: 'Scheduled session with no todos or PR chip',
+        flavor: 'codex',
+    },
+})
+
 const thinkingRead = base({
     id: 'density-thinking-read',
     name: 'Thinking session that stays aged after read',
@@ -155,7 +173,7 @@ const thinkingRead = base({
     },
 })
 
-const sessions = [leader, stoppedMember, importedMember, thinkingRead, freshImport]
+const sessions = [leader, stoppedMember, importedMember, thinkingRead, freshImport, scheduleOnly]
 
 const api = {
     getFeatures: async () => ({

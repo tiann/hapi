@@ -31,8 +31,10 @@
  *
  * ## Keyboard-focus affordances on the row (verify after layout moves)
  * 1. Row control `:focus-visible` → permission + schedule HoverTooltips
- *    (`SESSION_ROW_TOOLTIP_FOCUS_CLASS`). Schedule uses `align=start` so it
- *    does not cover permission detail (`align=end`).
+ *    (`SESSION_ROW_TOOLTIP_FOCUS_CLASS`). Schedule uses `align=start` when a
+ *    permission/input bubble is also present so it does not cover that detail
+ *    (`align=end`); schedule-only rows use `align=end` so the list viewport
+ *    does not clip a start-aligned bubble at the right edge.
  * 2. Archive / Unpin (revealed on row hover/focus) — hit boxes clear the PR chip.
  * 3. PR chip focus (`hoverGroup=help`) — bubble may clip at the member panel
  *    bottom; `title` / aria keep the full string (accepted trade).

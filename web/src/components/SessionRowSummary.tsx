@@ -67,7 +67,8 @@ function getTodoProgress(session: SessionSummary): { completed: number; total: n
 
 function formatCodexImportedRelativeTime(
     value: number,
-    t: (key: string, params?: Record<string, string | number>) => string
+    t: (key: string, params?: Record<string, string | number>) => string,
+    locale?: string,
 ): { label: string; named: boolean } | null {
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
     if (!Number.isFinite(ms)) return null
@@ -80,7 +81,7 @@ function formatCodexImportedRelativeTime(
     if (hours < 24) return { label: t('session.time.compact.imported.hours', { n: hours }), named: true }
     const days = Math.floor(hours / 24)
     if (days < 7) return { label: t('session.time.compact.imported.days', { n: days }), named: true }
-    const fallback = formatSessionRowRelativeTime(value, t)
+    const fallback = formatSessionRowRelativeTime(value, t, locale)
     return fallback ? { label: fallback, named: false } : null
 }
 
@@ -94,16 +95,17 @@ function getSessionTimeLabel(
     session: SessionSummary,
     importedAt: number | null,
     t: (key: string, params?: Record<string, string | number>) => string,
-    showStoppedTime: boolean
+    showStoppedTime: boolean,
+    locale?: string,
 ): { label: string; importAgeAlreadyNamed: boolean } | null {
     if (importedAt !== null) {
-        const imported = formatCodexImportedRelativeTime(importedAt, t)
+        const imported = formatCodexImportedRelativeTime(importedAt, t, locale)
         return imported ? { label: imported.label, importAgeAlreadyNamed: imported.named } : null
     }
     // In a list ordering stopped sessions by stop time (Active first), a stopped
     // row shows that time: its stop time when later than its last update.
     const time = showStoppedTime && !session.active ? getStoppedSessionTime(session) : session.updatedAt
-    const label = formatSessionRowRelativeTime(time, t)
+    const label = formatSessionRowRelativeTime(time, t, locale)
     return label ? { label, importAgeAlreadyNamed: false } : null
 }
 
@@ -185,7 +187,7 @@ export function SessionRowSummary(props: {
         trailingClassName,
         showStoppedTime = false,
     } = props
-    const { t } = useTranslation()
+    const { t, locale } = useTranslation()
     const sessionName = getSessionTitle(s)
     const worktreeLabel = getWorktreeSessionLabel(s)
     const todoProgress = getTodoProgress(s)
@@ -228,7 +230,7 @@ export function SessionRowSummary(props: {
     const codexSessionId = s.metadata?.flavor === 'codex' ? s.metadata?.agentSessionId : null
     const legacyImportedAt = useSyncExternalStore(subscribeCodexImportedSessions, () => getCodexImportedAt(codexSessionId))
     const importedAt = s.metadata?.codexImportedAt !== undefined ? s.metadata.codexImportedAt : legacyImportedAt
-    const timeLabelParts = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
+    const timeLabelParts = getSessionTimeLabel(s, importedAt, t, showStoppedTime, locale)
     const timeLabel = timeLabelParts?.label ?? null
     const timeReferent = sessionRowTimeReferent({
         imported: importedAt !== null,
@@ -462,7 +464,12 @@ export function SessionRowSummary(props: {
                                 id={scheduleId}
                                 target={<ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />}
                                 side="bottom"
-                                align="start"
+                                // Start when a permission/input bubble is also
+                                // on the trail (keeps permission detail). End
+                                // when the clock is the rightmost icon so the
+                                // list viewport does not clip a start-aligned
+                                // bubble.
+                                align={urgentAttention && requestKind ? 'start' : 'end'}
                                 className="shrink-0"
                                 revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
                             >

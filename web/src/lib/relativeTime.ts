@@ -6,16 +6,24 @@ export function formatSessionListDate(date: Date): string {
 }
 
 /**
- * Compact calendar stamp for session-row ages. Same-year dates are MM/DD;
- * prior-year dates keep a two-digit year (MM/DD/YY) so touch users can tell
- * years apart without the full YYYY/MM/DD width. Tooltips keep the full stamp.
+ * Compact calendar stamp for session-row ages. Same-year dates are a
+ * locale-aware month/day (Intl 2-digit); prior-year dates keep a two-digit
+ * year so touch users can tell years apart without the full YYYY/MM/DD
+ * width. Tooltips keep the full stamp.
  */
-export function formatSessionRowAbsoluteDate(date: Date, now: Date = new Date()): string {
-    const month = String(date.getMonth() + 1).padStart(2, '0')
-    const day = String(date.getDate()).padStart(2, '0')
-    if (date.getFullYear() === now.getFullYear()) return `${month}/${day}`
-    const yy = String(date.getFullYear()).slice(-2)
-    return `${month}/${day}/${yy}`
+export function formatSessionRowAbsoluteDate(
+    date: Date,
+    now: Date = new Date(),
+    locale?: string,
+): string {
+    if (date.getFullYear() === now.getFullYear()) {
+        return new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit' }).format(date)
+    }
+    return new Intl.DateTimeFormat(locale, {
+        month: '2-digit',
+        day: '2-digit',
+        year: '2-digit',
+    }).format(date)
 }
 
 /**
@@ -47,7 +55,8 @@ export function formatRelativeTime(
  */
 export function formatSessionRowRelativeTime(
     value: number,
-    t: (key: string, params?: Record<string, string | number>) => string
+    t: (key: string, params?: Record<string, string | number>) => string,
+    locale?: string,
 ): string | null {
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
     if (!Number.isFinite(ms)) return null
@@ -59,7 +68,7 @@ export function formatSessionRowRelativeTime(
     if (hours < 24) return t('session.time.compact.hours', { n: hours })
     const days = Math.floor(hours / 24)
     if (days < 7) return t('session.time.compact.days', { n: days })
-    return formatSessionRowAbsoluteDate(new Date(ms), new Date())
+    return formatSessionRowAbsoluteDate(new Date(ms), new Date(), locale)
 }
 
 /**

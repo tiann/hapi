@@ -29,10 +29,23 @@ describe('formatSessionListDate', () => {
 })
 
 describe('formatSessionRowAbsoluteDate', () => {
-    it('uses MM/DD for same-year dates and MM/DD/YY for prior years', () => {
+    it('uses a locale-aware compact stamp; width stays 5 / 8 across shipped locales', () => {
         const now = new Date(2026, 11, 11)
-        expect(formatSessionRowAbsoluteDate(new Date(2026, 11, 4), now)).toBe('12/04')
-        expect(formatSessionRowAbsoluteDate(new Date(2025, 11, 4), now)).toBe('12/04/25')
+        const april5 = new Date(2026, 3, 5)
+        const prior = new Date(2025, 11, 4)
+        for (const locale of ['en', 'ja', 'zh-CN', 'ru'] as const) {
+            const sameYear = formatSessionRowAbsoluteDate(april5, now, locale)
+            const withYear = formatSessionRowAbsoluteDate(prior, now, locale)
+            expect(sameYear.length, `${locale} same-year width`).toBe(5)
+            expect(withYear.length, `${locale} prior-year width`).toBe(8)
+        }
+        expect(formatSessionRowAbsoluteDate(april5, now, 'en')).toBe('04/05')
+        expect(formatSessionRowAbsoluteDate(april5, now, 'ja')).toBe('04/05')
+        expect(formatSessionRowAbsoluteDate(april5, now, 'zh-CN')).toBe('04/05')
+        // Russian is day-first and dot-separated; 04/05 would read as 4 May.
+        expect(formatSessionRowAbsoluteDate(april5, now, 'ru')).toBe('05.04')
+        expect(formatSessionRowAbsoluteDate(prior, now, 'en')).toBe('12/04/25')
+        expect(formatSessionRowAbsoluteDate(prior, now, 'ru')).toBe('04.12.25')
     })
 })
 
