@@ -28,6 +28,7 @@ import { SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protoco
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
+    LIST_PEERS_GROUP_ONLY_PARAM_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
     LIST_PEERS_TOOL_DESCRIPTION,
     PEER_DELIVERY_MODE_DESCRIPTION,
@@ -373,6 +374,7 @@ function createHapiMcpServer(
             'Max sessions to return (default 30, max 100). Newest updatedAt first.'
         ),
         includeInactive: z.boolean().optional().describe(LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION),
+        groupOnly: z.boolean().optional().describe(LIST_PEERS_GROUP_ONLY_PARAM_DESCRIPTION),
     });
 
     async function displayInlineMedia(
@@ -811,14 +813,16 @@ function createHapiMcpServer(
             description: LIST_PEERS_TOOL_DESCRIPTION,
             title: 'List Peer Sessions',
             inputSchema: listPeersInputSchema,
-        }, async (args: { limit?: number; includeInactive?: boolean }) => {
+        }, async (args: { limit?: number; includeInactive?: boolean; groupOnly?: boolean }) => {
             logger.debug('[hapiMCP] list_peers');
             try {
                 const limit = args.limit ?? 30;
                 const includeInactive = args.includeInactive === true;
+                const groupOnly = args.groupOnly === true;
                 const sessions = await listPeerSessions({
                     limit: peerListFetchLimit(limit, { excludeCaller: true }),
                     includeInactive,
+                    ...(groupOnly ? { groupLeaderId: client.sessionId } : {}),
                 });
                 const peerCount = sessions.filter((session) => session.id !== client.sessionId).length;
                 return {
@@ -830,6 +834,7 @@ function createHapiMcpServer(
                                 hasMore: peerCount > limit,
                                 excludeSessionId: client.sessionId,
                                 includeInactive,
+                                groupOnly,
                             }),
                         },
                     ],

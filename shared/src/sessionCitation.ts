@@ -85,9 +85,14 @@ export const PEER_REPLY_VIA_PARAM_DESCRIPTION =
 export const LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION =
     'Also list inactive sessions (default false: active only). Inactive rows are history, not recipients.'
 
+/** Zod `.describe` for list_peers `groupOnly`. */
+export const LIST_PEERS_GROUP_ONLY_PARAM_DESCRIPTION =
+    'Only list this session\'s own group members (default false). Filtered by the hub before the limit.'
+
 /** MCP `list_peers` tool description. */
 export const LIST_PEERS_TOOL_DESCRIPTION =
     'Find a specific peer HAPI session on the same hub/namespace: id, active, busy/idle, flavor, machine, cwd, name. ' +
+    'This session\'s own group members are marked [member]; pass groupOnly=true to list only them. ' +
     'Active sessions only unless includeInactive. Uses this session\'s hub credentials - works from runner-spawned agents without being on the hub host. ' +
     'Prefer this over shelling `hapi ping-peer --list`. This is a directory, not a recipient list: ' +
     PEER_CONTACT_RULE

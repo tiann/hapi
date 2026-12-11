@@ -352,14 +352,18 @@ describe('startHappyServer skill_lookup', () => {
         }
     })
 
-    it('lists active peers by default and forwards includeInactive', async () => {
+    it('lists active peers by default and forwards includeInactive and groupOnly', async () => {
         const list = vi.spyOn(peerMessages, 'listPeerSessions').mockResolvedValue([])
         try {
             const mcp = await connect(false)
             await mcp.callTool({ name: 'list_peers', arguments: {} })
             expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ includeInactive: false }))
+            expect(list.mock.calls.at(-1)?.[0]?.groupLeaderId).toBeUndefined()
             await mcp.callTool({ name: 'list_peers', arguments: { includeInactive: true } })
             expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ includeInactive: true }))
+            expect(list.mock.calls.at(-1)?.[0]?.groupLeaderId).toBeUndefined()
+            await mcp.callTool({ name: 'list_peers', arguments: { groupOnly: true } })
+            expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ includeInactive: false, groupLeaderId: 'parent-id' }))
         } finally {
             list.mockRestore()
         }

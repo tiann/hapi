@@ -10,6 +10,7 @@ describe('parsePingPeerArgs', () => {
             help: false,
             list: false,
             all: false,
+            group: false,
             wake: false,
             sessionIdPrefix: '05d9f0f2',
             message: 'hello'
@@ -21,6 +22,7 @@ describe('parsePingPeerArgs', () => {
             help: false,
             list: false,
             all: false,
+            group: false,
             wake: false,
             sessionIdPrefix: 'abc',
             messageFile: 'brief.md',
@@ -28,10 +30,27 @@ describe('parsePingPeerArgs', () => {
         })
     })
 
-    it('parses --list and --help', () => {
-        expect(parsePingPeerArgs(['--list'])).toEqual({ help: false, list: true, all: false, wake: false })
+    it('parses --list, --group and --help', () => {
+        expect(parsePingPeerArgs(['--list'])).toEqual({ help: false, list: true, all: false, group: false, wake: false })
         expect(parsePingPeerArgs(['--list', '--all']).all).toBe(true)
         expect(parsePingPeerArgs(['--help']).help).toBe(true)
+        // --group names the session it runs in, so it is refused before anything else when there is none.
+        const saved = process.env.HAPI_SESSION_ID
+        delete process.env.HAPI_SESSION_ID
+        try {
+            expect(() => parsePingPeerArgs(['--list', '--group'])).toThrow(PingPeerError)
+            process.env.HAPI_SESSION_ID = 'leader-1111'
+            expect(parsePingPeerArgs(['--list', '--group'])).toEqual({ help: false, list: true, all: false, group: true, wake: false })
+            expect(parsePingPeerArgs(['--list', '--all', '--group']).group).toBe(true)
+        } finally {
+            if (saved === undefined) delete process.env.HAPI_SESSION_ID
+            else process.env.HAPI_SESSION_ID = saved
+        }
+    })
+
+    it('rejects --group without --list', () => {
+        expect(() => parsePingPeerArgs(['--group'])).toThrow(PingPeerError)
+        expect(() => parsePingPeerArgs(['abc', 'hello', '--group'])).toThrow(PingPeerError)
     })
 
     it('parses --wake as an explicit opt-in', () => {
@@ -112,6 +131,54 @@ describe('handlePingPeerCommand receipts', () => {
         expect(log).toHaveBeenCalledWith(expect.stringContaining(
             `consumes it (${steerNote})`))
         expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/no message sent/i))
+    })
+})
+
+describe('ping-peer --list --group', () => {
+    const prevSessionId = process.env.HAPI_SESSION_ID
+
+    afterEach(() => {
+        vi.restoreAllMocks()
+        if (prevSessionId === undefined) delete process.env.HAPI_SESSION_ID
+        else process.env.HAPI_SESSION_ID = prevSessionId
+    })
+
+    it('refuses --list --group outside a HAPI session before asking for a token', async () => {
+        delete process.env.HAPI_SESSION_ID
+        const initToken = vi.spyOn(tokenInit, 'initializeToken').mockResolvedValue(undefined)
+        const list = vi.spyOn(peerMessages, 'listPeerSessions')
+        await expect(handlePingPeerCommand(['--list', '--group'])).rejects.toMatchObject({
+            code: 'bad_args',
+            message: expect.stringContaining('HAPI_SESSION_ID')
+        })
+        // Outside a session with no token saved, the user is told why, not sent to log in first.
+        expect(initToken).not.toHaveBeenCalled()
+        expect(list).not.toHaveBeenCalled()
+        expect(() => parsePingPeerArgs(['abc', 'hello', '--group'])).toThrow(PingPeerError)
+    })
+
+    it('forwards HAPI_SESSION_ID as groupLeaderId and renders [member]', async () => {
+        process.env.HAPI_SESSION_ID = 'leader-1111'
+        vi.spyOn(tokenInit, 'initializeToken').mockResolvedValue(undefined)
+        const list = vi.spyOn(peerMessages, 'listPeerSessions').mockResolvedValue([
+            {
+                id: 'member-2222',
+                active: true,
+                thinking: false,
+                pendingRequestsCount: 1,
+                updatedAt: 10,
+                metadata: { name: 'Worker', flavor: 'claude', path: '/repo', groupLeaderId: 'leader-1111' }
+            }
+        ])
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+        await handlePingPeerCommand(['--list', '--all', '--group'])
+
+        expect(list).toHaveBeenCalledWith(expect.objectContaining({
+            includeInactive: true,
+            groupLeaderId: 'leader-1111'
+        }))
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('idle [member] [waiting]'))
     })
 })
 

@@ -13,6 +13,7 @@ import {
     PEER_DELIVERY_MODE_DESCRIPTION,
     PEER_WAKE_PARAM_DESCRIPTION,
     PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION,
+    LIST_PEERS_GROUP_ONLY_PARAM_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation';
 import packageJson from '../../package.json';
@@ -265,7 +266,8 @@ export default function hapiPiExtension(pi) {
             description: ${JSON.stringify(LIST_PEERS_TOOL_DESCRIPTION)},
             parameters: Type.Object({
                 limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: 'Max sessions to return (default 30, max 100). Newest updatedAt first.' })),
-                includeInactive: Type.Optional(Type.Boolean({ description: ${JSON.stringify(LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION)} }))
+                includeInactive: Type.Optional(Type.Boolean({ description: ${JSON.stringify(LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION)} })),
+                groupOnly: Type.Optional(Type.Boolean({ description: ${JSON.stringify(LIST_PEERS_GROUP_ONLY_PARAM_DESCRIPTION)} }))
             }),
             async execute(_toolCallId, params, third, _fourth, fifth) {
                 return await executePeerTool('list_peers', params, extractSignal(third, fifth));
