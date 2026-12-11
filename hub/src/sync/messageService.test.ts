@@ -15,6 +15,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { MessageService } from './messageService'
 import type { EventPublisher } from './eventPublisher'
 import { Store } from '../store'
+import { transcriptCarriesInput } from '../store/toolCallInputIndex'
 import type { Server } from 'socket.io'
 import { SESSION_EXPORT_MESSAGE_LIMIT } from '@hapi/protocol/sessionExport'
 import type { Session, SyncEvent } from '@hapi/protocol/types'
@@ -723,6 +724,35 @@ describe('MessageService message pagination', () => {
         expect(older.messages.map((message) => message.id)).toEqual([call.id, result.id])
         expect(older.page.nextBeforeSeq).toBe(call.seq)
         expect(older.page.hasMore).toBe(false)
+    })
+
+    it('looks past an inputless snapshot to pair a result with the older input-bearing call', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-inputless-call-snapshot')
+        const input = { command: 'ls' }
+        const call = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call', callId: 'snapshot-call', name: 'shell', input } }
+        })
+        const snapshot = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call', callId: 'snapshot-call', name: 'shell', input: null } }
+        })
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call-result', callId: 'snapshot-call', output: 'ok' } }
+        })
+        const index = store.messages.getToolCallInputIndex(session.id)
+        expect(transcriptCarriesInput(
+            { tool: 'shell', toolCallId: 'snapshot-call', arguments: input },
+            'request-snapshot', index
+        )).toBe(true)
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([call.id, snapshot.id, result.id])
+        expect(page.page.nextBeforeSeq).toBe(call.seq)
+        expect(page.page.hasMore).toBe(false)
     })
 
     it('extends a result page back to a call inside a nested message envelope', () => {
