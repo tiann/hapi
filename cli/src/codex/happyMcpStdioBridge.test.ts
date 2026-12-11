@@ -362,14 +362,32 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         return rest[19] ?? ''
     }
 
+    function restoreOverlayEnv(previous: {
+        pid: string | undefined
+        start: string | undefined
+        home: string | undefined
+    }): void {
+        if (previous.pid === undefined) delete process.env.HAPI_MCP_OVERLAY_PID
+        else process.env.HAPI_MCP_OVERLAY_PID = previous.pid
+        if (previous.start === undefined) delete process.env.HAPI_MCP_OVERLAY_PID_START
+        else process.env.HAPI_MCP_OVERLAY_PID_START = previous.start
+        if (previous.home === undefined) delete process.env.HAPI_MCP_OVERLAY_HOME
+        else process.env.HAPI_MCP_OVERLAY_HOME = previous.home
+    }
+
     it('advertises display_links when origin is absent and the overlay owner is a live ancestor', async () => {
         const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
-        const previousPid = process.env.HAPI_MCP_OVERLAY_PID
-        const previousStart = process.env.HAPI_MCP_OVERLAY_PID_START
+        const previous = {
+            pid: process.env.HAPI_MCP_OVERLAY_PID,
+            start: process.env.HAPI_MCP_OVERLAY_PID_START,
+            home: process.env.HAPI_MCP_OVERLAY_HOME,
+        }
+        const configuredHome = '/tmp/Jane Doe/.hapi'
         delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
         process.env.HAPI_MCP_OVERLAY_PID = String(process.ppid)
         process.env.HAPI_MCP_OVERLAY_PID_START = processStartTime(process.ppid)
+        process.env.HAPI_MCP_OVERLAY_HOME = configuredHome
         try {
             await runHappyMcpStdioBridge([
                 '--url',
@@ -380,25 +398,63 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 sessionId,
             ])
             expect(harness.tools.has(toolName)).toBe(true)
+            const handler = harness.tools.get(toolName)
+            await expect(handler?.({
+                urls: [{ href: 'https://example.com/configured-home' }],
+                sessionId,
+            })).resolves.toEqual({
+                content: [{ type: 'text', text: 'forwarded' }],
+                isError: false,
+            })
+            expect(readDisplayLinksToken).toHaveBeenCalledWith(sessionId, configuredHome)
         } finally {
-            if (previousPid === undefined) delete process.env.HAPI_MCP_OVERLAY_PID
-            else process.env.HAPI_MCP_OVERLAY_PID = previousPid
-            if (previousStart === undefined) delete process.env.HAPI_MCP_OVERLAY_PID_START
-            else process.env.HAPI_MCP_OVERLAY_PID_START = previousStart
+            restoreOverlayEnv(previous)
+        }
+    })
+
+    it('withholds display_links when origin is absent and the configured overlay home is missing', async () => {
+        const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        const previous = {
+            pid: process.env.HAPI_MCP_OVERLAY_PID,
+            start: process.env.HAPI_MCP_OVERLAY_PID_START,
+            home: process.env.HAPI_MCP_OVERLAY_HOME,
+        }
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        process.env.HAPI_MCP_OVERLAY_PID = String(process.ppid)
+        process.env.HAPI_MCP_OVERLAY_PID_START = processStartTime(process.ppid)
+        delete process.env.HAPI_MCP_OVERLAY_HOME
+        try {
+            await runHappyMcpStdioBridge([
+                '--url',
+                'http://127.0.0.1:43006',
+                '--tools',
+                toolName,
+                '--hapi-session-id',
+                sessionId,
+            ])
+            expect(harness.tools.has(toolName)).toBe(false)
+            expect(readDisplayLinksToken).not.toHaveBeenCalled()
+        } finally {
+            restoreOverlayEnv(previous)
         }
     })
 
     it('withholds display_links from a sibling loader whose overlay owner is not an ancestor', async () => {
         const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
-        const previousPid = process.env.HAPI_MCP_OVERLAY_PID
-        const previousStart = process.env.HAPI_MCP_OVERLAY_PID_START
+        const previous = {
+            pid: process.env.HAPI_MCP_OVERLAY_PID,
+            start: process.env.HAPI_MCP_OVERLAY_PID_START,
+            home: process.env.HAPI_MCP_OVERLAY_HOME,
+        }
         const child = spawn('sleep', ['30'], { stdio: 'ignore' })
         delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
         try {
             expect(child.pid).toBeTypeOf('number')
             process.env.HAPI_MCP_OVERLAY_PID = String(child.pid)
             process.env.HAPI_MCP_OVERLAY_PID_START = processStartTime(child.pid!)
+            process.env.HAPI_MCP_OVERLAY_HOME = '/tmp/Jane Doe/.hapi'
             await runHappyMcpStdioBridge([
                 '--url',
                 'http://127.0.0.1:43006',
@@ -411,21 +467,22 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             expect(readDisplayLinksToken).not.toHaveBeenCalled()
         } finally {
             child.kill('SIGTERM')
-            if (previousPid === undefined) delete process.env.HAPI_MCP_OVERLAY_PID
-            else process.env.HAPI_MCP_OVERLAY_PID = previousPid
-            if (previousStart === undefined) delete process.env.HAPI_MCP_OVERLAY_PID_START
-            else process.env.HAPI_MCP_OVERLAY_PID_START = previousStart
+            restoreOverlayEnv(previous)
         }
     })
 
     it('withholds display_links when the overlay pid was recycled', async () => {
         const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
-        const previousPid = process.env.HAPI_MCP_OVERLAY_PID
-        const previousStart = process.env.HAPI_MCP_OVERLAY_PID_START
+        const previous = {
+            pid: process.env.HAPI_MCP_OVERLAY_PID,
+            start: process.env.HAPI_MCP_OVERLAY_PID_START,
+            home: process.env.HAPI_MCP_OVERLAY_HOME,
+        }
         delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
         process.env.HAPI_MCP_OVERLAY_PID = String(process.ppid)
         process.env.HAPI_MCP_OVERLAY_PID_START = String(Number(processStartTime(process.ppid)) + 1)
+        process.env.HAPI_MCP_OVERLAY_HOME = '/tmp/Jane Doe/.hapi'
         try {
             await runHappyMcpStdioBridge([
                 '--url',
@@ -438,10 +495,45 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             expect(harness.tools.has(toolName)).toBe(false)
             expect(readDisplayLinksToken).not.toHaveBeenCalled()
         } finally {
-            if (previousPid === undefined) delete process.env.HAPI_MCP_OVERLAY_PID
-            else process.env.HAPI_MCP_OVERLAY_PID = previousPid
-            if (previousStart === undefined) delete process.env.HAPI_MCP_OVERLAY_PID_START
-            else process.env.HAPI_MCP_OVERLAY_PID_START = previousStart
+            restoreOverlayEnv(previous)
+        }
+    })
+
+    it('keeps the startup ancestry decision for later display_links calls', async () => {
+        const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        const previous = {
+            pid: process.env.HAPI_MCP_OVERLAY_PID,
+            start: process.env.HAPI_MCP_OVERLAY_PID_START,
+            home: process.env.HAPI_MCP_OVERLAY_HOME,
+        }
+        const configuredHome = '/tmp/Jane Doe/.hapi'
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        process.env.HAPI_MCP_OVERLAY_PID = String(process.ppid)
+        process.env.HAPI_MCP_OVERLAY_PID_START = processStartTime(process.ppid)
+        process.env.HAPI_MCP_OVERLAY_HOME = configuredHome
+        try {
+            await runHappyMcpStdioBridge([
+                '--url',
+                'http://127.0.0.1:43006',
+                '--tools',
+                toolName,
+                '--hapi-session-id',
+                sessionId,
+            ])
+            expect(harness.tools.has(toolName)).toBe(true)
+            process.env.HAPI_MCP_OVERLAY_PID_START = String(Number(processStartTime(process.ppid)) + 1)
+            const handler = harness.tools.get(toolName)
+            await expect(handler?.({
+                urls: [{ href: 'https://example.com/cached-ancestry' }],
+                sessionId,
+            })).resolves.toEqual({
+                content: [{ type: 'text', text: 'forwarded' }],
+                isError: false,
+            })
+            expect(readDisplayLinksToken).toHaveBeenCalledWith(sessionId, configuredHome)
+        } finally {
+            restoreOverlayEnv(previous)
         }
     })
 

@@ -14,11 +14,13 @@ import {
     unlinkSync,
     writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { resolveHapiHomeDir } from '@/configuration';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import {
     CURSOR_HAPI_MCP_SERVER_ID,
+    HAPI_MCP_OVERLAY_HOME_ENV,
     HAPI_MCP_OVERLAY_PID_ENV,
     cursorHapiMcpServerId,
     installCursorMcpOverlay,
@@ -182,6 +184,31 @@ describe('installCursorMcpOverlay', () => {
         expect(existsSync(join(seenDir!, 'mcp.json'))).toBe(true);
     });
 
+    it('records an HAPI_HOME path that contains spaces as overlay configuration', () => {
+        const previousHome = process.env.HAPI_HOME
+        const spacedHome = join(tmpdir(), 'Jane Doe', '.hapi')
+        process.env.HAPI_HOME = spacedHome
+        try {
+            const cwd = makeProjectDir()
+            const serverId = cursorHapiMcpServerId('session-spaced-home')
+            const mcpPath = join(cwd, '.cursor', 'mcp.json')
+            const handle = installCursorMcpOverlay(cwd, {
+                command: '/bin/hapi',
+                args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+            }, { serverId, enableCursorMcp: noopEnable, mcpConfigDir: join(cwd, '.cursor') })
+            const merged = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
+                mcpServers: Record<string, { env?: Record<string, string> }>
+            }
+            expect(merged.mcpServers[serverId]?.env?.[HAPI_MCP_OVERLAY_HOME_ENV]).toBe(resolveHapiHomeDir())
+            expect(merged.mcpServers[serverId]?.env?.[HAPI_MCP_OVERLAY_HOME_ENV]).toContain('Jane Doe')
+            expect(merged.mcpServers[serverId]?.env?.HAPI_CURSOR_ORIGIN_SESSION_ID).toBeUndefined()
+            handle.cleanup()
+        } finally {
+            if (previousHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = previousHome
+        }
+    })
+
     it('writes per-session bridge into .cursor/mcp.json and removes only that id on cleanup', () => {
         const cwd = makeProjectDir(JSON.stringify({
             mcpServers: {
@@ -207,6 +234,7 @@ describe('installCursorMcpOverlay', () => {
             env: {
                 [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
                 HAPI_MCP_OVERLAY_PID_START: expect.stringMatching(/^\d+$/),
+                [HAPI_MCP_OVERLAY_HOME_ENV]: resolveHapiHomeDir(),
             },
         });
         expect(merged.mcpServers[CURSOR_HAPI_MCP_SERVER_ID]).toBeUndefined();
@@ -305,6 +333,7 @@ describe('installCursorMcpOverlay', () => {
             env: {
                 [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
                 HAPI_MCP_OVERLAY_PID_START: expect.stringMatching(/^\d+$/),
+                [HAPI_MCP_OVERLAY_HOME_ENV]: resolveHapiHomeDir(),
             },
         });
 

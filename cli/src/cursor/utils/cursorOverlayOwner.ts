@@ -14,14 +14,17 @@
 
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { isAbsolute } from 'node:path'
+import { windowsSystemTool } from '@/utils/windowsSystemTools'
 
 export const HAPI_MCP_OVERLAY_PID_START_ENV = 'HAPI_MCP_OVERLAY_PID_START'
 
+/** Absolute credential directory resolved by the owning CLI. Not an origin stamp. */
+export const HAPI_MCP_OVERLAY_HOME_ENV = 'HAPI_MCP_OVERLAY_HOME'
+
 const MAX_ANCESTOR_WALK = 64
 
-type ProcessIdentity = {
+export type ProcessIdentity = {
     ppid: number
     start: string
 }
@@ -60,10 +63,83 @@ function readPsIdentity(pid: number): ProcessIdentity | null {
     }
 }
 
+/**
+ * Parse CIM identity text: ParentProcessId, tab, CreationDate.
+ * CreationDate is the Windows analogue of the Linux start-time pin, so a
+ * reused pid cannot impersonate the overlay owner.
+ */
+export function parseWindowsProcessIdentity(out: string): ProcessIdentity | null {
+    const tab = out.indexOf('\t')
+    if (tab < 0) return null
+    const ppid = Number(out.slice(0, tab))
+    const start = out.slice(tab + 1).trim()
+    if (!Number.isSafeInteger(ppid) || ppid < 0 || !start) return null
+    return { ppid, start }
+}
+
+/**
+ * True when the candidate parent started at or before the child.
+ * Windows can reuse a dead parent's pid; a later CreationDate is not the
+ * real parent. Linux start ticks use the same ordering.
+ */
+export function parentPredatesOrEqualsChild(parentStart: string, childStart: string): boolean {
+    if (/^\d+$/.test(parentStart) && /^\d+$/.test(childStart)) {
+        return Number(parentStart) <= Number(childStart)
+    }
+    const parentMs = Date.parse(parentStart)
+    const childMs = Date.parse(childStart)
+    if (Number.isFinite(parentMs) && Number.isFinite(childMs)) {
+        return parentMs <= childMs
+    }
+    return true
+}
+
+/**
+ * Native Windows has no POSIX ps. ParentProcessId and CreationDate come from
+ * CIM Win32_Process, the same identity source as windowsProcessStop.ts.
+ * CreationDate pins the process generation the way Linux start time does.
+ * A failed CIM read withholds display_links. There is no ps fallback on win32.
+ */
+function readWindowsIdentity(pid: number): ProcessIdentity | null {
+    try {
+        const script = [
+            "$ErrorActionPreference='Stop'",
+            `$p=Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"`,
+            'if (-not $p) { exit 1 }',
+            '$created = if ($p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString("o") } else { "" }',
+            'Write-Output ("{0}`t{1}" -f $p.ParentProcessId, $created)',
+        ].join('; ')
+        const out = execFileSync(windowsSystemTool('powershell'), [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            script,
+        ], {
+            encoding: 'utf8',
+            timeout: 8000,
+            windowsHide: true,
+        }).trim()
+        return parseWindowsProcessIdentity(out)
+    } catch {
+        return null
+    }
+}
+
 function readIdentity(pid: number): ProcessIdentity | null {
     if (!Number.isSafeInteger(pid) || pid <= 0) return null
     if (process.platform === 'linux') return readLinuxIdentity(pid)
+    if (process.platform === 'win32') return readWindowsIdentity(pid)
     return readPsIdentity(pid)
+}
+
+function readIdentityCached(
+    pid: number,
+    cache: Map<number, ProcessIdentity | null>,
+): ProcessIdentity | null {
+    if (cache.has(pid)) return cache.get(pid) ?? null
+    const value = readIdentity(pid)
+    cache.set(pid, value)
+    return value
 }
 
 export function readProcessStartTime(pid: number): string | null {
@@ -97,77 +173,62 @@ export function isOverlayOwnerAncestor(options: {
         return false
     }
     if (!isProcessAlive(overlayPid)) return false
-    const owner = readIdentity(overlayPid)
+    const cache = new Map<number, ProcessIdentity | null>()
+    const owner = readIdentityCached(overlayPid, cache)
     if (!owner || owner.start !== recordedStart) return false
 
     let current = options.selfPid ?? process.pid
     for (let i = 0; i < MAX_ANCESTOR_WALK; i++) {
-        const identity = readIdentity(current)
+        const identity = readIdentityCached(current, cache)
         if (!identity) return false
         if (identity.ppid === overlayPid) {
-            const live = readIdentity(overlayPid)
-            return live !== null && live.start === recordedStart && isProcessAlive(overlayPid)
+            const live = readIdentityCached(overlayPid, cache)
+            if (!live || live.start !== recordedStart || !isProcessAlive(overlayPid)) {
+                return false
+            }
+            return parentPredatesOrEqualsChild(live.start, identity.start)
         }
         if (identity.ppid <= 1 || identity.ppid === current) return false
+        const parent = readIdentityCached(identity.ppid, cache)
+        if (parent && !parentPredatesOrEqualsChild(parent.start, identity.start)) {
+            return false
+        }
         current = identity.ppid
     }
     return false
 }
 
 /**
- * HAPI_HOME of the overlay owner.
+ * Absolute HAPI home recorded by the owning CLI.
  *
  * MCP children lack HAPI_HOME because Cursor does not forward agent env. That
- * is the same root cause as the missing origin stamp. The token must come from
- * the overlay owner's home, not from this child's environment.
+ * is the same root cause as the missing origin stamp. The owning CLI resolves
+ * the absolute directory once and passes it as overlay configuration. The
+ * bridge uses that path only after ancestry succeeds.
  *
- * Overlay owners are CLI processes whose environ is same-user readable. If
- * that read ever fails we withhold rather than guess. Do not fall back to
- * HAPI_SESSION_ID, $HOME, the child's HAPI_HOME, or the default home.
+ * A home path is not an entitlement claim. Knowing where the credential
+ * directory is grants nothing; ownership is still proven separately by
+ * live-owner ancestry. Config tells you where, ancestry decides whether.
  *
- * A successful read with HAPI_HOME unset is not a failed read: that owner
- * really uses the default home, matching resolveHapiHomeDir.
- *
- * Returns null when the owner environment cannot be read.
+ * A missing or non-absolute value withholds display_links. Do not fall back to
+ * HAPI_SESSION_ID, $HOME, the child's HAPI_HOME, the default home, or a
+ * reconstructed process environment. Paths that contain spaces stay intact
+ * because the value is not parsed out of ps output.
  */
-export function readOverlayOwnerHome(pid: number): string | null {
-    if (!Number.isSafeInteger(pid) || pid <= 0) return null
-    let environText: string | null = null
-    if (process.platform === 'linux') {
-        try {
-            environText = readFileSync(`/proc/${pid}/environ`).toString('utf8')
-        } catch {
-            return null
-        }
-    } else {
-        try {
-            environText = execFileSync('ps', ['eww', '-p', String(pid), '-o', 'command='], {
-                encoding: 'utf8',
-                timeout: 2000,
-            })
-        } catch {
-            return null
-        }
-    }
-    if (!environText) return null
-    let home: string | undefined
-    const entries = environText.includes('\0') ? environText.split('\0') : environText.split(/\s+/)
-    for (const entry of entries) {
-        if (entry.startsWith('HAPI_HOME=')) {
-            home = entry.slice('HAPI_HOME='.length)
-            break
-        }
-    }
-    if (home && home.length > 0) {
-        return resolve(home.replace(/^~(?=[\\/]|$)/, homedir()))
-    }
-    return join(homedir(), '.hapi')
+export function readConfiguredOverlayHome(): string | null {
+    const raw = process.env[HAPI_MCP_OVERLAY_HOME_ENV]
+    if (typeof raw !== 'string' || raw.length === 0 || !isAbsolute(raw)) return null
+    return raw
 }
 
 /**
  * When Cursor did not forward the origin stamp, accept the bound session only
- * if this bridge is inside the overlay owner's process tree and that owner's
- * home can be read. An unreadable owner environ withholds display_links.
+ * if this bridge is inside the overlay owner's process tree and the owning CLI
+ * recorded an absolute home. A missing home withholds display_links.
+ *
+ * Callers that advertise and later handle display_links should resolve this
+ * once at bridge startup and reuse that decision. A CIM identity query starts
+ * PowerShell, and the owning process cannot change under a live bridge.
  */
 export function overlayOwnerAllowsDisplayLinks(bridgeSessionId: string | null): boolean {
     if (!bridgeSessionId) return false
@@ -176,5 +237,5 @@ export function overlayOwnerAllowsDisplayLinks(bridgeSessionId: string | null): 
     const overlayPid = Number(pidRaw)
     if (!pidRaw || !startRaw || !Number.isSafeInteger(overlayPid)) return false
     if (!isOverlayOwnerAncestor({ overlayPid, recordedStart: startRaw })) return false
-    return readOverlayOwnerHome(overlayPid) !== null
+    return readConfiguredOverlayHome() !== null
 }

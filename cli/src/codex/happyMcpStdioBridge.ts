@@ -41,7 +41,7 @@ import {
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
-import { overlayOwnerAllowsDisplayLinks, readOverlayOwnerHome } from '@/cursor/utils/cursorOverlayOwner';
+import { overlayOwnerAllowsDisplayLinks, readConfiguredOverlayHome } from '@/cursor/utils/cursorOverlayOwner';
 import {
   DISPLAY_LINKS_MCP_AUTH_ARG,
   ensureDisplayLinksToken,
@@ -137,8 +137,15 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
     // that process and an ancestor of this bridge. A sibling loader's ancestor
     // is the sibling CLI, and a bare Cursor has no owning CLI ancestor.
     const stampedOrigin = process.env.HAPI_CURSOR_ORIGIN_SESSION_ID?.trim() || null;
+    // Resolve ancestry once at bridge startup and keep that decision for this
+    // bridge's lifetime. A CIM identity query starts PowerShell, so repeating
+    // it on every display_links call would pay that cost again. The owning
+    // process cannot change under a live bridge, so there is nothing to re-query.
+    const overlayOwnerAllowed = stampedOrigin
+        ? false
+        : overlayOwnerAllowsDisplayLinks(bridgeSessionId);
     const originSessionId = stampedOrigin
-        ?? (overlayOwnerAllowsDisplayLinks(bridgeSessionId) ? bridgeSessionId : null);
+        ?? (overlayOwnerAllowed ? bridgeSessionId : null);
 
     // HAPI_DISABLE_PEER_TOOLS=1: drop peer tools even when explicitly listed,
     // so a wrapped agent cannot re-enable them via a stale --tools value.
@@ -449,27 +456,26 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                 let displayLinksAuthToken: string | null = null;
                 try {
                   // Ancestry path: MCP children lack HAPI_HOME because Cursor
-                  // does not forward agent env. Read the overlay owner's home.
-                  // If that read fails, withhold. Do not fall back to
-                  // HAPI_SESSION_ID, $HOME, or the default home.
+                  // does not forward agent env. Use the absolute home the
+                  // owning CLI recorded. If that value is missing, withhold.
+                  // Do not fall back to HAPI_SESSION_ID, $HOME, or the default home.
                   let homeDir: string | undefined
                   if (!stampedOrigin) {
-                    if (!overlayOwnerAllowsDisplayLinks(bridgeSessionId)) {
+                    if (!overlayOwnerAllowed) {
                       return {
                         content: [{
                           type: 'text' as const,
-                          text: 'Failed to display links: display_links withheld (overlay owner is not this bridge ancestor, or owner home is unreadable)',
+                          text: 'Failed to display links: display_links withheld (overlay owner is not this bridge ancestor, or owner home is missing)',
                         }],
                         isError: true,
                       }
                     }
-                    const ownerPid = Number(process.env.HAPI_MCP_OVERLAY_PID?.trim() ?? '')
-                    const ownerHome = readOverlayOwnerHome(ownerPid)
+                    const ownerHome = readConfiguredOverlayHome()
                     if (!ownerHome) {
                       return {
                         content: [{
                           type: 'text' as const,
-                          text: 'Failed to display links: display-links credential unavailable (overlay owner home unreadable)',
+                          text: 'Failed to display links: display-links credential unavailable (overlay owner home missing)',
                         }],
                         isError: true,
                       }

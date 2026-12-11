@@ -24,7 +24,10 @@ import { join, resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { logger } from '@/ui/logger';
-import { readProcessStartTime } from './cursorOverlayOwner';
+import { resolveHapiHomeDir } from '@/configuration';
+import { HAPI_MCP_OVERLAY_HOME_ENV, readProcessStartTime } from './cursorOverlayOwner';
+
+export { HAPI_MCP_OVERLAY_HOME_ENV };
 
 /** Historical fixed id — prefer {@link cursorHapiMcpServerId} so concurrent sessions do not share one key. */
 export const CURSOR_HAPI_MCP_SERVER_ID = 'hapi';
@@ -315,7 +318,11 @@ function comparableMcpEnv(env?: Record<string, string>): string {
     // treat any other env edit as a concurrent user change that must survive cleanup.
     return JSON.stringify(
         Object.entries(env ?? {})
-            .filter(([key]) => key !== HAPI_MCP_OVERLAY_PID_ENV && key !== HAPI_MCP_OVERLAY_PID_START_ENV)
+            .filter(([key]) => (
+                key !== HAPI_MCP_OVERLAY_PID_ENV
+                && key !== HAPI_MCP_OVERLAY_PID_START_ENV
+                && key !== HAPI_MCP_OVERLAY_HOME_ENV
+            ))
             .sort(([left], [right]) => left.localeCompare(right)),
     );
 }
@@ -372,12 +379,16 @@ export function installCursorMcpOverlay(
     // Cursor does not forward that env to MCP children. The bridge then accepts
     // display_links only when this pid is still this process and an ancestor.
     const overlayStart = readProcessStartTime(process.pid);
+    // Home is configuration, not proof of the calling chat. Ancestry still
+    // decides whether this bridge may use it.
+    const overlayHome = resolveHapiHomeDir();
     const installedHapi: McpServerEntry = {
         command: bridge.command,
         args: [...bridge.args],
         env: {
             [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
             ...(overlayStart ? { [HAPI_MCP_OVERLAY_PID_START_ENV]: overlayStart } : {}),
+            [HAPI_MCP_OVERLAY_HOME_ENV]: overlayHome,
         },
     };
 
