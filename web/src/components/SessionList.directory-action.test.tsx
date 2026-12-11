@@ -1360,10 +1360,14 @@ describe('SessionList collapse behavior', () => {
         ]
         render(renderSessionList(sessions, null))
 
-        expect(screen.getByTitle('In progress')).toBeInTheDocument()
-        expect(screen.getByText(/^pending \(1\)$/i)).toBeInTheDocument()
+        // #1717 keeps this precedence but changes the destination: a pending
+        // operator prompt is a blocker, so the row floats to the Blocked
+        // section rather than the In-progress Jobs bucket. The thing this test
+        // guards — a waiting prompt outranking the Jobs meter — still holds.
+        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
         expect(screen.queryByText(/^Jobs \(/i)).toBeNull()
         expect(screen.getByRole('button', { name: /Needs approval/ })).toBeInTheDocument()
+        expect(document.querySelectorAll('[data-session-id="session-job-and-pending"]')).toHaveLength(1)
     })
 
     it('does not label quiet connected sessions as Idle', () => {
@@ -1410,7 +1414,10 @@ describe('SessionList collapse behavior', () => {
 
         expect(screen.getByTitle('In progress')).toBeInTheDocument()
         expect(screen.getByText(/Running \(1\)/)).toBeInTheDocument()
-        expect(screen.getByText(/pending \(1\)/)).toBeInTheDocument()
+        // #1717: a session awaiting an operator prompt is a blocker, so it sits
+        // in the Blocked section rather than the In-progress pending bucket.
+        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Pending task/ })).toBeInTheDocument()
         expect(screen.queryByText(/Idle \(/)).toBeNull()
         // Quiet active stays under its project directory, not an Idle pin bucket.
         expect(screen.getByTitle('/work/hapi')).toBeInTheDocument()
@@ -1846,8 +1853,12 @@ describe('SessionList collapse behavior', () => {
         const sessions = Array.from({ length: 4 }, (_, index) => makeSession({
             id: `session-${index + 1}`,
             updatedAt: 100 - index,
+            // Required via unread rather than a pending request. #1717 floats
+            // every prompt-parked row into the Blocked section, so a pending
+            // row can no longer be both group-resident and required — unread
+            // is the other `requiredIds` trigger and stays in its group.
             active: index > 0,
-            pendingRequestsCount: index > 0 ? 1 : 0,
+            readState: index > 0 ? { readRevision: 0, manualUnread: true, version: 0 } : undefined,
             metadata: {
                 path: '/work/hapi',
                 name: `Task ${index + 1}`,
@@ -1877,8 +1888,9 @@ describe('SessionList collapse behavior', () => {
         const sessions = Array.from({ length: 8 }, (_, index) => makeSession({
             id: `session-${index + 1}`,
             updatedAt: 100 - index,
+            // See above: unread keeps a required row in its group.
             active: index < 5,
-            pendingRequestsCount: index < 5 ? 1 : 0,
+            readState: index < 5 ? { readRevision: 0, manualUnread: true, version: 0 } : undefined,
             metadata: {
                 path: '/work/hapi',
                 name: `Task ${index + 1}`,
@@ -2000,6 +2012,336 @@ describe('SessionList search toggle', () => {
 
             expect(screen.queryByRole('button', { name: /Content match/ })).toBeNull()
             expect(screen.getByText('Searching message content…')).toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('does not re-run an open content search on a revision-only patch with the same candidate ids (#1717 cold-review round 36)', async () => {
+        // A keepalive broadcast bumps thinkingRevision on every tick, which
+        // isRenderIrrelevantPatch treats as render-relevant on purpose — so
+        // the session gets a NEW object reference (and the candidate list a
+        // new array) even though nothing visible, including which sessions
+        // are candidates, actually changed. A search keyed on that array by
+        // REFERENCE would abort and restart on every such tick.
+        vi.useFakeTimers()
+        try {
+            const matchingSession = makeSession({
+                id: 'content-match-stable',
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', name: 'Content match', flavor: 'codex' },
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({
+                results: [{
+                    session: matchingSession,
+                    match: {
+                        messageId: 'message-1',
+                        role: 'user' as const,
+                        seq: 1,
+                        createdAt: 1,
+                        snippet: 'query result',
+                    },
+                }],
+            })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[matchingSession]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(screen.getByRole('button', { name: /Content match/ })).toBeInTheDocument()
+
+            // Same id, same visible content, but a NEW object reference —
+            // exactly what a revision-only keepalive patch produces.
+            const revisionOnlyBump = { ...matchingSession }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[revisionOnlyBump]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(screen.getByRole('button', { name: /Content match/ })).toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('refetches content search when a candidate gets a new operator prompt, even with the same candidate ids (#1717 cold-review round 37)', async () => {
+        // contentRevision only advances for eligible AGENT output (the
+        // unread badge's own definition), so a new OPERATOR message needs
+        // its own signal or a prompt the operator just typed would never
+        // surface as a content-search match.
+        vi.useFakeTimers()
+        try {
+            const candidate = makeSession({
+                id: 'content-new-prompt',
+                updatedAt: 100,
+                contentRevision: 1,
+                lastUserMessageAt: 50,
+                metadata: { path: '/work/hapi', name: 'New prompt', flavor: 'codex' },
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({ results: [] })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[candidate]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+
+            // Same id, same membership, contentRevision unchanged — only a
+            // new operator prompt arrived.
+            const withNewPrompt = { ...candidate, lastUserMessageAt: 9000 }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[withNewPrompt]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('refetches content search when a candidate transcript grows, even with the same candidate ids (#1717 cold-review round 37)', async () => {
+        // Membership-stability (round 36) correctly stops refetching when
+        // nothing joined or left the candidate set. But a NEW matching
+        // message inside an EXISTING candidate's transcript doesn't change
+        // membership either — only `contentRevision`. Without that signal
+        // in the effect's own dependencies, a fresh match (or an updated
+        // snippet/target for an existing one) would never surface.
+        vi.useFakeTimers()
+        try {
+            const candidate = makeSession({
+                id: 'content-growing-transcript',
+                updatedAt: 100,
+                contentRevision: 1,
+                metadata: { path: '/work/hapi', name: 'Growing transcript', flavor: 'codex' },
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({ results: [] })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[candidate]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+
+            // Same id, same membership — only the transcript grew.
+            const withNewMessage = { ...candidate, contentRevision: 2 }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[withNewMessage]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('reflects a live dismissal in content-search results without needing a refetch (#1717 cold-review round 37)', async () => {
+        // The round-36 fix above stops refetching when the candidate id set
+        // is unchanged. That is correct for the refetch itself, but a search
+        // hit's own rendered row must still track the LIVE session, not the
+        // one frozen in the search response, or a dismissal that doesn't
+        // change membership never becomes visible until something else
+        // forces a refetch.
+        vi.useFakeTimers()
+        try {
+            const blockedSession = makeSession({
+                id: 'content-dismiss-stale',
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', name: 'Dismiss me', flavor: 'codex' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' }
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({
+                results: [{
+                    session: blockedSession,
+                    match: {
+                        messageId: 'message-1',
+                        role: 'user' as const,
+                        seq: 1,
+                        createdAt: 1,
+                        snippet: 'query result',
+                    },
+                }],
+            })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[blockedSession]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(document.querySelector('[data-session-id="content-dismiss-stale"]'))
+                .toHaveAttribute('data-session-blocked', 'active')
+
+            // Same id, same membership (so the round-36 stabilization keeps
+            // the candidate array reference and does not refetch) but the
+            // operator just dismissed the blocker.
+            const dismissed = { ...blockedSession, blockedAck: { at: Date.now(), reason: 'handled' } }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[dismissed]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(document.querySelector('[data-session-id="content-dismiss-stale"]'))
+                .not.toHaveAttribute('data-session-blocked')
         } finally {
             vi.useRealTimers()
         }
