@@ -1,8 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { registerSW } from 'virtual:pwa-register'
+import {
+    cleanupClientStaticCachesOnVersionChange,
+    getSafeCacheStorage,
+    getSafeLocalStorage,
+} from '@/lib/swStaticCache'
 
 export const PWA_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000
 export const PWA_UPDATE_RELOAD_FALLBACK_MS = 2000
+
+async function checkWorkerInstallation(registration: ServiceWorkerRegistration): Promise<boolean> {
+    let worker = registration.installing
+    const capture = () => { worker = registration.installing ?? worker }
+    registration.addEventListener?.('updatefound', capture)
+    try {
+        await registration.update()
+        capture()
+        const replacement = worker
+        if (!replacement) return true
+        return await new Promise<boolean>(resolve => {
+            const changed = () => {
+                if (replacement.state === 'installing' || replacement.state === 'parsed') return
+                replacement.removeEventListener('statechange', changed)
+                resolve(replacement.state !== 'redundant')
+            }
+            replacement.addEventListener('statechange', changed)
+            changed()
+        })
+    } finally {
+        registration.removeEventListener?.('updatefound', capture)
+    }
+}
 
 export async function requestPwaUpdateReload(
     updateSW: ((reloadPage?: boolean) => Promise<void>) | null | undefined,
@@ -81,43 +109,156 @@ export function setupRegistrationUpdateChecks(
 export function usePwaUpdate() {
     const [needRefresh, setNeedRefresh] = useState(false)
     const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null)
+    const registrationRef = useRef<ServiceWorkerRegistration | null>(null)
+    const pendingUpdateResolversRef = useRef<Array<(ok: boolean) => void>>([])
+    const registrationStateRef = useRef<'idle' | 'pending' | 'registered' | 'failed'>('idle')
+    const startRegistrationRef = useRef<(() => void) | null>(null)
     const cleanupRef = useRef<(() => void) | null>(null)
+    const mountedRef = useRef(false)
 
-    useEffect(() => {
-        const updateSW = registerSW({
-            onNeedRefresh() {
+    const runUpdateCheck = useCallback(async (registration: ServiceWorkerRegistration): Promise<boolean> => {
+        try {
+            return await checkWorkerInstallation(registration)
+        } catch {
+            return false
+        } finally {
+            if (mountedRef.current && registration.active && registration.waiting) {
                 setNeedRefresh(true)
-            },
-            onOfflineReady() {
-                console.log('App ready for offline use')
-            },
-            onRegistered(registration) {
-                cleanupRef.current?.()
-                cleanupRef.current = null
-
-                if (!registration) {
-                    return
-                }
-
-                cleanupRef.current = setupRegistrationUpdateChecks(registration)
-            },
-            onRegisterError(error) {
-                console.error('SW registration error:', error)
-            },
-        })
-
-        updateSWRef.current = updateSW
-
-        return () => {
-            cleanupRef.current?.()
-            cleanupRef.current = null
-            updateSWRef.current = null
+            }
         }
     }, [])
+
+    useEffect(() => {
+        mountedRef.current = true
+        if (typeof window !== 'undefined') {
+            const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0'
+            let scope: string | undefined
+            try {
+                scope = new URL(import.meta.env.BASE_URL || '/', window.location.origin).href
+            } catch {
+                scope = undefined
+            }
+            const serviceWorker = typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+                ? navigator.serviceWorker
+                : null
+            void cleanupClientStaticCachesOnVersionChange({
+                appVersion,
+                scope,
+                storage: getSafeLocalStorage(),
+                cacheStorage: getSafeCacheStorage(),
+                serviceWorker,
+            })
+        }
+
+        const startRegistration = () => {
+            registrationStateRef.current = 'pending'
+            const updateSW = registerSW({
+                onNeedRefresh() {
+                    setNeedRefresh(true)
+                },
+                onOfflineReady() {
+                    console.log('App ready for offline use')
+                },
+                onRegistered(registration) {
+                    cleanupRef.current?.()
+                    cleanupRef.current = null
+                    registrationRef.current = registration ?? null
+                    registrationStateRef.current = registration ? 'registered' : 'failed'
+
+                    const resolvers = pendingUpdateResolversRef.current.splice(0)
+                    if (!registration) {
+                        for (const resolve of resolvers) resolve(false)
+                        return
+                    }
+
+                    if (resolvers.length > 0) {
+                        void runUpdateCheck(registration)
+                            .then((installed) => {
+                                for (const resolve of resolvers) resolve(installed)
+                            })
+                    }
+
+                    cleanupRef.current = setupRegistrationUpdateChecks(registration)
+                },
+                onRegisterError(error) {
+                    registrationStateRef.current = 'failed'
+                    console.error('SW registration error:', error)
+                    for (const resolve of pendingUpdateResolversRef.current.splice(0)) {
+                        resolve(false)
+                    }
+                },
+            })
+
+            updateSWRef.current = updateSW
+        }
+
+        startRegistrationRef.current = startRegistration
+        startRegistration()
+
+        return () => {
+            mountedRef.current = false
+            cleanupRef.current?.()
+            cleanupRef.current = null
+            registrationRef.current = null
+            registrationStateRef.current = 'idle'
+            startRegistrationRef.current = null
+            for (const resolve of pendingUpdateResolversRef.current.splice(0)) {
+                resolve(false)
+            }
+            updateSWRef.current = null
+        }
+    }, [runUpdateCheck])
 
     const reload = useCallback(() => {
         void requestPwaUpdateReload(updateSWRef.current)
     }, [])
 
-    return { needRefresh, reload }
+    const checkForUpdates = useCallback(async (): Promise<boolean> => {
+        if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+            return false
+        }
+
+        const registration = registrationRef.current
+        if (registration) {
+            return await runUpdateCheck(registration)
+        }
+
+        const shouldRetryRegistration = registrationStateRef.current === 'failed'
+
+        if (typeof navigator.serviceWorker.getRegistration === 'function') {
+            try {
+                const existing = await navigator.serviceWorker.getRegistration()
+                const resolved = existing ?? registrationRef.current
+                if (resolved) {
+                    registrationRef.current = resolved
+                    registrationStateRef.current = 'registered'
+                    cleanupRef.current ??= setupRegistrationUpdateChecks(resolved)
+                    return await runUpdateCheck(resolved)
+                }
+            } catch {
+                return false
+            }
+        }
+
+        if (registrationRef.current) {
+            return await runUpdateCheck(registrationRef.current)
+        }
+
+        if (shouldRetryRegistration && registrationStateRef.current === 'failed') {
+            startRegistrationRef.current?.()
+            if (registrationRef.current) {
+                return await runUpdateCheck(registrationRef.current)
+            }
+        }
+
+        if (registrationStateRef.current !== 'pending') {
+            return false
+        }
+
+        return await new Promise<boolean>((resolve) => {
+            pendingUpdateResolversRef.current.push(resolve)
+        })
+    }, [runUpdateCheck])
+
+    return { needRefresh, reload, checkForUpdates }
 }
