@@ -4008,6 +4008,9 @@ export function SessionList(props: {
         const leaderMachineId = leader.metadata?.machineId ?? null
         // The leader row carries the count and the toggle; members indent
         // under its title so they read as nested.
+        // A later flat mode replaces this indent with a parent chip on
+        // .session-row-meta, budgeted at SESSION_ROW_PARENT_AFFORDANCE_REM
+        // (1.75rem). Do not reserve that width until the chip exists.
         return (
             <div className="pl-[2.125rem]" data-testid="session-group-members">
                 <CollapsiblePanel open={open}>

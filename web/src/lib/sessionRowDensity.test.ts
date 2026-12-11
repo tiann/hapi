@@ -32,6 +32,8 @@ describe('sessionRowDensity width budget', () => {
     it('places the pull-request chip on the metadata line, above a group summary', () => {
         const css = readFileSync(resolve(import.meta.dirname, '../index.css'), 'utf8')
         expect(css).toContain('.session-row-meta')
+        expect(css).toContain('--session-row-parent-affordance: 1.75rem')
+        expect(css).not.toContain('var(--session-row-parent-affordance')
         expect(css).toContain('.session-row-refs')
         expect(css).toMatch(/\.session-list-row\s*\{[^}]*display:\s*grid/)
         expect(css).toMatch(/\.session-row-refs[\s\S]*grid-row:\s*1/)

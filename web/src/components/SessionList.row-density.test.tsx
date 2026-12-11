@@ -155,5 +155,7 @@ describe('SessionList row density', () => {
         fireEvent.click(screen.getByRole('button', { name: /2 members/ }))
         const members = screen.getByTestId('session-group-members')
         expect(members.className).toContain('pl-[2.125rem]')
+        const memberMeta = members.querySelector('.session-row-meta')
+        expect(memberMeta).toHaveAttribute('data-parent-affordance-rem', '1.75')
     })
 })

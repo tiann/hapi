@@ -15,7 +15,12 @@ export const SESSION_ROW_TITLE_MIN_REM = 12
 /** Grouping member indent (`pl-[2.125rem]`). */
 export const SESSION_ROW_MEMBER_INDENT_REM = 2.125
 
-/** Compact parent chip reserved for a later flat list mode. */
+/**
+ * Compact parent chip for a later flat list mode (tiann/hapi#2832).
+ * Recorded budget only. Do not apply this as width, padding, or an empty
+ * slot until that chip exists: unused reservation takes space from the title.
+ * A flat mode replaces the member indent and puts the chip on `.session-row-meta`.
+ */
 export const SESSION_ROW_PARENT_AFFORDANCE_REM = 1.75
 
 export type SessionRowTimeReferent = 'lastActivity' | 'stoppedAt' | 'importedFromCodex'
