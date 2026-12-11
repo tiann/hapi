@@ -399,6 +399,10 @@ describe('runDoctorInlineMedia output', () => {
             expect(seen.some((url) => url.endsWith('/api/auth') || url.includes('/api/auth'))).toBe(true)
             expect(seen.some((url) => url.includes('/api/sessions'))).toBe(true)
             expect(seen.filter((url) => url.includes('/api/sessions')).every((url) => !url.includes('//api/sessions'))).toBe(true)
+            const text = stripAnsi(output.join('\n'))
+            const normalized = configuration.apiUrl.replace(/\/+$/, '')
+            expect(text).toContain(`Hub auth: ${normalized}`)
+            expect(text).not.toContain(`Hub auth: ${normalized}/`)
         } finally {
             configuration._setApiUrl(previous)
         }

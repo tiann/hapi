@@ -341,7 +341,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
     checks.push({
         ok: jwt !== null,
         label: 'Hub auth',
-        detail: jwt ? configuration.apiUrl : 'CLI_API_TOKEN missing or auth failed',
+        detail: jwt ? hubBase : 'CLI_API_TOKEN missing or auth failed',
     })
 
     for (const check of checks) {
