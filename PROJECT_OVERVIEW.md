@@ -117,6 +117,7 @@ Clients (Web/PWA · iOS · Android · Telegram)
 | 7 | **caddy 默认配置坑** | apt postinst 已 start caddy;`enable --now` 对 active 服务 no-op → 必须 `restart` |
 | 8 | **derper 占 80+443** | 443 不 offer acme-tls/1 → http-port 挪 8080,腾 80 给 caddy |
 | 9 | **手机 -101(ERR_CONNECTION_RESET)** | caddy 广播 `alt-svc: h3`(ma=30d)→ 手机缓存后转 QUIC → **SG 只有 TCP 8443** → UDP 黑洞 → 连接被重置。诊断:caddy access log(默认关,加 `log` 块;坑:validate 以 root 跑会创建 root:root 的 access.log → caddy 用户打不开)+ VPS `tcpdump udp port 8443`。修:`AuthorizeSecurityGroup --IpProtocol udp --PortRange 8443/8443` → 手机 PWA 全量 HTTP/3 加载 + 登录 + SSE + sw.js 全通 |
+| 10 | **裸终端 app-server exit 1** | zcode-server 树不带 `provider/zcode-builtin.json`;`W5s` 只搜 `<entry>/provider/` 与 `~/config/provider/`;桌面靠 spawn env 活着。修:从 `~/.zcode/v2/runtime/provider/…/zcode-builtin.json` 复制到两条路径(§10) |
 
 ---
 
@@ -273,6 +274,8 @@ chmod +x ~/.local/bin/zcode
 - `zcode app-server --surface terminal` 经 wrapper:session/create ✓(hapi 远程路径同树字节级一致,行为不变)
 
 **含义**:P5 handoff 在 master **全活**——`hapi zcode`(远程)→ 双击空格 → `zcode tui --resume`(真 TUI)→ 手机来消息 → 弹回。§10 caveat 撤销。
+
+**⚠️ wrapper 裸环境依赖(金坑 #10,用户终端实测触发)**:app-server 启动时 `W5s`(resolveBundledZCodeBuiltinProviderConfig)找 **built-in provider config**,搜索路径 = `<entry目录>/provider/zcode-builtin.json` 或 `<entry目录>/../../../../../config/provider/zcode-builtin.json`(即 `~/config/provider/`)——**server 树不带 provider/ 目录**,桌面宿主靠 spawn env(`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 等)活着,裸终端直接 `exit 1`("无法定位 CLI ZCode Built-in Provider Config")。修:从 `~/.zcode/v2/runtime/provider/linux-x86_64/4.2.0/endpoint-*/zcode-builtin.json`(桌面已物化,309KB rev 53)复制到 **两条搜索路径**(`~/config/provider/` + 树内 `runtime/provider/`)→ `env -i` 裸环境探针复验通过。
 
 ---
 
@@ -431,6 +434,15 @@ boot 15.5KB pressSpace ✓ → ping-peer --list(93400592…,flavor=zcode)
 - **对照实验**:`destroy stdin + inherit spawn` 最小 repro 在 **node/bun 双运行时**下 TUI 均存活(排除 stdinLifecycle 嫌疑);单独 `zcode tui --resume` → PTYOK×4(排除 TUI 侧)
 
 **验收判定**:P5 handoff **双向全闭环**(remote↔local)+ P6 usage 行上屏 + hub 侧 controlled-locally 状态可见。修复后套件 101 passed | 2 skipped,tsc 0。
+
+**常驻 runner 复验(2026-12-11 16:2x,C/D 期间)**:`/tmp/p6probe/runner.mjs` = node-pty 常驻 + **命令文件通道**(`cmd.txt`:space/type:/raw:/kill/status,300ms 轮询)——全程代操作:
+```
+boot → ping-peer 2135e067 注册 ✓ → send "PHONGOK" → 往返 ✓(+[USAGE] 30693)
+→ space×2 → "Switching to local mode" → TUI 接管("Type a prompt")✓
+→ type "TUIOK" → input promoted → Calling model → TUIOK ✓
+→ send "BOUNCEOK" → ping-peer 报 "controlled locally" → doSwitch 弹回 → BOUNCEOK ✓(+[USAGE] 35596)
+```
+期间用户裸终端跑 `bun src/index.ts zcode` 撞 **金坑 #10**(provider config,见 §10)→ 修复后 runner 全链复验通过。手机 PWA 经 SSE 全程实况可见。
 
 ---
 
