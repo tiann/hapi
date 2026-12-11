@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import type { DshMode } from './types'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
@@ -68,7 +71,10 @@ const harness = vi.hoisted(() => ({
     // Mirrors the backend's advertised promptCapabilities.image gate.
     supportsImages: false,
     // Recorded by the buildDshPromptContent mock.
-    promptContentInputs: [] as Array<{ text: string; images: unknown[] | undefined }>
+    promptContentInputs: [] as Array<{ text: string; images: unknown[] | undefined }>,
+    // Agent messages the next prompt() emits before its text (a tool call and
+    // its result); consumed by that prompt.
+    promptUpdates: [] as unknown[]
 }))
 
 vi.mock('./utils/dshBackend', () => ({
@@ -102,6 +108,7 @@ vi.mock('./utils/dshBackend', () => ({
                     const error = harness.promptErrorQueue.shift()
                     if (error) throw error
                 }
+                for (const extra of harness.promptUpdates.splice(0)) onUpdate(extra)
                 onUpdate({ type: 'text', text: 'answer' })
                 if (harness.promptStopReason !== null) {
                     onUpdate({ type: 'turn_complete', stopReason: harness.promptStopReason })
@@ -197,6 +204,31 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }))
 
 import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport'
 import { DshRemoteLauncher } from './dshRemoteLauncher'
+
+// The launcher fingerprints the DSH profile directory to tell whether the
+// child must be replaced before a message. By default that is the real
+// `~/.dsh/profiles/acp` (and the real `~/.dsh/cordis.patch.yml`); point both
+// at an empty directory so a change on the machine running the tests cannot
+// replace a child in an unrelated test.
+const EMPTY_PROFILE_DIR = mkdtempSync(join(tmpdir(), 'hapi-dsh-profile-'))
+const OUTER_DSH_PROFILE_DIR = process.env.HAPI_DSH_PROFILE_DIR
+const OUTER_DSH_HOME = process.env.DSH_HOME
+process.env.HAPI_DSH_PROFILE_DIR = EMPTY_PROFILE_DIR
+process.env.DSH_HOME = EMPTY_PROFILE_DIR
+afterEach(() => {
+    process.env.HAPI_DSH_PROFILE_DIR = EMPTY_PROFILE_DIR
+    process.env.DSH_HOME = EMPTY_PROFILE_DIR
+})
+afterAll(() => {
+    restoreEnv('HAPI_DSH_PROFILE_DIR', OUTER_DSH_PROFILE_DIR)
+    restoreEnv('DSH_HOME', OUTER_DSH_HOME)
+    rmSync(EMPTY_PROFILE_DIR, { recursive: true, force: true })
+})
+
+function restoreEnv(name: 'HAPI_DSH_PROFILE_DIR' | 'DSH_HOME', value: string | undefined): void {
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+}
 
 /** The transport's own typed marker for dead-transport failures (process
  *  exit, closed transport, failed stdin write) — what a real dead-child
@@ -295,7 +327,282 @@ describe('DshRemoteLauncher', () => {
         harness.setConfigOptionErrorQueue = []
         harness.supportsImages = false
         harness.promptContentInputs = []
+        harness.promptUpdates = []
     })
+
+    /** Profile directories handed out by launchWithProfile, removed after each test. */
+    const profileDirs: string[] = []
+    afterEach(() => {
+        for (const dir of profileDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+    })
+
+    /** A launcher on an open queue and a stored session id, with its own
+     * profile directory; waits until the main loop is parked waiting. */
+    async function launchWithProfile() {
+        harness.supportsResume = true
+        const profileDir = mkdtempSync(join(tmpdir(), 'hapi-dsh-profile-change-'))
+        profileDirs.push(profileDir)
+        process.env.HAPI_DSH_PROFILE_DIR = profileDir
+        const queue = createQueue()
+        const session = createSession(queue, 'dsh-stored-1')
+        const launcher = new DshRemoteLauncher(session as never)
+        const done = launcher.launch()
+        await vi.waitFor(() => expect(harness.backend?.initialize).toHaveBeenCalled())
+        await new Promise((resolve) => { setTimeout(resolve, 10) })
+        return { profileDir, queue, session, launcher, done }
+    }
+
+    function sessionEventMessages(session: { sendSessionEvent: ReturnType<typeof vi.fn> }): string[] {
+        return session.sendSessionEvent.mock.calls
+            .map((call) => String((call[0] as { message?: string } | undefined)?.message ?? ''))
+            .filter((message) => message !== '')
+    }
+
+    const RELOADING = 'DSH profile changed; reloading the session…'
+
+    /** A completed plugin_manager change as the ACP message stream carries it. */
+    function pluginChangeMessages(id: string, application: string): unknown[] {
+        return [
+            {
+                type: 'tool_call',
+                id,
+                name: 'plugin_manager',
+                input: { action: 'install_bundle', bundle: 'demo' },
+                status: 'in_progress'
+            },
+            {
+                type: 'tool_result',
+                id,
+                output: JSON.stringify({ application, changed: true }),
+                status: 'completed'
+            }
+        ]
+    }
+
+    /** Deliver a plugin_manager change to the launcher the way
+     * handleAgentMessage does when no turn is there to carry it. */
+    function pluginChange(launcher: DshRemoteLauncher, application: string): void {
+        const gate = (launcher as unknown as {
+            reloadGate: { observeAgentMessage: (message: unknown) => void } | null
+        }).reloadGate
+        if (!gate) throw new Error('reload gate is not wired')
+        for (const message of pluginChangeMessages('call-plugin', application)) gate.observeAgentMessage(message)
+    }
+
+    /** Stage a profile change, send a message, and park the replacement
+     * child's session/resume so the reload in progress can be observed.
+     * Returns what lets the replacement finish. */
+    async function reloadInProgress(profileDir: string, queue: ReturnType<typeof createQueue>) {
+        writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: llm-pi-ai\n')
+        let releaseResume!: () => void
+        harness.resumeBlocker = new Promise((resolve) => { releaseResume = resolve })
+        queue.push('held while reloading', {})
+        await vi.waitFor(() => expect(harness.backends).toHaveLength(2))
+        await vi.waitFor(() => expect(harness.backends[1].resumeSession).toHaveBeenCalled())
+        expect(harness.prompts).toEqual([]) // nothing ran on the old child
+        return () => { releaseResume() }
+    }
+
+    it('replaces the child before the message when the profile changed since it was started', async () => {
+        // dsh --profile acp has live reload disabled: an edited profile only
+        // reaches a session through a new process. The launcher replaces the
+        // child right before the next message — and only then.
+        const { profileDir, queue, session, done } = await launchWithProfile()
+        const release = await reloadInProgress(profileDir, queue)
+        // The session reads as busy for as long as the reload takes.
+        expect(session.onThinkingChange).toHaveBeenLastCalledWith(true)
+        release()
+
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        harness.resumeBlocker = null
+        queue.push('and the next one', {})
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+        queue.close()
+        await done
+
+        // The message after the reloaded one finds the child up to date.
+        expect(harness.backends).toHaveLength(2)
+        expect(harness.backends[0].disconnect).toHaveBeenCalled()
+        expect(harness.backends[1].prompt).toHaveBeenCalledTimes(2)
+        expect(harness.prompts).toEqual([
+            [{ type: 'text', text: 'held while reloading' }],
+            [{ type: 'text', text: 'and the next one' }]
+        ])
+        const events = sessionEventMessages(session)
+        expect(events.filter((message) => message === RELOADING)).toHaveLength(1)
+        // A planned replacement is not a lost connection.
+        expect(events).not.toContain('DSH connection lost; reconnecting…')
+        expect(events).not.toContain('DSH plugins changed; reloading the session…')
+    })
+
+    it('does not replace the child while the profile is unchanged', async () => {
+        const { queue, session, done } = await launchWithProfile()
+        queue.push('hello', {})
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        queue.close()
+        await done
+
+        expect(harness.backends).toHaveLength(1)
+        expect(harness.prompts).toEqual([[{ type: 'text', text: 'hello' }]])
+        expect(sessionEventMessages(session)).not.toContain(RELOADING)
+    })
+
+    it('does not replace the child on its own after a profile change', async () => {
+        // Only a message brings the change in. (The polling watcher this
+        // replaced reloaded an idle session about three seconds after the
+        // edit.)
+        const { profileDir, queue, done } = await launchWithProfile()
+        writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: llm-pi-ai\n')
+        await new Promise((resolve) => { setTimeout(resolve, 3600) })
+        expect(harness.backends).toHaveLength(1)
+
+        queue.push('hello', {})
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        queue.close()
+        await done
+        expect(harness.backends).toHaveLength(2)
+    }, 10_000)
+
+    it('replaces the child before the next message when dsh says a plugin change needs a restart', async () => {
+        // plugin_manager answers "restart-required" for a change the running
+        // process cannot take over, and tells the model to restart DSH. The
+        // launcher does it for the user, before the next message.
+        const { queue, launcher, session, done } = await launchWithProfile()
+
+        pluginChange(launcher, 'restart-required')
+        queue.push('use the new plugin', {})
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        queue.close()
+        await done
+
+        expect(harness.backends).toHaveLength(2)
+        expect(harness.backends[0].prompt).not.toHaveBeenCalled()
+        expect(harness.backends[1].prompt).toHaveBeenCalledTimes(1)
+        expect(sessionEventMessages(session)).toContain(RELOADING)
+    })
+
+    it('sees the restart-required answer in the agent stream itself', async () => {
+        // The wiring the test above shortcuts: a plugin_manager result that
+        // arrives while a turn runs is what makes the next message reload.
+        const { queue, session, done } = await launchWithProfile()
+        harness.promptUpdates = pluginChangeMessages('call-stream', 'restart-required')
+        queue.push('install something', {})
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        expect(harness.backends).toHaveLength(1) // never mid-turn
+
+        queue.push('then use it', {})
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+        queue.close()
+        await done
+
+        expect(harness.backends).toHaveLength(2)
+        expect(harness.backends[1].prompt).toHaveBeenCalledTimes(1)
+        expect(harness.backends[1].prompt.mock.calls[0][1]).toEqual([{ type: 'text', text: 'then use it' }])
+        expect(sessionEventMessages(session)).toContain(RELOADING)
+    })
+
+    it('does not replace the child for a change dsh reports as applied, failed, cancelled or overridden', async () => {
+        const { queue, launcher, done } = await launchWithProfile()
+        for (const application of ['applied', 'failed', 'cancelled', 'overridden']) {
+            pluginChange(launcher, application)
+        }
+        queue.push('hello', {})
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        queue.close()
+        await done
+
+        expect(harness.backends).toHaveLength(1)
+    })
+
+    it('reloads once for a message, however many files changed', async () => {
+        const { profileDir, queue, done } = await launchWithProfile()
+
+        writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: llm-pi-ai\n')
+        writeFileSync(join(profileDir, 'package.json'), '{"name":"profile"}')
+        writeFileSync(join(profileDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
+        queue.push('hello', {})
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        queue.close()
+        await done
+
+        expect(harness.backends).toHaveLength(2)
+        expect(harness.backends[1].prompt).toHaveBeenCalledTimes(1)
+    })
+
+    it('still runs the message through a plain reconnect when the reload after a profile change fails once', async () => {
+        // First establishment is fine; the reload's initialize fails; the
+        // top-of-loop reconnect then gets its one fresh attempt, and says so
+        // (that one is not a planned replacement).
+        harness.initializeErrorQueue = [null, new Error('Failed to spawn dsh: busy')]
+        const { profileDir, queue, session, done } = await launchWithProfile()
+
+        writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: llm-pi-ai\n')
+        queue.push('hello', {})
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        queue.close()
+        await done
+
+        expect(harness.backends).toHaveLength(3)
+        expect(harness.backends[2].prompt).toHaveBeenCalledTimes(1)
+        const events = sessionEventMessages(session)
+        expect(events).toContain('DSH reload after a profile change failed: Failed to spawn dsh: busy')
+        expect(events).toContain('DSH connection lost; reconnecting…')
+    })
+
+    it('puts the message back when a plain stop lands during the replacement', async () => {
+        // Same contract as a stop inside a reconnect: a plain Stop keeps the
+        // queue, so the batch goes back and runs once the stop has settled —
+        // on the replacement, never on the child that was torn down.
+        const { profileDir, queue, session, launcher, done } = await launchWithProfile()
+        const release = await reloadInProgress(profileDir, queue)
+
+        await (launcher as unknown as { handleAbort: () => Promise<void> }).handleAbort()
+        release()
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        queue.close()
+        await done
+
+        expect(harness.backends).toHaveLength(2)
+        expect(harness.backends[0].prompt).not.toHaveBeenCalled()
+        expect(harness.prompts).toEqual([[{ type: 'text', text: 'held while reloading' }]])
+        expect(sessionEventMessages(session)).toContain('Session aborted')
+    })
+
+    it('drops a message held during the replacement when the session is told to leave', async () => {
+        // exit / switch-to-local are terminal: they tear the queue down, so
+        // a batch the loop already holds is dropped.
+        const { profileDir, queue, launcher, done } = await launchWithProfile()
+        const release = await reloadInProgress(profileDir, queue)
+
+        await (launcher as unknown as { handleAbort: (leavingRemote: boolean) => Promise<void> }).handleAbort(true)
+        release()
+        await new Promise((resolve) => { setTimeout(resolve, 250) })
+        queue.close()
+        await done
+
+        expect(harness.prompts).toEqual([])
+    })
+
+    it('drops it when the session is killed while the replacement is still tearing the old child down', async () => {
+        // For that moment the launcher holds no backend, and kill() used to
+        // be a no-op then: the message ran on a session that was closing.
+        const { profileDir, queue, launcher, done } = await launchWithProfile()
+        writeFileSync(join(profileDir, 'cordis.patch.yml'), 'id: llm-pi-ai\n')
+        let releaseDisconnect!: () => void
+        harness.disconnectBlocker = new Promise<void>((resolve) => { releaseDisconnect = resolve })
+        queue.push('held while reloading', {})
+        await vi.waitFor(() => expect(harness.backends[0].disconnect).toHaveBeenCalled())
+        expect(harness.prompts).toEqual([])
+
+        await launcher.kill()
+        releaseDisconnect()
+        await new Promise((resolve) => { setTimeout(resolve, 400) })
+        queue.close()
+        await done
+
+        expect(harness.prompts).toEqual([])
+    })
+
 
     it.each(['continue', 'exit'] as const)('keeps queued model selection across Stop teardown before %s', async action => {
         harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
