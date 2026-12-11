@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from '@tanstack/react-router'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react'
 import { getSessionReplacementNavigation, PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { Toast } from '@/components/ui/Toast'
 import { useToast, type Toast as ToastData } from '@/lib/toast-context'
@@ -32,6 +32,20 @@ function ToastItem({ toast }: { toast: ToastData }) {
         }
     }, [toast, setToastPaused, showCompact])
     const updateTimer = () => setToastPaused(toast.id, hovered.current || focused.current)
+    const timerHandlers = {
+        onPointerEnter: (event: PointerEvent<HTMLElement>) => {
+            if (event.pointerType === 'touch') return
+            hovered.current = true
+            updateTimer()
+        },
+        onPointerLeave: () => { hovered.current = false; updateTimer() },
+        onFocus: () => { focused.current = true; updateTimer() },
+        onBlur: (event: FocusEvent<HTMLElement>) => {
+            if (event.currentTarget.contains(event.relatedTarget)) return
+            focused.current = false
+            updateTimer()
+        },
+    }
     const close = () => removeToast(toast.id)
     const openLegacyToast = () => {
         close()
@@ -49,6 +63,7 @@ function ToastItem({ toast }: { toast: ToastData }) {
             title={toast.body}
             className="pointer-events-auto min-h-8 max-w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 text-xs font-semibold text-[var(--app-link)] shadow-lg hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11"
             onClick={() => setCollapsed(false)}
+            {...timerHandlers}
         >{t('dialog.reopen.showStatus')}</button>
     }
     return (
@@ -80,18 +95,7 @@ function ToastItem({ toast }: { toast: ToastData }) {
             ) : undefined}
             className={explicitActions ? undefined : 'cursor-pointer'}
             onClick={explicitActions ? undefined : openLegacyToast}
-            onPointerEnter={event => {
-                if (event.pointerType === 'touch') return
-                hovered.current = true
-                updateTimer()
-            }}
-            onPointerLeave={() => { hovered.current = false; updateTimer() }}
-            onFocus={() => { focused.current = true; updateTimer() }}
-            onBlur={event => {
-                if (event.currentTarget.contains(event.relatedTarget)) return
-                focused.current = false
-                updateTimer()
-            }}
+            {...timerHandlers}
             closeLabel={t('dialog.reopen.dismiss')}
             onClose={canCollapse ? () => setCollapsed(true) : close}
         />

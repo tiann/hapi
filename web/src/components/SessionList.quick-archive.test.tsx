@@ -507,6 +507,64 @@ describe('reopen from the session list', () => {
         clearDraftAttachments(survivingId)
     })
 
+    it.each(['missing', 'merged again'] as const)('revalidates a replacement dropped by a list refresh during status recovery (%s)', async outcome => {
+        const targetId = 'status-replacement-dropped-from-list'
+        const survivorId = 'status-replacement-after-list-refresh'
+        const target: Session = { ...makeSession({ id: targetId }), namespace: 'default', seq: 0,
+            createdAt: 0, agentState: null, thinkingAt: 0, serviceTier: null, modelReasoningEffort: null,
+            metadata: { path: '/work/app', host: 'runner' } }
+        const getSession = vi.fn<ApiClient['getSession']>().mockResolvedValueOnce({ session: target })
+        if (outcome === 'missing') getSession.mockRejectedValueOnce(new ApiError('Session not found', 404))
+        else getSession.mockResolvedValueOnce({ session: { ...target, id: survivorId } })
+        const reopenSession = vi.fn(async () => { throw new TypeError('Connection lost') })
+        const { client, onSelect } = renderList([other, archived], { reopenSession, getSession }, other.id)
+        const moveAttachments = attachmentDrafts.moveDraftAttachments
+        let finishMove!: () => void
+        const pendingMove = new Promise<void>(resolve => { finishMove = resolve })
+        const move = vi.spyOn(attachmentDrafts, 'moveDraftAttachments').mockImplementationOnce(async (...args) => {
+            const moved = await moveAttachments(...args)
+            await pendingMove
+            return moved
+        })
+        client.setQueryData(queryKeys.sessions, { sessions: [other, target] })
+        clearComposerDraftSnapshot(archived.id)
+        forgetComposerDraftHandoff(archived.id)
+        saveDraft(archived.id, 'Draft during status recovery')
+        saveDraftAttachments(archived.id, [{ id: 'status-recovery-file', file: new File(['draft'], 'status.txt') }])
+        clearDraftAttachments(targetId)
+        clearDraftAttachments(survivorId)
+        try {
+            startReopen()
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Check status'))
+            act(() => toasts[0]?.action?.onClick())
+            await waitFor(async () => expect((await getDraftAttachments(targetId)).map(file => file.name)).toEqual(['status.txt']))
+            client.setQueryData(queryKeys.sessions, { sessions: [other] })
+            await act(async () => finishMove())
+            await waitFor(() => expect(toasts[0]).toMatchObject(outcome === 'missing'
+                ? { title: 'Reopen status unknown', sessionId: '', action: { label: 'Check status' } }
+                : { title: 'Session reopened', sessionId: survivorId }))
+
+            expect(move).toHaveBeenCalledTimes(outcome === 'missing' ? 1 : 2)
+            expect(getSession.mock.calls).toEqual(Array.from({ length: 2 }, () =>
+                [archived.id, { fresh: true, signal: expect.any(AbortSignal) }]))
+            const draftId = outcome === 'missing' ? archived.id : survivorId
+            expect(getDraft(draftId)).toBe('Draft during status recovery')
+            expect((await getDraftAttachments(draftId)).map(file => file.name)).toEqual(['status.txt'])
+            expect(getDraft(targetId)).toBe('')
+            expect(await getDraftAttachments(targetId)).toEqual([])
+            expect(onSelect).not.toHaveBeenCalled()
+            expect(reopenSession).toHaveBeenCalledOnce()
+        } finally {
+            finishMove()
+            forgetComposerDraftHandoff(archived.id)
+            for (const id of [archived.id, targetId, survivorId]) {
+                clearComposerDraftSnapshot(id)
+                saveDraft(id, '')
+                clearDraftAttachments(id)
+            }
+        }
+    })
+
     it.each(['resuming', 'quarantined'] as const)('keeps a draft on the source while a replacement is %s', async state => {
         const targetId = 'unconfirmed-replacement'
         const finalId = 'final-ready-replacement'

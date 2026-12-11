@@ -90,6 +90,32 @@ it('moves focus to the enter link when it replaces a focused checking action', (
     expect(link).toHaveFocus()
 })
 
+it('expires the reopen result after focus leaves the compact notice', () => {
+    vi.useFakeTimers()
+    function view(checking: boolean) {
+        return <I18nProvider><ToastProvider>
+            <Announce toast={checking
+                ? { title: 'Checking status…', body: 'My chat', sessionId: '', url: '', reopenFeedback: { key: 'source', checking: true } }
+                : { title: 'Session reopened', body: 'My chat', sessionId: 'target', url: '', reopenFeedback: { key: 'source' } }} />
+            <button type="button">Continue reading</button>
+            <ToastContainer />
+        </ToastProvider></I18nProvider>
+    }
+    const { rerender } = render(view(true))
+    const dismiss = screen.getByRole('button', { name: 'Dismiss' })
+    act(() => dismiss.focus())
+    fireEvent.click(dismiss)
+    expect(screen.getByRole('button', { name: 'Show reopen status' })).toHaveFocus()
+    act(() => screen.getByRole('button', { name: 'Continue reading' }).focus())
+    rerender(view(false))
+    expect(screen.getByRole('button', { name: 'Continue reading' })).toHaveFocus()
+    const result = screen.getByRole('link', { name: 'Enter session' })
+    act(() => vi.advanceTimersByTime(5999))
+    expect(result).toBeVisible()
+    act(() => vi.advanceTimersByTime(1))
+    expect(result).not.toBeInTheDocument()
+})
+
 it('clears notices on a connection change and rejects notices published by the old connection', () => {
     const connectionA = {}
     const connectionB = {}

@@ -377,19 +377,44 @@ export function useSessionActions(
             let statusRead: { session: Session; canAnnounce: boolean }
             try {
                 statusRead = await withReopenLiveUpdates(queryClient, async updates => {
-                    let session = await readReopenTarget(sessionId)
-                    const removedId = session.id
-                    const removal = updates.get(removedId)?.removal
-                    if (removal) session = await revalidateRemovedReopenTarget(sessionId)
-                    const checkedRemoval = session.id === removedId ? removal : undefined
-                    if (session.id !== sessionId && updates.get(session.id)?.removal === checkedRemoval && isCurrentConnection()) {
-                        resolveReopenRoute(sessionId, session.id)
+                    let removedTarget: { id: string; removal: symbol | undefined } | undefined
+                    for (const rechecking of [false, true]) {
+                        const listBeforeRead = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
+                        const session: Session = await (rechecking ? revalidateRemovedReopenTarget(sessionId) : readReopenTarget(sessionId))
+                        const targetId = session.id
+                        const checkedRemoval = removedTarget && removedTarget.id === targetId ? removedTarget.removal : undefined
+                        let lastList = listBeforeRead
+                        let wasListed = lastList?.sessions.some(row => row.id === targetId) ?? false
+                        let droppedFromList = false
+                        const targetRemoved = () => {
+                            if (updates.get(targetId)?.removal !== checkedRemoval || droppedFromList) return true
+                            const list = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
+                            if (targetId === sessionId || !list || list === lastList) return false
+                            // An absent row can precede the replacement's first appearance.
+                            // Only a disappearance from the list calls for another fresh read.
+                            lastList = list
+                            const listed = list.sessions.some(row => row.id === targetId)
+                            droppedFromList = wasListed && !listed
+                            wasListed = listed
+                            return droppedFromList
+                        }
+                        if (!isCurrentConnection()) throw new Error('Connection changed')
+                        if (!targetRemoved()) {
+                            if (targetId !== sessionId) resolveReopenRoute(sessionId, targetId)
+                            const needsReadiness = () => isReopenStillStarting(classifyReopenStatus(applyReopenLiveUpdate(session, updates)))
+                            try {
+                                const canAnnounce = needsReadiness()
+                                    ? !archives.has(targetId)
+                                    : await preserveReplacementDraft(sessionId, targetId, archives, updates, checkedRemoval, () =>
+                                        targetRemoved() || needsReadiness())
+                                return { session: applyReopenLiveUpdate(session, updates), canAnnounce }
+                            } catch (error) {
+                                if (!isCurrentConnection() || !targetRemoved()) throw error
+                            }
+                        }
+                        removedTarget = { id: targetId, removal: updates.get(targetId)?.removal }
                     }
-                    const needsReadiness = () => isReopenStillStarting(classifyReopenStatus(applyReopenLiveUpdate(session, updates)))
-                    const canAnnounce = needsReadiness()
-                        ? !archives.has(session.id)
-                        : await preserveReplacementDraft(sessionId, session.id, archives, updates, checkedRemoval, needsReadiness)
-                    return { session: applyReopenLiveUpdate(session, updates), canAnnounce }
+                    throw new ReopenResponseError(new Error('Replacement removed during reopen verification'))
                 })
             } catch (error) {
                 if (archives.has(sessionId)) return null
