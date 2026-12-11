@@ -314,6 +314,7 @@ export default {
   'session.time.referent.lastActivity': 'Последняя активность {time}',
   'session.time.referent.stopped': 'Остановлено {time}',
   'session.time.referent.imported': 'Импортировано из Codex {time}',
+  'session.time.referent.blockedSince': 'Заблокировано с {time}',
   'session.time.visible.stopped': 'стоп {time}',
   'session.time.visible.imported': 'имп {time}',
   'session.cursorMigration.banner.title': 'Обновление сессии Cursor',

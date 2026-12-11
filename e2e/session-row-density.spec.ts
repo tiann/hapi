@@ -134,6 +134,14 @@ test.describe('session row density geometry (#2891)', () => {
         expect(scheduleCls ?? '').toContain('left-0')
         expect(scheduleCls ?? '').not.toMatch(/(?:^|\s)right-0(?:\s|$)/)
         expect(permissionCls ?? '').toContain('right-0')
+        // Row focus must actually paint the bubbles (not clip them to zero size).
+        await expect(scheduleTip).toBeVisible()
+        await expect(permissionTip).toBeVisible()
+        const scheduleBox = await scheduleTip.boundingBox()
+        const permissionBox = await permissionTip.boundingBox()
+        expect(scheduleBox && permissionBox).toBeTruthy()
+        expect(scheduleBox!.height).toBeGreaterThan(8)
+        expect(permissionBox!.height).toBeGreaterThan(8)
         // Archive is reachable on keyboard focus without covering the PR chip.
         const archive = row.getByRole('button', { name: /archive/i })
         await expect(archive).toBeVisible()

@@ -366,6 +366,7 @@ export default {
   'session.time.referent.lastActivity': '最終アクティビティ {time}',
   'session.time.referent.stopped': '停止 {time}',
   'session.time.referent.imported': 'Codex からインポート {time}',
+  'session.time.referent.blockedSince': '{time} からブロック',
   'session.time.visible.stopped': '停 {time}',
   'session.time.visible.imported': '取込 {time}',
   'session.cursorMigration.banner.title': 'Cursor セッションをアップグレード中',

@@ -211,7 +211,8 @@ describe('SessionRowSummary density', () => {
         expect(badge.className).not.toContain('shrink-0')
         const metaTrail = container.querySelector('.session-row-meta .ml-auto')
         expect(metaTrail?.className ?? '').toContain('min-w-0')
-        expect(metaTrail?.className ?? '').toContain('overflow-hidden')
+        // No overflow-hidden on the trail — that clips permission/schedule tips.
+        expect(metaTrail?.className ?? '').not.toContain('overflow-hidden')
         expect(metaTrail?.textContent ?? '').toContain('12/120')
         const todo = Array.from(metaTrail?.querySelectorAll('span') ?? []).find((el) =>
             (el.textContent ?? '').includes('12/120')

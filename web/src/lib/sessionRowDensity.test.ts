@@ -7,6 +7,7 @@ import {
     SESSION_ROW_TITLE_MIN_REM,
     SESSION_ROW_TITLE_MIN_SHARE,
     sessionRowTimeReferent,
+    sessionRowTimeTitle,
     sessionRowVisibleAge,
     shouldShowSessionRowAge,
 } from './sessionRowDensity'
@@ -151,6 +152,18 @@ describe('sessionRowDensity relative time', () => {
         expect(shouldShowSessionRowAge({ thinking: true, unread: false })).toBe(true)
         expect(shouldShowSessionRowAge({ thinking: true, unread: true })).toBe(true)
         expect(shouldShowSessionRowAge({ thinking: false, unread: false })).toBe(true)
+    })
+
+    it('appends blocked-since to the age tooltip when the blocker started earlier', () => {
+        const t = (key: string, params?: Record<string, string | number>) => {
+            if (key === 'session.time.referent.lastActivity') return `Last activity ${params?.time}`
+            if (key === 'session.time.referent.blockedSince') return `Blocked since ${params?.time}`
+            return key
+        }
+        expect(sessionRowTimeTitle('lastActivity', 'Dec 1, 2026, 10:00 AM', t, 'Dec 1, 2026, 9:00 AM'))
+            .toBe('Last activity Dec 1, 2026, 10:00 AM · Blocked since Dec 1, 2026, 9:00 AM')
+        expect(sessionRowTimeTitle('lastActivity', 'Dec 1, 2026, 10:00 AM', t, null))
+            .toBe('Last activity Dec 1, 2026, 10:00 AM')
     })
 
 })

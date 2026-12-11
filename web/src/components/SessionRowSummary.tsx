@@ -239,7 +239,8 @@ export function SessionRowSummary(props: {
     })
     const timeStamp = getSessionTimeStamp(s, importedAt, showStoppedTime)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
-    const timeTitle = sessionRowTimeTitle(timeReferent, timeAbsolute, t)
+    const blockedSinceAbsolute = blocked ? formatAbsoluteDateTime(blocked.at) : null
+    const timeTitle = sessionRowTimeTitle(timeReferent, timeAbsolute, t, blockedSinceAbsolute)
     const attachedJob = s.attachedJob?.status === 'running' ? s.attachedJob : null
     const jobStale = attachedJob ? isAttachedJobStale(attachedJob, nowMs) : false
     const jobFraction = attachedJob ? attachedJobFraction(attachedJob) : null
@@ -429,10 +430,11 @@ export function SessionRowSummary(props: {
                     ) : (
                         <div className="min-w-0 flex-1" />
                     )}
-                    {/* min-w-0: trail yields inside the PR reserve instead of
-                        painting todo digits under the absolute chip. Icons stay
-                        shrink-0; todos truncate (contract sacrifice #5). */}
-                    <div className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-1 overflow-hidden text-xs">
+                    {/* min-w-0: trail yields inside the PR reserve. Do not put
+                        overflow-hidden on this wrapper — it clips permission /
+                        schedule HoverTooltips. Icons stay shrink-0; only the
+                        todo text truncates (contract sacrifice #5). */}
+                    <div className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-1 text-xs">
                         {/* Permission + schedule live on the meta trail so the
                             title cluster cannot spill into Archive/Unpin. */}
                         {requestKind && urgentAttention && nestedTooltips && attentionId ? (

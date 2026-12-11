@@ -421,6 +421,7 @@ export default {
   'session.time.referent.lastActivity': 'Last activity {time}',
   'session.time.referent.stopped': 'Stopped {time}',
   'session.time.referent.imported': 'Imported from Codex {time}',
+  'session.time.referent.blockedSince': 'Blocked since {time}',
   'session.time.visible.stopped': 'stop {time}',
   'session.time.visible.imported': 'import {time}',
   'session.cursorMigration.banner.title': 'Upgrading Cursor session',

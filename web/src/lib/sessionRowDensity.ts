@@ -115,10 +115,17 @@ export function sessionRowVisibleAge(opts: {
 export function sessionRowTimeTitle(
     referent: SessionRowTimeReferent,
     absolute: string | null,
-    t: (key: string, params?: Record<string, string | number>) => string
+    t: (key: string, params?: Record<string, string | number>) => string,
+    blockedSinceAbsolute?: string | null,
 ): string | undefined {
     if (!absolute) return undefined
-    if (referent === 'stoppedAt') return t('session.time.referent.stopped', { time: absolute })
-    if (referent === 'importedFromCodex') return t('session.time.referent.imported', { time: absolute })
-    return t('session.time.referent.lastActivity', { time: absolute })
+    const label = referent === 'stoppedAt'
+        ? t('session.time.referent.stopped', { time: absolute })
+        : referent === 'importedFromCodex'
+            ? t('session.time.referent.imported', { time: absolute })
+            : t('session.time.referent.lastActivity', { time: absolute })
+    if (blockedSinceAbsolute) {
+        return `${label} · ${t('session.time.referent.blockedSince', { time: blockedSinceAbsolute })}`
+    }
+    return label
 }

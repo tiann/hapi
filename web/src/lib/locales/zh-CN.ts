@@ -421,6 +421,7 @@ export default {
   'session.time.referent.lastActivity': '最近活动 {time}',
   'session.time.referent.stopped': '已停止 {time}',
   'session.time.referent.imported': '从 Codex 导入 {time}',
+  'session.time.referent.blockedSince': '自 {time} 起阻塞',
   'session.time.visible.stopped': '停 {time}',
   'session.time.visible.imported': '导入 {time}',
   'session.cursorMigration.banner.title': '正在升级 Cursor 会话',
