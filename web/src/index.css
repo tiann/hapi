@@ -146,7 +146,9 @@
     --app-divider: rgba(205, 214, 244, 0.1);
     --app-subtle-bg: rgba(205, 214, 244, 0.05);
     --app-code-bg: #181825;
-    --app-inline-code-bg: #313244;
+    /* surface1 (one step up from the reasoning-card fill) so inline-code chips
+     * separate from prose at phone width instead of dissolving into it. */
+    --app-inline-code-bg: #45475a;
 
     /* Diff colors (dark) — Mocha green/red tints */
     --app-diff-added-bg: rgba(166, 227, 161, 0.14);

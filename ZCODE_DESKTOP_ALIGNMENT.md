@@ -268,3 +268,26 @@ P1-P4 让内容跑通;§8 让壳长得像桌面。
 - `Yolo` 权限红偏饱和(可 tone 到 Mocha red 低强调)
 - 消息流 `--content-max-w` 960/1200 vs 桌面 576-900(仅宽屏桌面端浏览受影响;手机全宽无差)
 - 聊天头/会话行两线结构/分隔 small-caps(结构差异,两侧各自洽成)
+
+### 8.5 Batch 3 精修 + 手机宽度验证(23:5x)
+
+手机宽度(400×850)strata 复核暴露真回归点,Batch 3 修:
+
+| 项 | 改动 | 文件 |
+|---|---|---|
+| reasoning/tool 内联 code chip 对比 | `--app-inline-code-bg` #313244→**#45475a**(surface1 提一步) | index.css dark |
+| 权限 tone 主题化 | StatusBar `PERMISSION_TONE_CLASSES` warning/danger `text-amber-500`/`text-red-500` → `--app-badge-warning-text`/`--app-badge-error-text`(Yolo=Mocha 红 #f38ba8) | StatusBar.tsx |
+
+探针验证:chipBg rgb(69,71,90)=#45475a / chipFg #f5c2e7 / **yoloColor rgb(243,139,168)=#f38ba8**。strata:「both fixes landed,no more dissolve,clean tri-tone,Mocha coherence solid」。info tone 保留 text-blue-500(双模式皆可)。
+
+手机宽度结论:列表全宽无溢出 ✓;聊天流间距最强 ✓;header 4 动作+会话状态条 ≈120px 固定 chrome(desktop header 贴 phone);composer 9 控件临界;tool 卡右缘 meta 不列对齐;send fill 模式 squircle(设计取舍)。
+
+**Batch 4 候选**(手机 UX/结构,风险较高,缓做):
+- chip 换行 jagged(长 token 断连字符)→ chips 内 `overflow-wrap:anywhere`
+- header 动作折叠(doc/list→kebab)+ title min-width
+- composer overflow 折叠(⚙/🕘/⏹→overflow)+ 橙 FUE tab→icon 内 dot
+- tool 卡右缘状态列定宽对齐
+- 会话状态卡顶 edge clip(滚动容器首卡 padding)
+- composer 图标行 side gutter +4px
+- send fill `rounded-r-[20px]` squircle vs 桌面圆
+- content-max-w 960/1200 vs 桌面 576-900(仅宽屏)
