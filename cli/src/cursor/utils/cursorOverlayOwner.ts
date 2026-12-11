@@ -46,11 +46,24 @@ function readLinuxIdentity(pid: number): ProcessIdentity | null {
     }
 }
 
+/**
+ * macOS `ps -o lstart=` prints local time and locale-dependent month names.
+ * The installer and the MCP child can inherit different TZ or locale values,
+ * so both probes pin the same zone and locale before comparing start strings.
+ */
+export const PS_IDENTITY_PROBE_ENV = {
+    TZ: 'UTC',
+    LC_ALL: 'C',
+    LANG: 'C',
+    LC_TIME: 'C',
+} as const
+
 function readPsIdentity(pid: number): ProcessIdentity | null {
     try {
         const out = execFileSync('ps', ['-o', 'ppid=', '-o', 'lstart=', '-p', String(pid)], {
             encoding: 'utf8',
             timeout: 2000,
+            env: { ...process.env, ...PS_IDENTITY_PROBE_ENV },
         }).trim()
         const match = out.match(/^(\d+)\s+(.+)$/)
         if (!match) return null
@@ -158,6 +171,39 @@ function isProcessAlive(pid: number): boolean {
     }
 }
 
+function isZombieProcess(pid: number): boolean {
+    if (process.platform !== 'linux') return false
+    try {
+        const raw = readFileSync(`/proc/${pid}/stat`, 'utf8')
+        const close = raw.lastIndexOf(')')
+        if (close < 0) return false
+        const state = raw.slice(close + 2).trim().split(/\s+/)[0]
+        return state === 'Z'
+    } catch {
+        return false
+    }
+}
+
+/**
+ * True when the recorded overlay owner generation is still the live process.
+ * Used at call time after the startup ancestry decision. This re-reads only
+ * the owner identity, not the ancestor walk, so an orphaned bridge cannot
+ * read the credential after that owner exits or the pid is reused.
+ */
+export function overlayOwnerGenerationStillLive(options: {
+    overlayPid: number
+    recordedStart: string
+}): boolean {
+    const overlayPid = options.overlayPid
+    const recordedStart = options.recordedStart.trim()
+    if (!Number.isSafeInteger(overlayPid) || overlayPid <= 0 || !recordedStart) {
+        return false
+    }
+    if (!isProcessAlive(overlayPid) || isZombieProcess(overlayPid)) return false
+    const live = readIdentity(overlayPid)
+    return Boolean(live && live.start === recordedStart && isProcessAlive(overlayPid))
+}
+
 /**
  * True only when overlayPid is alive, is this exact recorded process, and is
  * an ancestor of the current process. The current process itself does not count.
@@ -228,7 +274,9 @@ export function readConfiguredOverlayHome(): string | null {
  *
  * Callers that advertise and later handle display_links should resolve this
  * once at bridge startup and reuse that decision. A CIM identity query starts
- * PowerShell, and the owning process cannot change under a live bridge.
+ * PowerShell, so the ancestor walk is not repeated on every call. Call time
+ * still rechecks that the recorded owner generation is live, because an MCP
+ * helper can survive the owning process.
  */
 export function overlayOwnerAllowsDisplayLinks(bridgeSessionId: string | null): boolean {
     if (!bridgeSessionId) return false

@@ -41,7 +41,11 @@ import {
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
-import { overlayOwnerAllowsDisplayLinks, readConfiguredOverlayHome } from '@/cursor/utils/cursorOverlayOwner';
+import {
+  overlayOwnerAllowsDisplayLinks,
+  overlayOwnerGenerationStillLive,
+  readConfiguredOverlayHome,
+} from '@/cursor/utils/cursorOverlayOwner';
 import {
   DISPLAY_LINKS_MCP_AUTH_ARG,
   ensureDisplayLinksToken,
@@ -138,9 +142,12 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
     // is the sibling CLI, and a bare Cursor has no owning CLI ancestor.
     const stampedOrigin = process.env.HAPI_CURSOR_ORIGIN_SESSION_ID?.trim() || null;
     // Resolve ancestry once at bridge startup and keep that decision for this
-    // bridge's lifetime. A CIM identity query starts PowerShell, so repeating
-    // it on every display_links call would pay that cost again. The owning
-    // process cannot change under a live bridge, so there is nothing to re-query.
+    // bridge's lifetime. A CIM identity query starts PowerShell, so the
+    // ancestor walk is not repeated on every display_links call. Call time
+    // still rechecks the recorded owner generation, because an MCP helper can
+    // survive the owning process after an OOM or a process-only kill.
+    const overlayOwnerPid = Number(process.env.HAPI_MCP_OVERLAY_PID?.trim() ?? '')
+    const overlayOwnerStart = process.env.HAPI_MCP_OVERLAY_PID_START?.trim() ?? ''
     const overlayOwnerAllowed = stampedOrigin
         ? false
         : overlayOwnerAllowsDisplayLinks(bridgeSessionId);
@@ -461,7 +468,13 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                   // Do not fall back to HAPI_SESSION_ID, $HOME, or the default home.
                   let homeDir: string | undefined
                   if (!stampedOrigin) {
-                    if (!overlayOwnerAllowed) {
+                    if (
+                    !overlayOwnerAllowed
+                    || !overlayOwnerGenerationStillLive({
+                      overlayPid: overlayOwnerPid,
+                      recordedStart: overlayOwnerStart,
+                    })
+                  ) {
                       return {
                         content: [{
                           type: 'text' as const,

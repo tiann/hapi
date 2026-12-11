@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { spawn, type ChildProcess } from 'node:child_process'
+import type { Readable, Writable } from 'node:stream'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readProcessStartTime } from '@/cursor/utils/cursorOverlayOwner'
 
 type ToolHandler = (args: Record<string, unknown>) => Promise<unknown>
 
@@ -357,9 +362,15 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
     })
 
     function processStartTime(pid: number): string {
-        const raw = readFileSync(`/proc/${pid}/stat`, 'utf8')
-        const rest = raw.slice(raw.lastIndexOf(')') + 2).split(' ')
-        return rest[19] ?? ''
+        return readProcessStartTime(pid) ?? ''
+    }
+
+    function spawnIdleChild(): ChildProcess {
+        return spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    }
+
+    function mismatchedStart(start: string): string {
+        return `${start}-recycled`
     }
 
     function restoreOverlayEnv(previous: {
@@ -448,7 +459,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             start: process.env.HAPI_MCP_OVERLAY_PID_START,
             home: process.env.HAPI_MCP_OVERLAY_HOME,
         }
-        const child = spawn('sleep', ['30'], { stdio: 'ignore' })
+        const child = spawnIdleChild()
         delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
         try {
             expect(child.pid).toBeTypeOf('number')
@@ -481,7 +492,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         }
         delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
         process.env.HAPI_MCP_OVERLAY_PID = String(process.ppid)
-        process.env.HAPI_MCP_OVERLAY_PID_START = String(Number(processStartTime(process.ppid)) + 1)
+        process.env.HAPI_MCP_OVERLAY_PID_START = mismatchedStart(processStartTime(process.ppid))
         process.env.HAPI_MCP_OVERLAY_HOME = '/tmp/Jane Doe/.hapi'
         try {
             await runHappyMcpStdioBridge([
@@ -522,7 +533,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 sessionId,
             ])
             expect(harness.tools.has(toolName)).toBe(true)
-            process.env.HAPI_MCP_OVERLAY_PID_START = String(Number(processStartTime(process.ppid)) + 1)
+            process.env.HAPI_MCP_OVERLAY_PID_START = mismatchedStart(processStartTime(process.ppid))
             const handler = harness.tools.get(toolName)
             await expect(handler?.({
                 urls: [{ href: 'https://example.com/cached-ancestry' }],
@@ -536,6 +547,144 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             restoreOverlayEnv(previous)
         }
     })
+
+    it('does not read the credential after the overlay owner ends', async () => {
+        const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        const home = mkdtempSync(join(tmpdir(), 'hapi overlay owner '))
+        const cliEntry = join(import.meta.dirname, '..', 'index.ts')
+        const ownerScript = join(home, 'owner.mjs')
+        writeFileSync(ownerScript, `
+import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+let buf = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buf += chunk
+  const nl = buf.indexOf('\\n')
+  if (nl < 0 || process.env.HAPI_OWNER_STARTED === '1') return
+  process.env.HAPI_OWNER_STARTED = '1'
+  const start = buf.slice(0, nl)
+  const child = spawn('bun', [process.env.HAPI_BRIDGE_ENTRY, 'mcp', '--url', process.env.HAPI_BRIDGE_URL, '--tools', process.env.HAPI_BRIDGE_TOOL, '--hapi-session-id', process.env.HAPI_BRIDGE_SESSION], {
+    stdio: [3, 4, 2],
+    env: {
+      ...process.env,
+      HAPI_MCP_OVERLAY_PID: String(process.pid),
+      HAPI_MCP_OVERLAY_PID_START: start,
+      HAPI_MCP_OVERLAY_HOME: process.env.HAPI_BRIDGE_HOME,
+    },
+  })
+  writeFileSync(process.env.HAPI_BRIDGE_PID_FILE, String(child.pid))
+  child.on('exit', (code) => process.exit(code ?? 0))
+})
+setInterval(() => {}, 1000)
+`)
+        const hits: string[] = []
+        const server = createServer((req, res) => {
+            hits.push(req.url ?? '')
+            res.statusCode = 500
+            res.end('unexpected')
+        })
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+        const address = server.address()
+        const port = typeof address === 'object' && address ? address.port : 0
+        const owner = spawn(process.execPath, [ownerScript], {
+            stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
+            env: {
+                ...process.env,
+                HAPI_BRIDGE_ENTRY: cliEntry,
+                HAPI_BRIDGE_URL: `http://127.0.0.1:${port}/`,
+                HAPI_BRIDGE_TOOL: toolName,
+                HAPI_BRIDGE_SESSION: sessionId,
+                HAPI_BRIDGE_HOME: home,
+                HAPI_BRIDGE_PID_FILE: join(home, 'bridge.pid'),
+                HAPI_CURSOR_ORIGIN_SESSION_ID: '',
+            },
+        })
+        const bridgeOut = owner.stdio[4] as Readable | null
+        const bridgeIn = owner.stdio[3] as Writable | null
+        const lines: string[] = []
+        let pending = ''
+        bridgeOut?.setEncoding('utf8')
+        bridgeOut?.on('data', (chunk: string) => {
+            pending += chunk
+            let idx = pending.indexOf('\n')
+            while (idx >= 0) {
+                lines.push(pending.slice(0, idx))
+                pending = pending.slice(idx + 1)
+                idx = pending.indexOf('\n')
+            }
+        })
+        const waitForId = async (id: number, timeoutMs = 15000): Promise<Record<string, unknown>> => {
+            const start = Date.now()
+            while (Date.now() - start < timeoutMs) {
+                for (const line of lines) {
+                    try {
+                        const msg = JSON.parse(line) as { id?: number }
+                        if (msg.id === id) return msg as Record<string, unknown>
+                    } catch {
+                        // Ignore incomplete or non-JSON bridge output.
+                    }
+                }
+                await new Promise((resolve) => setTimeout(resolve, 40))
+            }
+            throw new Error(`timed out waiting for MCP response ${id}: ${lines.join(' | ')} stderr=${''}`)
+        }
+        try {
+            expect(owner.pid).toBeTypeOf('number')
+            const start = readProcessStartTime(owner.pid!)
+            expect(start).toBeTruthy()
+            owner.stdin?.write(`${start}\n`)
+            bridgeIn?.write(`${JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'initialize',
+                params: {
+                    protocolVersion: '2024-11-05',
+                    capabilities: {},
+                    clientInfo: { name: 'owner-death', version: '0' },
+                },
+            })}\n`)
+            await waitForId(1)
+            bridgeIn?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`)
+            bridgeIn?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`)
+            const listed = await waitForId(2)
+            const tools = ((listed.result as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map((tool) => tool.name)
+            expect(tools).toContain(toolName)
+            const exited = new Promise<void>((resolve) => owner.once('exit', () => resolve()))
+            owner.kill('SIGTERM')
+            await exited
+            bridgeIn?.write(`${JSON.stringify({
+                jsonrpc: '2.0',
+                id: 3,
+                method: 'tools/call',
+                params: {
+                    name: toolName,
+                    arguments: {
+                        urls: [{ href: 'https://example.com/owner-ended', title: 'Owner ended' }],
+                        sessionId,
+                    },
+                },
+            })}\n`)
+            const called = await waitForId(3)
+            const result = called.result as { isError?: boolean; content?: Array<{ text?: string }> } | undefined
+            expect(result?.isError).toBe(true)
+            expect(result?.content?.[0]?.text ?? '').toContain('withheld')
+            expect(existsSync(join(home, 'sessions', sessionId, 'display-links.token'))).toBe(false)
+            expect(hits).toEqual([])
+        } finally {
+            if (owner.exitCode === null && owner.signalCode === null) owner.kill('SIGTERM')
+            const pidFile = join(home, 'bridge.pid')
+            if (existsSync(pidFile)) {
+                const bridgePid = Number(readFileSync(pidFile, 'utf8').trim())
+                if (Number.isSafeInteger(bridgePid) && bridgePid > 0) {
+                    try { process.kill(bridgePid, 'SIGTERM') } catch { /* already exited */ }
+                }
+            }
+            await new Promise<void>((resolve) => server.close(() => resolve()))
+            rmSync(home, { recursive: true, force: true })
+        }
+    }, 20000)
 
     it('refuses display_links without a bound session id', async () => {
         const previous = process.env.HAPI_SESSION_ID

@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { resolveHapiHomeDir } from '@/configuration';
+import { readProcessStartTime } from './cursorOverlayOwner';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import {
@@ -233,7 +234,7 @@ describe('installCursorMcpOverlay', () => {
             args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
             env: {
                 [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
-                HAPI_MCP_OVERLAY_PID_START: expect.stringMatching(/^\d+$/),
+                HAPI_MCP_OVERLAY_PID_START: readProcessStartTime(process.pid),
                 [HAPI_MCP_OVERLAY_HOME_ENV]: resolveHapiHomeDir(),
             },
         });
@@ -332,7 +333,7 @@ describe('installCursorMcpOverlay', () => {
             args: ['mcp', '--url', 'http://127.0.0.1:2222/'],
             env: {
                 [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
-                HAPI_MCP_OVERLAY_PID_START: expect.stringMatching(/^\d+$/),
+                HAPI_MCP_OVERLAY_PID_START: readProcessStartTime(process.pid),
                 [HAPI_MCP_OVERLAY_HOME_ENV]: resolveHapiHomeDir(),
             },
         });

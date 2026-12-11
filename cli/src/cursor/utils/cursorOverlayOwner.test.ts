@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -7,11 +7,17 @@ import {
     HAPI_MCP_OVERLAY_PID_START_ENV,
     isOverlayOwnerAncestor,
     overlayOwnerAllowsDisplayLinks,
+    overlayOwnerGenerationStillLive,
     parentPredatesOrEqualsChild,
     parseWindowsProcessIdentity,
+    PS_IDENTITY_PROBE_ENV,
     readConfiguredOverlayHome,
     readProcessStartTime,
 } from './cursorOverlayOwner'
+
+function spawnIdleChild(): ChildProcess {
+    return spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+}
 
 describe('cursor overlay owner ancestry', () => {
     const previousHome = process.env[HAPI_MCP_OVERLAY_HOME_ENV]
@@ -29,8 +35,34 @@ describe('cursor overlay owner ancestry', () => {
 
     it('reads a stable start time for the current process', () => {
         const start = readProcessStartTime(process.pid)
-        expect(start).toMatch(/^\d+$/)
+        expect(start).toBeTruthy()
         expect(readProcessStartTime(process.pid)).toBe(start)
+        if (process.platform === 'linux') expect(start).toMatch(/^\d+$/)
+        if (process.platform === 'win32') expect(Number.isNaN(Date.parse(start!))).toBe(false)
+    })
+
+    it('keeps process start markers stable when TZ changes', () => {
+        const previous = process.env.TZ
+        try {
+            process.env.TZ = 'Pacific/Honolulu'
+            const first = readProcessStartTime(process.pid)
+            process.env.TZ = 'Asia/Tokyo'
+            const second = readProcessStartTime(process.pid)
+            expect(first).toBeTruthy()
+            expect(second).toBe(first)
+        } finally {
+            if (previous === undefined) delete process.env.TZ
+            else process.env.TZ = previous
+        }
+    })
+
+    it('pins macOS ps probes to UTC and the C locale', () => {
+        expect(PS_IDENTITY_PROBE_ENV).toEqual({
+            TZ: 'UTC',
+            LC_ALL: 'C',
+            LANG: 'C',
+            LC_TIME: 'C',
+        })
     })
 
     it('accepts a live ancestor whose recorded start time still matches', () => {
@@ -44,7 +76,7 @@ describe('cursor overlay owner ancestry', () => {
     })
 
     it('rejects a live process that is not an ancestor', async () => {
-        const child = spawn('sleep', ['30'], { stdio: 'ignore' })
+        const child = spawnIdleChild()
         try {
             expect(child.pid).toBeTypeOf('number')
             const start = readProcessStartTime(child.pid!)
@@ -64,7 +96,7 @@ describe('cursor overlay owner ancestry', () => {
         expect(start).toBeTruthy()
         expect(isOverlayOwnerAncestor({
             overlayPid: ownerPid,
-            recordedStart: String(Number(start) + 1),
+            recordedStart: `${start}-recycled`,
         })).toBe(false)
     })
 
@@ -73,6 +105,35 @@ describe('cursor overlay owner ancestry', () => {
             overlayPid: 2_147_483_646,
             recordedStart: '1',
         })).toBe(false)
+    })
+
+    it('reports the recorded owner generation live only while that process remains', async () => {
+        const child = spawnIdleChild()
+        try {
+            expect(child.pid).toBeTypeOf('number')
+            const start = readProcessStartTime(child.pid!)
+            expect(start).toBeTruthy()
+            expect(overlayOwnerGenerationStillLive({
+                overlayPid: child.pid!,
+                recordedStart: start!,
+            })).toBe(true)
+            const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+            child.kill('SIGTERM')
+            await exited
+            expect(overlayOwnerGenerationStillLive({
+                overlayPid: child.pid!,
+                recordedStart: start!,
+            })).toBe(false)
+        } finally {
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+        }
+    })
+
+    it('reads native Windows process identity when running on Windows', () => {
+        if (process.platform !== 'win32') return
+        const start = readProcessStartTime(process.pid)
+        expect(start).toBeTruthy()
+        expect(Number.isNaN(Date.parse(start!))).toBe(false)
     })
 
     it('reads the absolute overlay home recorded by the owning CLI', () => {
