@@ -1,5 +1,4 @@
-import { spawn } from 'node:child_process'
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import { grokSubprocess, requireGrokExecutable, resolveNewGrokCommand } from '@/agent/grokCommand'
 import { asString, isObject } from '@hapi/protocol'
 import type { GrokModelSummary, GrokModelsResponse, GrokReasoningEffortOption } from '@hapi/protocol/apiTypes'
 import { AcpStdioTransport } from '@/agent/backends/acp/AcpStdioTransport'
@@ -106,12 +105,12 @@ export function parseGrokInitializeModels(response: unknown): {
     return { availableModels, currentModelId, autoPermissionModeSupported }
 }
 
-async function runGrokModelsCliProbe(cwd: string): Promise<ListGrokModelsForCwdResponse> {
+async function runGrokModelsCliProbe(cwd: string, command: string): Promise<ListGrokModelsForCwdResponse> {
     return await new Promise((resolve, reject) => {
-        const child = spawn(getAgentLaunchCommand('grok'), buildGrokModelsArgs(cwd), {
+        const { spawn } = grokSubprocess(command)
+        const child = spawn(command, buildGrokModelsArgs(cwd), {
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
-            shell: process.platform === 'win32',
             windowsHide: process.platform === 'win32'
         })
         let stdout = ''
@@ -151,11 +150,13 @@ async function runGrokModelsCliProbe(cwd: string): Promise<ListGrokModelsForCwdR
 }
 
 async function runGrokModelsProbe(cwd: string): Promise<ListGrokModelsForCwdResponse> {
-    // The primary ACP probe also uses shell mode on Windows through AcpStdioTransport.
     assertSafeWindowsShellArg(cwd, 'cwd')
+    // The New Session picker lists models for the CLI a new chat would use.
+    const command = resolveNewGrokCommand()?.executable ?? requireGrokExecutable()
     const transport = await AcpStdioTransport.create({
-        command: getAgentLaunchCommand('grok'),
+        command,
         args: ['--cwd', cwd, 'agent', '--reasoning-effort', 'low', 'stdio'],
+        spawnProcess: grokSubprocess(command).spawn,
         env: Object.fromEntries(
             Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)
         )
@@ -202,7 +203,7 @@ async function runGrokModelsProbe(cwd: string): Promise<ListGrokModelsForCwdResp
     } finally {
         await transport.close().catch(() => undefined)
     }
-    return await runGrokModelsCliProbe(cwd)
+    return await runGrokModelsCliProbe(cwd, command)
 }
 
 export async function listGrokModelsForCwd(cwd: string): Promise<ListGrokModelsForCwdResponse> {

@@ -29,6 +29,7 @@ export type SpawnWithAbortOptions = {
     includeCause?: boolean;
     logExit?: boolean;
     shell?: SpawnOptions['shell'];
+    spawnProcess?: typeof import('node:child_process').spawn;
     stdio?: StdioOptions;
     windowsHide?: SpawnOptions['windowsHide'];
 };
@@ -49,7 +50,8 @@ export async function spawnWithAbort(options: SpawnWithAbortOptions): Promise<vo
         // built-in abort handling only kills the direct child, not grandchildren.
         // Instead, we handle abort ourselves using killProcessByChildProcess which
         // kills the entire process tree to prevent orphan processes.
-        const child = spawn(options.command, options.args, {
+        const spawnProcess = options.spawnProcess ?? spawn;
+        const child = spawnProcess(options.command, options.args, {
             stdio,
             cwd: options.cwd,
             env: options.env,

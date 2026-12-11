@@ -10,6 +10,7 @@ import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { resolveGrokExecutable, resolveNewGrokCommand } from './grokCommand'
 
 type LaunchEnvironment = Record<string, string | undefined>
 type LaunchContext = 'runner' | 'terminal'
@@ -93,7 +94,10 @@ export function getAgentAvailability(
         }
     }
 
-    if (hasResolvableCommand(spec, env)) {
+    const available = agent === 'grok'
+        ? resolveGrokExecutable(spec.command, env) ?? resolveNewGrokCommand(env)
+        : hasResolvableCommand(spec, env)
+    if (available) {
         return { agent, available: true }
     }
     return {

@@ -16,6 +16,7 @@ import {
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter'
 import { getInvokedCwd } from '@/utils/invokedCwd'
+import { requireGrokExecutable, resolveNewGrokCommand } from '@/agent/grokCommand'
 
 export async function runGrok(opts: {
     startedBy?: 'runner' | 'terminal'
@@ -36,6 +37,7 @@ export async function runGrok(opts: {
 
     logger.debug(`[grok] Starting with options: startedBy=${startedBy}, startingMode=${startingMode}`)
 
+    const newCommand = opts.existingSessionId || opts.resumeSessionId ? undefined : resolveNewGrokCommand()
     const initialState: AgentState = { controlledByUser: false }
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
@@ -51,6 +53,8 @@ export async function runGrok(opts: {
             agentState: initialState,
             model: opts.model,
             effort: opts.effort,
+            // A native chat resumed by id predates this HAPI row, so it stays on `grok`.
+            metadataOverrides: { grokCommand: newCommand?.alias },
             reservedSessionId: opts.reservedSessionId
         })
     const { api, session, sessionInfo } = bootstrap
@@ -119,6 +123,7 @@ export async function runGrok(opts: {
     try {
         await grokLoop({
             path: workingDirectory,
+            command: newCommand?.executable ?? requireGrokExecutable(bootstrap.metadata.grokCommand),
             hapiSessionId: sessionInfo.id,
             startingMode,
             startedBy,

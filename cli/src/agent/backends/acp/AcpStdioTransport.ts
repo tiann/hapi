@@ -114,6 +114,7 @@ export class AcpStdioTransport {
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
+        spawnProcess?: typeof spawn;
     }): Promise<AcpStdioTransport> {
         const shouldGuardAgentCli = options.command === 'agent';
         if (shouldGuardAgentCli) {
@@ -136,10 +137,12 @@ export class AcpStdioTransport {
             }
         }
 
-        const process = spawn(
+        const spawnOptions = buildAcpStdioSpawnOptions(options.env, options.cwd);
+        if (options.spawnProcess) spawnOptions.shell = false;
+        const process = (options.spawnProcess ?? spawn)(
             options.command,
             options.args ?? [],
-            buildAcpStdioSpawnOptions(options.env, options.cwd)
+            spawnOptions
         ) as ChildProcessWithoutNullStreams;
         return new AcpStdioTransport(process, false, options.command);
     }

@@ -28,6 +28,7 @@ const PLAN_MODE_INSTRUCTION =
     'Work in plan-only mode. Analyze and propose a plan, but do not execute commands or modify files.'
 
 type GrokRemoteLauncherOptions = {
+    command?: string
     model?: string
     effort?: string
     onModelRollback?: (model: string | null) => void
