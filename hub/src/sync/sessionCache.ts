@@ -231,6 +231,7 @@ export class SessionCache {
     private readonly sessions: Map<string, Session> = new Map()
     private readonly lastBroadcastAtBySessionId: Map<string, number> = new Map()
     private readonly todoBackfillAttemptedSessionIds: Set<string> = new Set()
+    private readonly inputCompactionDeferredSessionIds: Set<string> = new Set()
     private readonly deduplicateInProgress: Set<string> = new Set()
     private readonly deduplicatePending: Map<string, Set<string>> = new Map()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
@@ -328,12 +329,15 @@ export class SessionCache {
         sessionId: string,
         namespace: string
     ): { ok: true; sessionId: string; session: Session } | { ok: false; reason: 'not-found' | 'access-denied' } {
-        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+        let session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (session) {
             if (session.namespace !== namespace) {
                 return { ok: false, reason: 'access-denied' }
             }
-            return { ok: true, sessionId, session }
+            if (this.inputCompactionDeferredSessionIds.has(sessionId)) {
+                session = this.refreshSession(sessionId)
+            }
+            if (session) return { ok: true, sessionId, session }
         }
 
         return { ok: false, reason: 'not-found' }
@@ -446,7 +450,7 @@ export class SessionCache {
         this.refreshSession(sessionId)
     }
 
-    refreshSession(sessionId: string): Session | null {
+    refreshSession(sessionId: string, options: { deferInputCompaction?: boolean } = {}): Session | null {
         let stored = this.store.sessions.getSession(sessionId)
         if (!stored) {
             // Capture the namespace BEFORE the map delete: the event publisher
@@ -456,6 +460,7 @@ export class SessionCache {
             const cached = this.sessions.get(sessionId)
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
+            this.inputCompactionDeferredSessionIds.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
@@ -491,14 +496,20 @@ export class SessionCache {
 
         const agentState = (() => {
             // Rows written before the hub compacted answered inputs on update
-            // still carry them. Serve the verified compact form only: the
-            // matching transcript call must carry the exact input. A read
-            // never writes the compacted state back to the row. When no
-            // stored entry carries a copied input there is nothing to
-            // verify: skip the transcript scan the index would cost.
+            // still carry them. The matching transcript call must carry the
+            // exact input before the served copy is cleared. A read never
+            // writes the compacted state back to the row. Startup list loads
+            // defer this verification; session access refreshes without the
+            // deferral before returning the state.
+            const needsInputVerification = hasCopiedInputs(stored.agentState)
+            if (needsInputVerification && options.deferInputCompaction) {
+                this.inputCompactionDeferredSessionIds.add(sessionId)
+            } else {
+                this.inputCompactionDeferredSessionIds.delete(sessionId)
+            }
             const parsed = AgentStateSchema.safeParse(compactAnsweredRequestInputs(
                 stored.agentState,
-                hasCopiedInputs(stored.agentState)
+                needsInputVerification && !options.deferInputCompaction
                     ? this.store.messages.getToolCallInputIndex(sessionId)
                     : EMPTY_CALL_INDEX
             ))
@@ -604,7 +615,7 @@ export class SessionCache {
     reloadAll(): void {
         const sessions = this.store.sessions.getSessions()
         for (const session of sessions) {
-            this.refreshSession(session.id)
+            this.refreshSession(session.id, { deferInputCompaction: true })
         }
     }
 

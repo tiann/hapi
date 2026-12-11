@@ -58,6 +58,51 @@ describe('SessionCache answered request inputs', () => {
         store.close()
     })
 
+    it('defers legacy transcript indexes during reloadAll until session access', () => {
+        const store = new Store(':memory:')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const db = (store as unknown as { db: RawDb }).db
+        const storedSessions = ['legacy-startup-a', 'legacy-startup-b'].map((tag, index) => {
+            const stored = store.sessions.getOrCreateSession(tag, { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+            const callId = `call-startup-${index}`
+            store.messages.addMessage(stored.id, claudeCall(callId, question))
+            db.run(
+                'UPDATE sessions SET agent_state = ? WHERE id = ?',
+                JSON.stringify({
+                    requests: {},
+                    completedRequests: {
+                        [callId]: { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                    }
+                }),
+                stored.id
+            )
+            return { stored, callId }
+        })
+
+        let indexBuilds = 0
+        const realGetToolCallInputIndex = store.messages.getToolCallInputIndex.bind(store.messages)
+        store.messages.getToolCallInputIndex = (sessionId: string) => {
+            indexBuilds += 1
+            return realGetToolCallInputIndex(sessionId)
+        }
+        try {
+            const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+            cache.reloadAll()
+            expect(indexBuilds).toBe(0)
+
+            const first = storedSessions[0]!
+            const access = cache.resolveSessionAccess(first.stored.id, 'default')
+            expect(access.ok).toBe(true)
+            expect(indexBuilds).toBe(1)
+            expect(access.ok ? access.session.agentState : null).toMatchObject({
+                completedRequests: { [first.callId]: { arguments: null } }
+            })
+        } finally {
+            delete (store.messages as { getToolCallInputIndex?: unknown }).getToolCallInputIndex
+            store.close()
+        }
+    })
+
     it('does not build the tool-call input index when no stored entry carries a copied input', () => {
         const store = new Store(':memory:')
         const stored = store.sessions.getOrCreateSession('cache-index-skip', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
