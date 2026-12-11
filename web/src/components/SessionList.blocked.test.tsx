@@ -300,6 +300,44 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(document.querySelector('[data-session-id="pinned-unread"]')).toBeTruthy()
     })
 
+    it('reopens Pinned when a search starts after a date range collapsed it (#1996)', () => {
+        vi.useFakeTimers()
+        try {
+            vi.setSystemTime(new Date(2026, 5, 15))
+            renderList([
+                makeSession({
+                    id: 'pinned-date',
+                    globalPinned: true,
+                    updatedAt: new Date(2026, 5, 10).getTime(),
+                    metadata: { path: '/home/ubuntu', name: 'Pinned date session', flavor: 'claude' }
+                })
+            ])
+
+            const header = () => screen.getByTitle('Pinned sessions')
+            fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+            fireEvent.click(screen.getByRole('menuitem', { name: 'Updated date' }))
+            const dialog = screen.getByRole('dialog', { name: 'Filter sessions by update date' })
+            const dayButtons = within(dialog).getAllByRole('button').filter(b => /^\d+$/.test(b.textContent?.trim() || ''))
+            // June 2026: day 1 .. day 20 brackets the session's day-10 update.
+            fireEvent.click(dayButtons[0])
+            fireEvent.click(dayButtons[19])
+            expect(screen.queryByRole('dialog', { name: 'Filter sessions by update date' })).toBeNull()
+            expect(header().getAttribute('aria-expanded')).toBe('true')
+
+            fireEvent.click(header())
+            expect(header().getAttribute('aria-expanded')).toBe('false')
+
+            // The date range alone already makes isSearchFiltering true, so a
+            // text query starting on top of it must not be a no-op fold reset.
+            fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+            fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Pinned date session' } })
+            expect(header().getAttribute('aria-expanded')).toBe('true')
+            expect(document.querySelector('[data-session-id="pinned-date"]')).toBeTruthy()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('collapses Pinned immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
         renderList([
             blocked('stuck-pin', { globalPinned: true }),

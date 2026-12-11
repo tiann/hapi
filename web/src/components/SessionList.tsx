@@ -3623,10 +3623,14 @@ export function SessionList(props: {
     useEffect(() => {
         if (!isSearchFiltering) return
         // A fold made under another filter must not hide the new search matches.
+        // `isSearchFiltering` alone is not enough: a text query starting (or
+        // changing) while a date range is already active — or vice versa —
+        // leaves it `true` throughout, so the effect must also react to the
+        // underlying query/range inputs, not just their combined boolean.
         setFilterRunningSectionCollapsed(false)
         setFilterPinnedSectionCollapsed(false)
         setFilterBlockedSectionCollapsed(false)
-    }, [isSearchFiltering])
+    }, [isSearchFiltering, normalizedQuery, customStart, customEnd])
     const runningSectionCollapsedNow = isFiltering ? filterRunningSectionCollapsed : runningSectionCollapsed
     const pinnedSectionCollapsedNow = isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed
     const blockedSectionCollapsedNow = isFiltering ? filterBlockedSectionCollapsed : blockedSectionCollapsed
