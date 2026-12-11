@@ -1,9 +1,43 @@
 /**
- * Session-row width budget.
+ * Session-row width budget and pressure contract (#2866 / #2891).
  *
- * The title is the identifier; ornaments compete for the remainder.
- * Constants reserve the grouping member indent and a future flat-mode
- * parent affordance.
+ * ## Lines
+ * - L1 identity: title + tiny presence/activity/unread + age (named stop/import
+ *   when the stamp is not last-activity).
+ * - L2 context: blocked, path/project, permission/schedule, todos, PR chip.
+ * - Fold control stays its own grid row. Member indent stays.
+ *
+ * ## Hard keeps
+ * 1. Fold control operable and not covered by the PR chip hit box.
+ * 2. Age fully visible as a compact named stamp; title yields first.
+ * 3. Title remains at least ~4ch (soft floor).
+ * 4. Interactive targets stay clickable: row open, Archive/Unpin, PR link,
+ *    permission affordance.
+ *
+ * ## Sacrifice order when oversubscribed
+ * 1. Path / project text truncates.
+ * 2. Blocked label truncates.
+ * 3. Title truncates (after age took its natural width).
+ * 4. PR glyph may truncate under a width cap; `#N` preferred over glyph.
+ * 5. Todo digits truncate (ellipsis) — they must not be painted over by the
+ *    absolute PR chip; bounded meta trail + reserve keep the trade intentional.
+ * 6. Nested HoverTooltip perfection under every keyboard/overflow case is not
+ *    a hard keep; `title`/aria carry detail. Pointer hover is primary discovery.
+ *
+ * ## Out of contract for #2866
+ * Configured full-width PR glyph profiles, zero paint conflict in every
+ * 130%+indent combination, and member-panel overflow clipping of a focused
+ * PR chip tooltip (accepted trade: chip `title` still has the full string).
+ *
+ * ## Keyboard-focus affordances on the row (verify after layout moves)
+ * 1. Row control `:focus-visible` → permission + schedule HoverTooltips
+ *    (`SESSION_ROW_TOOLTIP_FOCUS_CLASS`). Schedule uses `align=start` so it
+ *    does not cover permission detail (`align=end`).
+ * 2. Archive / Unpin (revealed on row hover/focus) — hit boxes clear the PR chip.
+ * 3. PR chip focus (`hoverGroup=help`) — bubble may clip at the member panel
+ *    bottom; `title` / aria keep the full string (accepted trade).
+ * 4. Group fold control — operable; not covered by the PR chip.
+ * 5. Age / blocked / path — native `title` only (no HoverTooltip).
  */
 
 /** Title keeps at least this share of the header before ornaments compete. */
@@ -60,8 +94,8 @@ export function shouldShowSessionRowAge(_opts: {
 /**
  * Visible age text names its referent when that referent is not last activity.
  * Last activity stays bare (`23h`). Stop/import ages keep a short prefix even
- * on absolute dates so touch users can tell them apart; the age column truncates
- * under its max-width budget, and tooltips keep the full stamp.
+ * on absolute dates so touch users can tell them apart. The age cell is
+ * shrink-0 + nowrap (title yields); tooltips keep the full absolute stamp.
  */
 export function sessionRowVisibleAge(opts: {
     referent: SessionRowTimeReferent

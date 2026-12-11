@@ -19,6 +19,8 @@ const NOW = Date.now()
 const lang = new URLSearchParams(location.search).get('lang')
 if (lang) localStorage.setItem('hapi-lang', lang)
 localStorage.setItem('hapi.fue.v1.session-list-view-menu', '1')
+// Extended status: permission + schedule HoverTooltips (the #2891 keyboard case).
+localStorage.setItem('hapi-session-list-status-mode', 'detailed')
 
 const prRef = {
     kind: 'github_pr' as const,
@@ -76,6 +78,8 @@ const leader = base({
     pendingRequestsCount: 1,
     pendingRequestKinds: ['permission'],
     pendingRequests: [{ id: 'r-perm', kind: 'permission', tool: 'Bash', since: NOW - 60_000 }],
+    futureScheduledMessageCount: 1,
+    nextScheduledAt: NOW + 60 * 60_000,
 })
 
 const stoppedMember = base({
@@ -89,6 +93,7 @@ const stoppedMember = base({
     readState: { readRevision: 0, version: 0, manualUnread: false },
     futureScheduledMessageCount: 1,
     nextScheduledAt: NOW + 60 * 60_000,
+    todoProgress: { completed: 12, total: 120 },
     metadata: {
         path: '/work/density/member',
         name: 'Stopped member title that must stay readable on a narrow indented row',

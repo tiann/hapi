@@ -210,8 +210,46 @@ describe('SessionRowSummary density', () => {
         expect(badge.className).toContain('min-w-0')
         expect(badge.className).not.toContain('shrink-0')
         const metaTrail = container.querySelector('.session-row-meta .ml-auto')
-        expect(metaTrail?.className ?? '').toContain('shrink-0')
+        expect(metaTrail?.className ?? '').toContain('min-w-0')
+        expect(metaTrail?.className ?? '').toContain('overflow-hidden')
         expect(metaTrail?.textContent ?? '').toContain('12/120')
+        const todo = Array.from(metaTrail?.querySelectorAll('span') ?? []).find((el) =>
+            (el.textContent ?? '').includes('12/120')
+        )
+        expect(todo?.className ?? '').toMatch(/truncate/)
+    })
+
+    it('opens the schedule tooltip to the start so it does not cover permission detail', () => {
+        const since = Date.now() - 60_000
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        pendingRequestsCount: 1,
+                        pendingRequestKinds: ['permission'],
+                        pendingRequests: [{
+                            id: 'r-perm',
+                            kind: 'permission',
+                            tool: 'Bash',
+                            since,
+                        }],
+                        futureScheduledMessageCount: 1,
+                        nextScheduledAt: Date.now() + 60 * 60_000,
+                    })}
+                    nestedTooltips
+                />
+            </I18nProvider>
+        )
+        const tips = container.querySelectorAll('[role="tooltip"]')
+        expect(tips.length).toBeGreaterThanOrEqual(2)
+        const scheduleTip = Array.from(tips).find((el) =>
+            (el.textContent ?? '').toLowerCase().includes('sched')
+            || (el.id ?? '').includes('schedule')
+        ) ?? tips[tips.length - 1]
+        // align="start" → left-0; end alignment was the keyboard collision.
+        expect(scheduleTip.className).toContain('left-0')
+        expect(scheduleTip.className).not.toContain('right-0')
     })
 
     it('keeps the age while a turn is running after the row is read', () => {

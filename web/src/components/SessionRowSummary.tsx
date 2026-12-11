@@ -429,7 +429,10 @@ export function SessionRowSummary(props: {
                     ) : (
                         <div className="min-w-0 flex-1" />
                     )}
-                    <div className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-1 overflow-visible text-xs">
+                    {/* min-w-0: trail yields inside the PR reserve instead of
+                        painting todo digits under the absolute chip. Icons stay
+                        shrink-0; todos truncate (contract sacrifice #5). */}
+                    <div className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-1 overflow-hidden text-xs">
                         {/* Permission + schedule live on the meta trail so the
                             title cluster cannot spill into Archive/Unpin. */}
                         {requestKind && urgentAttention && nestedTooltips && attentionId ? (
@@ -457,7 +460,7 @@ export function SessionRowSummary(props: {
                                 id={scheduleId}
                                 target={<ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />}
                                 side="bottom"
-                                align="end"
+                                align="start"
                                 className="shrink-0"
                                 revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
                             >
@@ -474,9 +477,9 @@ export function SessionRowSummary(props: {
                             </span>
                         ) : null}
                         {todoProgress ? (
-                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
-                                <BulbIcon className="h-3 w-3" />
-                                <span className="tabular-nums">{todoProgress.completed}/{todoProgress.total}</span>
+                            <span className="flex min-w-0 items-center gap-1 truncate text-[var(--app-hint)]">
+                                <BulbIcon className="h-3 w-3 shrink-0" />
+                                <span className="min-w-0 truncate tabular-nums">{todoProgress.completed}/{todoProgress.total}</span>
                             </span>
                         ) : null}
                         {/* The blocked chip already names the reason; repeating

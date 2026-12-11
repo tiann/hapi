@@ -90,17 +90,69 @@ test.describe('session row density geometry (#2891)', () => {
     test('todo count stays measurable beside a wide PR chip', async ({ page }) => {
         await open(page)
         const row = page.locator('[data-session-row-id="density-leader"]')
-        // Measure the count itself, not .session-row-meta: the meta box includes
-        // the right-side ref reserve under the absolute chip by design.
-        const todoCount = row.getByText('12/120', { exact: true })
-        await expect(todoCount).toBeVisible()
+        const trail = row.locator('.session-row-meta .ml-auto')
         const chip = row.getByTestId('session-pr-chip')
         await expect(chip).toBeVisible()
-        const todoBox = await todoCount.boundingBox()
+        await expect(trail).toContainText(/\d/)
+        // Trail is laid out inside the PR reserve; its box must end left of the chip.
+        // (Todo text nodes can report unclipped scroll width — compare trail vs chip.)
+        const trailBox = await trail.boundingBox()
         const chipBox = await chip.boundingBox()
-        expect(todoBox && chipBox).toBeTruthy()
-        expect(todoBox!.width).toBeGreaterThan(24)
-        expect(boxesOverlap(todoBox!, chipBox!)).toBe(false)
+        expect(trailBox && chipBox).toBeTruthy()
+        expect(trailBox!.x + trailBox!.width).toBeLessThanOrEqual(chipBox!.x + 1)
+        expect(trailBox!.width).toBeGreaterThan(24)
+    })
+
+    test('indented member todos truncate instead of painting under the PR chip', async ({ page }) => {
+        await open(page)
+        await page.evaluate(() => { document.documentElement.style.fontSize = '130%' })
+        await page.getByRole('button', { name: /2 members|members/i }).click()
+        const row = page.locator('[data-session-row-id="density-stopped-member"]')
+        const trail = row.locator('.session-row-meta .ml-auto')
+        const chip = row.getByTestId('session-pr-chip')
+        await expect(chip).toBeVisible()
+        await expect(trail).toContainText(/\d/)
+        const trailBox = await trail.boundingBox()
+        const chipBox = await chip.boundingBox()
+        expect(trailBox && chipBox).toBeTruthy()
+        expect(trailBox!.x + trailBox!.width).toBeLessThanOrEqual(chipBox!.x + 1)
+    })
+
+    test('keyboard focus: schedule tooltip uses start alignment; Archive clears the PR chip', async ({ page }) => {
+        await open(page)
+        const row = page.locator('[data-session-row-id="density-leader"]')
+        const rowButton = row.locator('.session-row-control')
+        await rowButton.focus()
+        // Extended status fixture mounts both bubbles; schedule must open start
+        // (left-0) so it does not cover permission detail (align=end / right-0).
+        const scheduleTip = row.locator('[role="tooltip"]').filter({ hasText: /Scheduled message/i })
+        const permissionTip = row.locator('[role="tooltip"]').filter({ hasText: /Bash|permission|Permission/i })
+        await expect(scheduleTip).toHaveCount(1)
+        await expect(permissionTip).toHaveCount(1)
+        const scheduleCls = await scheduleTip.getAttribute('class')
+        const permissionCls = await permissionTip.getAttribute('class')
+        expect(scheduleCls ?? '').toContain('left-0')
+        expect(scheduleCls ?? '').not.toMatch(/(?:^|\s)right-0(?:\s|$)/)
+        expect(permissionCls ?? '').toContain('right-0')
+        // Archive is reachable on keyboard focus without covering the PR chip.
+        const archive = row.getByRole('button', { name: /archive/i })
+        await expect(archive).toBeVisible()
+        const chip = row.getByTestId('session-pr-chip')
+        const archiveBox = await archive.boundingBox()
+        const chipBox = await chip.boundingBox()
+        expect(archiveBox && chipBox).toBeTruthy()
+        expect(boxesOverlap(archiveBox!, chipBox!)).toBe(false)
+    })
+
+    test('keyboard focus: member PR chip keeps full detail in title when panel may clip the bubble', async ({ page }) => {
+        // Accepted trade (#2891 contract): member-panel overflow can clip the
+        // focused chip tooltip; the native title still carries the full string.
+        await open(page)
+        await page.getByRole('button', { name: /2 members|members/i }).click()
+        const chip = page.locator('[data-session-row-id="density-stopped-member"]').getByTestId('session-pr-chip')
+        await chip.focus()
+        const title = await chip.getAttribute('title')
+        expect(title ?? '').toMatch(/#123456/)
     })
 
     test('a running read session still shows its age', async ({ page }) => {
@@ -163,9 +215,10 @@ test.describe('session row density geometry (#2891)', () => {
         const row = page.locator('[data-session-row-id="density-leader"]')
         const chip = row.getByTestId('session-pr-chip')
         const summary = row.getByTestId('session-group-summary')
-        await chip.focus()
-        // HoverTooltip stays inside refs; the bubble must paint above the fold label.
-        const tip = page.locator('[role="tooltip"]').filter({ hasText: /#123456|PR/i }).first()
+        // Chip uses hoverGroup=help (not row focus). Hover the chip; scope tip to refs
+        // so Extended-status attention bubbles do not steal the first match.
+        await chip.hover()
+        const tip = row.locator('.session-row-refs [role="tooltip"]')
         await expect(tip).toBeVisible({ timeout: 3000 })
         const tipBox = await tip.boundingBox()
         const summaryBox = await summary.boundingBox()
@@ -179,10 +232,10 @@ test.describe('session row density geometry (#2891)', () => {
             return Boolean(top?.closest('[role="tooltip"]'))
         }, { x: tipBox!.x + tipBox!.width / 2, y: tipBox!.y + tipBox!.height / 2 })
         expect(hit).toBe(true)
-        const layers = await page.evaluate(() => {
-            const tipEl = document.querySelector('[role="tooltip"]')
+        const layers = await row.evaluate((rowEl) => {
+            const tipEl = rowEl.querySelector('.session-row-refs [role="tooltip"]')
             const refs = tipEl?.closest('.session-row-refs')
-            const summaryEl = document.querySelector('[data-testid="session-group-summary"]')
+            const summaryEl = rowEl.querySelector('[data-testid="session-group-summary"]')
             return {
                 refsZ: Number(refs ? getComputedStyle(refs).zIndex : NaN),
                 summaryZ: Number(summaryEl ? getComputedStyle(summaryEl).zIndex : NaN),
