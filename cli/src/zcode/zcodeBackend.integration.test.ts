@@ -85,3 +85,70 @@ describe.runIf(RUN)('ZCodeSdkBackend integration', () => {
         }
     }, 120_000)
 })
+describe.runIf(RUN)('ZCodeSdkBackend — P6 protocol surface (live)', () => {
+    it('create accepts mcpServers · usage/subagents/fork respond', async () => {
+        const zcodeCjs = resolveZcodeCjs()
+        expect(zcodeCjs, 'set HAPI_ZCODE_PATH or install ZCode').toBeTruthy()
+
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-zcode-p6-'))
+        const backend = createZcodeBackend({
+            command: process.execPath,
+            args: [zcodeCjs as string, 'app-server', '--surface', 'terminal'],
+            spawnCwd: workspace,
+        })
+
+        await backend.initialize()
+        try {
+            // P3: the hapi MCP bridge entries ride session/create natively
+            // (probe-verified strict schema: {name, command, args, env[]}).
+            const sessionId = await backend.newSession({
+                cwd: workspace,
+                mcpServers: [{ name: 'hapi-probe', command: '/bin/true', args: [], env: [] }],
+            })
+            expect(sessionId).toMatch(/^sess_/)
+
+            // Persist the session with one cheap tool turn: prompt-less sessions
+            // stay `deferred`-persisted, session/subagents + session/fork read
+            // through the persisted session store, and workspace checkpoints
+            // (the fork target) only materialize at tool-call boundaries — a
+            // pure-text turn forks with "No workspace checkpoint is available yet".
+            backend.onPermissionRequest((request) => {
+                const allowOnce = request.options.find((o) => o.kind === 'allow_once') ?? request.options[0]
+                void backend.respondToPermission(request.sessionId, request, {
+                    outcome: 'selected',
+                    optionId: allowOnce.optionId,
+                })
+            })
+            const messages: AgentMessage[] = []
+            await backend.prompt(
+                sessionId,
+                [{
+                    type: 'text',
+                    text: 'Create a file named pong.txt in the current directory containing exactly: PONG. Use the Write tool to do it. Then reply with exactly PONG.',
+                }],
+                (msg) => messages.push(msg),
+            )
+            expect(messages.some((m) => m.type === 'turn_complete')).toBe(true)
+
+            // P4a: cumulative usage
+            const usage = await backend.getUsage(sessionId)
+            expect(usage.sessionId).toBe(sessionId)
+            expect(usage.totalTokens).toBeGreaterThan(0)
+            expect(typeof usage.modelRequestCount).toBe('number')
+
+            // P2: subagent state
+            const subagents = await backend.getSubagents(sessionId)
+            expect(Array.isArray(subagents.running)).toBe(true)
+            expect(Array.isArray(subagents.childSessionIds)).toBe(true)
+
+            // P4b: fork from the latest checkpoint re-points the backend.
+            const forked = await backend.forkSession(sessionId)
+            expect(forked.forkedSessionId).toMatch(/^sess_/)
+            expect(forked.parentSessionId).toBe(sessionId)
+            expect(backend.getCurrentSessionId()).toBe(forked.forkedSessionId)
+        } finally {
+            await backend.disconnect()
+            rmSync(workspace, { recursive: true, force: true })
+        }
+    }, 180_000)
+})

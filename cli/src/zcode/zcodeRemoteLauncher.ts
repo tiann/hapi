@@ -2,6 +2,8 @@ import React from 'react';
 import { logger } from '@/ui/logger';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
+import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
+import { parseSpecialCommand } from '@/parsers/specialCommands';
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
 import {
     RemoteLauncherBase,
@@ -14,6 +16,7 @@ import type { PermissionMode } from './types';
 import { createZcodeBackend } from './utils/zcodeBackend';
 import { ZcodePermissionHandler } from './utils/permissionHandler';
 import { resolveZcodeLaunch } from './utils/config';
+import { zcodeBatchModeHash } from './utils/modeHash';
 
 /**
  * Remote-only launcher: drives a `zcode app-server` child process through the
@@ -33,6 +36,12 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     private zcodeSessionId: string | null = null;
     private displayModel: string | null = null;
     private displayPermissionMode: PermissionMode | null = null;
+    /** The running turn that can take a steered queue row, if any. */
+    private steerTarget: { modeHash: string | null; signal: AbortSignal } | null = null;
+    /** Mode hash of the batch currently being dispatched (steer admission check). */
+    private activeModeHash: string | null = null;
+    /** Last `session/subagents` digest, for post-turn change detection. */
+    private lastSubagentDigest: string | null = null;
 
     constructor(session: ZcodeSession, opts: { model?: string }) {
         super(process.env.DEBUG ? session.logPath : undefined);
@@ -97,6 +106,25 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         await backend.initialize();
         if (this.shouldExit) return;
 
+        // Steer observability: `turn.steerQueued` / `turn.steerDrained` envelopes
+        // fire when a steer is queued or injected into the active turn (this
+        // backend's sends, or another surface steering the shared session).
+        backend.onSteerEvent((kind, payload) => {
+            if (kind === 'queued') {
+                const preview = typeof payload.inputPreview === 'string' && payload.inputPreview.length > 0
+                    ? payload.inputPreview
+                    : 'a steered input';
+                this.messageBuffer.addMessage(`[STEER] Queued into the active turn: ${preview.slice(0, 120)}`, 'system');
+            } else {
+                const drained = Array.isArray(payload.drainedInputs) ? payload.drainedInputs.length : 0;
+                const injected = Array.isArray(payload.injectedMessageIds) ? payload.injectedMessageIds.length : 0;
+                this.messageBuffer.addMessage(
+                    `[STEER] Drained ${Math.max(drained, injected)} steered input(s) into the turn`,
+                    'system',
+                );
+            }
+        });
+
         const zcodeMcpServers = toMcpServerStdio(mcpServers);
         let zcodeSessionId: string;
         if (session.sessionId) {
@@ -156,6 +184,9 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
             },
         );
 
+        this.registerSteerHandler(session);
+        this.registerForkHandlers(session);
+
         const sendReady = () => {
             session.sendSessionEvent({ type: 'ready' });
         };
@@ -188,15 +219,30 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
             }
 
             this.applyDisplayMode(batch.mode.permissionMode);
+            this.activeModeHash = zcodeBatchModeHash(batch.mode);
+            // A fork landing between turns moves the native session pointer
+            // (the ForkConversation handler updates this.zcodeSessionId); the
+            // next prompt must target the forked session, not the stale local.
+            if (this.zcodeSessionId) zcodeSessionId = this.zcodeSessionId;
             messageBuffer.addMessage(batch.message, 'user');
 
+            // `/compact` special command → native `session/compact` instead of a
+            // model prompt (the runtime runs the compaction turn itself).
+            const special = parseSpecialCommand(batch.message);
             const promptContent: PromptContent[] = [{ type: 'text', text: batch.message }];
             session.onThinkingChange(true);
+            const steerSignal = this.abortController.signal;
+            this.steerTarget = { modeHash: this.activeModeHash, signal: steerSignal };
+            this.setSteeringActive(true);
 
             try {
-                await backend.prompt(zcodeSessionId, promptContent, (message: AgentMessage) => {
-                    this.handleAgentMessage(message);
-                });
+                if (special.type === 'compact') {
+                    await this.runCompactTurn(zcodeSessionId, special.originalMessage ?? batch.message);
+                } else {
+                    await backend.prompt(zcodeSessionId, promptContent, (message: AgentMessage) => {
+                        this.handleAgentMessage(message);
+                    });
+                }
             } catch (error) {
                 if (this.shouldExit) break;
                 const errorMessage = error instanceof Error ? error.message : String(error);
@@ -204,8 +250,13 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 session.sendSessionEvent({ type: 'message', message: `ZCode prompt failed: ${errorMessage}` });
                 messageBuffer.addMessage(`ZCode prompt failed: ${errorMessage}`, 'status');
             } finally {
+                this.steerTarget = null;
+                this.activeModeHash = null;
+                this.setSteeringActive(false);
                 session.onThinkingChange(false);
                 await this.permissionHandler?.cancelAll('Prompt finished');
+                await this.recordTurnUsage(zcodeSessionId);
+                await this.recordSubagentDigest(zcodeSessionId);
                 if (session.queue.size() === 0 && !this.shouldExit) sendReady();
             }
         }
@@ -312,6 +363,208 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
 
     private async handleSwitchRequest(): Promise<void> {
         await this.requestExit('switch', () => this.handleAbort(true));
+    }
+
+    // -------------------------------------------------------------------------
+    // P6: steering / fork / compact / usage
+    // -------------------------------------------------------------------------
+
+    /**
+     * Per-message steer from the waiting queue (web "Steer" button). ZCode
+     * Protocol v1 has no wire steer request — the runtime's `steerTurn` is
+     * host-IPC-only and `session/send` mid-turn is rejected `-32010`
+     * (probe-verified) — so delivery attempts the send and a rejection restores
+     * the reservation: the row then delivers as the next turn. A steer really
+     * lands when the active turn was started by another surface (desktop/TUI
+     * sharing the session store). Mirrors claudeRemoteLauncher's reservation
+     * flow minus the async TUI pickup settlement.
+     */
+    private registerSteerHandler(session: ZcodeSession): void {
+        session.client.rpcHandlerManager.registerHandler(
+            RPC_METHODS.SteerQueuedMessage,
+            async (payload: unknown) => {
+                const localId = typeof (payload as { localId?: unknown } | null)?.localId === 'string'
+                    ? (payload as { localId: string }).localId
+                    : '';
+                if (!localId) {
+                    return { steered: false, error: 'Missing localId' };
+                }
+                // A Hub follow-up default (not the user's Steer button) must
+                // never dismiss an approval or question the user still owes.
+                const automatic = (payload as { automatic?: unknown }).automatic === true;
+                const active = this.steerTarget;
+                if (!active || active.signal.aborted) {
+                    return { steered: false, error: 'No active steerable turn' };
+                }
+                const taken = session.queue.takeByLocalId(localId);
+                if (!taken) {
+                    return { steered: false, error: 'Message not in queue' };
+                }
+                if (taken.item.isolate || parseSpecialCommand(taken.item.message).type !== null) {
+                    session.queue.restoreReservation(taken);
+                    return { steered: false, error: 'Control commands cannot be steered' };
+                }
+                if (taken.item.modeHash !== active.modeHash) {
+                    session.queue.restoreReservation(taken);
+                    return { steered: false, error: 'Queued message mode differs from the active turn' };
+                }
+                if (!session.queue.beginReservationDispatch(taken)) {
+                    return { steered: false, error: 'Steer cancelled' };
+                }
+                const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
+                if (!dispatchStatePersisted) {
+                    session.queue.markReservationIndeterminate(taken);
+                    session.client.emitSteerIndeterminate([localId]);
+                    return { steered: false, error: 'Steer state is indeterminate' };
+                }
+                const restoreQueuedReservation = async (): Promise<boolean> => {
+                    if (!taken.originIndeterminate) {
+                        const persisted = await session.client.setSteerDeliveryState([localId], 'queued');
+                        if (!persisted) {
+                            session.queue.markReservationIndeterminate(taken);
+                            session.client.emitSteerIndeterminate([localId]);
+                            return false;
+                        }
+                    }
+                    if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken)) {
+                        session.client.emitSteerIndeterminate([localId]);
+                        return false;
+                    }
+                    return true;
+                };
+                if (taken.state !== 'dispatching') {
+                    session.client.emitSteerIndeterminate([localId]);
+                    return { steered: false, error: 'Steer cancelled' };
+                }
+                if (this.steerTarget !== active || active.signal.aborted) {
+                    await restoreQueuedReservation();
+                    return { steered: false, error: 'Active turn changed' };
+                }
+                if (automatic && this.permissionHandler?.hasPendingRequests()) {
+                    await restoreQueuedReservation();
+                    return { steered: false, error: 'A decision is pending' };
+                }
+                const backend = this.backend;
+                const zcodeSessionId = this.zcodeSessionId;
+                if (!backend || !zcodeSessionId) {
+                    await restoreQueuedReservation();
+                    return { steered: false, error: 'No active ZCode session' };
+                }
+                session.client.notePendingHubPromptEcho(taken.item.message, [localId]);
+                const delivery = await backend.steerTurn(zcodeSessionId, taken.item.message);
+                if (!delivery.steered) {
+                    session.client.discardPendingHubPromptEcho(localId);
+                    await restoreQueuedReservation();
+                    return { steered: false, error: delivery.reason ?? 'Steer rejected' };
+                }
+                session.queue.commitReservation(taken);
+                this.messageBuffer.addMessage(taken.item.message, 'user');
+                session.client.emitMessagesConsumed([localId], { steered: true });
+                return { steered: true };
+            },
+        );
+    }
+
+    /**
+     * Fork + boundary preview. v1 forks from the latest checkpoint (message-level
+     * boundaries need a hub localId → ZCode message mapping the flavor doesn't
+     * have yet). The forked session materializes on the same app-server; the
+     * loop's next prompt targets it via this.zcodeSessionId, and onSessionFound
+     * syncs the hub metadata — the same path a cold-eviction recreation takes.
+     */
+    private registerForkHandlers(session: ZcodeSession): void {
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async (raw: unknown) => {
+            const parsed = (raw ?? {}) as { messageLocalId?: unknown; latestCompleted?: unknown; lastTurnId?: unknown };
+            const backend = this.backend;
+            const currentSessionId = this.zcodeSessionId;
+            if (!backend || !currentSessionId) throw new Error('No active ZCode session to fork');
+            if (this.steerTarget) throw new Error('Session is busy');
+            if (typeof parsed.messageLocalId === 'string' && parsed.messageLocalId && !parsed.latestCompleted) {
+                logger.debug('[zcode-remote] message-level fork boundary requested; falling back to latest checkpoint');
+            }
+            const result = await backend.forkSession(currentSessionId);
+            if (!result.forkedSessionId) throw new Error('Fork returned no forkedSessionId');
+            logger.debug(`[zcode-remote] Forked ${currentSessionId} → ${result.forkedSessionId}`);
+            this.zcodeSessionId = result.forkedSessionId;
+            session.onSessionFound(result.forkedSessionId);
+            this.messageBuffer.addMessage(`[FORK] Forked from checkpoint ${result.targetCheckpointId ?? 'latest'}`, 'system');
+            return {
+                nativeSessionId: result.forkedSessionId,
+                sessionId: session.sessionId,
+                ...(result.targetCheckpointId ? { targetCheckpointId: result.targetCheckpointId } : {}),
+            };
+        });
+
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.PreviewForkBoundary, async (raw: unknown) => {
+            const parsed = (raw ?? {}) as { mode?: unknown };
+            // No turn-level pins in v1: the honest answer is the latest
+            // checkpoint (whole-history cut), which is what ForkConversation
+            // performs. mode 'message' without a boundary still previews fine.
+            logger.debug(`[zcode-remote] PreviewForkBoundary mode=${String(parsed.mode)} → latest checkpoint`);
+            return {};
+        });
+    }
+
+    /** `/compact` special command → native `session/compact`. */
+    private async runCompactTurn(sessionId: string, originalMessage: string): Promise<void> {
+        const backend = this.backend;
+        if (!backend) throw new Error('ZCode backend not running');
+        const instructions = originalMessage.replace(/^\s*\/compact\b/i, '').trim() || undefined;
+        logger.debug(`[zcode-remote] Compacting session ${sessionId}${instructions ? ` with instructions: ${instructions}` : ''}`);
+        const result = await backend.compactSession(sessionId, instructions);
+        const alreadyRunning = result.compact?.state === 'already_running';
+        this.messageBuffer.addMessage(
+            alreadyRunning ? '[COMPACT] Compaction already running' : '[COMPACT] Context compacted',
+            'system',
+        );
+        this.session.sendSessionEvent({
+            type: 'message',
+            message: alreadyRunning ? 'Compaction is already running for this session.' : 'Context compacted.',
+        });
+    }
+
+    private setSteeringActive(active: boolean): void {
+        try {
+            this.session.client.updateAgentState((state) => ({ ...state, steeringActive: active }));
+        } catch (error) {
+            logger.debug('[zcode-remote] steeringActive state update failed', error);
+        }
+    }
+
+    /** Cumulative `session/usage` after every turn, as a display-only status line. */
+    private async recordTurnUsage(sessionId: string | null): Promise<void> {
+        const backend = this.backend;
+        if (!backend || !sessionId) return;
+        try {
+            const usage = await backend.getUsage(sessionId);
+            if (typeof usage.totalTokens === 'number' && usage.totalTokens > 0) {
+                this.messageBuffer.addMessage(
+                    `[USAGE] ${usage.totalTokens} tokens total · ${usage.modelRequestCount ?? 0} model request(s)`,
+                    'system',
+                );
+            }
+        } catch (error) {
+            logger.debug('[zcode-remote] post-turn usage query failed', error);
+        }
+    }
+
+    /** `session/subagents` digest after every turn, diffed against the last one. */
+    private async recordSubagentDigest(sessionId: string | null): Promise<void> {
+        const backend = this.backend;
+        if (!backend || !sessionId) return;
+        try {
+            const subagents = await backend.getSubagents(sessionId);
+            const running = subagents.running?.length ?? 0;
+            const ended = subagents.ended?.total ?? 0;
+            const digest = `${running}|${ended}|${(subagents.childSessionIds ?? []).join(',')}`;
+            if (digest === this.lastSubagentDigest) return;
+            this.lastSubagentDigest = digest;
+            if (running > 0 || ended > 0) {
+                this.messageBuffer.addMessage(`[SUBAGENTS] ${running} running · ${ended} ended`, 'system');
+            }
+        } catch (error) {
+            logger.debug('[zcode-remote] subagent digest failed', error);
+        }
     }
 
     protected override onTerminalTeardownRejected(): void {

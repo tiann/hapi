@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger';
 import { zcodeLoop } from './loop';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
-import { hashObject } from '@/utils/deterministicJson';
+import { zcodeBatchModeHash } from './utils/modeHash';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import type { AgentState } from '@/api/types';
 import type { ZcodeSession } from './session';
@@ -62,11 +62,7 @@ export async function runZcode(opts: {
 
     setControlledByUser(session, startingMode);
 
-    const messageQueue = new MessageQueue2<ZcodeMode>((mode) => hashObject({
-        permissionMode: mode.permissionMode,
-        model: mode.model,
-        effort: mode.effort,
-    }));
+    const messageQueue = new MessageQueue2<ZcodeMode>(zcodeBatchModeHash);
 
     const sessionWrapperRef: { current: ZcodeSession | null } = { current: null };
     let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'default';

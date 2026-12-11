@@ -1,0 +1,354 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
+import { MessageQueue2 } from '@/utils/MessageQueue2'
+import { zcodeBatchModeHash } from './utils/modeHash'
+import type { ZcodeMode } from './types'
+
+// Drives the launcher's steer-queued-message + fork RPCs against a scripted
+// ZCodeSdkBackend: one plain turn that exposes a steer target until the test
+// ends it, mirroring the real loop's open/close of the target. Mirrors
+// claudeRemoteLauncher.steer.test.ts, minus the async TUI pickup settlement
+// (a wire steer resolves synchronously with {steered, reason}).
+const harness = vi.hoisted(() => ({
+    backend: null as any,
+    steerHandler: null as ((kind: string, payload: unknown) => void) | null,
+    steerCalls: [] as string[],
+    steerResult: { steered: false, reason: 'prompt_running' } as { steered: boolean; reason?: string },
+    endTurn: null as (() => void) | null,
+    promptCalls: [] as unknown[],
+    promptSessionIds: [] as string[],
+    pendingDecision: false,
+    forkCalls: [] as string[],
+    compactCalls: [] as Array<[string, string | undefined]>,
+    usageCalls: [] as string[],
+    subagentCalls: [] as string[],
+}))
+
+vi.mock('./utils/zcodeBackend', () => ({
+    createZcodeBackend: () => harness.backend,
+}))
+
+vi.mock('./utils/config', () => ({
+    resolveZcodeLaunch: () => ({ command: 'node', args: ['zcode.cjs'] }),
+}))
+
+vi.mock('./utils/permissionHandler', () => ({
+    ZcodePermissionHandler: class {
+        constructor() {}
+        async cancelAll(): Promise<void> {}
+        hasPendingRequests(): boolean {
+            return harness.pendingDecision
+        }
+    },
+}))
+
+vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
+    buildHapiMcpBridge: async () => ({ server: { stop: () => {} }, mcpServers: {} }),
+}))
+
+function makeBackend() {
+    return {
+        async initialize(): Promise<void> {},
+        async newSession(): Promise<string> { return 'sess_1' },
+        async loadSession(): Promise<string> { return 'sess_1' },
+        onSessionRecreated(): void {},
+        onSteerEvent(handler: (kind: string, payload: unknown) => void): void {
+            harness.steerHandler = handler
+        },
+        isTurnActive(): boolean { return harness.endTurn !== null },
+        async prompt(sessionId: string, content: unknown): Promise<void> {
+            harness.promptCalls.push(content)
+            harness.promptSessionIds.push(sessionId)
+            await new Promise<void>((resolve) => { harness.endTurn = resolve })
+        },
+        async steerTurn(_sessionId: string, text: string): Promise<{ steered: boolean; reason?: string }> {
+            harness.steerCalls.push(text)
+            return harness.steerResult
+        },
+        async cancelPrompt(): Promise<void> {},
+        async getUsage(sessionId: string): Promise<unknown> {
+            harness.usageCalls.push(sessionId)
+            return { sessionId, totalTokens: 100, modelRequestCount: 2 }
+        },
+        async forkSession(sessionId: string): Promise<unknown> {
+            harness.forkCalls.push(sessionId)
+            return { forkedSessionId: 'sess_fork', parentSessionId: sessionId, targetCheckpointId: 'cp_1' }
+        },
+        async compactSession(sessionId: string, instructions?: string): Promise<unknown> {
+            harness.compactCalls.push([sessionId, instructions])
+            return { response: '', snapshot: {} }
+        },
+        async getSubagents(sessionId: string): Promise<unknown> {
+            harness.subagentCalls.push(sessionId)
+            return { childSessionIds: [], running: [], ended: { total: 0, items: [] } }
+        },
+        async setModel(): Promise<void> {},
+        async setConfigOption(): Promise<void> {},
+        getSessionModelsMetadata(): undefined { return undefined },
+        getThoughtLevelConfigOption(): undefined { return undefined },
+        hasLiveRequest(): boolean { return false },
+        getCurrentSessionId(): string { return 'sess_1' },
+        async respondToPermission(): Promise<void> {},
+        onPermissionRequest(): void {},
+        async disconnect(): Promise<void> {},
+    }
+}
+
+import { zcodeRemoteLauncher } from './zcodeRemoteLauncher'
+import { ZcodeSession } from './session'
+
+type Handler = (payload?: unknown) => unknown
+
+function createClientStub() {
+    const rpcHandlers = new Map<string, Handler>()
+    let agentState: Record<string, unknown> = {}
+    let metadata: Record<string, any> = {}
+    return {
+        rpcHandlerManager: {
+            registerHandler: (method: string, handler: Handler) => {
+                rpcHandlers.set(method, handler)
+            },
+        },
+        rpcHandlers,
+        agentState: () => agentState,
+        keepAlive: () => {},
+        getMetadata: () => metadata,
+        updateMetadata: (mutator: (current: any) => any) => { metadata = mutator(metadata) },
+        updateAgentState: (mutator: (state: any) => any) => { agentState = mutator(agentState) },
+        emitMessagesConsumed: vi.fn(),
+        emitSteerIndeterminate: vi.fn(),
+        setSteerDeliveryState: vi.fn(async () => true),
+        sendSessionEvent: (_event: unknown) => {},
+        sendAgentMessage: vi.fn(),
+        notePendingHubPromptEcho: vi.fn(),
+        discardPendingHubPromptEcho: vi.fn(),
+        discardPendingHubPromptEchoText: () => {},
+        expandSkillReference: (message: string) => message,
+    }
+}
+
+const DEFAULT_MODE: ZcodeMode = { permissionMode: 'default' }
+
+async function startTurn() {
+    const client = createClientStub()
+    const queue = new MessageQueue2<ZcodeMode>(zcodeBatchModeHash)
+    const session = new ZcodeSession({
+        api: {} as any,
+        client: client as any,
+        path: '/tmp/test',
+        logPath: '/tmp/test.log',
+        sessionId: null,
+        messageQueue: queue,
+        onModeChange: () => {},
+        mode: 'remote',
+        startedBy: 'runner',
+        startingMode: 'remote',
+        permissionMode: 'default',
+    })
+
+    harness.backend = makeBackend()
+    harness.steerCalls = []
+    harness.promptCalls = []
+    harness.promptSessionIds = []
+    harness.steerResult = { steered: false, reason: 'prompt_running' }
+    harness.endTurn = null
+    harness.pendingDecision = false
+    harness.forkCalls = []
+    harness.compactCalls = []
+    harness.usageCalls = []
+    harness.subagentCalls = []
+
+    queue.push('Run the probe', DEFAULT_MODE, 'first')
+    const launched = zcodeRemoteLauncher(session as any, {})
+    await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(true))
+
+    const steer = (localId: string, automatic?: boolean) =>
+        client.rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId, automatic })
+    const fork = (payload?: Record<string, unknown>) =>
+        client.rpcHandlers.get(RPC_METHODS.ForkConversation)!({ latestCompleted: true, ...(payload ?? {}) })
+    const stop = async () => {
+        // The scripted backend's prompt has no abort race (the real one does,
+        // via transport close) — settle the turn before tearing down so the
+        // loop can unwind.
+        harness.endTurn?.()
+        client.rpcHandlers.get(RPC_METHODS.Switch)?.()
+        await launched
+        session.stopKeepAlive()
+    }
+    return { client, queue, session, steer, fork, stop }
+}
+
+describe('zcodeRemoteLauncher steer', () => {
+    afterEach(() => {
+        harness.steerHandler = null
+        harness.endTurn = null
+        harness.pendingDecision = false
+    })
+
+    it('delivers the queued row via session/send and acks it once steered', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        try {
+            queue.push('Also run lint', DEFAULT_MODE, 'steer-1')
+            harness.steerResult = { steered: true }
+
+            await expect(steer('steer-1')).resolves.toEqual({ steered: true })
+            expect(harness.steerCalls).toEqual(['Also run lint'])
+            expect(client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'dispatching')
+            expect(client.notePendingHubPromptEcho).toHaveBeenCalledWith('Also run lint', ['steer-1'])
+            expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true })
+            expect(client.discardPendingHubPromptEcho).not.toHaveBeenCalled()
+            expect(queue.pendingLocalIds()).toEqual([])
+        } finally {
+            await stop()
+        }
+    })
+
+    it('restores the reservation when the wire guard rejects mid-turn send', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        try {
+            queue.push('Also run lint', DEFAULT_MODE, 'steer-1')
+            harness.steerResult = { steered: false, reason: 'prompt_running' }
+
+            await expect(steer('steer-1')).resolves.toEqual({ steered: false, error: 'prompt_running' })
+            expect(harness.steerCalls).toEqual(['Also run lint'])
+            expect(client.discardPendingHubPromptEcho).toHaveBeenCalledWith('steer-1')
+            expect(client.setSteerDeliveryState).toHaveBeenLastCalledWith(['steer-1'], 'queued')
+            expect(client.emitSteerIndeterminate).not.toHaveBeenCalled()
+            expect(queue.pendingLocalIds()).toContain('steer-1')
+        } finally {
+            await stop()
+        }
+    })
+
+    it('rejects rows that cannot join the active turn and keeps them queued', async () => {
+        const { queue, steer, stop } = await startTurn()
+        try {
+            queue.push('Plan it instead', { permissionMode: 'plan' }, 'other-mode')
+            queue.pushIsolated('/compact', DEFAULT_MODE, 'command')
+
+            await expect(steer('other-mode')).resolves.toEqual({
+                steered: false,
+                error: 'Queued message mode differs from the active turn',
+            })
+            await expect(steer('command')).resolves.toEqual({
+                steered: false,
+                error: 'Control commands cannot be steered',
+            })
+            await expect(steer('missing')).resolves.toEqual({ steered: false, error: 'Message not in queue' })
+            await expect(steer('')).resolves.toEqual({ steered: false, error: 'Missing localId' })
+            expect(harness.steerCalls).toEqual([])
+            expect(queue.pendingLocalIds()).toEqual(['other-mode', 'command'])
+        } finally {
+            await stop()
+        }
+    })
+
+    it('keeps an automatic steer queued when a decision opens before dispatch', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        try {
+            queue.push('Also run lint', DEFAULT_MODE, 'steer-1')
+            client.setSteerDeliveryState.mockImplementationOnce(async () => {
+                harness.pendingDecision = true
+                return true
+            })
+
+            await expect(steer('steer-1', true)).resolves.toEqual({ steered: false, error: 'A decision is pending' })
+            expect(harness.steerCalls).toEqual([])
+            expect(client.setSteerDeliveryState).toHaveBeenLastCalledWith(['steer-1'], 'queued')
+            expect(queue.pendingLocalIds()).toContain('steer-1')
+
+            // The user's own Steer still answers for them.
+            harness.steerResult = { steered: true }
+            await expect(steer('steer-1')).resolves.toEqual({ steered: true })
+        } finally {
+            await stop()
+        }
+    })
+
+    it('reports no steerable turn once the turn has ended', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        try {
+            harness.endTurn!()
+            await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(false))
+            queue.push('Late', DEFAULT_MODE, 'late')
+            await expect(steer('late')).resolves.toEqual({ steered: false, error: 'No active steerable turn' })
+        } finally {
+            await stop()
+        }
+    })
+
+    it('forwards steer envelopes through the registered handler', async () => {
+        const { stop } = await startTurn()
+        try {
+            expect(harness.steerHandler).toBeTypeOf('function')
+            // Observability only: must not throw for either kind.
+            harness.steerHandler!('queued', { pendingInputId: 'pi_1', inputPreview: 'hello' })
+            harness.steerHandler!('drained', { pendingInputIds: ['pi_1'], injectedMessageIds: ['m1'] })
+        } finally {
+            await stop()
+        }
+    })
+})
+
+describe('zcodeRemoteLauncher fork/compact/usage', () => {
+    afterEach(() => {
+        harness.steerHandler = null
+        harness.endTurn = null
+        harness.pendingDecision = false
+    })
+
+    it('forks from the latest checkpoint between turns and re-points the session', async () => {
+        const { client, queue, session, fork, stop } = await startTurn()
+        try {
+            harness.endTurn!()
+            await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(false))
+
+            const result = await fork() as { nativeSessionId: string; sessionId: string; targetCheckpointId?: string }
+            expect(harness.forkCalls).toEqual(['sess_1'])
+            expect(result.nativeSessionId).toBe('sess_fork')
+            expect(result.sessionId).toBe(session.sessionId)
+            expect(result.targetCheckpointId).toBe('cp_1')
+
+            // The next batch targets the forked session, not the stale pointer.
+            queue.push('Second turn', DEFAULT_MODE, 'second')
+            await vi.waitFor(() => expect(harness.promptSessionIds).toEqual(['sess_1', 'sess_fork']))
+        } finally {
+            await stop()
+        }
+    })
+
+    it('refuses a fork while a turn is running', async () => {
+        const { fork, stop } = await startTurn()
+        try {
+            await expect(fork()).rejects.toThrow('Session is busy')
+            expect(harness.forkCalls).toEqual([])
+        } finally {
+            await stop()
+        }
+    })
+
+    it('routes /compact through session/compact instead of a model prompt', async () => {
+        const { queue, stop } = await startTurn()
+        try {
+            harness.endTurn!()
+            await vi.waitFor(() => expect(queue.size()).toBe(0))
+            queue.push('/compact keep it brief', DEFAULT_MODE, 'c1')
+            await vi.waitFor(() => expect(harness.compactCalls.length).toBe(1))
+            expect(harness.compactCalls[0]).toEqual(['sess_1', 'keep it brief'])
+            expect(harness.promptCalls).toHaveLength(1) // only the first turn prompted
+        } finally {
+            await stop()
+        }
+    })
+
+    it('records usage and subagent digests after the turn', async () => {
+        const { stop } = await startTurn()
+        try {
+            harness.endTurn!()
+            await vi.waitFor(() => expect(harness.usageCalls.length).toBe(1))
+            expect(harness.subagentCalls.length).toBe(1)
+        } finally {
+            await stop()
+        }
+    })
+})

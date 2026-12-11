@@ -6,6 +6,7 @@ import type {
     AgentSessionConfigOptionDescriptor,
     AgentSessionModelDescriptor,
     AgentSessionModelsMetadata,
+    McpServerStdio,
     PermissionRequest,
     PermissionResponse,
     PromptContent,
@@ -17,7 +18,19 @@ import {
     resolveZCodePermissionResponse,
     type ZCodePermissionContext,
 } from '../zcodePermissionConverter'
-import type { ZCodeCreateSessionResult, ZCodeMessage, ZCodeModelDescriptor, ZCodeStatePatch } from '../types'
+import type {
+    ZCodeCompactResult,
+    ZCodeCreateSessionResult,
+    ZCodeForkResult,
+    ZCodeForkTarget,
+    ZCodeMessage,
+    ZCodeModelDescriptor,
+    ZCodeStatePatch,
+    ZCodeSteerDrainedPayload,
+    ZCodeSteerQueuedPayload,
+    ZCodeSubagentsResult,
+    ZCodeUsageResult,
+} from '../types'
 
 /** HAPI permission mode → ZCode native mode (`session/setMode`). */
 const MODE_MAP: Record<string, string> = {
@@ -64,6 +77,13 @@ export class ZCodeSdkBackend implements AgentBackend {
     /** The live ZCode native session id, kept current across cold-eviction recreation. */
     private currentSessionId: string | null = null
     private sessionRecreatedHandler: ((newSessionId: string) => void) | null = null
+    /** True while a turn is running (set on send acceptance, cleared on turn end). */
+    private turnActive = false
+    /** MCP servers from the last newSession/loadSession, reused by cold-eviction recreation. */
+    private lastMcpServers: McpServerStdio[] | undefined
+    private steerEventHandler:
+        | ((kind: 'queued' | 'drained', payload: ZCodeSteerQueuedPayload | ZCodeSteerDrainedPayload) => void)
+        | null = null
 
     constructor(options: ZCodeSdkBackendOptions) {
         this.options = options
@@ -138,14 +158,45 @@ export class ZCodeSdkBackend implements AgentBackend {
             case 'session/event': {
                 const payload = params.payload as Parameters<typeof convertZCodeEvent>[0] | undefined
                 if (!payload) return
+                // Envelope family: steer events can ride inside session/event
+                // payloads (typed `type`) alongside the kind-discriminated
+                // conversation stream.
+                const envelopeType = typeof payload.type === 'string' ? payload.type : undefined
+                if (envelopeType === 'turn.steerQueued' || envelopeType === 'turn.steerDrained') {
+                    this.handleSteerEnvelope(
+                        envelopeType === 'turn.steerQueued' ? 'queued' : 'drained',
+                        payload as ZCodeSteerQueuedPayload & ZCodeSteerDrainedPayload,
+                    )
+                    return
+                }
                 for (const message of convertZCodeEvent(payload)) {
                     this.onUpdate?.(message)
-                    if (message.type === 'turn_complete') this.turnDone?.resolve()
+                    if (message.type === 'turn_complete') {
+                        this.turnActive = false
+                        this.turnDone?.resolve()
+                    }
                 }
                 return
             }
+            case 'turn.steerQueued':
+            case 'turn.steerDrained': {
+                // Top-level steer notifications (protocol event catalog A.4).
+                this.handleSteerEnvelope(
+                    method === 'turn.steerQueued' ? 'queued' : 'drained',
+                    params as ZCodeSteerQueuedPayload & ZCodeSteerDrainedPayload,
+                )
+                return
+            }
+            case 'turn.completed':
+            case 'turn.failed': {
+                this.turnActive = false
+                return
+            }
             case 'computer-use/operation-event': {
-                if (params.kind === 'turn-completed') this.turnDone?.resolve()
+                if (params.kind === 'turn-completed') {
+                    this.turnActive = false
+                    this.turnDone?.resolve()
+                }
                 return
             }
             case 'state.updated': {
@@ -156,6 +207,16 @@ export class ZCodeSdkBackend implements AgentBackend {
                 // session/lifecycle/changed, process/mcpTelemetry, v4/telemetry/*,
                 // startup/* — ignored at the transport level or here.
         }
+    }
+
+    private handleSteerEnvelope(
+        kind: 'queued' | 'drained',
+        payload: ZCodeSteerQueuedPayload & ZCodeSteerDrainedPayload,
+    ): void {
+        // A steer envelope from another surface means a turn is live even when
+        // this backend never sent one (shared session store, desktop/TUI turn).
+        if (kind === 'queued') this.turnActive = true
+        this.steerEventHandler?.(kind, payload)
     }
 
     private cacheConfigSnapshot(patch: ZCodeStatePatch | undefined): void {
@@ -192,8 +253,14 @@ export class ZCodeSdkBackend implements AgentBackend {
     // -------------------------------------------------------------------------
 
     async newSession(config: AgentSessionConfig): Promise<string> {
+        this.lastMcpServers = config.mcpServers
         const res = await this.transport.request<ZCodeCreateSessionResult>('session/create', {
             workspace: { workspacePath: config.cwd, workspaceKey: config.cwd },
+            // `session/create` accepts mcpServers entries natively (strict zod
+            // schema verified by probe: {name, command, args, env[]} — exactly
+            // the hapi McpServerStdio shape). This is how the hapi MCP bridge
+            // (skills, screenshots, …) reaches a ZCode session.
+            ...(config.mcpServers?.length ? { mcpServers: config.mcpServers } : {}),
         })
         this.currentSessionId = res.session.sessionId
         return this.currentSessionId
@@ -201,8 +268,10 @@ export class ZCodeSdkBackend implements AgentBackend {
 
     /** Resume an existing ZCode session (not part of the AgentBackend interface). */
     async loadSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
+        this.lastMcpServers = config.mcpServers
         const res = await this.transport.request<ZCodeCreateSessionResult>('session/resume', {
             sessionId: config.sessionId,
+            ...(config.mcpServers?.length ? { mcpServers: config.mcpServers } : {}),
         })
         this.currentSessionId = res.session.sessionId
         return this.currentSessionId
@@ -226,10 +295,12 @@ export class ZCodeSdkBackend implements AgentBackend {
 
         try {
             await this.subscribeAndSend(sessionId, text)
+            this.turnActive = true
             await done
         } finally {
             this.turnDone = null
             this.onUpdate = null
+            this.turnActive = false
         }
     }
 
@@ -262,6 +333,7 @@ export class ZCodeSdkBackend implements AgentBackend {
         const cwd = this.options.spawnCwd ?? process.cwd()
         const res = await this.transport.request<ZCodeCreateSessionResult>('session/create', {
             workspace: { workspacePath: cwd, workspaceKey: cwd },
+            ...(this.lastMcpServers?.length ? { mcpServers: this.lastMcpServers } : {}),
         })
         const newId = res.session.sessionId
         this.currentSessionId = newId
@@ -279,6 +351,65 @@ export class ZCodeSdkBackend implements AgentBackend {
 
     async cancelPrompt(sessionId: string): Promise<void> {
         await this.transport.request('session/stop', { sessionId })
+    }
+
+    /**
+     * Mid-turn steering via `session/send`. ZCode Protocol v1 has no dedicated
+     * steer request (the runtime's `steerTurn` is host-IPC-only), so a send
+     * during a wire-started turn is rejected `-32010 "A prompt is already
+     * running"` (probe-verified). It still succeeds when the active turn was
+     * started by another surface sharing the session store (desktop/TUI), and
+     * a rejection maps to "stays queued for the next turn" in the launcher.
+     */
+    async steerTurn(sessionId: string, text: string): Promise<{ steered: boolean; reason?: string }> {
+        try {
+            await this.transport.request('session/send', { sessionId, content: text })
+            return { steered: true }
+        } catch (error) {
+            if (isPromptRunning(error)) return { steered: false, reason: 'prompt_running' }
+            return { steered: false, reason: error instanceof Error ? error.message : String(error) }
+        }
+    }
+
+    /** Whether a turn is currently running (wire-started or observed via steer envelopes). */
+    isTurnActive(): boolean {
+        return this.turnActive
+    }
+
+    /** Register a callback for `turn.steerQueued` / `turn.steerDrained` envelopes. */
+    onSteerEvent(
+        handler: ((kind: 'queued' | 'drained', payload: ZCodeSteerQueuedPayload | ZCodeSteerDrainedPayload) => void) | null,
+    ): void {
+        this.steerEventHandler = handler
+    }
+
+    /** Cumulative session usage (probe-verified result shape). */
+    async getUsage(sessionId: string): Promise<ZCodeUsageResult> {
+        return this.transport.request('session/usage', { sessionId })
+    }
+
+    /** Fork the session from a checkpoint (default: latest). Re-points currentSessionId. */
+    async forkSession(sessionId: string, target?: ZCodeForkTarget): Promise<ZCodeForkResult> {
+        const res = await this.transport.request<ZCodeForkResult>('session/fork', {
+            sessionId,
+            target: target ?? { kind: 'latestCheckpoint' },
+        })
+        if (res.forkedSessionId) this.currentSessionId = res.forkedSessionId
+        return res
+    }
+
+    /** Compact the session context (runs `/compact [instructions]` natively). */
+    async compactSession(sessionId: string, instructions?: string): Promise<ZCodeCompactResult> {
+        const trimmed = instructions?.trim()
+        return this.transport.request('session/compact', {
+            sessionId,
+            ...(trimmed ? { instructions: trimmed } : {}),
+        })
+    }
+
+    /** Live + ended subagent state for a session. */
+    async getSubagents(sessionId: string): Promise<ZCodeSubagentsResult> {
+        return this.transport.request('session/subagents', { sessionId })
     }
 
     async respondToPermission(
@@ -378,6 +509,19 @@ function isSessionNotFound(error: unknown): boolean {
         const data = error.data as { code?: string } | undefined
         if (data?.code === 'sessionNotFound' || data?.code === 'sessionNotResident') return true
         return /session not found/i.test(error.message ?? '')
+    }
+    return false
+}
+
+/**
+ * `-32010` / "A prompt is already running for this session": the wire guard in
+ * `session/send` that blocks mid-turn sends (probe-verified). steerTurn maps
+ * it to a typed rejection instead of throwing.
+ */
+function isPromptRunning(error: unknown): boolean {
+    if (error instanceof ZCodeRpcError) {
+        if (error.rpcCode === -32010) return true
+        return /already running/i.test(error.message ?? '')
     }
     return false
 }

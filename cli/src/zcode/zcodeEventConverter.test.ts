@@ -119,3 +119,74 @@ describe('convertZCodeEvent', () => {
         })
     })
 })
+describe('convertZCodeEvent — TodoWrite plan mirror (P6/P2)', () => {
+    it('emits tool_call + plan for a TodoWrite call', () => {
+        const out = convertZCodeEvent({
+            kind: 'tool_call',
+            toolCallId: 'call_t1',
+            toolName: 'TodoWrite',
+            input: {
+                todos: [
+                    { id: 't1', content: 'alpha', status: 'in_progress', priority: 'high' },
+                    { content: 'beta', status: 'completed' },
+                    { content: 'gamma' },
+                ],
+            },
+        })
+        expect(out).toHaveLength(2)
+        expect(out[0]).toEqual({
+            type: 'tool_call', id: 'call_t1', name: 'TodoWrite',
+            input: { todos: expect.any(Array) }, status: 'in_progress',
+        })
+        expect(out[1]).toEqual({
+            type: 'plan',
+            items: [
+                { id: 't1', content: 'alpha', priority: 'high', status: 'in_progress' },
+                { content: 'beta', priority: 'medium', status: 'completed' },
+                { content: 'gamma', priority: 'medium', status: 'pending' },
+            ],
+        })
+    })
+
+    it('defaults malformed priorities and statuses', () => {
+        const out = convertZCodeEvent({
+            kind: 'tool_call', toolCallId: 'c', toolName: 'TodoWrite',
+            input: { todos: [{ content: 'x', status: 'weird', priority: 'urgent' }] },
+        })
+        expect(out).toHaveLength(2)
+        expect(out[1]).toEqual({ type: 'plan', items: [{ content: 'x', priority: 'medium', status: 'pending' }] })
+    })
+
+    it('stays tool_call-only when the todos field is missing or malformed', () => {
+        expect(convertZCodeEvent({
+            kind: 'tool_call', toolCallId: 'c', toolName: 'TodoWrite', input: {},
+        })).toEqual([{ type: 'tool_call', id: 'c', name: 'TodoWrite', input: {}, status: 'in_progress' }])
+        expect(convertZCodeEvent({
+            kind: 'tool_call', toolCallId: 'c', toolName: 'TodoWrite', input: { todos: 'nope' },
+        })).toHaveLength(1)
+        // non-TodoWrite tools never mirror
+        expect(convertZCodeEvent({
+            kind: 'tool_call', toolCallId: 'c', toolName: 'Write', input: { todos: [{ content: 'y' }] },
+        })).toHaveLength(1)
+    })
+
+    it('skips entries without a string content', () => {
+        const out = convertZCodeEvent({
+            kind: 'tool_call', toolCallId: 'c', toolName: 'TodoWrite',
+            input: { todos: [{ content: 42 }, null, { content: 'ok', status: 'cancelled' }] },
+        })
+        expect(out[1]).toEqual({ type: 'plan', items: [{ content: 'ok', priority: 'medium', status: 'cancelled' }] })
+    })
+})
+
+describe('convertZCodeEvent — usage context passthrough (P6/P4a)', () => {
+    it('passes contextTokens and contextWindow through on turn-summary usage', () => {
+        expect(convertZCodeEvent({
+            response: 'r', tokenCount: 5,
+            usage: { inputTokens: 1, outputTokens: 2, contextTokens: 12345, contextWindow: 200000 },
+        })).toEqual([{
+            type: 'usage', inputTokens: 1, outputTokens: 2, totalTokens: 3,
+            contextTokens: 12345, contextWindow: 200000,
+        }])
+    })
+})

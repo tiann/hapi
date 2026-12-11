@@ -280,3 +280,256 @@ describe('ZCodeSdkBackend — event handling', () => {
         expect(meta?.currentModelId).toBe('qwen4-v100')
     })
 })
+describe('ZCodeSdkBackend — MCP bridge injection (P6/P3)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    it('forwards mcpServers to session/create', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ session: { sessionId: 'sess_mcp' } })
+        const mcpServers = [{ name: 'hapi', command: 'node', args: ['bridge.cjs'], env: [] }]
+
+        const id = await backend.newSession({ cwd: '/work', mcpServers })
+
+        expect(id).toBe('sess_mcp')
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/create')
+        expect(call?.[1]).toMatchObject({
+            workspace: { workspacePath: '/work', workspaceKey: '/work' },
+            mcpServers,
+        })
+    })
+
+    it('omits mcpServers from session/create when the list is empty', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ session: { sessionId: 'sess_mcp' } })
+
+        await backend.newSession({ cwd: '/work', mcpServers: [] })
+
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/create')
+        expect(call?.[1]).not.toHaveProperty('mcpServers')
+    })
+
+    it('forwards mcpServers to session/resume on loadSession', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ session: { sessionId: 'sess_r' } })
+        const mcpServers = [{ name: 'hapi', command: 'node', args: [], env: [] }]
+
+        await backend.loadSession({ cwd: '/work', sessionId: 'sess_r', mcpServers })
+
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/resume')
+        expect(call?.[1]).toMatchObject({ sessionId: 'sess_r', mcpServers })
+    })
+
+    it('recreates a cold-evicted session carrying the remembered mcpServers', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        const mcpServers = [{ name: 'hapi', command: 'node', args: [], env: [] }]
+        let sendCount = 0
+        fakeTransport.request.mockImplementation(async (method: string) => {
+            if (method === 'session/subscribe') return { eventSeq: 0, events: [], sessionId: 'sess_old' }
+            if (method === 'session/send') {
+                sendCount++
+                if (sendCount === 1) {
+                    throw new ZCodeRpcError('Session runtime is not ready', -32004, { code: 'runtimeNotReady' })
+                }
+                return { accepted: true, sessionId: 'sess_new' }
+            }
+            if (method === 'session/resume') {
+                throw new ZCodeRpcError('Session not found', -32010, { code: 'sessionNotFound' })
+            }
+            if (method === 'session/create') return { session: { sessionId: 'sess_new' } }
+            return {}
+        })
+
+        await backend.newSession({ cwd: '/work', mcpServers })
+        const promptPromise = backend.prompt('sess_old', [{ type: 'text', text: 'hi' }], () => {})
+        eventHandler()({ method: 'computer-use/operation-event', params: { kind: 'turn-completed' } })
+        await promptPromise
+
+        const createCalls = fakeTransport.request.mock.calls.filter((c) => c[0] === 'session/create')
+        expect(createCalls).toHaveLength(2)
+        expect(createCalls[1][1]).toMatchObject({ mcpServers })
+    })
+})
+
+describe('ZCodeSdkBackend — steerTurn (P6/P1)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    it('sends session/send and maps acceptance to {steered:true}', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ accepted: true, sessionId: 'sess_s' })
+
+        const delivery = await backend.steerTurn('sess_s', 'redirect me')
+
+        expect(delivery).toEqual({ steered: true })
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/send')
+        expect(call?.[1]).toEqual({ sessionId: 'sess_s', content: 'redirect me' })
+    })
+
+    it('maps the -32010 wire guard to {steered:false, reason:"prompt_running"}', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockRejectedValue(
+            new ZCodeRpcError('A prompt is already running for this session', -32010),
+        )
+
+        const delivery = await backend.steerTurn('sess_s', 'redirect me')
+
+        expect(delivery).toEqual({ steered: false, reason: 'prompt_running' })
+    })
+
+    it('maps any other error to {steered:false, reason:<message>}', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockRejectedValue(new Error('session exploded'))
+
+        expect(await backend.steerTurn('sess_s', 'x')).toEqual({ steered: false, reason: 'session exploded' })
+    })
+})
+
+describe('ZCodeSdkBackend — turn activity + steer envelopes (P6/P1)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    it('sets turnActive during a prompt and clears it on a terminal turn_complete', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ accepted: true, sessionId: 'sess_t', eventSeq: 0, events: [] })
+        const promptPromise = backend.prompt('sess_t', [{ type: 'text', text: 'hi' }], () => {})
+
+        await vi.waitFor(() => expect(backend.isTurnActive()).toBe(true))
+        eventHandler()({ method: 'session/event', params: { payload: { stopReason: 'stop' } } })
+        await promptPromise
+
+        expect(backend.isTurnActive()).toBe(false)
+    })
+
+    it('marks the turn active on a top-level turn.steerQueued and forwards the envelope', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        const seen: Array<[string, unknown]> = []
+        backend.onSteerEvent((kind, payload) => seen.push([kind, payload]))
+
+        eventHandler()({
+            method: 'turn.steerQueued',
+            params: { pendingInputId: 'pi_1', inputPreview: 'hello', targetTurnId: 'turn_1', queueLength: 1 },
+        })
+
+        expect(seen).toEqual([[
+            'queued',
+            { pendingInputId: 'pi_1', inputPreview: 'hello', targetTurnId: 'turn_1', queueLength: 1 },
+        ]])
+        expect(backend.isTurnActive()).toBe(true)
+
+        eventHandler()({ method: 'turn.completed', params: {} })
+        expect(backend.isTurnActive()).toBe(false)
+    })
+
+    it('forwards steer envelopes riding on session/event payload.type', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        const seen: Array<[string, unknown]> = []
+        backend.onSteerEvent((kind, payload) => seen.push([kind, payload]))
+
+        eventHandler()({
+            method: 'session/event',
+            params: { payload: { type: 'turn.steerDrained', pendingInputIds: ['pi_1'], injectedMessageIds: ['m1'] } },
+        })
+
+        expect(seen).toEqual([[
+            'drained',
+            { type: 'turn.steerDrained', pendingInputIds: ['pi_1'], injectedMessageIds: ['m1'] },
+        ]])
+    })
+
+    it('clears turnActive on a turn-completed computer-use operation event', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        eventHandler()({ method: 'turn.steerQueued', params: { pendingInputId: 'pi_x' } })
+        expect(backend.isTurnActive()).toBe(true)
+
+        eventHandler()({ method: 'computer-use/operation-event', params: { kind: 'turn-completed' } })
+        expect(backend.isTurnActive()).toBe(false)
+    })
+})
+
+describe('ZCodeSdkBackend — usage / fork / compact / subagents (P6/P4)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    it('requests session/usage with the session id', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ sessionId: 'sess_u', totalTokens: 38853 })
+
+        const usage = await backend.getUsage('sess_u')
+
+        expect(usage.totalTokens).toBe(38853)
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/usage')
+        expect(call?.[1]).toEqual({ sessionId: 'sess_u' })
+    })
+
+    it('forks from the latest checkpoint by default and re-points the session id', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({
+            session: { sessionId: 'sess_a' },
+            forkedSessionId: 'sess_b',
+            parentSessionId: 'sess_a',
+            targetCheckpointId: 'cp_1',
+        })
+        await backend.newSession({ cwd: '/work', mcpServers: [] })
+        expect(backend.getCurrentSessionId()).toBe('sess_a')
+
+        const forked = await backend.forkSession('sess_a')
+
+        expect(forked.forkedSessionId).toBe('sess_b')
+        expect(backend.getCurrentSessionId()).toBe('sess_b')
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/fork')
+        expect(call?.[1]).toEqual({ sessionId: 'sess_a', target: { kind: 'latestCheckpoint' } })
+    })
+
+    it('passes an explicit fork target through', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ forkedSessionId: 'sess_b' })
+
+        await backend.forkSession('sess_a', { kind: 'message', targetMessageId: 'msg_9' })
+
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/fork')
+        expect(call?.[1]).toEqual({ sessionId: 'sess_a', target: { kind: 'message', targetMessageId: 'msg_9' } })
+    })
+
+    it('requests session/compact with trimmed instructions, omitting empty ones', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ response: '', snapshot: {} })
+
+        await backend.compactSession('sess_c', '  keep it brief  ')
+        await backend.compactSession('sess_c')
+
+        const calls = fakeTransport.request.mock.calls.filter((c) => c[0] === 'session/compact')
+        expect(calls[0][1]).toEqual({ sessionId: 'sess_c', instructions: 'keep it brief' })
+        expect(calls[1][1]).toEqual({ sessionId: 'sess_c' })
+    })
+
+    it('requests session/subagents with the session id', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ childSessionIds: [], running: [], ended: { total: 0, items: [] } })
+
+        await backend.getSubagents('sess_g')
+
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/subagents')
+        expect(call?.[1]).toEqual({ sessionId: 'sess_g' })
+    })
+})

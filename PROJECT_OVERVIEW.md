@@ -146,7 +146,7 @@ Clients (Web/PWA · iOS · Android · Telegram)
 | **P5** | 本地 handoff(`zcode tui --resume` 交接 + space-to-switch 接线) | ✅ 代码完成(见 §10 caveat) |
 | **C₀** | ZCode 桌面**原生 WebRemoteControl** 手机遥控(见 §11) | ✅ 已验证(asar 解剖 + QR 配对实测) |
 | **C/D** | 手机 PWA 登录 + passkey + 双入口验证 | ⏳ 遗留 |
-| **P6** | steering / usage / subagents / todos / fork / compact / wire 镜像 | 🔜 下一站 |
+| **P6** | steering / todos / MCP 注入 / usage / fork / compact(见 §12) | ✅ 代码+活体集成完成 |
 
 ---
 
@@ -270,4 +270,44 @@ out/host(spawn `app-server --stdio --prepare-storage`,presentationSurface:"deskt
 
 ---
 
-**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(53+10 测试,PR #2864 + P5 handoff),P4 打出 `https://hapi.aimi-lab.top:8443` 公网入口,外加 **ZCode 桌面原生 WebRemoteControl 已解剖并实测配对成功**(§11)——**双入口全通 + 本地/远程无缝交接 + 原生手机遥控三路就位,剩 C/D(手机 PWA)与 P6(高级特性)**。
+## 12. P6 — steering / todos / MCP 注入 / usage / fork+compact(2026-12-11)
+
+> Ground truth = **活体协议探针**(`/tmp/p6probe/probe.mjs`,NDJSON 直连 app-server)+ **zcode.cjs bundle 取证**(16MB,协议 zod schema + dispatch switch + runtime steerTurn 全链路)。
+
+### 探针判决(协议事实)
+| 问题 | 实测结论 |
+|---|---|
+| wire 有 steer 方法吗 | **没有**——dispatch switch 91 个 method 零 steer;runtime `steerTurn` 仅 host-IPC 可达(desktop/TUI 用) |
+| turn 中 `session/send` | **-32010 "A prompt is already running"**(Y8i 守卫,无条件抛) |
+| `turn.steerQueued/Drained` | 观测性 envelope(宿主面 steer / compact / goal 路径触发),schema:`{pendingInputId, input, inputPreview, inputSize, commandKind, delivery:"queue"\|"guide", targetTurnId, queueLength}` |
+| `session/create` + mcpServers | **原生接受**(strict schema 报 `path:["env"]` 缺字段 = 字段存在);Eve 条目 `{name, command, args, env:[{name,value}], isolation?, scope?}`;`session/resume` 同样接受 |
+| `session/usage` | ✅ 累积形状 `{totalTokens, inputTokens, outputTokens, reasoningTokens, cache*, modelRequestCount, modelErrorCount, inputBaselineBySource}` |
+| `session/fork` | ✅ `{sessionId, target:{kind:"latestCheckpoint"(默认)}}` → `{forkedSessionId, parentSessionId, targetMessageId/CheckpointId, response:"copied N messages and restored N file", snapshot}`;**前置:会话已持久化 + 有 checkpoint** |
+| `session/compact` | ✅ `{sessionId, instructions?}` → `/compact [instructions]` 原生命中;结果 `{response:"", snapshot, compact?:{state}}` |
+| `session/subagents` | ✅ `{childSessionIds, running[], ended:{total,items}}`;走 **sessionStore** → 未 prompt 的会话报 "Session not found" |
+| 持久化时机 | prompt-less 会话 `persistence:"deferred"`,首次 send 才 `immediate` |
+| checkpoint 时机 | **仅工具调用边界**产生——纯文本 turn 后 fork 报 "No workspace checkpoint is available yet" |
+| TodoWrite | 内置工具 `input:{todos:[{content,status,priority?,id?}]}`,免审批 → 以普通 tool_call 上过 wire |
+| wire 事件家族 | 顶层通知只有 `session/event`+lifecycle/state/telemetry;steer/subagent/todo **不在** envelope enum 与独立通知里(host-IPC 面) |
+
+### 实现(10 文件)
+| 文件 | 内容 |
+|---|---|
+| `types.ts` | +steerQueued/Drained payload、ForkTarget/Result、CompactResult、SubagentsResult |
+| `utils/modeHash.ts`(新) | `zcodeBatchModeHash`——queue hasher 与 steer 准入检查同源 |
+| `runZcode.ts` | hasher 换用共享函数 |
+| `utils/zcodeBackend.ts` | **P3**:newSession/loadSession/recreateSession 转发 `mcpServers`(launcher 早已传、backend 一直丢);**P1**:`turnActive` 跟踪(send 接受→true,turn_complete/turn.completed/steer 观测→false)+ `steerTurn()`(-32010 → `{steered:false,reason:'prompt_running'}`)+ `onSteerEvent`(顶层 `turn.steer*` 通知 + `session/event` payload.type 双形态);**P4**:`getUsage/forkSession/compactSession/getSubagents` |
+| `zcodeEventConverter.ts` | **P2**:TodoWrite tool_call → 追加 `{type:'plan', items}` 镜像(hub `extractTodosFromAcpMessage` 现成消费,cursor 先例)+ usage 透传 contextTokens/contextWindow |
+| `zcodeRemoteLauncher.ts` | **P1**:`registerSteerHandler`(claude 同款预约流:takeByLocalId→isolate/特殊命令/modeHash 守卫→beginReservationDispatch→setSteerDeliveryState→steerTurn→成功 commit+emitMessagesConsumed{steered}/失败 restore 回队)+ steeringActive agentState 翻转 + steer envelope 状态行;**P4b**:`registerForkHandlers`(ForkConversation:忙守卫→fork latestCheckpoint→`this.zcodeSessionId` 重指向→onSessionFound(同冷驱逐重建路径);loop 每批同步指针;PreviewForkBoundary:无 pin 返回 `{}`)+ `/compact` 特殊命令拦截→`runCompactTurn`;**P4a**:`recordTurnUsage`+`recordSubagentDigest`(每 turn 后,显示行) |
+| 测试 ×3 | backend +18(MCP 转发/steerTurn 三态/turnActive/steer envelope/usage/fork/compact/subagents)、converter +5(TodoWrite 镜像/畸形输入/contextTokens)、**launcher steer +10**(整文件新脚手架,镜像 claudeRemoteLauncher.steer.test.ts)、integration +1(活体) |
+
+**验证**:`tsc --noEmit` 0 + 单测 **93 passed | 2 skipped** + 活体集成 **2 passed**(Write-turn 权限审批 + P6 协议面:mcpServers create → 廉价工具 turn → usage>0 → subagents → fork 重指向)。
+
+### 设计注记
+- **steer 的诚实语义**:wire 无 steer 请求 → hapi 发起的 turn 中途 steer 必 -32010 → 预约恢复、行留下一轮交付(claude 同款 fallback);**真 steer 生效于桌面/TUI 共享会话库发起的 turn**(Mgi 的 steerable 路径)。`turn.steerQueued/Drained` 事件让 hapi 侧可见宿主面的 steer。
+- **fork ≈ 冷驱逐重建**:hub 会话不变,原生指针移动,`onSessionFound` 同步 metadata——同一条路径两种触发。
+- **P6 遗留**(下轮):messageLocalId 级 fork 边界(需 hub localId→ZCode message 映射/conversationHistory 服务)、usage/stats 全局聚合、subagent 生命周期实时推送(wire 面没有,只能轮询)。
+
+---
+
+**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff + **P6 steering/todos/MCP/usage/fork-compact,93 单测 + 活体集成全绿**),P4 打出 `https://hapi.aimi-lab.top:8443` 公网入口,外加 **ZCode 桌面原生 WebRemoteControl 解剖+实测配对成功**(§11)——**三条遥控线就位,剩 C/D(手机 PWA)**。

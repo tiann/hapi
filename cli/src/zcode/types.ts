@@ -265,6 +265,77 @@ export interface ZCodeLifecycleEvent {
 }
 
 // ============================================================================
+// P6: steering / fork / compact / subagents
+//
+// Ground truth: `zcode.cjs` bundle forensics + live protocol probe (2026-12-11).
+// The wire protocol (ZCode Protocol v1) has NO dedicated steer request — the
+// runtime's `steerTurn` is host-IPC-only, and `session/send` mid-turn is
+// rejected with -32010 ("A prompt is already running", probe-verified). The
+// steer envelopes below are observability events: they fire when another
+// surface (desktop/TUI) steers the shared session, or on compact/goal
+// command paths.
+// ============================================================================
+
+/** `turn.steerQueued` envelope: a steer input was queued into the active turn. */
+export interface ZCodeSteerQueuedPayload {
+    pendingInputId?: string
+    inputId?: string
+    input?: string
+    inputPreview?: string
+    inputSize?: number
+    commandKind?: string
+    delivery?: 'queue' | 'guide'
+    targetTurnId?: string
+    queueLength?: number
+    [key: string]: unknown
+}
+
+/** `turn.steerDrained` envelope: queued steer inputs were injected into the turn. */
+export interface ZCodeSteerDrainedPayload {
+    pendingInputIds?: string[]
+    targetTurnId?: string
+    injectedMessageIds?: string[]
+    drainedInputs?: Array<{ pendingInputId?: string; messageId?: string; text?: string }>
+    [key: string]: unknown
+}
+
+/** `session/fork` target selector (server defaults to `{kind:"latestCheckpoint"}`). */
+export interface ZCodeForkTarget {
+    kind?: string
+    targetCheckpointId?: string
+    targetMessageId?: string
+    [key: string]: unknown
+}
+
+/** `session/fork` result (probe-verified shape). */
+export interface ZCodeForkResult {
+    forkedSessionId: string
+    parentSessionId?: string
+    targetMessageId?: string
+    targetCheckpointId?: string
+    response?: string
+    snapshot?: unknown
+    [key: string]: unknown
+}
+
+/** `session/compact` result (probe-verified shape). */
+export interface ZCodeCompactResult {
+    response?: string
+    snapshot?: unknown
+    compact?: { state?: 'accepted' | 'already_running'; inputId?: string; operationId?: string }
+    [key: string]: unknown
+}
+
+/** `session/subagents` result: live + ended subagent state for a session. */
+export interface ZCodeSubagentsResult {
+    childSessionIds?: string[]
+    running?: unknown[]
+    ended?: { total?: number; items?: unknown[] }
+    revision?: number
+    [key: string]: unknown
+}
+
+// ============================================================================
 // computer-use operation event (notification) — turn lifecycle
 // ============================================================================
 

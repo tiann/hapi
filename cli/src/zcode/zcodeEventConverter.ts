@@ -1,5 +1,5 @@
 import { logger } from '@/ui/logger'
-import type { AgentMessage } from '@/agent/types'
+import type { AgentMessage, PlanItem } from '@/agent/types'
 import type { ZCodeSessionEventPayload, ZCodeUsage } from './types'
 
 /**
@@ -19,6 +19,8 @@ function convertUsage(usage: ZCodeUsage | undefined): AgentMessage | null {
     const outputTokens = usage.outputTokens ?? 0
     const totalTokens = usage.totalTokens ?? inputTokens + outputTokens
     if (totalTokens <= 0 && inputTokens <= 0 && outputTokens <= 0) return null
+    const contextTokens = typeof usage.contextTokens === 'number' ? usage.contextTokens : undefined
+    const contextWindow = typeof usage.contextWindow === 'number' ? usage.contextWindow : undefined
     return {
         type: 'usage',
         inputTokens,
@@ -27,7 +29,40 @@ function convertUsage(usage: ZCodeUsage | undefined): AgentMessage | null {
         thoughtTokens: usage.reasoningTokens,
         cacheReadTokens: usage.cacheReadTokens,
         cacheCreationTokens: usage.cacheCreationTokens,
+        ...(contextTokens !== undefined ? { contextTokens } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
     }
+}
+
+/**
+ * ZCode's built-in TodoWrite tool carries `{todos:[{content,status,priority?,id?}]}`
+ * in its input (bundle-verified). The hub derives session todos from `plan`
+ * wire messages (the cursor-extension precedent: AgentMessage {type:'plan'} →
+ * {type:'plan',entries} → extractTodosFromAcpMessage), so mirror every
+ * TodoWrite call into a plan message alongside the tool_call itself.
+ */
+function extractTodoWritePlan(payload: ZCodeSessionEventPayload): AgentMessage | null {
+    if (payload.toolName !== 'TodoWrite') return null
+    const input = payload.input as { todos?: unknown } | null | undefined
+    if (!input || typeof input !== 'object' || !Array.isArray(input.todos)) return null
+    const items: PlanItem[] = []
+    for (const raw of input.todos) {
+        if (!raw || typeof raw !== 'object') continue
+        const entry = raw as Record<string, unknown>
+        const content = typeof entry.content === 'string' ? entry.content : null
+        if (!content) continue
+        const status = entry.status === 'in_progress' || entry.status === 'completed' || entry.status === 'cancelled'
+            ? entry.status
+            : 'pending'
+        const priority = entry.priority === 'high' || entry.priority === 'low' ? entry.priority : 'medium'
+        items.push({
+            ...(typeof entry.id === 'string' ? { id: entry.id } : {}),
+            content,
+            priority,
+            status,
+        })
+    }
+    return { type: 'plan', items }
 }
 
 /**
@@ -56,13 +91,17 @@ export function convertZCodeEvent(payload: ZCodeSessionEventPayload): AgentMessa
 
         case 'tool_call': {
             if (!payload.toolCallId || !payload.toolName) return []
-            return [{
+            const call: AgentMessage = {
                 type: 'tool_call',
                 id: payload.toolCallId,
                 name: payload.toolName,
                 input: payload.input ?? {},
                 status: 'in_progress',
-            }]
+            }
+            // TodoWrite doubles as the session todo list: emit the plan mirror
+            // right after the tool_call so the hub's todos patch picks it up.
+            const plan = extractTodoWritePlan(payload)
+            return plan ? [call, plan] : [call]
         }
 
         case 'result': {
