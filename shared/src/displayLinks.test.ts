@@ -17,6 +17,7 @@ import {
     MAX_DISPLAY_LINK_TITLE_LENGTH,
     MAX_DISPLAY_LINKS_REQUEST_BODY_BYTES,
     parseDisplayLink,
+    stripDisplayLinkHrefPadding,
     truncateDisplayLinkTitle,
 } from './displayLinks'
 
@@ -164,6 +165,15 @@ describe('parseDisplayLinksInput', () => {
     it('keeps unescaped spaces in stored href bytes', () => {
         const href = 'https://example.com/report Q3.pdf'
         expect(parseDisplayLinksInput([{ href, title: 'Q3' }])).toEqual([{ href, title: 'Q3' }])
+    })
+
+    it('keeps a trailing non-breaking space in stored href bytes', () => {
+        const href = 'https://example.com/report\u00A0'
+        expect(stripDisplayLinkHrefPadding(`  ${href}  `)).toBe(href)
+        expect(isDisplayableHttpHref(href)).toBe(true)
+        expect(parseDisplayLinksInput([{ href, title: 'Report' }])).toEqual([{ href, title: 'Report' }])
+        expect(parseDisplayLinksInput([` ${href} `])).toEqual([{ href }])
+        expect(parseDisplayLink({ href: `\t${href}\n` })).toEqual({ href })
     })
 
     it('accepts a bare href string in the urls array', () => {

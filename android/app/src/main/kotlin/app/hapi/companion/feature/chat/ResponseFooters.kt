@@ -102,7 +102,7 @@ private fun copyablePart(block: VisibleChatBlock): String? = when (block) {
 /** Link cards enter copy/share text as title (when present) plus full href. */
 internal fun formatDisplayLinksText(urls: List<NormalizedAgentContent.DisplayLinkItem>): String =
     urls.mapNotNull { item ->
-        val href = item.href.trim()
+        val href = item.href.replace(Regex("^[\\t\\n\\u000B\\u000C\\r ]+"), "").replace(Regex("[\\t\\n\\u000B\\u000C\\r ]+$"), "")
         if (href.isEmpty()) null
         else {
             val title = item.title?.trim()?.takeIf { it.isNotEmpty() }

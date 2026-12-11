@@ -200,9 +200,14 @@ function sessionMatchesPrefix(session, prefix) {
     return agentIds.some((id) => typeof id === 'string' && id.startsWith(prefix))
 }
 
-/** True when the arg is an http(s) URL after trimming (quoted leading space OK). */
+/** Strip only ASCII padding. Twin of shared stripDisplayLinkHrefPadding. */
+function stripDisplayLinkHrefPadding(value) {
+    return value.replace(/^[\t\n\x0B\f\r ]+/, '').replace(/[\t\n\x0B\f\r ]+$/, '')
+}
+
+/** True when the arg is an http(s) URL after ASCII padding is removed (quoted leading space OK). */
 function looksLikeHref(value) {
-    return typeof value === 'string' && /^https?:\/\//i.test(value.trim())
+    return typeof value === 'string' && /^https?:\/\//i.test(stripDisplayLinkHrefPadding(value))
 }
 
 function listDisplayLinksPaintBases(metadata) {
@@ -239,14 +244,14 @@ const args = process.argv.slice(2)
 let sessionArg
 let href
 let title
-if (args.length > 0 && looksLikeHref(args[0]) && !SELF_TOKENS.has(args[0].trim())) {
+if (args.length > 0 && looksLikeHref(args[0]) && !SELF_TOKENS.has(stripDisplayLinkHrefPadding(args[0]))) {
     sessionArg = null
     // Trim so a quoted leading-space href is not treated as a session arg.
-    href = args[0].trim()
+    href = stripDisplayLinkHrefPadding(args[0])
     title = args[1]
 } else {
     sessionArg = args[0]
-    href = typeof args[1] === 'string' ? args[1].trim() : args[1]
+    href = typeof args[1] === 'string' ? stripDisplayLinkHrefPadding(args[1]) : args[1]
     title = args[2]
 }
 

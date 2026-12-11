@@ -50,6 +50,17 @@ describe('parseDisplayLinksArgs', () => {
         })
     })
 
+    it('keeps a trailing non-breaking space on a shell href', () => {
+        const href = 'https://example.com/report\u00A0'
+        expect(looksLikeHref(` ${href} `)).toBe(true)
+        expect(parseDisplayLinksArgs([` ${href} `, 'Report'])).toEqual({
+            help: false,
+            sessionArg: null,
+            href,
+            title: 'Report',
+        })
+    })
+
     it('parses session prefix + href + title', () => {
         expect(parseDisplayLinksArgs(['abc12345', 'https://example.com', 'Example'])).toEqual({
             help: false,

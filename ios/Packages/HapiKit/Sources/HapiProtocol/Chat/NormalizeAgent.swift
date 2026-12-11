@@ -30,7 +30,7 @@ public func isDisplayableHttpHref(_ href: String) -> Bool {
     }) {
         return false
     }
-    let trimmed = href.jsTrimmed
+    let trimmed = href.displayLinkHrefPaddingStripped
     guard !trimmed.isEmpty, trimmed.count <= 2048 else { return false }
     // Raw `\` diverges web vs Foundation navigation — reject (shared parity).
     if trimmed.contains("\\") { return false }
@@ -69,7 +69,9 @@ public func isDisplayableHttpHref(_ href: String) -> Bool {
     }
     // Validation copy only — keep original href bytes on DisplayLinkItem.
     // Foundation `URL(string:)` rejects unescaped spaces that `new URL()` (web) accepts.
-    let validation = trimmed.replacingOccurrences(of: " ", with: "%20")
+    let validation = trimmed
+        .replacingOccurrences(of: " ", with: "%20")
+        .replacingOccurrences(of: "\u{00A0}", with: "%C2%A0")
     guard let url = URL(string: validation), let scheme = url.scheme?.lowercased() else { return false }
     guard scheme == "http" || scheme == "https" else { return false }
     guard let host = url.host, !host.isEmpty else { return false }
@@ -83,14 +85,14 @@ func parseDisplayLinksInput(_ value: JSONValue?) -> [DisplayLinkItem] {
     for item in items.prefix(20) {
         if let href = item.stringValue {
             guard isDisplayableHttpHref(href) else { continue }
-            urls.append(DisplayLinkItem(href: href.jsTrimmed))
+            urls.append(DisplayLinkItem(href: href.displayLinkHrefPaddingStripped))
             continue
         }
         guard let object = item.objectValue else { continue }
         let rawHref = asString(jsCoalesce(object["href"], object["url"]))
         guard let href = rawHref, isDisplayableHttpHref(href) else { continue }
         let title = asString(object["title"])?.jsTrimmed
-        urls.append(DisplayLinkItem(href: href.jsTrimmed, title: (title?.isEmpty == false) ? title : nil))
+        urls.append(DisplayLinkItem(href: href.displayLinkHrefPaddingStripped, title: (title?.isEmpty == false) ? title : nil))
     }
     return urls
 }

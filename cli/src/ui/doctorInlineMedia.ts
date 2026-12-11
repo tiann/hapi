@@ -193,18 +193,10 @@ export function shellSingleQuote(value: string): string {
     return `'${value.replaceAll("'", "'\"'\"'")}'`
 }
 
-async function hubJwt(): Promise<string | null> {
+async function hubJwt(hubBase: string): Promise<string | null> {
     const settings = await readSettings()
     const token = process.env.CLI_API_TOKEN ?? settings.cliApiToken
     if (!token) {
-        return null
-    }
-    // Same class as display-links CLI: validate the resolved hub before the
-    // access-token POST (shared assertValidDisplayLinksHubUrl).
-    let hubBase: string
-    try {
-        hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
-    } catch {
         return null
     }
     const res = await fetch(`${hubBase}/api/auth`, {
@@ -239,8 +231,11 @@ export function formatInlineMediaCommand(
     return `cd ${q(scriptDir)} && bun scripts/tooling/hapi-display-image.mjs ${q(sessionPrefix)} ${q(samplePath)} "title"`
 }
 
-export async function collectInlineMediaSessionBridges(jwt: string): Promise<InlineMediaSessionBridge[]> {
-    const listRes = await fetch(`${configuration.apiUrl}/api/sessions?limit=200`, {
+export async function collectInlineMediaSessionBridges(
+    jwt: string,
+    hubBase: string,
+): Promise<InlineMediaSessionBridge[]> {
+    const listRes = await fetch(`${hubBase}/api/sessions?limit=200`, {
         headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }),
     })
     if (!listRes.ok) {
@@ -258,7 +253,7 @@ export async function collectInlineMediaSessionBridges(jwt: string): Promise<Inl
         const listMcp = listMeta && typeof listMeta.hapiMcpUrl === 'string' ? listMeta.hapiMcpUrl : null
 
         const detailRes = await fetch(
-            `${configuration.apiUrl}/api/sessions/${encodeURIComponent(summary.id)}`,
+            `${hubBase}/api/sessions/${encodeURIComponent(summary.id)}`,
             { headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }) }
         )
         if (!detailRes.ok) continue
@@ -334,8 +329,12 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
 
     let jwt: string | null = null
+    let hubBase = ''
     try {
-        jwt = await hubJwt()
+        // Resolve once and reuse for auth plus session probes. A configured
+        // trailing slash must not turn session GETs into `//api/sessions`.
+        hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
+        jwt = await hubJwt(hubBase)
     } catch {
         jwt = null
     }
@@ -359,7 +358,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
 
     let bridges: InlineMediaSessionBridge[] = []
     try {
-        bridges = await collectInlineMediaSessionBridges(jwt)
+        bridges = await collectInlineMediaSessionBridges(jwt, hubBase)
     } catch (error) {
         const msg = error instanceof Error ? error.message : String(error)
         console.log(chalk.red(`\n✗ Session probe failed: ${msg}\n`))

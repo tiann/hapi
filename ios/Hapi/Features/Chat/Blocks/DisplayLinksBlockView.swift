@@ -12,8 +12,11 @@ func openDisplayLinksHref(_ href: String, using open: (URL) -> Void) {
 /// Shared validator first; then Foundation URL for open (escape spaces for URL(string:)).
 func displayableHttpURL(from href: String) -> URL? {
     guard isDisplayableHttpHref(href) else { return nil }
-    let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let url = URL(string: trimmed) {
+    let trimmed = href.displayLinkHrefPaddingStripped
+    let openHref = trimmed
+        .replacingOccurrences(of: " ", with: "%20")
+        .replacingOccurrences(of: "\u{00A0}", with: "%C2%A0")
+    if let url = URL(string: openHref) {
         return url
     }
     return URL(string: trimmed.replacingOccurrences(of: " ", with: "%20"))

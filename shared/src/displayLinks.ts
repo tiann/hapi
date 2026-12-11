@@ -67,6 +67,16 @@ export type DisplayLinksPayload = {
 }
 
 /**
+ * Strip only leading/trailing ASCII whitespace. URL parsing discards that
+ * padding, while Unicode spaces such as U+00A0 stay part of the destination
+ * (`/report` plus NBSP is `/report%C2%A0`). `String.prototype.trim` would
+ * remove those characters and change the stored href.
+ */
+export function stripDisplayLinkHrefPadding(href: string): string {
+    return href.replace(/^[\t\n\x0B\f\r ]+/, '').replace(/[\t\n\x0B\f\r ]+$/, '')
+}
+
+/**
  * Extract a scheme the same way markdown-text classifyScheme does: up to two
  * decodeURIComponent passes, then strip ASCII controls/whitespace from the
  * scheme name so `java\nscript:` cannot bypass the deny list.
@@ -111,7 +121,7 @@ export function isWellFormedDisplayText(value: string): boolean {
 export function isDisplayableHttpHref(href: string): boolean {
     if (typeof href !== 'string') return false
     if (href.length === 0 || href.length > MAX_DISPLAY_LINK_HREF_LENGTH) return false
-    const trimmed = href.trim()
+    const trimmed = stripDisplayLinkHrefPadding(href)
     // Reject C0 + C1 controls in the stored href. WHATWG strips tabs from ports
     // (so publish would succeed) while java.net.URL rejects them (Android drops
     // the card). C1 NEL (U+0085) survives JS `trim` but Foundation
@@ -186,7 +196,7 @@ function normalizeTitle(title: unknown): string | undefined {
 
 export function parseDisplayLink(input: unknown): DisplayLink | null {
     if (typeof input === 'string') {
-        const href = input.trim()
+        const href = stripDisplayLinkHrefPadding(input)
         if (!isDisplayableHttpHref(href)) return null
         return { href }
     }
@@ -194,7 +204,7 @@ export function parseDisplayLink(input: unknown): DisplayLink | null {
     const record = input as Record<string, unknown>
     const rawHref = record.href ?? record.url
     if (typeof rawHref !== 'string') return null
-    const href = rawHref.trim()
+    const href = stripDisplayLinkHrefPadding(rawHref)
     if (!isDisplayableHttpHref(href)) return null
     const title = normalizeTitle(record.title)
     return title ? { href, title } : { href }

@@ -67,11 +67,9 @@ fun DisplayLinksBlockView(block: DisplayLinksBlock, modifier: Modifier = Modifie
                                 .weight(1f)
                                 .clickable {
                                     // Prefer space-escaped href for ACTION_VIEW; keep card text original.
-                                    val openHref = if (url.href.contains(' ')) {
-                                        url.href.replace(" ", "%20")
-                                    } else {
-                                        url.href
-                                    }
+                                    val openHref = url.href
+                                        .replace(" ", "%20")
+                                        .replace("\u00A0", "%C2%A0")
                                     // Same path as markdown links (confirm / open policy).
                                     linkHandler.onUrl(openHref, HrefPolicy.classify(openHref))
                                 }

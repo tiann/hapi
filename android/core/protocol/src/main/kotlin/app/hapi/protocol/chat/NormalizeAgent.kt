@@ -36,9 +36,14 @@ private fun normalizeToolResultPermissions(value: JsonElement?): ToolResultPermi
     )
 }
 
+/** Port of shared `stripDisplayLinkHrefPadding`: ASCII padding only. */
+internal fun stripDisplayLinkHrefPadding(href: String): String {
+    return href.replace(Regex("^[\\t\\n\\u000B\\u000C\\r ]+"), "").replace(Regex("[\\t\\n\\u000B\\u000C\\r ]+$"), "")
+}
+
 /** Port of shared `isDisplayableHttpHref` (http/https only). */
 fun isDisplayableHttpHref(href: String): Boolean {
-    val trimmed = href.trim()
+    val trimmed = stripDisplayLinkHrefPadding(href)
     if (trimmed.isEmpty() || trimmed.length > 2048) return false
     // Match shared: reject C0 + C1 controls so tab-in-port / NEL (U+0085) hrefs
     // never diverge between WHATWG publish, java.net.URL, and Foundation trim.
@@ -69,7 +74,7 @@ fun isDisplayableHttpHref(href: String): Boolean {
         // java.net.URI rejects unescaped spaces and path brackets that WHATWG
         // `new URL()` (web/shared) accepts; java.net.URL matches that surface.
         @Suppress("DEPRECATION")
-        val url = java.net.URL(trimmed.replace(" ", "%20"))
+        val url = java.net.URL(trimmed.replace(" ", "%20").replace("\u00A0", "%C2%A0"))
         val scheme = url.protocol?.lowercase()
         (scheme == "http" || scheme == "https") && !url.host.isNullOrBlank()
     } catch (_: Exception) {
@@ -85,13 +90,13 @@ internal fun parseDisplayLinksInput(value: JsonElement?): List<NormalizedAgentCo
         when (item) {
             is JsonPrimitive -> {
                 if (!item.isString) continue
-                val href = item.content.trim()
+                val href = stripDisplayLinkHrefPadding(item.content)
                 if (!isDisplayableHttpHref(href)) continue
                 urls.add(NormalizedAgentContent.DisplayLinkItem(href = href))
             }
             is JsonObject -> {
                 val rawHref = asString(item["href"].orNull() ?: item["url"]) ?: continue
-                val href = rawHref.trim()
+                val href = stripDisplayLinkHrefPadding(rawHref)
                 if (!isDisplayableHttpHref(href)) continue
                 val title = asString(item["title"])?.trim()?.takeIf { it.isNotEmpty() }
                 urls.add(NormalizedAgentContent.DisplayLinkItem(href = href, title = title))

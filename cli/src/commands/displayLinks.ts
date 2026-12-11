@@ -3,6 +3,7 @@ import {
     assertValidDisplayLinksHubUrl,
     DISPLAY_LINKS_LOCAL_PATH,
     parseDisplayLinksToolInput,
+    stripDisplayLinkHrefPadding,
 } from '@hapi/protocol'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
@@ -114,7 +115,7 @@ export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
             sessionArg: null,
             // Trim so a quoted leading-space href is not treated as a session arg
             // and still reaches the shared URL parser as a clean http(s) string.
-            href: (args[0] ?? '').trim(),
+            href: stripDisplayLinkHrefPadding(args[0] ?? ''),
             title: args[1],
         }
     }
@@ -126,14 +127,14 @@ export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
     return {
         help: false,
         sessionArg: args[0] ?? null,
-        href: (args[1] ?? '').trim(),
+        href: stripDisplayLinkHrefPadding(args[1] ?? ''),
         title: args[2],
     }
 }
 
 /** True when the arg is an http(s) URL after trimming (quoted leading space OK). */
 export function looksLikeHref(value: string): boolean {
-    return /^https?:\/\//i.test(value.trim())
+    return /^https?:\/\//i.test(stripDisplayLinkHrefPadding(value))
 }
 
 /**

@@ -32,6 +32,7 @@ vi.mock('@/api/hubExtraHeaders', () => ({
     buildHubRequestHeaders: () => ({}),
 }));
 
+import { configuration } from '@/configuration'
 import {
     formatInlineMediaCommand,
     inlineMediaHelperScriptPath,
@@ -374,6 +375,33 @@ describe('runDoctorInlineMedia output', () => {
         expect(text).toMatch(/advertised/i)
         expect(text).not.toContain('Inline media path available')
         expect(code).not.toBe(0)
+    })
+
+    it('probes sessions with the normalized hub URL when the configured URL ends in a slash', async () => {
+        const previous = configuration.apiUrl
+        configuration._setApiUrl(`${previous.replace(/\/+$/, '')}/`)
+        const seen: string[] = []
+        vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+            const url = String(input)
+            seen.push(url)
+            if (url.includes('/api/auth')) {
+                return jsonResponse({ token: 'test-jwt' })
+            }
+            if (url.includes('/api/sessions')) {
+                return jsonResponse({ sessions: [] })
+            }
+            return new Response(`unexpected request: ${url}`, { status: 404 })
+        }))
+
+        try {
+            await runDoctorInlineMedia()
+            expect(seen.some((url) => url.includes('//api/'))).toBe(false)
+            expect(seen.some((url) => url.endsWith('/api/auth') || url.includes('/api/auth'))).toBe(true)
+            expect(seen.some((url) => url.includes('/api/sessions'))).toBe(true)
+            expect(seen.filter((url) => url.includes('/api/sessions')).every((url) => !url.includes('//api/sessions'))).toBe(true)
+        } finally {
+            configuration._setApiUrl(previous)
+        }
     })
 
     it('treats an MCP-only session as publishable when the publisher would use hapiMcpUrl', async () => {

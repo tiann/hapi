@@ -20,6 +20,12 @@ struct DisplayLinksHrefTests {
         #expect(isDisplayableHttpHref("https://example.com/report Q3.pdf"))
     }
 
+    @Test func keepsTrailingNonBreakingSpaceDisplayable() {
+        #expect(isDisplayableHttpHref("https://example.com/report\u{00A0}"))
+        #expect(isDisplayableHttpHref("  https://example.com/report\u{00A0}  "))
+        #expect("  https://example.com/report\u{00A0}  ".displayLinkHrefPaddingStripped == "https://example.com/report\u{00A0}")
+    }
+
     @Test func rejectsJavascriptScheme() {
         #expect(!isDisplayableHttpHref("javascript:alert(1)"))
     }

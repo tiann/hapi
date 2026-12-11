@@ -24,6 +24,12 @@ class DisplayLinksHrefTest {
     }
 
     @Test
+    fun keepsTrailingNonBreakingSpaceDisplayable() {
+        assertTrue(isDisplayableHttpHref("https://example.com/report\u00A0"))
+        assertTrue(isDisplayableHttpHref("  https://example.com/report\u00A0  "))
+    }
+
+    @Test
     fun rejectsJavascriptScheme() {
         assertFalse(isDisplayableHttpHref("javascript:alert(1)"))
     }
