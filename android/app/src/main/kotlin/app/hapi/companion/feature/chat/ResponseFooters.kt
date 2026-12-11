@@ -92,12 +92,13 @@ internal fun turnShareText(blocks: List<VisibleChatBlock>, anchorId: String): St
 }
 
 private fun copyablePart(block: VisibleChatBlock): String? = when (block) {
-    is AgentTextBlock -> block.text
-    is CliOutputBlock -> block.text
-    is CodexReviewBlock -> formatCodexReviewText(block.review)
-    is DisplayLinksBlock -> formatDisplayLinksText(block.urls)
+    is AgentTextBlock -> block.text.trim().ifEmpty { null }
+    is CliOutputBlock -> block.text.trim().ifEmpty { null }
+    is CodexReviewBlock -> formatCodexReviewText(block.review).trim().ifEmpty { null }
+    // Keep the stored href bytes. trim() would drop a trailing U+00A0.
+    is DisplayLinksBlock -> formatDisplayLinksText(block.urls).ifEmpty { null }
     else -> null
-}?.trim()?.ifEmpty { null }
+}
 
 /** Link cards enter copy/share text as title (when present) plus full href. */
 internal fun formatDisplayLinksText(urls: List<NormalizedAgentContent.DisplayLinkItem>): String =

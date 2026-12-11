@@ -97,6 +97,29 @@ class ResponseFootersTest {
         )
     }
 
+    @Test fun `copy and share keep a trailing non-breaking space on the final href`() {
+        val href = "https://example.com/report\u00A0"
+        val links = DisplayLinksBlock(
+            id = "d1",
+            localId = null,
+            createdAt = 0,
+            invokedAt = null,
+            urls = listOf(
+                NormalizedAgentContent.DisplayLinkItem(
+                    href = href,
+                    title = "Q3 report",
+                ),
+            ),
+            meta = null,
+        )
+        val result = footers(user("u1"), links)
+        assertEquals("Q3 report\n$href", result.getValue("d1").copyText)
+        assertEquals(
+            "> hi\n\nQ3 report\n$href",
+            turnShareText(listOf(user("u1"), links), "d1"),
+        )
+    }
+
     @Test fun `details come from the first block with usage labels`() {
         val withModel = text("a2", "second", model = "claude-opus")
         val result = footers(text("a1", "first"), withModel)

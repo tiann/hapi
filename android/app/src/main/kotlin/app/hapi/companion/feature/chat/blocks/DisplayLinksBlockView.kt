@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.companion.feature.chat.encodeDisplayLinkHrefForIntent
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.DisplayLinksBlock
@@ -67,9 +68,7 @@ fun DisplayLinksBlockView(block: DisplayLinksBlock, modifier: Modifier = Modifie
                                 .weight(1f)
                                 .clickable {
                                     // Prefer space-escaped href for ACTION_VIEW; keep card text original.
-                                    val openHref = url.href
-                                        .replace(" ", "%20")
-                                        .replace("\u00A0", "%C2%A0")
+                                    val openHref = encodeDisplayLinkHrefForIntent(url.href)
                                     // Same path as markdown links (confirm / open policy).
                                     linkHandler.onUrl(openHref, HrefPolicy.classify(openHref))
                                 }
