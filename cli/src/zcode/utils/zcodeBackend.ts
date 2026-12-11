@@ -261,9 +261,18 @@ export class ZCodeSdkBackend implements AgentBackend {
 
         if (patch.model?.available) {
             this.modelProviderIds.clear()
+            // `state.updated` patches carry `model.current` as a plain modelId
+            // string; the resume `settings` snapshot carries it as a
+            // {providerId, modelId, options} object — normalize both.
+            const rawCurrent: unknown = patch.model.current
+            const currentModelId = typeof rawCurrent === 'string'
+                ? rawCurrent
+                : rawCurrent && typeof rawCurrent === 'object' && typeof (rawCurrent as { modelId?: unknown }).modelId === 'string'
+                    ? (rawCurrent as { modelId: string }).modelId
+                    : undefined
             this.models = {
                 availableModels: patch.model.available.map(toModelDescriptor),
-                currentModelId: patch.model.current ?? this.models?.currentModelId ?? null,
+                currentModelId: currentModelId ?? this.models?.currentModelId ?? null,
             }
             for (const m of patch.model.available) {
                 const modelId = m.ref?.modelId ?? m.label ?? ''
@@ -272,15 +281,17 @@ export class ZCodeSdkBackend implements AgentBackend {
         }
         if (patch.mode?.current) this.currentMode = patch.mode.current
 
+        // thoughtLevel: state.updated uses `options` with `name`, the resume
+        // settings snapshot uses `available` with `label` — accept both.
         const tl = patch.thoughtLevel as
-            | { current?: string; options?: Array<{ value?: string; name?: string }> }
+            | { current?: string; options?: Array<{ value?: string; name?: string; label?: string }>; available?: Array<{ value?: string; name?: string; label?: string }> }
             | undefined
         if (tl && typeof tl === 'object') {
             this.thoughtLevel = {
                 id: 'thoughtLevel',
                 category: 'thoughtLevel',
                 currentValue: tl.current,
-                options: (tl.options ?? []).map((o) => ({ value: o.value ?? '', name: o.name })),
+                options: (tl.options ?? tl.available ?? []).map((o) => ({ value: o.value ?? '', name: o.name ?? o.label })),
             }
         }
     }
@@ -315,6 +326,13 @@ export class ZCodeSdkBackend implements AgentBackend {
         this.resumeSnapshot = {
             title: typeof res.session?.title === 'string' && res.session.title.trim() ? res.session.title : undefined,
             messages: Array.isArray(res.messages) ? (res.messages as ZCodeMessageRecord[]) : [],
+        }
+        // `settings` carries the same shape as a `state.updated` patch
+        // (mode.current / model.available+current / thoughtLevel) — seed the
+        // config cache so the phone model/permission picker shows native
+        // reality from resume onward, before any event arrives.
+        if (res.settings && typeof res.settings === 'object') {
+            this.cacheConfigSnapshot(res.settings as ZCodeStatePatch)
         }
         return this.currentSessionId
     }

@@ -40,6 +40,8 @@ export type {
     GrokModelSummary,
     KimiModelsResponse,
     KimiModelSummary,
+    ZcodeModelsResponse,
+    ZcodeModelSummary,
     CopilotModelsResponse,
     CopilotModelSummary,
     GrokReasoningEffortResponse,

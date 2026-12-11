@@ -136,9 +136,10 @@ import { useGrokModels } from '@/hooks/queries/useGrokModels'
 import { useCopilotModels } from '@/hooks/queries/useCopilotModels'
 import { useCopilotReasoningEffortOptions } from '@/hooks/queries/useCopilotReasoningEffortOptions'
 import { useKimiModelsForSession } from '@/hooks/queries/useKimiModelsForSession'
+import { useZcodeModelsForSession } from '@/hooks/queries/useZcodeModelsForSession'
 import { useKimiReasoningEffortOptions } from '@/hooks/queries/useKimiReasoningEffortOptions'
 import { useDshModelsForSession } from '@/hooks/queries/useDshModels'
-import { buildKimiSessionModelOptions } from '@/components/NewSession/grokModels'
+import { buildKimiSessionModelOptions, buildZcodeSessionModelOptions } from '@/components/NewSession/grokModels'
 import { useGrokReasoningEffortOptions } from '@/hooks/queries/useGrokReasoningEffortOptions'
 import { usePiModels } from '@/hooks/queries/usePiModels'
 import { useOpencodeReasoningEffortOptions } from '@/hooks/queries/useOpencodeReasoningEffortOptions'
@@ -1348,6 +1349,19 @@ function SessionChatInner(props: SessionChatProps) {
             ? buildKimiSessionModelOptions(kimiModelsState.availableModels)
             : undefined
     ), [agentFlavor, kimiModelsState.availableModels])
+    // ZCode models ride the session-scoped listZcodeModels RPC (backend state
+    // cache seeded from the resume `settings` snapshot); switching goes through
+    // the shared set-session-config rail like kimi.
+    const zcodeModelsState = useZcodeModelsForSession({
+        api: props.api,
+        sessionId: props.session.id,
+        enabled: agentFlavor === 'zcode' && props.session.active && !controlledByUser
+    })
+    const zcodeModelOptions = useMemo(() => (
+        agentFlavor === 'zcode' && zcodeModelsState.availableModels.length > 0
+            ? buildZcodeSessionModelOptions(zcodeModelsState.availableModels)
+            : undefined
+    ), [agentFlavor, zcodeModelsState.availableModels])
     // dsh exposes its catalog through ACP config options (Zed-style grouped
     // provider/model tuples flattened server-side into opaque value strings);
     // switching rides the generic session config rail like kimi/agy.
@@ -2664,10 +2678,12 @@ function SessionChatInner(props: SessionChatProps) {
                                             ? copilotModelOptions
                                             : agentFlavor === 'kimi'
                                                 ? kimiModelOptions
-                                            : agentFlavor === 'agy'
-                                                ? agyModelOptions
-                                            : agentFlavor === 'dsh'
-                                                ? dshModelOptions
+                                                : agentFlavor === 'agy'
+                                                    ? agyModelOptions
+                                                : agentFlavor === 'dsh'
+                                                    ? dshModelOptions
+                                                : agentFlavor === 'zcode'
+                                                    ? zcodeModelOptions
                                         // Pi gets its provider-qualified model list from the piModels prop;
                                         // feeding piModelOptions here would make the generic Ctrl/Cmd+M
                                         // cycler (getNextModelForFlavor) post a bare modelId string,

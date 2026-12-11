@@ -514,6 +514,10 @@ boot → ping-peer 2135e067 注册 ✓ → send "PHONGOK" → 往返 ✓(+[USAGE
 - attach TUI **space×2 回本地**(handoff 路径,§13e 已验);跨面可见性:store 共享但桌面窗口不 live-mirror attach 面 turn(下一 turn/刷新后同步)——以手机/hub 为准
 - 手机 PWA 入口:hub 会话列表的 attach 会话(标题=原生标题)→ 直接聊;细节见 `ZCODE_UI_PARITY.md` §6/§6.1
 
+### G7 批次:模型/权限选择全链(同晚,活体验证 ✓)
+
+手机 picker "没正确的模型选择和权限选择" → 三层断链:web modelOptions 无 zcode case(**Claude 预设兜底投毒**)+ **SetSessionConfig 无 handler**(hub 严格校验 applied 键直接炸)+ 无 ListZcodeModels 路由链。修法照 kimi 模板铺五层:shared RPC 名+类型 / backend resume `settings` 种缓存(归一化 model.current 对象形 + thoughtLevel available/label 形)/ launcher keepAlive config 同步 + registerSessionConfigRpc + ListZcodeModels handler / hub gateway+SyncEngine+路由 / web client+hook+options builder+SessionChat 链+modelOptions case×2。附带修既有 tsc 错(MODEL_OPTIONS 缺 zcode 键)。**活体**:新 attach 会话上线即 model=qwen4-v100 + preferredMode=yolo;REST zcode-models 回 5 真模型+currentMode+thoughtLevel;permission-mode 同值往返 `{"ok":true}` 全链。CLI 129+web 68 测试,tsc 三包 0。细节:`ZCODE_UI_PARITY.md` §6.2。
+
 ---
 
 **一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff + P6 特性 + **G1 goal** + **Desktop Attach 遥控常驻桌面会话**),P4 公网入口 + **手机 PWA 全通(QUIC 修复)** + **runner systemd 守护(手机建会话)** + 原生 WebRemoteControl 对照矩阵(`ZCODE_UI_PARITY.md`)——**三条遥控线 + 手机创建会话 + 桌面 attach 就位,剩 G3-G6 缺口与 passkey/tailnet 复验**。

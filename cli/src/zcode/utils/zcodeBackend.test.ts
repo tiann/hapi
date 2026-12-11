@@ -891,4 +891,33 @@ describe('ZCodeSdkBackend — resume backfill (title + recent messages)', () => 
         const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/subscribe')
         expect(call?.[1]).toEqual({ sessionId: 'sess_x', deliveryKind: 'web-remote-replayable' })
     })
+
+    it('seeds the config cache from the resume settings snapshot', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({
+            session: { sessionId: 'sess_x', title: 'T' },
+            messages: [],
+            settings: {
+                mode: { current: 'yolo' },
+                model: {
+                    available: [{ ref: { providerId: 'qwen-local', modelId: 'qwen4-v100' }, label: 'qwen4-v100' }],
+                    // settings carry `current` as an OBJECT (state.updated uses
+                    // a plain string) — the cache must normalize both.
+                    current: { providerId: 'qwen-local', modelId: 'qwen4-v100', options: { reasoningLevel: 'enabled' } },
+                },
+                thoughtLevel: { available: [{ value: 'enabled', label: 'enabled' }], current: 'enabled' },
+            },
+        })
+
+        await backend.loadSession({ cwd: '/work', sessionId: 'sess_x', mcpServers: [] })
+
+        expect(backend.getSessionModelsMetadata('sess_x')).toEqual({
+            availableModels: [{ modelId: 'qwen4-v100', name: 'qwen4-v100' }],
+            currentModelId: 'qwen4-v100',
+        })
+        expect(backend.getCurrentMode()).toBe('yolo')
+        expect(backend.getThoughtLevelConfigOption('sess_x')?.currentValue).toBe('enabled')
+        expect(backend.getThoughtLevelConfigOption('sess_x')?.options).toEqual([{ value: 'enabled', name: 'enabled' }])
+    })
 })

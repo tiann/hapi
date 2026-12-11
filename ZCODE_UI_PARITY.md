@@ -35,7 +35,7 @@ WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
 | 1 | 任务/会话列表 + 新建 | 会话列表 + NewSession 流 | runner `spawn-happy-session` | runner 已起(F1,machine b7faefd1 在线) | ✅(runner 待 systemd 化) |
 | 2 | 聊天流式 + reasoning | SessionChat | session/event deltas | P0 converter | ✅ |
 | 3 | 审批(Safety Confirmation) | 权限面板 | interaction/requestPermission(+option.response 回显) | P0-P1 | ✅ |
-| 4 | 模型/effort/permissionMode 切换 | settings/chat + 新建字段 | session/setModel/setMode/setThoughtLevel | backend 三方法 + state.updated 缓存 | ✅ |
+| 4 | 模型/effort/permissionMode 切换 | settings/chat + 新建字段 | session/setModel/setMode/setThoughtLevel | backend 三方法 + state.updated 缓存;**G7 补全五层链(§6.2)+ 活体验证** | ✅ |
 | 5 | Todos | checklist + StatusPanel.tasks | TodoWrite tool_call | P6 plan 镜像 | ✅(免费搭车) |
 | 6 | Subagents | StatusPanel.subagents | Agent tool_call(+session/subagents 轮询) | 工具名免费;生命周期 P6 摘要行 | ✅/G4 增强 |
 | 7 | **Goal Mode** | StatusPanel.goal | **session/goal**(show/set/replace/pause/resume/clear) | ✅ G1 拦截+diff 发射+轮询,活体验证 | ✅ |
@@ -145,3 +145,20 @@ WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
 **直播镜像边界**(活体发现):事件 fan-out 绑定在 **turn 启动时点**——订阅先于 turn 启动 → 全程镜像(bd4fe4b0 收桌面 turn 448 条);**turn 中途订阅 → 错过整轮**,下个 turn 起点自愈。连带必修:-32010 busy-retry 依赖 turnActive(事件喂)→ 跨进程 turn 无事件时退化成立即重试即失败 → **有界 send-retry 循环**(3s × 300s 预算,waitForIdleTurn 之后兜底)。
 
 **运维坑**:runner 的 300ms 控制文件 interval 让 node 在 PTY 死后**变僵尸**(继续抢 cmd 文件 → kill 命令被僵尸吞 → 双挂)。修:onExit 显式 `process.exit(0)`;重启前按**显式 pid** 核对(`ps -eo pid,cmd | grep zcode --resume`)。
+
+### 6.2 模型/权限选择全链(G7 批次,2026-12-11 深夜活体验证 ✓)
+
+**用户症状**:手机 picker "没正确的模型选择和权限选择"。全面检查判决——三层断链:
+1. **web 兜底投毒**:`modelOptions.ts` 的 `getModelOptionsForFlavor`/`getNextModelForFlavor` 无 zcode case → 落到 **Claude 预设兜底**(picker 显示 sonnet/opus,Ctrl+M 循环器推 Claude id)
+2. **SetSessionConfig 无 handler**:codex/claude/cursor/kimi/opencode/agy/grok/dsh 全有(claude/cursor 自建;其余走共享 `registerSessionConfigRpc`),**zcode 没接** → 手机改选择 → hub 严格校验 "Session did not apply X" 直接炸
+3. **无 ListZcodeModels 链**:10 个 flavor 有 models 路由(zcode 没有)→ optionSource:'machine' 无源
+
+**实现(五层,照 kimi 模板)**:
+- shared:`RPC_METHODS.ListZcodeModels` + `ZcodeModelSummary/ZcodeModelsResponse`(含 currentMode/thoughtLevel)
+- CLI backend:`loadSession` 用 resume 响应的 **`settings`** 种缓存(与 state.updated patch 同形;归一化两处形状差:`model.current` settings 是对象/patch 是字符串;thoughtLevel settings 用 `available`+`label`/patch 用 `options`+`name`)
+- CLI launcher:① resume 后 native config → session 字段 → `pushKeepAlive()`(hub sessionCache :705 落库 sessions.model + preferredPermissionMode → SSE → 手机显示)② `registerSessionConfigRpc`(flavor zcode,modelMode/effortMode nullable,onApply → backend.setConfigOption('mode')/setModel/setConfigOption('thoughtLevel'))③ ListZcodeModels handler(backend 缓存)
+- hub:rpcGateway + SyncEngine `listZcodeModelsForSession` + 路由 `GET /sessions/:id/zcode-models`
+- web:client/hook/query-keys/`buildZcodeSessionModelOptions`/SessionChat 链分支/modelOptions zcode case×2(Default-only + 循环器 no-op)
+- 附带修**既有 tsc 错**:`NewSession/types.ts` MODEL_OPTIONS 缺 zcode 键(AgentType 加 zcode 时漏了,web tsc 久未跑)
+
+**活体验证**:6af9e48f 上线即 `model col=qwen4-v100 + preferredMode=yolo + summary=Hapi GitHub项目 + 5 条回填`;REST zcode-models(JWT 自签)→ 5 真模型(qwen4-v100/i1/i2/p910/master)+ currentMode yolo + thoughtLevel disabled/enabled;`POST /permission-mode {mode:"yolo"}` 同值往返 → `{"ok":true}`(五层全链)。测试:CLI 129 passed | 2 skipped(+4)、web modelOptions/grokModels 68 passed、tsc 三包 0。

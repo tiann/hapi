@@ -32,6 +32,11 @@ const harness = vi.hoisted(() => ({
     resumeTitle: null as string | null,
     backfillMessages: [] as Array<{ messageId: string; role: 'user' | 'assistant'; text: string }>,
     subscribeCalls: [] as string[],
+    modelsMeta: null as { availableModels: Array<{ modelId: string; name?: string }>; currentModelId: string | null } | null,
+    nativeMode: null as string | null,
+    thought: null as { currentValue?: string; options?: Array<{ value: string; name?: string }> } | null,
+    configCalls: [] as Array<[string, string, string]>,
+    modelCalls: [] as string[],
 }))
 
 vi.mock('./utils/zcodeBackend', () => ({
@@ -72,6 +77,19 @@ function makeBackend() {
         },
         async subscribeToSession(sessionId: string): Promise<void> {
             harness.subscribeCalls.push(sessionId)
+        },
+        async setModel(_sessionId: string, modelId: string): Promise<void> {
+            harness.modelCalls.push(modelId)
+        },
+        async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
+            harness.configCalls.push([sessionId, configId, value])
+        },
+        getSessionModelsMetadata(): { availableModels: Array<{ modelId: string; name?: string }>; currentModelId: string | null } | null {
+            return harness.modelsMeta
+        },
+        getCurrentMode(): string | null { return harness.nativeMode },
+        getThoughtLevelConfigOption(): { currentValue?: string; options?: Array<{ value: string; name?: string }> } | null {
+            return harness.thought
         },
         onSessionRecreated(): void {},
         onSteerEvent(handler: (kind: string, payload: unknown) => void): void {
@@ -149,10 +167,6 @@ function makeBackend() {
             harness.subagentCalls.push(sessionId)
             return { childSessionIds: [], running: [], ended: { total: 0, items: [] } }
         },
-        async setModel(): Promise<void> {},
-        async setConfigOption(): Promise<void> {},
-        getSessionModelsMetadata(): undefined { return undefined },
-        getThoughtLevelConfigOption(): undefined { return undefined },
         hasLiveRequest(): boolean { return false },
         getCurrentSessionId(): string { return 'sess_1' },
         async respondToPermission(): Promise<void> {},
@@ -233,6 +247,8 @@ async function startTurn(sessionId: string | null = null) {
     harness.goalTarget = null
     harness.titleHandler = null
     harness.subscribeCalls = []
+    harness.configCalls = []
+    harness.modelCalls = []
 
     queue.push('Run the probe', DEFAULT_MODE, 'first')
     const launched = zcodeRemoteLauncher(session as any, {})
@@ -684,6 +700,65 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
             await stop()
             harness.resumeTitle = null
             harness.backfillMessages = []
+        }
+    })
+
+    it('syncs native config into session fields on resume', async () => {
+        harness.modelsMeta = { availableModels: [{ modelId: 'qwen4-v100', name: 'qwen4-v100' }], currentModelId: 'qwen4-v100' }
+        harness.nativeMode = 'yolo'
+        harness.thought = { currentValue: 'enabled' }
+        const { session, stop } = await startTurn('sess_native')
+        try {
+            expect(session.getModel()).toBe('qwen4-v100')
+            expect(session.getPermissionMode()).toBe('yolo')
+            expect(session.getEffort()).toBe('enabled')
+        } finally {
+            await stop()
+            harness.modelsMeta = null
+            harness.nativeMode = null
+            harness.thought = null
+        }
+    })
+
+    it('applies phone model/permission/effort changes through the backend', async () => {
+        const { client, stop } = await startTurn('sess_native')
+        try {
+            const apply = client.rpcHandlers.get(RPC_METHODS.SetSessionConfig)!
+            const res1 = await apply({ permissionMode: 'yolo' }) as { applied: Record<string, unknown> }
+            expect(harness.configCalls).toContainEqual(['sess_1', 'mode', 'yolo'])
+            expect(res1.applied.permissionMode).toBe('yolo')
+
+            const res2 = await apply({ model: 'qwen4-i1' }) as { applied: Record<string, unknown> }
+            expect(harness.modelCalls).toContain('qwen4-i1')
+            expect(res2.applied.model).toBe('qwen4-i1')
+
+            const res3 = await apply({ effort: 'disabled' }) as { applied: Record<string, unknown> }
+            expect(harness.configCalls).toContainEqual(['sess_1', 'thoughtLevel', 'disabled'])
+            expect(res3.applied.effort).toBe('disabled')
+        } finally {
+            await stop()
+        }
+    })
+
+    it('serves the session model list from the backend cache', async () => {
+        harness.modelsMeta = { availableModels: [{ modelId: 'qwen4-v100', name: 'qwen4-v100' }], currentModelId: 'qwen4-v100' }
+        harness.nativeMode = 'yolo'
+        harness.thought = { currentValue: 'enabled', options: [{ value: 'enabled', name: 'enabled' }] }
+        const { client, stop } = await startTurn('sess_native')
+        try {
+            const res = await client.rpcHandlers.get(RPC_METHODS.ListZcodeModels)!() as Record<string, unknown>
+            expect(res).toEqual({
+                success: true,
+                availableModels: [{ modelId: 'qwen4-v100', name: 'qwen4-v100' }],
+                currentModelId: 'qwen4-v100',
+                currentMode: 'yolo',
+                thoughtLevel: { current: 'enabled', options: [{ value: 'enabled', label: 'enabled' }] },
+            })
+        } finally {
+            await stop()
+            harness.modelsMeta = null
+            harness.nativeMode = null
+            harness.thought = null
         }
     })
 })

@@ -3,6 +3,7 @@ import { logger } from '@/ui/logger';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
+import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
 import { parseSpecialCommand } from '@/parsers/specialCommands';
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
 import {
@@ -22,6 +23,19 @@ const GOAL_ACTIONS = new Set(['show', 'set', 'replace', 'clear', 'pause', 'resum
 
 /** Recent native messages backfilled into the hub transcript on resume. */
 const RECENT_BACKFILL_COUNT = 5;
+
+/**
+ * ZCode native mode → HAPI permission mode (inverse of the backend MODE_MAP:
+ * build/edit/plan/yolo/guarded ↔ default/acceptEdits/plan/yolo/autoReview).
+ */
+const NATIVE_TO_PERMISSION_MODE: Record<string, PermissionMode> = {
+    build: 'default',
+    edit: 'acceptEdits',
+    plan: 'plan',
+    yolo: 'yolo',
+    guarded: 'autoReview',
+    auto: 'default',
+};
 
 /**
  * `/goal` chat command (mirrors the ZCode TUI's goal slash): bare `/goal`
@@ -212,7 +226,72 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 if (this.shouldExit) return;
                 logger.warn('[zcode-remote] resume subscribe failed (mirroring waits for first send)', error);
             }
+            // Config sync: mirror the native session config (model/mode/effort,
+            // seeded from the resume `settings` snapshot) into hub session
+            // state via keepalive, so the phone picker shows reality on attach.
+            const modelsMeta = backend.getSessionModelsMetadata(zcodeSessionId);
+            const nativeMode = backend.getCurrentMode();
+            const thought = backend.getThoughtLevelConfigOption(zcodeSessionId);
+            if (modelsMeta?.currentModelId) session.setModel(modelsMeta.currentModelId);
+            if (nativeMode && NATIVE_TO_PERMISSION_MODE[nativeMode]) {
+                session.setPermissionMode(NATIVE_TO_PERMISSION_MODE[nativeMode]);
+            }
+            if (thought?.currentValue) session.setEffort(thought.currentValue);
+            session.pushKeepAlive();
         }
+
+        // Phone-driven model/permission/effort changes: hub persists the RPC
+        // `applied` response, so every requested key must come back applied —
+        // the shared factory builds `applied`; onApply pushes the wire calls.
+        registerSessionConfigRpc<PermissionMode>({
+            rpcHandlerManager: session.client.rpcHandlerManager,
+            flavor: 'zcode',
+            modelMode: 'nullable',
+            modelReasoningEffortMode: 'ignore',
+            effortMode: 'nullable',
+            appliedFallback: () => ({
+                permissionMode: session.getPermissionMode() ?? undefined,
+                model: session.getModel() ?? null,
+                effort: session.getEffort() ?? null,
+            }),
+            onApply: async (next) => {
+                if (next.permissionMode !== undefined) {
+                    await backend.setConfigOption(zcodeSessionId, 'mode', next.permissionMode);
+                    session.setPermissionMode(next.permissionMode);
+                }
+                if (next.model !== undefined) {
+                    if (next.model) await backend.setModel(zcodeSessionId, next.model);
+                    session.setModel(next.model);
+                }
+                if (next.effort !== undefined) {
+                    if (next.effort) await backend.setConfigOption(zcodeSessionId, 'thoughtLevel', next.effort);
+                    session.setEffort(next.effort);
+                }
+                session.pushKeepAlive();
+            },
+        });
+
+        // Session-scoped model discovery for the phone picker (backend state
+        // cache: seeded from resume settings, kept fresh by `state.updated`).
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ListZcodeModels, async () => {
+            const modelsMeta = backend.getSessionModelsMetadata(zcodeSessionId);
+            const thought = backend.getThoughtLevelConfigOption(zcodeSessionId);
+            return {
+                success: true,
+                availableModels: (modelsMeta?.availableModels ?? []).map((m) => ({
+                    modelId: m.modelId,
+                    name: m.name ?? m.modelId,
+                })),
+                currentModelId: modelsMeta?.currentModelId ?? null,
+                currentMode: backend.getCurrentMode() ?? null,
+                thoughtLevel: thought
+                    ? {
+                        current: thought.currentValue ?? null,
+                        options: (thought.options ?? []).map((o) => ({ value: o.value, label: o.name })),
+                    }
+                    : null,
+            };
+        });
 
         // If the app-server cold-evicts this session (created but never prompted,
         // ~15-20 min idle), prompt() recreates it and fires this callback — sync

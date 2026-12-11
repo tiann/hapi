@@ -198,6 +198,13 @@ export function getModelOptionsForFlavor(
     if (flavor === 'pi') {
         return withCurrentModelOption([{ value: null, label: 'Default' }], currentModel)
     }
+    // ZCode's catalog arrives via the session-scoped listZcodeModels RPC
+    // (customOptions from SessionChat). Until it loads, render Default only —
+    // never the Claude fallback, which would let the picker enqueue
+    // `sonnet`-style ids through set-session-config into a ZCode session.
+    if (flavor === 'zcode') {
+        return withCurrentModelOption([{ value: null, label: 'Default' }], currentModel)
+    }
     return getClaudeModelOptions(currentModel)
 }
 
@@ -261,6 +268,11 @@ export function getNextModelForFlavor(
     // Pi model list is provided dynamically via piModels prop — pressing
     // Ctrl/Cmd+M must not fall through to the Claude preset cycler.
     if (flavor === 'pi') {
+        return normalizeCurrentModel(currentModel)
+    }
+    // ZCode: same story — the cycler must stay on the current model until the
+    // listZcodeModels catalog arrives (customOptions path in the picker).
+    if (flavor === 'zcode') {
         return normalizeCurrentModel(currentModel)
     }
     return getNextClaudeComposerModel(currentModel)
