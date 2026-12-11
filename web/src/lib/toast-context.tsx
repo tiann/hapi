@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { randomId } from '@/lib/randomId'
 
 export type Toast = {
@@ -7,13 +7,14 @@ export type Toast = {
     body: string
     sessionId: string
     url: string
+    sessionLinkLabel?: string
     /** Optional inline action, e.g. reopening a just-archived session. */
     action?: { label: string; onClick: () => void }
 }
 
 export type ToastContextValue = {
     toasts: Toast[]
-    addToast: (toast: Omit<Toast, 'id'>) => void
+    addToast: (toast: Omit<Toast, 'id'>, duration?: number | null) => (() => void) | undefined
     removeToast: (id: string) => void
 }
 
@@ -25,36 +26,48 @@ function createToastId(): string {
     return randomId()
 }
 
-export function ToastProvider({ children }: { children: ReactNode }) {
-    const [toasts, setToasts] = useState<Toast[]>([])
-    const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+const DEFAULT_CONNECTION = {}
+const EMPTY_TOASTS: Toast[] = []
 
-    useEffect(() => {
+export function ToastProvider({ children, connection = DEFAULT_CONNECTION }: { children: ReactNode; connection?: object }) {
+    const [state, setState] = useState<{ connection: object; toasts: Toast[] }>({ connection, toasts: [] })
+    const toasts = state.connection === connection ? state.toasts : EMPTY_TOASTS
+    const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+    const currentConnection = useRef<object | null>(connection)
+
+    useLayoutEffect(() => {
+        currentConnection.current = connection
         return () => {
+            currentConnection.current = null
             for (const timer of timersRef.current.values()) {
                 clearTimeout(timer)
             }
             timersRef.current.clear()
         }
-    }, [])
+    }, [connection])
 
     const removeToast = useCallback((id: string) => {
-        setToasts((prev) => prev.filter((toast) => toast.id !== id))
+        if (currentConnection.current !== connection) return
+        setState(previous => previous.connection === connection
+            ? { connection, toasts: previous.toasts.filter(toast => toast.id !== id) }
+            : previous)
         const timer = timersRef.current.get(id)
         if (timer) {
             clearTimeout(timer)
             timersRef.current.delete(id)
         }
-    }, [])
+    }, [connection])
 
-    const addToast = useCallback((toast: Omit<Toast, 'id'>) => {
+    const addToast = useCallback((toast: Omit<Toast, 'id'>, duration: number | null = TOAST_DURATION_MS) => {
+        if (currentConnection.current !== connection) return
         const id = createToastId()
-        setToasts((prev) => [...prev, { id, ...toast }])
-        const timer = setTimeout(() => {
-            removeToast(id)
-        }, TOAST_DURATION_MS)
-        timersRef.current.set(id, timer)
-    }, [removeToast])
+        setState(previous => ({ connection, toasts: [
+            ...(previous.connection === connection ? previous.toasts : EMPTY_TOASTS), { id, ...toast },
+        ] }))
+        const dismiss = () => removeToast(id)
+        if (duration !== null) timersRef.current.set(id, setTimeout(dismiss, duration))
+        return dismiss
+    }, [connection, removeToast])
 
     const value = useMemo<ToastContextValue>(() => ({
         toasts,

@@ -3,7 +3,7 @@ import { BranchConversationDialog } from '@/components/BranchConversationDialog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
@@ -111,7 +111,7 @@ import { buildSessionStatusData } from '@/chat/sessionStatus'
 import { usePlatform } from '@/hooks/usePlatform'
 import { getToolCardDisplayPresentation, useToolCardDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import { useConciseChatMode } from '@/hooks/useConciseChatMode'
-import { useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionReopenMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useCodexModels } from '@/hooks/queries/useCodexModels'
 import { useCursorModels } from '@/hooks/queries/useCursorModels'
 import { useCursorModelsForMachine } from '@/hooks/queries/useCursorModelsForMachine'
@@ -676,6 +676,7 @@ type PendingRequestTarget = {
 }
 
 type SessionChatProps = {
+    readOnly?: boolean
     checkingSession?: boolean
     readThroughRevision?: number
     api: ApiClient
@@ -823,7 +824,9 @@ function SessionChatInner(props: SessionChatProps) {
         props.messages.length,
         props.cursorChatOnDisk
     )
-    const inactiveBanner = inactiveSessionBannerKey(props.session, Boolean(props.checkingSession), inactiveCanResume)
+    const isReopening = useIsMutating({ mutationKey: sessionReopenMutationKey(props.session.id), exact: true }) > 0
+    const inactiveBanner = props.readOnly || isReopening ? null
+        : inactiveSessionBannerKey(props.session, Boolean(props.checkingSession), inactiveCanResume)
     const terminalSupported = isRemoteTerminalSupported(props.session.metadata)
     // Offer the agent terminal only for an ACTIVE PTY session: a 'remote'/SDK
     // session has no agent PTY, and an archived/inactive one has no live PTY (and
@@ -950,7 +953,7 @@ function SessionChatInner(props: SessionChatProps) {
     // after a later explicit variant click and overwrite it.
     const enqueueCursorModelApply = useMemo(() => createSerialAsyncQueue(), [])
     const lastSyncedCursorModelRef = useRef<string | null | undefined>(undefined)
-    const scratchlist = useHubScratchlist(props.session.id, props.api)
+    const scratchlist = useHubScratchlist(props.session.id, props.readOnly ? null : props.api)
     const queryClient = useQueryClient()
     const { sessions: allSessions } = useSessions(props.api)
     const resolveSessionMentionTooltip = useCallback((id: string, title: string) => {
@@ -1641,6 +1644,10 @@ function SessionChatInner(props: SessionChatProps) {
 
     // Register session store for voice client tools
     useEffect(() => {
+        if (props.readOnly) {
+            registerSessionStore(null)
+            return
+        }
         registerSessionStore({
             getSession: async (sessionId: string) => {
                 if (sessionId === props.session.id) {
@@ -1676,7 +1683,7 @@ function SessionChatInner(props: SessionChatProps) {
                 }
             }
         })
-    }, [props.session, props.api, props.onSend, props.onRefresh])
+    }, [props.session, props.api, props.onSend, props.onRefresh, props.readOnly])
 
     useEffect(() => {
         registerVoiceHooksStore(
@@ -2331,7 +2338,8 @@ function SessionChatInner(props: SessionChatProps) {
                 session={props.session}
                 serviceTier={effectiveCodexServiceTier}
                 onBack={props.onBack}
-                onToggleFiles={props.session.metadata?.path ? handleToggleFiles : undefined}
+                readOnly={props.readOnly}
+                onToggleFiles={!props.readOnly && props.session.metadata?.path ? handleToggleFiles : undefined}
                 filesActive={filesPanelOpen}
                 onToggleOutline={handleToggleOutline}
                 outlineActive={outlineOpen}
@@ -2363,7 +2371,7 @@ function SessionChatInner(props: SessionChatProps) {
 
             {sessionStatus ? <SessionStatusPanel data={sessionStatus} /> : null}
 
-            <ModelErrorBanner
+            {!props.readOnly && <ModelErrorBanner
                 metadata={props.session.metadata}
                 onDismiss={handleAcknowledgeModelError}
                 onBridge={agentFlavor === 'cursor' && props.session.active
@@ -2371,7 +2379,7 @@ function SessionChatInner(props: SessionChatProps) {
                     : undefined}
                 isBridging={isBridgingModelError || bridgePending}
                 bridgeErrorReason={visibleBridgeFailureReason(bridgeFailure, currentModelError?.eventId)}
-            />
+            />}
 
             <div className="flex flex-col min-h-0 flex-1">
             {props.session.teamState && (
@@ -2385,8 +2393,8 @@ function SessionChatInner(props: SessionChatProps) {
             ) : null}
 
             <AssistantRuntimeProvider runtime={runtime}>
-                <ShareSeedConsumer sessionId={props.session.id} sessionActive={props.session.active} />
-                {forkFlow.preview ? (
+                {!props.readOnly && <ShareSeedConsumer sessionId={props.session.id} sessionActive={props.session.active} />}
+                {!props.readOnly && forkFlow.preview ? (
                     <ForkPreviewDialog
                         isOpen
                         view={forkFlow.preview.view}
@@ -2397,7 +2405,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onConfirm={forkFlow.confirmPreview}
                     />
                 ) : null}
-                {forkFlow.legacyFallback && forkFlow.legacyRequest?.intent !== 'rewind' ? (
+                {!props.readOnly && forkFlow.legacyFallback && forkFlow.legacyRequest?.intent !== 'rewind' ? (
                     <ConfirmDialog
                         isOpen
                         onClose={() => { if (!forkFlow.confirming) forkFlow.closePreview() }}
@@ -2410,7 +2418,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onConfirm={forkFlow.confirmLegacy}
                     />
                 ) : null}
-                {forkFlow.legacyFallback && forkFlow.legacyRequest?.intent === 'rewind' ? (
+                {!props.readOnly && forkFlow.legacyFallback && forkFlow.legacyRequest?.intent === 'rewind' ? (
                     <ConfirmDialog
                         isOpen
                         onClose={() => { if (!forkFlow.confirming) forkFlow.closePreview() }}
@@ -2424,7 +2432,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onConfirm={forkFlow.confirmLegacy}
                     />
                 ) : null}
-                {forkFlow.errorMessage && !forkFlow.preview ? (
+                {!props.readOnly && forkFlow.errorMessage && !forkFlow.preview ? (
                     <ConfirmDialog
                         isOpen
                         onClose={forkFlow.closePreview}
@@ -2443,7 +2451,7 @@ function SessionChatInner(props: SessionChatProps) {
                     />
                 ) : null}
                 <AbortRestoreConsumer messages={normalizedMessages} onAbortRestore={props.onAbortRestore ?? (() => {})} />
-                <DragDropZone disabled={(!props.session.active && !inactiveCanResume) || props.isSending || pendingSchedule != null || isScratchlistParking}>
+                <DragDropZone disabled={props.readOnly || (!props.session.active && !inactiveCanResume) || props.isSending || pendingSchedule != null || isScratchlistParking}>
                     <div className="relative flex min-h-0 flex-1 flex-col">
                         {canViewAgentTerminal && (
                             // SessionChatInner is keyed by session.id, so switching sessions remounts this subtree.
@@ -2464,7 +2472,7 @@ function SessionChatInner(props: SessionChatProps) {
                                 ? <p role="status">{t('branch.uncertain')}</p> : null}
                         </div>
                     ) : null}
-                    {branchPoint && props.session.metadata?.machineId ? <BranchConversationDialog
+                    {!props.readOnly && branchPoint && props.session.metadata?.machineId ? <BranchConversationDialog
                         api={props.api}
                         machineId={props.session.metadata.machineId}
                         sourceAgent={props.session.metadata.flavor ?? 'claude'}
@@ -2491,17 +2499,17 @@ function SessionChatInner(props: SessionChatProps) {
                         serviceTier={effectiveCodexServiceTier}
                         sessionId={props.session.id}
                         metadata={props.session.metadata}
-                        disabled={sessionInactive}
-                        allowInactiveFork={sessionInactive && props.session.metadata?.flavor === 'codex'
+                        disabled={props.readOnly || sessionInactive}
+                        allowInactiveFork={!props.readOnly && sessionInactive && props.session.metadata?.flavor === 'codex'
                             && Boolean(props.session.metadata?.codexSessionId && props.session.metadata?.machineId)}
                         onRefresh={props.onRefresh}
-                        onRetryMessage={props.onRetryMessage}
+                        onRetryMessage={props.readOnly ? undefined : props.onRetryMessage}
                         onContinuePlan={() => focusComposerRef.current?.()}
                         historyActionPending={forkFlow.loading || historyActionPending}
-                        onBranchConversation={Boolean(props.session.metadata?.machineId) && (!props.session.active || !controlledByUser) && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
+                        onBranchConversation={!props.readOnly && Boolean(props.session.metadata?.machineId) && (!props.session.active || !controlledByUser) && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
                             ? (messageLocalId, messageId) => setBranchPoint({ messageLocalId, messageId }) : undefined}
-                        onForkConversation={controlledByUser && !sessionInactive ? undefined : onForkConversation}
-                        onRewindConversation={controlledByUser ? undefined : onRewindConversation}
+                        onForkConversation={props.readOnly || (controlledByUser && !sessionInactive) ? undefined : onForkConversation}
+                        onRewindConversation={props.readOnly || controlledByUser ? undefined : onRewindConversation}
                         isLatestCompletedBoundary={isLatestCompletedBoundary}
                         assistantForkPoints={assistantForkPoints}
                         onViewModeChange={props.onViewModeChange}
@@ -2530,7 +2538,7 @@ function SessionChatInner(props: SessionChatProps) {
                         initialTargetMessageQuery={pendingMessageTarget ? undefined : props.initialTargetMessageQuery}
                         targetHighlightKind={pendingMessageTarget ? 'pending-request' : 'search'}
                         searchRequestId={(props.searchRequestId ?? 0) + (pendingMessageTarget?.version ?? 0)}
-                        onLoadMessageContext={props.onLoadMessageContext}
+                        onLoadMessageContext={props.readOnly ? undefined : props.onLoadMessageContext}
                         onInitialTargetConsumed={pendingMessageTarget
                             ? consumeMessagePendingRequestTarget
                             : props.onInitialTargetConsumed}
@@ -2540,7 +2548,7 @@ function SessionChatInner(props: SessionChatProps) {
                     />
                     </div>
 
-                    <div className={outlineOpen ? 'max-sm:hidden' : undefined}>
+                    {!props.readOnly && <div className={outlineOpen ? 'max-sm:hidden' : undefined}>
                         {codexCollaborationModeSupported && codexModelsState.error ? (
                             <div className="px-3 pb-2">
                                 <div className="mx-auto w-full max-w-content rounded-md bg-[var(--app-subtle-bg)] p-3 text-sm text-red-600">
@@ -2857,14 +2865,14 @@ function SessionChatInner(props: SessionChatProps) {
                         onSuppressSendErrorRestore={props.onSuppressSendErrorRestore}
                         pendingSendIntentRef={pendingSendIntentRef}
                         />
-                    </div>
+                    </div>}
                     </div>
                 </DragDropZone>
             </AssistantRuntimeProvider>
             </div>
 
             {/* Voice session component - renders nothing but initializes voice backend */}
-            {voice && (
+            {!props.readOnly && voice && (
                 <VoiceBackendSession
                     api={props.api}
                     micMuted={voice.micMuted}
@@ -2874,7 +2882,7 @@ function SessionChatInner(props: SessionChatProps) {
             )}
 
             <ConfirmDialog
-                isOpen={rewindForkFallback !== null}
+                isOpen={!props.readOnly && rewindForkFallback !== null}
                 onClose={() => setRewindForkFallback(null)}
                 title={t('message.rewind.fallbackTitle')}
                 description={t('message.rewind.fallbackDescription')}

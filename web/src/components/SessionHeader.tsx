@@ -10,11 +10,10 @@ import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
-import { formatReopenError } from '@/lib/reopenError'
+import { useReopenSessionFeedback } from '@/hooks/useReopenSessionFeedback'
 import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
@@ -189,6 +188,7 @@ export function SessionHeader(props: {
     reopenHint?: string
     onSessionDeleted?: () => void
     onSessionReopened?: (newSessionId: string) => void | Promise<void>
+    readOnly?: boolean
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
@@ -289,7 +289,7 @@ export function SessionHeader(props: {
     )
     const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
     const isPending = isActionPending || isArchiving
-    const [reopenError, setReopenError] = useState<string | null>(null)
+    const reopenWithFeedback = useReopenSessionFeedback(api, session.id, title, reopenSession)
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
         try {
@@ -327,18 +327,12 @@ export function SessionHeader(props: {
         onSessionDeleted?.()
     }
 
-    const handleReopen = async () => {
-        setReopenError(null)
-        try {
-            const result = await reopenSession()
-            if (result.sessionId && result.sessionId !== session.id) {
-                retargetSharePendingTransfer(session.id, result.sessionId)
-                await onSessionReopened?.(result.sessionId)
-            }
-        } catch (error) {
-            setReopenError(formatReopenError(error))
-        }
-    }
+    const handleReopen = () => reopenWithFeedback({
+        onReplacement: newSessionId => {
+            retargetSharePendingTransfer(session.id, newSessionId)
+            return onSessionReopened?.(newSessionId)
+        },
+    })
 
     const handleSyncCodex = async () => {
         if (!api || !codexSessionId || isSyncingCodex || session.active) return
@@ -589,7 +583,7 @@ export function SessionHeader(props: {
 
                     <NativeAppPromoButton className="hidden split:block" />
 
-                    <button
+                    {!props.readOnly && <button
                         type="button"
                         onClick={handleMenuToggle}
                         onPointerDown={(e) => e.stopPropagation()}
@@ -601,12 +595,12 @@ export function SessionHeader(props: {
                         title={t('session.more')}
                     >
                         <MoreVerticalIcon />
-                    </button>
+                    </button>}
                 </div>
             </div>
 
             <SessionActionMenu
-                isOpen={menuOpen}
+                isOpen={menuOpen && !props.readOnly}
                 onClose={() => setMenuOpen(false)}
                 sessionId={session.id}
                 sessionTitle={title}
@@ -633,22 +627,8 @@ export function SessionHeader(props: {
                 menuId={menuId}
             />
 
-            {reopenError ? (
-                <ConfirmDialog
-                    isOpen={true}
-                    onClose={() => setReopenError(null)}
-                    title={t('dialog.reopen.errorTitle')}
-                    description={reopenError}
-                    confirmLabel={t('dialog.reopen.dismiss')}
-                    confirmingLabel={t('dialog.reopen.dismiss')}
-                    onConfirm={async () => setReopenError(null)}
-                    isPending={false}
-                    centerTitle
-                />
-            ) : null}
-
             <RenameSessionDialog
-                isOpen={renameOpen}
+                isOpen={renameOpen && !props.readOnly}
                 onClose={() => setRenameOpen(false)}
                 currentName={title}
                 currentTitleLocked={session.metadata?.titleLocked === true}
@@ -660,7 +640,7 @@ export function SessionHeader(props: {
             />
 
             <LinkPrDialog
-                isOpen={linkPrOpen}
+                isOpen={linkPrOpen && !props.readOnly}
                 onClose={() => setLinkPrOpen(false)}
                 currentPrimaryLabel={primaryPrRef ? `${primaryPrRef.repo}#${primaryPrRef.number}` : null}
                 onUpsert={upsertExternalRef}
@@ -676,18 +656,18 @@ export function SessionHeader(props: {
             />
 
             <ArchiveSessionDialog
-                isOpen={archiveOpen}
+                isOpen={archiveOpen && !props.readOnly}
                 onClose={() => setArchiveOpen(false)}
                 sessionId={session.id}
                 sessionName={title}
                 active={session.active}
                 onConfirm={archiveSession}
-                isPending={isPending}
+                isPending={isArchiving}
             />
 
             <DeleteSessionDialog
                 api={api}
-                isOpen={deleteOpen}
+                isOpen={deleteOpen && !props.readOnly}
                 sessionId={session.id}
                 onClose={() => setDeleteOpen(false)}
                 description={

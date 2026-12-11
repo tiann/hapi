@@ -1105,7 +1105,7 @@ export class ApiClient {
     async reopenSession(sessionId: string): Promise<ReopenSessionResponse> {
         return await this.request<ReopenSessionResponse>(
             `/api/sessions/${encodeURIComponent(sessionId)}/reopen`,
-            { method: 'POST', body: JSON.stringify({}) }
+            { method: 'POST', body: JSON.stringify({}), signal: AbortSignal.timeout(180_000) }
         )
     }
 
