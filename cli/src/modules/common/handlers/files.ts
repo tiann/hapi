@@ -89,8 +89,24 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         if (!lexicalRootAllowed) {
             throw fail('Access denied: path is outside the allowed read roots')
         }
+        const deadline = root === roots[0] ? undefined : Date.now() + OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
+        async function probeCandidate<T>(probe: () => Promise<T>): Promise<T> {
+            if (deadline === undefined) return probe()
+            const remaining = deadline - Date.now()
+            const timeoutError = () => Object.assign(new Error('Optional read candidate timed out (ETIMEDOUT)'), { code: 'ETIMEDOUT' })
+            if (remaining <= 0) throw timeoutError()
+            let timer: ReturnType<typeof setTimeout> | undefined
+            try {
+                return await Promise.race([
+                    probe(),
+                    new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(timeoutError()), remaining) })
+                ])
+            } finally {
+                clearTimeout(timer)
+            }
+        }
         try {
-            const realPath = await realpath(candidate)
+            const realPath = await probeCandidate(() => realpath(candidate))
             let canonicalRootAllowed = false
             // Check resolved roots, then configured paths containing the target,
             // before waiting on unrelated optional roots.
@@ -108,9 +124,10 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 }
             }
             if (!canonicalRootAllowed) {
-                throw new Error('Access denied: resolved path is outside the allowed read roots')
+                lookupError ??= 'Access denied: resolved path is outside the allowed read roots'
+                continue
             }
-            const stats = await stat(realPath)
+            const stats = await probeCandidate(() => stat(realPath))
             if (!stats.isFile()) {
                 fileTypeError ??= stats.isDirectory() ? 'Path is not a regular file (EISDIR)' : 'Path is not a regular file'
                 continue
@@ -128,7 +145,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code
             if (code === 'ENOENT' || code === 'ENOTDIR') continue
-            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') {
+            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT') {
                 lookupError ??= getErrorMessage(error, 'Failed to read file')
                 continue
             }

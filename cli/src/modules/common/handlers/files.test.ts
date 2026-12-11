@@ -152,6 +152,64 @@ describe('file RPC handlers', () => {
         expect(vi.getTimerCount()).toBe(0)
     })
 
+    it.each([
+        { probe: 'realpath', maxBytes: undefined },
+        { probe: 'stat', maxBytes: undefined },
+        { probe: 'realpath', maxBytes: 1024 },
+        { probe: 'stat', maxBytes: 1024 },
+    ])('bounds a stalled optional candidate $probe before a later match with maxBytes=$maxBytes', async ({ probe, maxBytes }) => {
+        const slowRoot = join(fixtureDir, 'slow-root')
+        await mkdir(slowRoot)
+        await writeFile(join(readRoot, 'notes.md'), 'allowed')
+        vi.stubEnv('HAPI_READ_ROOTS', [slowRoot, readRoot].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let markStarted!: () => void
+        let finishSlow!: (path: string) => void
+        const started = new Promise<void>(resolve => { markStarted = resolve })
+        const slowCandidate = join(slowRoot, 'notes.md')
+        await writeFile(slowCandidate, 'slow')
+        vi.mocked(realpath).mockImplementation((path, options) => {
+            if (probe === 'realpath' && String(path) === slowCandidate) {
+                markStarted()
+                return new Promise(resolve => { finishSlow = resolve })
+            }
+            return fs.realpath(path, options)
+        })
+        vi.mocked(stat).mockImplementation((path, options) => {
+            if (probe === 'stat' && String(path) === slowCandidate) {
+                markStarted()
+                return new Promise(() => {})
+            }
+            return fs.stat(path, options)
+        })
+        vi.useFakeTimers()
+        const response = read('notes.md', maxBytes)
+        await started
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(await response).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+        if (probe === 'realpath') finishSlow(slowCandidate)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(readFile).not.toHaveBeenCalledWith(slowCandidate)
+        expect(open).not.toHaveBeenCalledWith(slowCandidate, expect.anything())
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each([undefined, 1024])('skips an escaped symlink but preserves denial without a later match with maxBytes=%s', async maxBytes => {
+        const outsideRoot = join(fixtureDir, 'outside')
+        await mkdir(outsideRoot)
+        await writeFile(join(outsideRoot, 'notes.md'), 'private')
+        await mkdir(join(readRoot, 'linked-root'))
+        await writeFile(join(readRoot, 'linked-root', 'notes.md'), 'allowed')
+        await symlink(outsideRoot, join(rootDir, 'linked-root'), process.platform === 'win32' ? 'junction' : 'dir')
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        const relativePath = join('linked-root', 'notes.md')
+        expect(await read(relativePath, maxBytes)).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+        const absolutePath = join(rootDir, relativePath)
+        expect(await read(absolutePath, maxBytes)).toMatchObject({ success: false, error: expect.stringContaining('resolved path is outside') })
+        await rm(join(readRoot, relativePath))
+        expect(await read(relativePath, maxBytes)).toMatchObject({ success: false, error: expect.stringContaining('resolved path is outside') })
+    })
+
     it.each([undefined, 1024])('bounds a stalled root before a healthy root alias with maxBytes=%s', async maxBytes => {
         const slowRoot = join(fixtureDir, 'slow-root')
         const alias = join(fixtureDir, 'root-alias')
