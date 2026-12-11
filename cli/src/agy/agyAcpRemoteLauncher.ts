@@ -73,6 +73,8 @@ const STEER_CANCEL_GRACE_MS = 3_000;
 const CANCEL_HARD_STOP_MS = 10_000;
 // Bound on how long a kill waits for the running turn to settle.
 const KILL_SETTLE_MS = 5_000;
+// Bound on how long agy gets to leave `auto` when a turn ends.
+const AUTO_RESET_TIMEOUT_MS = 5_000;
 const PROMPT_SEND_POLL_MS = 50;
 const ECHO_BUFFER_LIMIT = 64 * 1024;
 const REACTIVE_POLL_MS = 350;
@@ -81,15 +83,20 @@ const REACTIVE_TOOL_PARK_MS = 1_500;
 const REACTIVE_SLOW_TOOL_PARK_MS = 10_000;
 const REACTIVE_MAX_IDLE_MS = 10 * 60_000;
 
-/** `always-proceed` stays in agy's default mode; HAPI answers its requests. */
-export function agyAcpModeForPermission(mode: PermissionMode | undefined): string {
+/**
+ * `always-proceed` runs a turn in agy's native `auto` mode (safe commands skip
+ * the request) when agy offers it; HAPI still answers whatever agy asks. agy
+ * before `auto` stays in `default`.
+ */
+export function agyAcpModeForPermission(mode: PermissionMode | undefined, hasAutoMode = false): string {
     switch (mode) {
         case 'acceptEdits':
             return 'accept-edits';
         case 'plan':
             return 'plan';
-        case 'request-review':
         case 'always-proceed':
+            return hasAutoMode ? 'auto' : 'default';
+        case 'request-review':
         case undefined:
             return 'default';
     }
@@ -339,6 +346,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly steerCancelGraceMs: number;
     private readonly cancelHardStopMs: number;
     private readonly killSettleMs: number;
+    private readonly autoResetTimeoutMs: number;
+    private cancelAutoReset: (() => void) | null = null;
     private readonly brainDir: string;
     private readonly reactivePollMs: number;
     private readonly reactiveTimings: AgyReactiveTimingConfig;
@@ -384,6 +393,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     } | null = null;
     private reactiveWakeupAbort: AbortController | null = null;
     private lastTurnMode: AgyMode | null = null;
+    /** The agy process the current turn put in `auto`; it leaves `auto` when the turn ends. */
+    private autoBackend: AcpSdkBackend | null = null;
     private lastSessionModeSnapshot: {
         permissionMode: PermissionMode | undefined;
         model: SessionModel | undefined;
@@ -419,6 +430,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         steerCancelGraceMs?: number;
         cancelHardStopMs?: number;
         killSettleMs?: number;
+        autoResetTimeoutMs?: number;
         brainDir?: string;
         reactivePollMs?: number;
         reactiveSettleMs?: number;
@@ -433,6 +445,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.steerCancelGraceMs = opts.steerCancelGraceMs ?? STEER_CANCEL_GRACE_MS;
         this.cancelHardStopMs = opts.cancelHardStopMs ?? CANCEL_HARD_STOP_MS;
         this.killSettleMs = opts.killSettleMs ?? KILL_SETTLE_MS;
+        this.autoResetTimeoutMs = opts.autoResetTimeoutMs ?? AUTO_RESET_TIMEOUT_MS;
         this.brainDir = opts.brainDir ?? defaultAgyBrainDir();
         this.reactivePollMs = opts.reactivePollMs ?? REACTIVE_POLL_MS;
         this.reactiveTimings = {
@@ -831,9 +844,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const sessionModel = this.session.getModel();
         const sessionEffort = this.session.getEffort();
         const snap = this.lastSessionModeSnapshot;
-        const permissionMode = snap && sessionPerm !== snap.permissionMode
-            ? sessionPerm
-            : (this.lastTurnMode?.permissionMode ?? sessionPerm);
+        // Approval follows the session's current mode: a queued turn's older
+        // always-proceed must not put an internal continuation in `auto`.
+        const permissionMode = sessionPerm;
         const model = snap && sessionModel !== snap.model
             ? sessionModel
             : (this.lastTurnMode?.model ?? sessionModel);
@@ -1282,11 +1295,66 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    /**
+     * agy keeps its mode between turns and runs wakeups on its own, and HAPI
+     * cannot change an idle agy's mode reliably. So `auto` lasts one turn: an
+     * idle agy waits in `default`, where HAPI answers its requests in the
+     * session's current mode. If agy cannot confirm it left `auto`, it is
+     * stopped; the next message starts it again.
+     *
+     * Until agy answers the reset, work it starts on its own can still run a
+     * command `auto` does not ask about. HAPI cannot close that round trip; it
+     * is bounded, and whatever agy does ask about goes to the user.
+     */
+    private async leaveAutoMode(): Promise<void> {
+        const backend = this.autoBackend;
+        this.autoBackend = null;
+        const acpSessionId = this.acpSessionId;
+        // A replaced process was already stopped.
+        if (!backend || backend !== this.backend) return;
+        const stopped = new Error('stopped');
+        try {
+            // A lost transport may leave agy running in `auto`.
+            if (this.backendLost || !acpSessionId) throw new Error('connection lost');
+            // Bounded, and Stop can cut it short: a stalled agy would otherwise
+            // hold the queue for the transport's 120s timeout.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const interrupted = new Promise<never>((_, reject) => {
+                this.cancelAutoReset = () => reject(stopped);
+                timer = setTimeout(() => reject(new Error('no answer')), this.autoResetTimeoutMs);
+            });
+            const reset = backend.setMode(acpSessionId, 'default');
+            void reset.catch(() => {});
+            try {
+                await Promise.race([reset, interrupted]);
+            } finally {
+                clearTimeout(timer);
+                this.cancelAutoReset = null;
+            }
+        } catch (error) {
+            // A Stop that cuts the reset short still retires agy, but is not a failure.
+            if (!this.backendLost && error !== stopped) {
+                this.reportTurnError(`Failed to take Antigravity out of auto mode; stopping it: ${errorMessage(error)}`);
+            }
+            this.backendLost = true;
+            this.reactiveWakeupAbort?.abort();
+            await this.retireBackend(backend);
+            // Its background commands stopped with it: a resumed conversation
+            // must not list them again.
+            this.backgroundCommands.length = 0;
+            this.clearBackgroundTasksSnapshot();
+        }
+    }
+
     /** Apply the batch's mode and model; false when the turn must not run. */
     private async applyTurnConfig(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
-        const acpMode = agyAcpModeForPermission(mode.permissionMode);
+        const hasAutoMode = backend.getConfigOptionByCategory(acpSessionId, 'mode')
+            ?.options.some((option) => option.value === 'auto') ?? false;
+        const acpMode = agyAcpModeForPermission(mode.permissionMode, hasAutoMode);
+        // Set before the request: a failed switch may still have reached agy.
+        if (acpMode === 'auto') this.autoBackend = backend;
         try {
             await backend.setMode(acpSessionId, acpMode);
         } catch (error) {
@@ -1563,8 +1631,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const generationMs = turn.generation.generationMs(turn.sentAt, turn.answeredAt);
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
             }
-            session.onThinkingChange(false);
             await this.permissionHandler?.cancelAll('Prompt finished');
+            // After the turn's requests are closed: a wakeup that asks during the
+            // reset is answered in the session's current mode and stays open.
+            await this.leaveAutoMode();
+            session.onThinkingChange(false);
             if (session.queue.size() === 0 && !this.shouldExit) {
                 session.sendSessionEvent({ type: 'ready' });
             }
@@ -2391,6 +2462,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async cancelActiveTurn(): Promise<void> {
+        // A pending reset out of `auto` has no turn: Stop retires the stalled agy.
+        this.cancelAutoReset?.();
         const turn = this.turn;
         const wakeupAbort = this.reactiveWakeupAbort;
         if (wakeupAbort) {
