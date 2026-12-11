@@ -513,19 +513,31 @@ console.error(`hapi-display-links: session=${session.id} local=${localUrl}`)
 
 // proxy: false — Bun otherwise honors HTTP_PROXY for loopback and can leak the
 // session display-links token to the proxy (CLI gets the same via runCli NO_PROXY).
-const res = await fetch(localUrl, {
-    method: 'POST',
-    redirect: 'error',
-    proxy: false,
-    headers: {
-        'Content-Type': 'application/json',
-        [DISPLAY_LINKS_TOKEN_HEADER]: localToken,
-    },
-    body: JSON.stringify({
-        urls: title ? [{ href, title }] : [{ href }],
-        sessionId: session.id,
-    }),
+const paintBody = JSON.stringify({
+    urls: title ? [{ href, title }] : [{ href }],
+    sessionId: session.id,
 })
+async function postPaint(credential) {
+    return fetch(localUrl, {
+        method: 'POST',
+        redirect: 'error',
+        proxy: false,
+        headers: {
+            'Content-Type': 'application/json',
+            [DISPLAY_LINKS_TOKEN_HEADER]: credential,
+        },
+        body: paintBody,
+    })
+}
+let res = await postPaint(localToken)
+if (res.status === 401) {
+    // Concurrent no-hard-link publish can replace the credential after this
+    // process read it. Reread once and retry only when the file changed.
+    const refreshed = readPublishedDisplayLinksToken(tokenPath)
+    if (refreshed && refreshed !== localToken) {
+        res = await postPaint(refreshed)
+    }
+}
 const bodyText = await res.text()
 let body
 try {

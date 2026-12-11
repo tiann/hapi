@@ -9,6 +9,7 @@ import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import {
     DISPLAY_LINKS_TOKEN_HEADER,
     ensureDisplayLinksToken,
+    readDisplayLinksToken,
 } from '@/claude/utils/displayLinksAuth'
 import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
 import { configuration } from '@/configuration'
@@ -338,6 +339,33 @@ ${chalk.bold('Env:')}
 `)
 }
 
+/**
+ * POST the session credential. On an explicit 401, reread the published token
+ * and retry once if a concurrent no-hard-link publisher replaced it.
+ */
+export async function postDisplayLinksPaint(
+    localUrl: string,
+    token: string,
+    payload: unknown,
+    rereadToken: () => string | null,
+    fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+    const post = (credential: string) => fetchImpl(localUrl, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+            'Content-Type': 'application/json',
+            [DISPLAY_LINKS_TOKEN_HEADER]: credential,
+        },
+        body: JSON.stringify(payload),
+    })
+    const first = await post(token)
+    if (first.status !== 401) return first
+    const refreshed = rereadToken()?.trim() || null
+    if (!refreshed || refreshed === token) return first
+    return post(refreshed)
+}
+
 function sessionMatchesPrefix(session: { id?: string; metadata?: Record<string, unknown> }, prefix: string): boolean {
     if (typeof session.id === 'string' && session.id.startsWith(prefix)) return true
     const meta = session.metadata ?? {}
@@ -500,18 +528,15 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintOrigin).toString()
     console.error(`hapi display-links: session=${sessionId} local=${localUrl}`)
 
-    const res = await fetch(localUrl, {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-            'Content-Type': 'application/json',
-            [DISPLAY_LINKS_TOKEN_HEADER]: localToken,
-        },
-        body: JSON.stringify({
+    const res = await postDisplayLinksPaint(
+        localUrl,
+        localToken,
+        {
             urls: toolArgs.urls,
             sessionId,
-        }),
-    })
+        },
+        () => readDisplayLinksToken(sessionId),
+    )
     const bodyText = await res.text()
     let body: unknown = bodyText
     try {

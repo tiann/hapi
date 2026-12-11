@@ -152,6 +152,49 @@ describe('runDoctorInlineMedia output', () => {
         expect(code).toBe(0)
     })
 
+    it('reports shell publishing when an active session has only the dedicated listener', async () => {
+        delete process.env.HAPI_SESSION_ID
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+            const url = String(input)
+            if (url.includes('/api/auth')) {
+                return jsonResponse({ token: 'test-jwt' })
+            }
+            if (url.includes(`/api/sessions/${sessionId}`)) {
+                return jsonResponse({
+                    session: {
+                        id: sessionId,
+                        active: true,
+                        metadata: {
+                            flavor: 'pi',
+                            name: 'peer-tools-off',
+                            hapiDisplayLinksUrl: 'http://127.0.0.1:4555/',
+                        },
+                    },
+                })
+            }
+            if (url.includes('/api/sessions')) {
+                return jsonResponse({
+                    sessions: [{
+                        id: sessionId,
+                        active: true,
+                        metadata: { flavor: 'pi' },
+                    }],
+                })
+            }
+            return new Response(`unexpected request: ${url}`, { status: 404 })
+        }))
+
+        const code = await runDoctorInlineMedia()
+        const text = stripAnsi(output.join('\n'))
+
+        expect(text).toContain('http://127.0.0.1:4555/')
+        expect(text).toContain('hapi display-links <href> [title]')
+        expect(text).not.toContain('No active session with hapiMcpUrl')
+        expect(text).not.toContain('start or resume a remote session first')
+        expect(code).toBe(0)
+    })
+
     it('still reports a missing image helper script when a checkout exists but is incomplete', async () => {
         const code = await runDoctorInlineMedia()
         const text = stripAnsi(output.join('\n'))

@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { spawn } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import {
     HAPI_CURSOR_ORIGIN_SESSION_ID_ENV,
     HAPI_SESSION_ID_ENV,
@@ -478,6 +483,212 @@ describe('probeDisplayLinksPaintBase', () => {
         await expect(
             probeDisplayLinksPaintBase('http://127.0.0.1:9/', 's1', fetchImpl as unknown as typeof fetch),
         ).rejects.toBe(timeout)
+    })
+})
+
+describe('handleDisplayLinksCommand credential replacement', () => {
+    const previousConfigUrl = configuration.apiUrl
+    const previousToken = configuration.cliApiToken
+    const previousOrigin = process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+    const previousSession = process.env[HAPI_SESSION_ID_ENV]
+    const previousHome = process.env.HAPI_HOME
+    const owningId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const firstToken = 'aa'.repeat(32)
+    const replacementToken = 'bb'.repeat(32)
+    let home: string | undefined
+
+    afterEach(() => {
+        vi.restoreAllMocks()
+        configuration._setApiUrl(previousConfigUrl)
+        configuration._setCliApiToken(previousToken)
+        if (previousOrigin === undefined) delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+        else process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = previousOrigin
+        if (previousSession === undefined) delete process.env[HAPI_SESSION_ID_ENV]
+        else process.env[HAPI_SESSION_ID_ENV] = previousSession
+        if (previousHome === undefined) delete process.env.HAPI_HOME
+        else process.env.HAPI_HOME = previousHome
+        if (home) {
+            rmSync(home, { recursive: true, force: true })
+            home = undefined
+        }
+    })
+
+    function seedCredential(token: string): string {
+        home = mkdtempSync(join(tmpdir(), 'hapi-display-links-cred-'))
+        process.env.HAPI_HOME = home
+        const dir = join(home, 'sessions', owningId)
+        mkdirSync(dir, { recursive: true, mode: 0o700 })
+        const path = join(dir, 'display-links.token')
+        writeFileSync(path, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
+        return path
+    }
+
+    function stubPublishFetch(options: {
+        onFirstPost: () => void
+        acceptToken: string
+        posts: string[]
+    }): void {
+        vi.spyOn(tokenInit, 'initializeToken').mockResolvedValue(undefined as never)
+        configuration._setApiUrl('http://hub.test:3006')
+        configuration._setCliApiToken('cli-token')
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = owningId
+        delete process.env[HAPI_SESSION_ID_ENV]
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        vi.spyOn(console, 'log').mockImplementation(() => {})
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            const method = (init?.method ?? 'GET').toUpperCase()
+            if (url === 'http://hub.test:3006/api/auth') {
+                return new Response(JSON.stringify({ token: 'jwt' }), { status: 200 })
+            }
+            if (url === `http://hub.test:3006/api/sessions/${owningId}`) {
+                return new Response(JSON.stringify({
+                    session: {
+                        id: owningId,
+                        metadata: { hapiDisplayLinksUrl: 'http://127.0.0.1:4242/' },
+                    },
+                }), { status: 200 })
+            }
+            if (url === 'http://127.0.0.1:4242/display-links' && method === 'GET') {
+                return new Response(JSON.stringify({ ok: true, sessionId: owningId }), { status: 200 })
+            }
+            if (url === 'http://127.0.0.1:4242/display-links' && method === 'POST') {
+                const headers = new Headers(init?.headers)
+                const presented = headers.get('x-hapi-display-links-token') ?? ''
+                options.posts.push(presented)
+                if (options.posts.length === 1) options.onFirstPost()
+                if (presented === options.acceptToken) {
+                    return new Response(JSON.stringify({ ok: true, urlCount: 1 }), { status: 200 })
+                }
+                return new Response(JSON.stringify({ ok: false, error: 'unauthorized' }), { status: 401 })
+            }
+            return new Response(`unexpected ${method} ${url}`, { status: 500 })
+        })
+    }
+
+    it('retries once when a 401 follows a replaced session credential', async () => {
+        const path = seedCredential(firstToken)
+        const posts: string[] = []
+        stubPublishFetch({
+            posts,
+            acceptToken: replacementToken,
+            onFirstPost: () => {
+                writeFileSync(path, `${replacementToken}\n`, { encoding: 'utf8', mode: 0o600 })
+            },
+        })
+
+        await handleDisplayLinksCommand(['https://example.com/report', 'Report'])
+        expect(posts).toEqual([firstToken, replacementToken])
+    })
+
+    it('does not retry a 401 when the published credential is unchanged', async () => {
+        seedCredential(firstToken)
+        const posts: string[] = []
+        stubPublishFetch({
+            posts,
+            acceptToken: replacementToken,
+            onFirstPost: () => {},
+        })
+
+        await expect(handleDisplayLinksCommand(['https://example.com/report'])).rejects.toThrow(/unauthorized/)
+        expect(posts).toEqual([firstToken])
+    })
+})
+
+describe('hapi-display-links helper credential replacement', () => {
+    const owningId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const firstToken = 'aa'.repeat(32)
+    const replacementToken = 'bb'.repeat(32)
+
+    async function listen(server: ReturnType<typeof createServer>): Promise<number> {
+        await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()))
+        const address = server.address()
+        if (!address || typeof address === 'string') throw new Error('missing listen port')
+        return address.port
+    }
+
+    async function readBody(req: IncomingMessage): Promise<string> {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        return Buffer.concat(chunks).toString('utf8')
+    }
+
+    it('retries once when a 401 follows a replaced session credential', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'hapi-display-links-helper-'))
+        const tokenPath = join(home, 'sessions', owningId, 'display-links.token')
+        mkdirSync(join(home, 'sessions', owningId), { recursive: true, mode: 0o700 })
+        writeFileSync(tokenPath, `${firstToken}\n`, { encoding: 'utf8', mode: 0o600 })
+        const posts: string[] = []
+
+        const paint = createServer((req: IncomingMessage, res: ServerResponse) => {
+            if (req.method === 'GET') {
+                res.writeHead(200, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ ok: true, sessionId: owningId }))
+                return
+            }
+            const presented = String(req.headers['x-hapi-display-links-token'] ?? '')
+            posts.push(presented)
+            if (posts.length === 1) {
+                writeFileSync(tokenPath, `${replacementToken}\n`, { encoding: 'utf8', mode: 0o600 })
+            }
+            if (presented === replacementToken) {
+                res.writeHead(200, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ ok: true, urlCount: 1 }))
+                return
+            }
+            res.writeHead(401, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ ok: false, error: 'unauthorized' }))
+        })
+        const paintPort = await listen(paint)
+
+        const hub = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+            await readBody(req)
+            if (req.method === 'POST' && req.url === '/api/auth') {
+                res.writeHead(200, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ token: 'jwt' }))
+                return
+            }
+            if (req.method === 'GET' && req.url === `/api/sessions/${owningId}`) {
+                res.writeHead(200, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({
+                    session: {
+                        id: owningId,
+                        metadata: { hapiDisplayLinksUrl: `http://127.0.0.1:${paintPort}/` },
+                    },
+                }))
+                return
+            }
+            res.writeHead(404)
+            res.end('missing')
+        })
+        const hubPort = await listen(hub)
+
+        try {
+            const script = resolve(__dirname, '../../../scripts/tooling/hapi-display-links.mjs')
+            const result = await new Promise<{ status: number | null, stdout: string, stderr: string }>((resolvePromise) => {
+                const child = spawn('bun', [script, 'https://example.com/report', 'Report'], {
+                    env: {
+                        ...process.env,
+                        HAPI_HOME: home,
+                        HAPI_API_URL: `http://127.0.0.1:${hubPort}`,
+                        CLI_API_TOKEN: 'cli-token',
+                        HAPI_SESSION_ID: owningId,
+                        HAPI_CURSOR_ORIGIN_SESSION_ID: '',
+                    },
+                })
+                let stdout = ''
+                let stderr = ''
+                child.stdout.on('data', (chunk) => { stdout += String(chunk) })
+                child.stderr.on('data', (chunk) => { stderr += String(chunk) })
+                child.on('close', (status) => resolvePromise({ status, stdout, stderr }))
+            })
+            expect(result.status, result.stderr).toBe(0)
+            expect(posts).toEqual([firstToken, replacementToken])
+        } finally {
+            await new Promise<void>((resolveClose) => paint.close(() => resolveClose()))
+            await new Promise<void>((resolveClose) => hub.close(() => resolveClose()))
+            rmSync(home, { recursive: true, force: true })
+        }
     })
 })
 

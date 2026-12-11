@@ -23,6 +23,7 @@ export type InlineMediaSessionBridge = {
     prefix: string
     flavor: string | null
     hapiMcpUrl: string | null
+    hapiDisplayLinksUrl: string | null
     listShowsMcpUrl: boolean
     path: string | null
     name: string | null
@@ -140,6 +141,9 @@ export async function collectInlineMediaSessionBridges(jwt: string): Promise<Inl
         const detailRow = asRecord(detailBody.session) ?? asRecord(detailBody)
         const detailMeta = asRecord(detailRow?.metadata)
         const detailMcp = detailMeta && typeof detailMeta.hapiMcpUrl === 'string' ? detailMeta.hapiMcpUrl : null
+        const detailDisplayLinks = detailMeta && typeof detailMeta.hapiDisplayLinksUrl === 'string'
+            ? detailMeta.hapiDisplayLinksUrl
+            : null
         const flavor = detailMeta && typeof detailMeta.flavor === 'string' ? detailMeta.flavor : null
         const path = detailMeta && typeof detailMeta.path === 'string' ? detailMeta.path : null
 
@@ -148,6 +152,7 @@ export async function collectInlineMediaSessionBridges(jwt: string): Promise<Inl
             prefix: summary.id.slice(0, 8),
             flavor,
             hapiMcpUrl: detailMcp,
+            hapiDisplayLinksUrl: detailDisplayLinks,
             listShowsMcpUrl: listMcp !== null,
             path,
             name: sessionDisplayName(detailMeta),
@@ -237,6 +242,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
 
     const withBridge = bridges.filter((b) => b.hapiMcpUrl)
+    const withDisplayLinks = bridges.filter((b) => b.hapiDisplayLinksUrl)
     const listOmitsMcp = bridges.some((b) => b.hapiMcpUrl && !b.listShowsMcpUrl)
     // The repo shell fallback needs an actual checkout: helper script present and its MCP SDK resolvable.
     const shellFallbackScriptPath = helperScriptExists && sdkOk ? helperScriptPath : null
@@ -246,7 +252,9 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(chalk.yellow('  No active sessions on hub.'))
     } else {
         for (const b of bridges) {
-            const bridgeMark = b.hapiMcpUrl ? chalk.green('bridge') : chalk.yellow('no bridge')
+            const bridgeMark = b.hapiMcpUrl
+                ? chalk.green('bridge')
+                : (b.hapiDisplayLinksUrl ? chalk.green('shell') : chalk.yellow('no bridge'))
             const title = b.name ?? b.path ?? b.id
             console.log(
                 `  ${chalk.blue(b.prefix)} ${bridgeMark} ${chalk.gray(title)}`
@@ -257,6 +265,10 @@ export async function runDoctorInlineMedia(): Promise<number> {
                 if (shellFallbackScriptPath) {
                     console.log(chalk.gray(`    ${formatInlineMediaCommand(shellFallbackScriptPath, b.prefix)}`))
                 }
+            }
+            if (b.hapiDisplayLinksUrl) {
+                console.log(chalk.gray(`    display-links: ${b.hapiDisplayLinksUrl}`))
+                console.log(chalk.gray('    hapi display-links <href> [title]'))
             }
         }
     }
@@ -298,16 +310,21 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(chalk.gray('  3. Image shell fallback unavailable (packaged install / no repo checkout) — use MCP display_image / display_video / display_media'))
     }
 
-    // Core health: hub auth + live bridge or session id. Repo shell helper is optional.
-    const ok = jwt !== null && (withBridge.length > 0 || Boolean(envSessionId))
+    // Core health: hub auth plus a live MCP bridge, dedicated shell listener, or session id.
+    // Repo shell helper is optional. Shell publishing is independent of MCP media.
+    const ok = jwt !== null && (
+        withBridge.length > 0
+        || withDisplayLinks.length > 0
+        || Boolean(envSessionId)
+    )
 
     if (ok) {
         console.log(chalk.green('\n✓ Inline media path available\n'))
         return 0
     }
 
-    if (withBridge.length === 0 && !envSessionId) {
-        console.log(chalk.yellow('\n⚠ No active session with hapiMcpUrl — start or resume a remote session first.\n'))
+    if (withBridge.length === 0 && withDisplayLinks.length === 0 && !envSessionId) {
+        console.log(chalk.yellow('\n⚠ No active session with hapiMcpUrl or hapiDisplayLinksUrl — start or resume a remote session first.\n'))
     } else {
         console.log(chalk.red('\n✗ Inline media checks failed — fix items marked ✗ above.\n'))
     }
