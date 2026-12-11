@@ -87,11 +87,11 @@ describe('remarkStripCjkAutolink', () => {
     })
 
     it('also trims ASCII trailing punctuation exposed by the CJK boundary', () => {
-        const tree = makeAutolink(`https://example.com/path.,:;!?'"*_~，后续`)
+        const tree = makeAutolink(`https://example.com/path.,:;!?'"_*，后续`)
         transform(tree)
 
         expect(tree.children[0].children[1].url).toBe('https://example.com/path')
-        expect(tree.children[0].children[2].value).toBe(`.,:;!?'"*_~，后续`)
+        expect(tree.children[0].children[2].value).toBe(`.,:;!?'"_*，后续`)
     })
 
     it.each([

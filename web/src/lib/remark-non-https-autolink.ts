@@ -141,9 +141,11 @@ function linkifyText(text: string, source: string, position?: MdastNode['positio
             result.push({ type: 'text', value: text.slice(lastIndex, matchStart) })
         }
 
-        const sourceStart = sourceCursor === undefined ? -1 : source.indexOf(rawUri, sourceCursor)
+        // Markdown entities can change the URI body, but leave its scheme intact.
+        const schemePrefix = `${match[1]}://`
+        const sourceStart = sourceCursor === undefined ? -1 : source.indexOf(schemePrefix, sourceCursor)
         const sourceEnd = position?.end.offset
-        const located = sourceStart >= 0 && sourceEnd !== undefined && sourceStart + rawUri.length <= sourceEnd
+        const located = sourceStart >= 0 && sourceEnd !== undefined && sourceStart + schemePrefix.length <= sourceEnd
         if (located) sourceCursor = sourceStart + rawUri.length
 
         // The link node.

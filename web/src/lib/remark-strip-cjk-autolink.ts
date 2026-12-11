@@ -9,7 +9,8 @@
 const CJK_PUNCT = /[、。，．；：！？　（）［］｛｝＜＞〈〉《》「」『』【】〔〕〖〗〘〙〚〛｟｠｢｣“”‘’…｡､]/u
 // Keep bracket-only suffixes that may be part of the URL (#479/#486).
 const BRACKETS_ONLY = /^[（）［］｛｝＜＞〈〉《》「」『』【】〔〕〖〗〘〙〚〛｟｠｢｣]+$/
-const TRAILING_ASCII_PUNCT = /[*_~.,:;!?'"]+$/
+const CLOSING_BRACKETS_BEFORE_PUNCT = /^[）］｝＞〉》」』】〕〗〙〛｠｣]+(?=[、。，．；：！？　…｡､])/u
+const TRAILING_ASCII_PUNCT = /[*_.,:;!?'"]+$/
 const TRAILING_CUSTOM_PUNCT = /[.,:;!?'"]+$/
 const BRACKET_PAIRS: Record<string, string> = { '（': '）', '［': '］', '｛': '｝', '＜': '＞', '〈': '〉', '《': '》', '「': '」', '『': '』', '【': '】', '〔': '〕', '〖': '〗', '〘': '〙', '〚': '〛', '｟': '｠', '｢': '｣' }
 
@@ -93,7 +94,7 @@ function visitLinks(node: MdastNode, source?: string): void {
         const textStart = textChild.position?.start.offset
         if (linkStart !== undefined && textStart !== undefined && linkStart !== textStart) continue
 
-        const boundary = punctuationBoundary(url)
+        let boundary = punctuationBoundary(url)
         if (boundary === -1) continue
 
         const custom = !/^https?:\/\//i.test(url)
@@ -108,6 +109,9 @@ function visitLinks(node: MdastNode, source?: string): void {
         const wrapper = opening === closing && opening
             && (source === undefined || canOpenEmphasis(source, sourceStart, opening))
             ? emphasisType(opening) : undefined
+        if (!wrapper) {
+            boundary += url.slice(boundary).match(CLOSING_BRACKETS_BEFORE_PUNCT)?.[0].length ?? 0
+        }
         const trimmed = wrapper && closing
             ? candidate.slice(0, -closing.length)
             : url.slice(0, boundary).replace(custom || closing?.startsWith('_') ? TRAILING_CUSTOM_PUNCT : TRAILING_ASCII_PUNCT, '')
