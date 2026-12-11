@@ -16,10 +16,11 @@ function applyAgentRunTiming(block: ToolCallBlock, timing: AgentRunTiming): void
 /**
  * A question tool call's own input can predate what limits its answers (agy
  * learns whether free text is allowed only when the form arrives), so take
- * `allowFreeText` from the pending request's input for questions that carry
- * none. Anything else is left as is.
+ * `allowFreeText` from the request for questions that carry none. For native
+ * DSH the request is the authoritative normalized form that the tool opened.
  */
-function withRequestFreeTextFlags(input: unknown, requestInput: unknown): unknown {
+function withQuestionRequestInput(input: unknown, requestInput: unknown): unknown {
+    if (isObject(requestInput) && requestInput.hapiDshQuestionVersion === 1) return requestInput
     if (!isObject(input) || !isObject(requestInput)) return input
     const requestQuestions = requestInput.questions
     if (!Array.isArray(input.questions) || !Array.isArray(requestQuestions)) return input
@@ -1107,7 +1108,7 @@ export function reduceTimeline(
                         localId: msg.localId,
                         meta: msg.meta,
                         name: c.name,
-                        input: withRequestFreeTextFlags(c.input, permissionEntry?.input),
+                        input: withQuestionRequestInput(c.input, permissionEntry?.input),
                         description: c.description,
                         nativeTitle: c.nativeTitle,
                         nativeKind: c.nativeKind,

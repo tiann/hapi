@@ -1,6 +1,7 @@
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types'
 import type { PermissionMode } from '@hapi/protocol/types'
+import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE } from '@hapi/protocol/rpcMethods'
 import { deriveToolInput, deriveToolName } from '@/agent/utils'
 import { logger } from '@/ui/logger'
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
@@ -17,12 +18,12 @@ interface PermissionResponseMessage {
     approved: boolean
     decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
     reason?: string
-    answers?: Record<string, string[]>
+    answers?: PermissionCompletion['answers']
 }
 
 export type UserAnswer = {
     decision: NonNullable<PermissionResponseMessage['decision']>
-    answers?: Record<string, string[]>
+    answers?: PermissionResponseMessage['answers']
 }
 
 function pickOptionId(request: PermissionRequest, preferredKinds: string[]): string | null {
@@ -55,11 +56,17 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     private readonly pendingBackendRequests = new Map<string, PermissionRequest>()
     private readonly userWaitEnds = new Map<string, () => void>()
     private readonly userQuestions = new Map<string, (answer: UserAnswer) => void>()
-    // Clients hide a pending request whose id was already completed.
-    private readonly usedIds = new Set<string>()
+    // Question ids registered through askUserUntilCancelled: teardown
+    // cancelAll keeps these answerable because the owning agent cancels
+    // them through the supplied signal (turn abort, transport death) and
+    // that directed cancel retires the card.
+    private readonly nativeAskIds = new Set<string>()
+    // Clients hide a pending request whose id was already completed. Keep
+    // the request's kind here even after its live resolver has been removed.
+    private readonly usedIds = new Map<string, 'ordinary' | 'native'>()
 
     constructor(
-        session: ApiSessionClient,
+        private readonly session: ApiSessionClient,
         private readonly backend: AgentBackend,
         private readonly getPermissionMode: () => PermissionMode | undefined,
         private readonly options: {
@@ -81,6 +88,9 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             // close the session on session/cancel — use this to arm their
             // detector for that cancel.
             onCancelIssued?: () => void
+            // Optional history projection for questions using the native
+            // cancellable wait. The resolver still receives the wire payload.
+            formatNativeQuestionHistory?: (input: unknown, answer: UserAnswer) => PermissionCompletion['answers']
             // Optional per-request auto-approval override evaluated when `requiresUser` is false.
             resolveAutoApproval?: (
                 request: PermissionRequest,
@@ -121,7 +131,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         }
 
         this.pendingBackendRequests.set(request.id, request)
-        this.usedIds.add(request.id)
+        this.usedIds.set(request.id, 'ordinary')
         this.startUserWait(request.id)
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
@@ -162,10 +172,40 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     askUser(id: string, toolName: string, input: unknown, toolCallId?: string): Promise<UserAnswer> {
         return new Promise((resolve) => {
             this.userQuestions.set(id, resolve)
-            this.usedIds.add(id)
+            this.usedIds.set(id, this.nativeAskIds.has(id) ? 'native' : 'ordinary')
             this.startUserWait(id)
             this.addPendingRequest(id, toolName, input, { resolve: () => {}, reject: () => {} }, toolCallId)
         })
+    }
+
+    /** Wait without a deadline, withdrawing only this card when its transport aborts. */
+    async askUserUntilCancelled(
+        id: string, toolName: string, input: unknown, signal: AbortSignal, toolCallId?: string
+    ): Promise<UserAnswer> {
+        if (signal.aborted) return { decision: 'abort' }
+        const cancel = () => {
+            const settle = this.userQuestions.get(id)
+            if (!settle) return
+            this.userQuestions.delete(id)
+            this.endUserWait(id)
+            settle({ decision: 'abort' })
+            this.cancelPendingRequests({
+                completedReason: 'Question cancelled',
+                rejectMessage: 'Question cancelled',
+                decision: 'abort',
+                filter: (_toolName, requestId) => requestId === id
+            })
+        }
+        this.nativeAskIds.add(id)
+        const answer = this.askUser(id, toolName, input, toolCallId)
+        signal.addEventListener('abort', cancel, { once: true })
+        try {
+            if (signal.aborted) cancel()
+            return await answer
+        } finally {
+            this.nativeAskIds.delete(id)
+            signal.removeEventListener('abort', cancel)
+        }
     }
 
     protected async handlePermissionResponse(
@@ -176,14 +216,16 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         if (question) {
             this.userQuestions.delete(response.id)
             const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
+            const answer = response.answers ? { decision, answers: response.answers } : { decision }
+            const formatHistory = this.nativeAskIds.has(response.id) ? this.options.formatNativeQuestionHistory : undefined
             this.endUserWait(response.id)
-            question(response.answers ? { decision, answers: response.answers } : { decision })
+            question(answer)
             pending.resolve()
             return {
                 status: response.approved ? 'approved' : 'denied',
                 decision,
                 reason: response.reason,
-                answers: response.answers
+                answers: formatHistory ? formatHistory(pending.input, answer) : response.answers
             }
         }
         const request = this.pendingBackendRequests.get(response.id)
@@ -207,8 +249,28 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         }
     }
 
+    protected onResponseReceived(response: PermissionResponseMessage): void {
+        // cancelAll removes question resolvers before awaiting backend replies;
+        // the base class's pending card can still exist during that window.
+        if (!this.userQuestions.has(response.id) && this.isNativeQuestionId(response.id)) {
+            throw new Error(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
+        }
+    }
+
     protected handleMissingPendingResponse(response: PermissionResponseMessage): void {
+        if (this.isNativeQuestionId(response.id)) {
+            throw new Error(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
+        }
         logger.debug('[ACP] Permission response received for unknown request', response.id)
+    }
+
+    private isNativeQuestionId(id: string): boolean {
+        const kind = this.usedIds.get(id)
+        if (kind !== undefined) return kind === 'native'
+        // A newly established DSH handler can receive a stale card from an
+        // earlier process. The native bridge allocates these reserved v4 ids.
+        return /^askuser-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(id)
+            && this.session.getMetadata()?.flavor === 'dsh'
     }
 
     private startUserWait(id: string): void {
@@ -231,12 +293,13 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         return this.pendingBackendRequests.size > 0 || this.userQuestions.size > 0
     }
 
-    async cancelAll(reason: string): Promise<void> {
+    async cancelAll(reason: string, options?: { keepNativeQuestions?: boolean }): Promise<void> {
         // Questions first: answering them cannot fail, while a permission
         // reply can throw once the agent process is gone.
         const questions = Array.from(this.userQuestions.entries())
-        this.userQuestions.clear()
+            .filter(([id]) => !(options?.keepNativeQuestions && this.nativeAskIds.has(id)))
         for (const [id, answer] of questions) {
+            this.userQuestions.delete(id)
             this.endUserWait(id)
             answer({ decision: 'abort' })
         }
@@ -249,7 +312,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         this.cancelPendingRequests({
             completedReason: reason,
             rejectMessage: reason,
-            decision: 'abort'
+            decision: 'abort',
+            filter: options?.keepNativeQuestions ? (_tool, id) => !this.nativeAskIds.has(id) : undefined
         })
     }
 }

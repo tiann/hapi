@@ -29,9 +29,16 @@ export function isAskUserQuestionToolName(toolName: string): boolean {
         || toolName === 'CursorAskQuestion'
 }
 
+export const DSH_QUESTION_ANSWERS_KEY = '__hapi_dsh_ask_user_v1'
+
+export function isDshNativeQuestion(input: unknown): boolean {
+    return isObject(input) && input.hapiDshQuestionVersion === 1
+}
+
 export function parseAskUserQuestionInput(input: unknown): { questions: AskUserQuestionQuestion[] } {
     if (!isObject(input)) return { questions: [] }
 
+    const dshNative = isDshNativeQuestion(input)
     const rawQuestions = input.questions
     if (!Array.isArray(rawQuestions)) return { questions: [] }
 
@@ -41,14 +48,15 @@ export function parseAskUserQuestionInput(input: unknown): { questions: AskUserQ
 
         const question = typeof raw.question === 'string' ? raw.question.trim() : ''
         const header = typeof raw.header === 'string' ? raw.header.trim() : ''
-        const multiSelect = typeof raw.multiSelect === 'boolean' ? raw.multiSelect : false
+        const multiSelect = typeof raw.multiSelect === 'boolean' ? raw.multiSelect : dshNative && raw.multi_select === true
 
         const rawOptions = Array.isArray(raw.options) ? raw.options : []
         const options: AskUserQuestionOption[] = []
         for (const opt of rawOptions) {
             if (!isObject(opt)) continue
-            const label = typeof opt.label === 'string' ? opt.label.trim() : ''
-            if (!label) continue
+            const rawLabel = typeof opt.label === 'string' ? opt.label : ''
+            if (!rawLabel.trim()) continue
+            const label = dshNative ? rawLabel : rawLabel.trim()
             const description = typeof opt.description === 'string' ? opt.description.trim() : null
             options.push({ label, description })
         }

@@ -139,6 +139,7 @@ const MAX_PENDING_DROPPABLE_EVENTS = 256
 const MATERIALIZATION_RETRY_MIN_MS = 1_000
 const MATERIALIZATION_RETRY_MAX_MS = 30_000
 const UPDATE_METADATA_ACK_TIMEOUT_MS = 5_000
+const UPDATE_AGENT_STATE_ACK_TIMEOUT_MS = 5_000
 
 function isTransientMaterializationError(error: unknown): boolean {
     if (!axios.isAxiosError(error)) {
@@ -1602,14 +1603,26 @@ if (isReconnect) {
         }
         this.agentStateLock.inLock(async () => {
             await backoff(async () => {
+                if (this.isClosed() || (this.metadata?.lifecycleState === 'archived' && this.metadata.archivedBy === 'hub')) return
+                if (!this.socket.connected) throw new Error('Socket not connected')
+
                 const current = this.agentState ?? ({} as AgentState)
                 const updated = handler(current)
 
-                const answer = await this.socket.emitWithAck('update-state', {
-                    sid: this.sessionId,
-                    expectedVersion: this.agentStateVersion,
-                    agentState: updated
-                }) as unknown
+                // Bound the publication ACK, not the time a user has to answer
+                // a permission card. Retry under the lock to preserve write order.
+                let answer: unknown
+                try {
+                    answer = await this.socket.timeout(UPDATE_AGENT_STATE_ACK_TIMEOUT_MS).emitWithAck('update-state', {
+                        sid: this.sessionId,
+                        expectedVersion: this.agentStateVersion,
+                        agentState: updated
+                    })
+                } catch (error) {
+                    if (this.isClosed()) return
+                    throw error
+                }
+                if (this.isClosed()) return
 
                 applyVersionedAck(answer, {
                     valueKey: 'agentState',
