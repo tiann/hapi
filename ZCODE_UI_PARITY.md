@@ -1,0 +1,100 @@
+# ZCode UI ↔ hapi PWA 功能对照矩阵(Parity Map)
+
+> 数据源:zcode.z.ai 官方 docs(25 个功能页)+ 桌面 asar 解剖(§11)+ ZCode Protocol 活体探针(`/tmp/p6probe/`)+ hapi web/src 组件取证。
+> 结论先行:**23 项功能里 17 项已通或免费搭车,真缺口 6 项(G1-G6)**,按手机遥控价值排序实现。
+
+## 0. 两侧架构
+
+```
+ZCode 原生 UI                        hapi PWA
+─────────────                        ───────
+renderer React SPA(2859 chunks)      web/src(routes/sessions|settings + components)
+  window.zcode 桥(157 方法)            Socket.IO/SSE/REST → hub(:3006)
+out/host → app-server(--stdio)        hapi CLI(zcode flavor)→ app-server(--surface terminal)
+WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
+```
+
+**关键:两侧包的是同一个 app-server 运行时**——parity 的本质 = ZCode 协议面 → hapi 消息/RPC 接线的补齐。
+
+## 1. 免费搭车机制(web 侧已就绪,只差数据流)
+
+| 机制 | web 消费方 | 判定依据 |
+|---|---|---|
+| **Todos** | ToolCard checklist + SessionStatusPanel.tasks + SessionRowSummary | hub `extractTodosFromAcpMessage` 匹配 `content.type==='codex'` + `data.type==='plan'`;`AGENT_MESSAGE_PAYLOAD_TYPE='codex'`(shared/modes.ts:23)→ **P6 的 TodoWrite→plan 镜像直达** |
+| **Subagents 面板** | SessionStatusPanel.subagents | `isSubagentToolName`: task/agent/agent:*/task:* → **ZCode 的 Agent 工具名恰好是 'Agent'** → P0 起的 tool_call 转换免费点亮 |
+| **Goal 面板** | SessionStatusPanel.goal | reducer 扫 `role:'event'` 消息的 `thread_goal_updated`/`thread_goal_cleared`(normalizeAgent.ts:1318)→ **flavor 发对应 agent message 即点亮**(codex 由 appServerEventConverter 发) |
+| **Steer 按钮** | QueuedMessagesBar | flavor 声明 `steering:{activeTurnState:'steeringActive'}` + launcher 翻转状态 → P6 已接 |
+| **Fork 对话框** | BranchConversationDialog + ForkPreviewDialog | hub ForkConversation/PreviewForkBoundary RPC → P5-c 已接 |
+| **Usage** | settings/usage + apiMachine UsageQuery(generic) | 每 turn usage AgentMessage(hub 累积)→ P0/P6 已通 |
+| **文件/终端** | sessions/files + sessions/terminal(machine 级) | runner/hub 通用能力,与 flavor 无关 |
+
+## 2. 对照矩阵
+
+| # | ZCode UI 功能 | hapi 对应 | 协议面 | flavor 现状 | 判定 |
+|---|---|---|---|---|---|
+| 1 | 任务/会话列表 + 新建 | 会话列表 + NewSession 流 | runner `spawn-happy-session` | runner 已起(F1,machine b7faefd1 在线) | ✅(runner 待 systemd 化) |
+| 2 | 聊天流式 + reasoning | SessionChat | session/event deltas | P0 converter | ✅ |
+| 3 | 审批(Safety Confirmation) | 权限面板 | interaction/requestPermission(+option.response 回显) | P0-P1 | ✅ |
+| 4 | 模型/effort/permissionMode 切换 | settings/chat + 新建字段 | session/setModel/setMode/setThoughtLevel | backend 三方法 + state.updated 缓存 | ✅ |
+| 5 | Todos | checklist + StatusPanel.tasks | TodoWrite tool_call | P6 plan 镜像 | ✅(免费搭车) |
+| 6 | Subagents | StatusPanel.subagents | Agent tool_call(+session/subagents 轮询) | 工具名免费;生命周期 P6 摘要行 | ✅/G4 增强 |
+| 7 | **Goal Mode** | StatusPanel.goal | **session/goal**(show/set/replace/pause/resume/clear) | ❌ 未接 | **G1** |
+| 8 | Steering(插话) | QueuedMessagesBar | wire 无 steer(-32010);envelope 观测 | P6 诚实回退 | ✅ |
+| 9 | Fork/分支 | BranchConversationDialog | session/fork(latestCheckpoint/message/checkpoint/turn) | P5-c 边界索引 | ✅ |
+| 10 | **Rewind/Edit History** | ForkPreview + MessageActions | checkpoint.created + rewind.triggered(codex 有 RewindConversation RPC 先例) | ❌ | **G2** |
+| 11 | Usage Stats | settings/usage | session/usage ✅ + usage/stats | 每 turn 已通;stats 未接 | ✅/G5 尾巴 |
+| 12 | 文件管理 | sessions/files + viewer | machine 级 | 通用 | ✅ |
+| 13 | 终端 | sessions/terminal | machine 级 | 通用 | ✅ |
+| 14 | **Dynamic Workflows** | 无 | workflows/*(13 方法) | ❌ | **G3**(低,桌面向) |
+| 15 | **Scheduled/Idle-time Tasks** | 无 | automation/* + offPeak/* | ❌ | **G4'**(低,桌面向) |
+| 16 | **Memory** | 无 | runtime 特性(settings memoryEnabled) | ❌ | 低 |
+| 17 | Plugin/Skill/MCP/Hooks 设置面 | settings 部分 + skillLookup | plugins/*/skills/*/mcp/* | MCP 注入 ✅ P3;设置面 ❌ | **G5**(中低) |
+| 18 | Browser/Computer Use | 无 | interaction/browser* + computer-use/* | turn 生命周期 ✅(operation-event) | 低(桌面向) |
+| 19 | Remote Development | machines + runner | host 侧 | 对应成立 | ✅ |
+| 20 | Remote Control(手机) | **hapi PWA 本身** | WebRemoteControl relay-V2 | C₀ 线(已配对)+ 线 1 | ✅ |
+| 21 | Bot Channel | Telegram flavor | channelReply/bot | 对应成立 | ✅ |
+| 22 | 推送通知 | PushNotificationsControl | mobilePush | web 已有 | ✅ |
+| 23 | 会话生命周期(启停/重启) | runner stop-session | session/lifecycle/* + session/stop | stop ✅;ensureReady/restart ❌ | 低 |
+
+## 3. 缺口实现计划(G1-G6,按价值排序)
+
+### G1 Goal Mode(高——面板/事件机制全就绪,只差 flavor 发射)
+**探针判决**:
+- `session/goal {sessionId, action: show|set|replace|pause|resume|clear, objective?}`
+- show/set 返回 `{response, snapshot, startedTurn?}`;**goal 对象在 `snapshot.projection.target`**(也是 `snapshot.session.target`):`{targetId, objective, sessionId, status:"active", summaryTitle, tokenBudget, tokensUsed, timeUsedSeconds, createdAt, updatedAt, activeInputId, activeRun*}`
+- **set 会启动 control turn**(goal 验证轮,`executionKind:"controlOnly"` 消息)→ turn 期间 goal 管理被 -32010 守卫
+- snapshot 附带 `goalStats`/`todos`/`todoGroups`
+- ThreadGoalSchema(shared):`{threadId, objective, status, tokenBudget?, tokensUsed, timeUsedSeconds, createdAt, updatedAt}` ← 字段近乎一一对应(threadId←sessionId)
+
+**实现**:
+- backend:`getGoal(sessionId)`(show,解 -32010)+ `setGoal(sessionId, objective)`/`clearGoal`/`pauseGoal`/`resumeGoal`
+- launcher:① `/goal <objective>` 与 `/goal show|clear|pause|resume` 特殊命令拦截(同 /compact 路径);② 每 turn 后 goal 轮询(同 usage/subagent digest 位置)→ **diff 上次发射** → `sendAgentMessage({type:'thread_goal_updated', goal: mapped})` / `{type:'thread_goal_cleared', thread_id}`
+- 测试:backend(请求形状 + -32010 容错)+ launcher(拦截 + diff 发射)
+
+### G2 Rewind / Edit History(中)
+- hub `RewindConversation` RPC(codex/root.ts 有 handler 先例)→ zcode:`checkpoint.created`/`rewind.triggered` envelope 观测 + `session/fork {kind:"message"}` 组合(codex 语义:fork-at-message 即 rewind 的 hapi 形态)
+- PreviewForkBoundary 补真 pin(nativeTurnId ← 边界索引)
+
+### G3 Usage Stats 聚合(低)
+- `usage/stats` RPC(全局聚合)→ apiMachine UsageQuery 已 generic;补 zcode 分支可选
+
+### G4 Subagent 生命周期增强(低中)
+- P6 摘要是文本行;增强:session/subagents 轮询结果 → 结构化(status panel 已有 tool_call 派生;后台任务/child session 增量小)
+
+### G5 Plugin/Skill/MCP 设置面(低中,桌面向)
+- plugins/list + skills/referenceCatalog + mcp/list 只读透出(web settings 页);写面(install/configure)优先级更低
+
+### G6 Workflows / Automations / Memory / CUA-Browser(低,桌面向)
+- 手机遥控场景价值低;事件可见性(text delta 已覆盖大部分)先行,面板类后置
+
+## 4. Runner 运维项(F1 尾巴)
+
+- runner 目前 nohup 裸跑(PID 3525550)→ **systemd 用户服务化**(`hapi-runner.service`,与 hapi-hub 并列,开机自启)
+- workspace-root:启动时 `--workspace-root /home/zealotq`(全工作区覆盖)
+- 版本自更新:mtime 心跳比对(bun-src 形态下 CLI 版本 0.37.3,mtime 来自入口文件)
+
+## 5. 验收路径
+
+1. **F1**:手机 PWA → 创建会话 → machine b7faefd1 应可见 → 建 zcode 会话 → runner spawn → 手机聊天
+2. **G1**:手机发 `/goal 把 hello.txt 改成 world` → 面板出现 goal → control turn 流式 → goal 完成/清除事件
+3. 既有:todos checklist 显示 / subagents 面板(Agent 工具调用时)/ steer 按钮 / fork 对话框 / usage 页

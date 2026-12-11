@@ -23,6 +23,9 @@ import type {
     ZCodeCreateSessionResult,
     ZCodeForkResult,
     ZCodeForkTarget,
+    ZCodeGoalResult,
+    ZCodeGoalTarget,
+    ZCodeGoalView,
     ZCodeMessage,
     ZCodeMessagesResult,
     ZCodeModelDescriptor,
@@ -206,6 +209,10 @@ export class ZCodeSdkBackend implements AgentBackend {
                 if (params.kind === 'turn-completed') {
                     this.turnActive = false
                     this.turnDone?.resolve()
+                } else if (params.kind === 'turn-started') {
+                    // Covers turns this backend didn't start via prompt() —
+                    // e.g. the goal control turn started by session/goal set.
+                    this.turnActive = true
                 }
                 return
             }
@@ -476,6 +483,59 @@ export class ZCodeSdkBackend implements AgentBackend {
         return this.transport.request('session/subagents', { sessionId })
     }
 
+    // -------------------------------------------------------------------------
+    // G1: session/goal (probe-verified shapes)
+    // -------------------------------------------------------------------------
+
+    private async goalAction(sessionId: string, action: string, objective?: string): Promise<ZCodeGoalResult> {
+        return this.transport.request('session/goal', {
+            sessionId,
+            action,
+            ...(objective ? { objective } : {}),
+        })
+    }
+
+    /**
+     * Read the current goal. `show` is -32010-guarded while a turn runs (the
+     * goal control turn counts), so a busy session reports `busy: true`
+     * instead of throwing.
+     */
+    async getGoal(sessionId: string): Promise<ZCodeGoalView> {
+        try {
+            const res = await this.goalAction(sessionId, 'show')
+            return {
+                target: extractGoalTarget(res),
+                response: res.response,
+                busy: false,
+            }
+        } catch (error) {
+            if (isPromptRunning(error)) return { target: null, busy: true }
+            throw error
+        }
+    }
+
+    /** Set the goal objective. Starts a control turn (`startedTurn`). */
+    async setGoal(sessionId: string, objective: string): Promise<ZCodeGoalResult> {
+        return this.goalAction(sessionId, 'set', objective)
+    }
+
+    /** Replace the goal objective (same control-turn semantics as set). */
+    async replaceGoal(sessionId: string, objective: string): Promise<ZCodeGoalResult> {
+        return this.goalAction(sessionId, 'replace', objective)
+    }
+
+    async clearGoal(sessionId: string): Promise<ZCodeGoalResult> {
+        return this.goalAction(sessionId, 'clear')
+    }
+
+    async pauseGoal(sessionId: string): Promise<ZCodeGoalResult> {
+        return this.goalAction(sessionId, 'pause')
+    }
+
+    async resumeGoal(sessionId: string): Promise<ZCodeGoalResult> {
+        return this.goalAction(sessionId, 'resume')
+    }
+
     async respondToPermission(
         _sessionId: string,
         request: PermissionRequest,
@@ -588,6 +648,12 @@ function isPromptRunning(error: unknown): boolean {
         return /already running/i.test(error.message ?? '')
     }
     return false
+}
+
+/** The goal object from a session/goal result (projection.target first). */
+export function extractGoalTarget(res: ZCodeGoalResult | undefined | null): ZCodeGoalTarget | null {
+    const target = res?.snapshot?.projection?.target ?? res?.snapshot?.session?.target
+    return target && typeof target === 'object' ? target : null
 }
 
 export function createZcodeBackend(options: ZCodeSdkBackendOptions): ZCodeSdkBackend {

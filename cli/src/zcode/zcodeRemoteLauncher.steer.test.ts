@@ -26,6 +26,8 @@ const harness = vi.hoisted(() => ({
     boundaryNotes: [] as string[][],
     boundarySyncs: 0,
     boundaryMap: new Map<string, string>(),
+    goalCalls: [] as Array<{ action: string; objective?: string }>,
+    goalTarget: null as Record<string, unknown> | null,
 }))
 
 vi.mock('./utils/zcodeBackend', () => ({
@@ -94,6 +96,32 @@ function makeBackend() {
         findBoundaryMessageId(localId: string): string | null {
             return harness.boundaryMap.get(localId) ?? null
         },
+        async getGoal(): Promise<unknown> {
+            harness.goalCalls.push({ action: 'show' })
+            return { target: harness.goalTarget, busy: false }
+        },
+        async setGoal(sessionId: string, objective: string): Promise<unknown> {
+            harness.goalCalls.push({ action: 'set', objective })
+            harness.goalTarget = { targetId: 't1', objective, sessionId, status: 'active', createdAt: 1, updatedAt: 2, tokensUsed: 0, timeUsedSeconds: 0 }
+            return { response: 'Goal active', snapshot: { projection: { target: harness.goalTarget } }, startedTurn: false }
+        },
+        async replaceGoal(_sessionId: string, objective: string): Promise<unknown> {
+            harness.goalCalls.push({ action: 'replace', objective })
+            return { response: 'Goal active', snapshot: { projection: { target: harness.goalTarget } }, startedTurn: false }
+        },
+        async clearGoal(): Promise<unknown> {
+            harness.goalCalls.push({ action: 'clear' })
+            harness.goalTarget = null
+            return { response: 'Goal cleared.', snapshot: { projection: { target: null } }, startedTurn: false }
+        },
+        async pauseGoal(): Promise<unknown> {
+            harness.goalCalls.push({ action: 'pause' })
+            return { response: '', snapshot: { projection: { target: harness.goalTarget } }, startedTurn: false }
+        },
+        async resumeGoal(): Promise<unknown> {
+            harness.goalCalls.push({ action: 'resume' })
+            return { response: '', snapshot: { projection: { target: harness.goalTarget } }, startedTurn: false }
+        },
         async compactSession(sessionId: string, instructions?: string): Promise<unknown> {
             harness.compactCalls.push([sessionId, instructions])
             return { response: '', snapshot: {} }
@@ -114,7 +142,7 @@ function makeBackend() {
     }
 }
 
-import { zcodeRemoteLauncher } from './zcodeRemoteLauncher'
+import { zcodeRemoteLauncher, parseGoalCommand } from './zcodeRemoteLauncher'
 import { ZcodeSession } from './session'
 
 type Handler = (payload?: unknown) => unknown
@@ -181,6 +209,8 @@ async function startTurn() {
     harness.boundaryNotes = []
     harness.boundarySyncs = 0
     harness.boundaryMap = new Map()
+    harness.goalCalls = []
+    harness.goalTarget = null
 
     queue.push('Run the probe', DEFAULT_MODE, 'first')
     const launched = zcodeRemoteLauncher(session as any, {})
@@ -437,6 +467,94 @@ describe('zcodeRemoteLauncher fork/compact/usage', () => {
             expect(await preview({ mode: 'message', messageLocalId: 'local-9' })).toEqual({ cutBeforeLocalId: 'local-9' })
             expect(await preview({ mode: 'message', messageLocalId: 'local-x' })).toEqual({})
             expect(await preview({ mode: 'current' })).toEqual({})
+        } finally {
+            await stop()
+        }
+    })
+})
+describe('parseGoalCommand', () => {
+    it('parses the /goal forms', () => {
+        expect(parseGoalCommand('/goal')).toEqual({ action: 'show' })
+        expect(parseGoalCommand('/goal ')).toEqual({ action: 'show' })
+        expect(parseGoalCommand('/goal clear')).toEqual({ action: 'clear' })
+        expect(parseGoalCommand('/goal PAUSE')).toEqual({ action: 'pause' })
+        expect(parseGoalCommand('/goal resume')).toEqual({ action: 'resume' })
+        expect(parseGoalCommand('/goal Ship the parity matrix')).toEqual({ action: 'set', objective: 'Ship the parity matrix' })
+        expect(parseGoalCommand('  /goal do B  ')).toEqual({ action: 'set', objective: 'do B' })
+    })
+
+    it('ignores non-goal messages', () => {
+        expect(parseGoalCommand('hello')).toBeNull()
+        expect(parseGoalCommand('/goalset x')).toBeNull()
+        expect(parseGoalCommand('/compact')).toBeNull()
+        expect(parseGoalCommand('x /goal y')).toBeNull()
+    })
+})
+
+describe('zcodeRemoteLauncher goal (G1)', () => {
+    afterEach(() => {
+        harness.steerHandler = null
+        harness.endTurn = null
+        harness.pendingDecision = false
+    })
+
+    function goalEmits(client: ReturnType<typeof createClientStub>) {
+        return client.sendAgentMessage.mock.calls
+            .map((c) => c[0] as { type: string; goal?: { objective?: string; status?: string; threadId?: string } })
+            .filter((m) => m.type === 'thread_goal_updated' || m.type === 'thread_goal_cleared')
+    }
+
+    it('routes /goal set through session/goal and emits thread_goal_updated', async () => {
+        const { client, queue, stop } = await startTurn()
+        try {
+            harness.endTurn!()
+            await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(false))
+
+            queue.push('/goal Ship parity', DEFAULT_MODE, 'goal-1')
+            await vi.waitFor(() => expect(harness.goalCalls.some((c) => c.action === 'set')).toBe(true))
+            await vi.waitFor(() => expect(goalEmits(client).length).toBeGreaterThan(0))
+
+            const emit = goalEmits(client)[0]
+            expect(emit.type).toBe('thread_goal_updated')
+            expect(emit.goal?.objective).toBe('Ship parity')
+            expect(emit.goal?.status).toBe('active')
+            // The post-turn poll must not double-emit the same state.
+            const updatedCount = goalEmits(client).filter((m) => m.type === 'thread_goal_updated').length
+            expect(updatedCount).toBe(1)
+        } finally {
+            await stop()
+        }
+    })
+
+    it('emits thread_goal_cleared when the goal is cleared', async () => {
+        const { client, queue, stop } = await startTurn()
+        try {
+            harness.endTurn!()
+            await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(false))
+
+            queue.push('/goal Ship parity', DEFAULT_MODE, 'goal-1')
+            await vi.waitFor(() => expect(harness.goalCalls.some((c) => c.action === 'set')).toBe(true))
+            queue.push('/goal clear', DEFAULT_MODE, 'goal-2')
+            await vi.waitFor(() => expect(goalEmits(client).some((m) => m.type === 'thread_goal_cleared')).toBe(true))
+
+            const types = goalEmits(client).map((m) => m.type)
+            expect(types[0]).toBe('thread_goal_updated')
+            expect(types).toContain('thread_goal_cleared')
+        } finally {
+            await stop()
+        }
+    })
+
+    it('refuses to steer a /goal row (control command)', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        try {
+            queue.push('/goal Ship parity', DEFAULT_MODE, 'goal-row')
+            await expect(steer('goal-row')).resolves.toEqual({
+                steered: false,
+                error: 'Control commands cannot be steered',
+            })
+            expect(harness.goalCalls.filter((c) => c.action === 'set')).toHaveLength(0)
+            expect(queue.pendingLocalIds()).toContain('goal-row')
         } finally {
             await stop()
         }

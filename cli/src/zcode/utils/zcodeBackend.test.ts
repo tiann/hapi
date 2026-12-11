@@ -637,3 +637,65 @@ describe('ZCodeSdkBackend — message boundary index (P5-c)', () => {
         expect(backend.findBoundaryMessageId('local-1')).toBeNull()
     })
 })
+
+describe('ZCodeSdkBackend — session/goal (G1)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    const goalTarget = { targetId: 't1', objective: 'Ship parity', sessionId: 'sess_g', status: 'active', createdAt: 1, updatedAt: 2, tokensUsed: 0, timeUsedSeconds: 0 }
+
+    it('getGoal extracts projection.target and reports busy on -32010', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        let calls = 0
+        fakeTransport.request.mockImplementation(async (method: string) => {
+            if (method !== 'session/goal') return {}
+            calls++
+            if (calls === 1) return { response: 'Goal active', snapshot: { projection: { target: goalTarget } } }
+            throw new ZCodeRpcError('Cannot manage goals while a prompt is running', -32010)
+        })
+
+        const view1 = await backend.getGoal('sess_g')
+        expect(view1.target?.objective).toBe('Ship parity')
+        expect(view1.busy).toBe(false)
+
+        const view2 = await backend.getGoal('sess_g')
+        expect(view2).toEqual({ target: null, busy: true })
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'session/goal')
+        expect(call?.[1]).toEqual({ sessionId: 'sess_g', action: 'show' })
+    })
+
+    it('setGoal/replaceGoal carry the objective; clear/pause/resume are bare', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ response: '', snapshot: {} })
+
+        await backend.setGoal('sess_g', 'do A')
+        await backend.replaceGoal('sess_g', 'do B')
+        await backend.clearGoal('sess_g')
+        await backend.pauseGoal('sess_g')
+        await backend.resumeGoal('sess_g')
+
+        const calls = fakeTransport.request.mock.calls.filter((c) => c[0] === 'session/goal').map((c) => c[1])
+        expect(calls).toEqual([
+            { sessionId: 'sess_g', action: 'set', objective: 'do A' },
+            { sessionId: 'sess_g', action: 'replace', objective: 'do B' },
+            { sessionId: 'sess_g', action: 'clear' },
+            { sessionId: 'sess_g', action: 'pause' },
+            { sessionId: 'sess_g', action: 'resume' },
+        ])
+    })
+
+    it('turn-started operation events mark the backend busy (goal control turns)', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        expect(backend.isTurnActive()).toBe(false)
+
+        eventHandler()({ method: 'computer-use/operation-event', params: { kind: 'turn-started' } })
+        expect(backend.isTurnActive()).toBe(true)
+
+        eventHandler()({ method: 'computer-use/operation-event', params: { kind: 'turn-completed' } })
+        expect(backend.isTurnActive()).toBe(false)
+    })
+})

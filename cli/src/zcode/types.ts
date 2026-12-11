@@ -338,6 +338,48 @@ export interface ZCodeSubagentsResult {
 }
 
 // ============================================================================
+// G1: session/goal (probe-verified 2026-12-11)
+//
+// `session/goal {sessionId, action: show|set|replace|pause|resume|clear,
+// objective?}` → `{response, snapshot, startedTurn?}`. The structured goal
+// lives at `snapshot.projection.target` (mirrored at `snapshot.session.target`);
+// `set` starts a control turn (goal verification, executionKind controlOnly)
+// during which further goal calls are rejected -32010.
+// ============================================================================
+
+export interface ZCodeGoalTarget {
+    targetId?: string
+    objective?: string
+    sessionId?: string
+    status?: string
+    summaryTitle?: string
+    tokenBudget?: number | null
+    tokensUsed?: number
+    timeUsedSeconds?: number
+    createdAt?: number
+    updatedAt?: number
+    [key: string]: unknown
+}
+
+export interface ZCodeGoalResult {
+    response?: string
+    startedTurn?: boolean
+    snapshot?: {
+        projection?: { target?: ZCodeGoalTarget | null; [key: string]: unknown }
+        session?: { target?: ZCodeGoalTarget | null; [key: string]: unknown }
+        [key: string]: unknown
+    }
+    [key: string]: unknown
+}
+
+/** getGoal view: target + busy flag (show is -32010-guarded mid-turn). */
+export interface ZCodeGoalView {
+    target: ZCodeGoalTarget | null
+    response?: string
+    busy: boolean
+}
+
+// ============================================================================
 // P6: message records (session/messages) + boundary mapping
 //
 // Probe-verified: a message record's `info` carries messageId/role/semantics

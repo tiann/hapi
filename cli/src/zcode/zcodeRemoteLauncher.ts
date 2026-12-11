@@ -12,11 +12,39 @@ import {
 } from '@/modules/common/remote/RemoteLauncherBase';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
 import type { ZcodeSession } from './session';
-import type { PermissionMode } from './types';
-import { createZcodeBackend } from './utils/zcodeBackend';
+import type { PermissionMode, ZCodeGoalTarget } from './types';
+import { createZcodeBackend, extractGoalTarget } from './utils/zcodeBackend';
 import { ZcodePermissionHandler } from './utils/permissionHandler';
 import { resolveZcodeLaunch } from './utils/config';
 import { zcodeBatchModeHash } from './utils/modeHash';
+
+const GOAL_ACTIONS = new Set(['show', 'set', 'replace', 'clear', 'pause', 'resume']);
+
+/**
+ * `/goal` chat command (mirrors the ZCode TUI's goal slash): bare `/goal`
+ * shows, a reserved word dispatches the action, anything else sets the
+ * objective. Probe-verified protocol: session/goal {action, objective?}.
+ */
+export function parseGoalCommand(message: string): { action: 'show' | 'set' | 'replace' | 'clear' | 'pause' | 'resume'; objective?: string } | null {
+    const trimmed = message.trim();
+    if (trimmed === '/goal') return { action: 'show' };
+    if (!trimmed.startsWith('/goal ')) return null;
+    const rest = trimmed.slice('/goal '.length).trim();
+    if (!rest) return { action: 'show' };
+    const lower = rest.toLowerCase();
+    if (GOAL_ACTIONS.has(lower)) return { action: lower as 'show' | 'set' | 'replace' | 'clear' | 'pause' | 'resume' };
+    return { action: 'set', objective: rest };
+}
+
+const GOAL_STATUSES = ['active', 'paused', 'budgetLimited', 'complete', 'blocked', 'usageLimited'] as const;
+type GoalStatus = (typeof GOAL_STATUSES)[number];
+
+/** ZCode target.status → ThreadGoalStatus (snake_case tolerated). */
+function mapGoalStatus(status: unknown): GoalStatus {
+    const raw = typeof status === 'string' ? status : '';
+    const normalized = raw === 'usage_limited' ? 'usageLimited' : raw === 'budget_limited' ? 'budgetLimited' : raw;
+    return (GOAL_STATUSES as readonly string[]).includes(normalized) ? (normalized as GoalStatus) : 'active';
+}
 
 /**
  * Remote-only launcher: drives a `zcode app-server` child process through the
@@ -42,6 +70,8 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     private activeModeHash: string | null = null;
     /** Last `session/subagents` digest, for post-turn change detection. */
     private lastSubagentDigest: string | null = null;
+    /** Last emitted goal JSON, for diff-based thread_goal_updated emits. */
+    private lastGoalEmitJson: string | null = null;
 
     constructor(session: ZcodeSession, opts: { model?: string }) {
         super(process.env.DEBUG ? session.logPath : undefined);
@@ -228,7 +258,9 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
 
             // `/compact` special command → native `session/compact` instead of a
             // model prompt (the runtime runs the compaction turn itself).
+            // `/goal …` → native `session/goal` (G1).
             const special = parseSpecialCommand(batch.message);
+            const goalCmd = parseGoalCommand(batch.message);
             const promptContent: PromptContent[] = [{ type: 'text', text: batch.message }];
             session.onThinkingChange(true);
             const steerSignal = this.abortController.signal;
@@ -236,7 +268,9 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
             this.setSteeringActive(true);
 
             try {
-                if (special.type === 'compact') {
+                if (goalCmd) {
+                    await this.runGoalTurn(zcodeSessionId, goalCmd);
+                } else if (special.type === 'compact') {
                     await this.runCompactTurn(zcodeSessionId, special.originalMessage ?? batch.message);
                 } else {
                     // Boundary index: map this batch's hub localIds to the
@@ -266,6 +300,7 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 });
                 await this.recordTurnUsage(zcodeSessionId);
                 await this.recordSubagentDigest(zcodeSessionId);
+                await this.recordGoalState(zcodeSessionId);
                 if (session.queue.size() === 0 && !this.shouldExit) sendReady();
             }
         }
@@ -427,7 +462,7 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 if (!taken) {
                     return { steered: false, error: 'Message not in queue' };
                 }
-                if (taken.item.isolate || parseSpecialCommand(taken.item.message).type !== null) {
+                if (taken.item.isolate || parseSpecialCommand(taken.item.message).type !== null || parseGoalCommand(taken.item.message) !== null) {
                     session.queue.restoreReservation(taken);
                     return { steered: false, error: 'Control commands cannot be steered' };
                 }
@@ -565,6 +600,115 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
             type: 'message',
             message: alreadyRunning ? 'Compaction is already running for this session.' : 'Context compacted.',
         });
+    }
+
+    // -------------------------------------------------------------------------
+    // G1: goal mode
+    // -------------------------------------------------------------------------
+
+    /**
+     * `/goal …` chat command → native `session/goal`. `set`/`replace` start a
+     * goal control turn (probe-verified `startedTurn`); the loop waits for it
+     * before the next dequeue so a following `session/send` doesn't collide
+     * with the -32010 wire guard. Goal state is diff-emitted to the hub as
+     * `thread_goal_updated`/`thread_goal_cleared` agent messages — the web's
+     * SessionStatusPanel goal section consumes exactly those events.
+     */
+    private async runGoalTurn(
+        sessionId: string,
+        cmd: { action: 'show' | 'set' | 'replace' | 'clear' | 'pause' | 'resume'; objective?: string },
+    ): Promise<void> {
+        const backend = this.backend;
+        if (!backend) throw new Error('ZCode backend not running');
+        logger.debug(`[zcode-remote] /goal ${cmd.action}${cmd.objective ? `: ${cmd.objective}` : ''}`);
+
+        if (cmd.action === 'show') {
+            const view = await backend.getGoal(sessionId);
+            if (view.busy) {
+                this.messageBuffer.addMessage('[GOAL] A turn is running; goal read deferred to the next poll', 'system');
+                return;
+            }
+            this.messageBuffer.addMessage(
+                view.target
+                    ? `[GOAL] ${view.target.objective ?? '(untitled)'} · ${mapGoalStatus(view.target.status)}`
+                    : '[GOAL] No goal is set',
+                'system',
+            );
+            await this.emitGoalState(sessionId, view.target);
+            return;
+        }
+
+        const result = cmd.action === 'set'
+            ? await backend.setGoal(sessionId, cmd.objective ?? '')
+            : cmd.action === 'replace'
+                ? await backend.replaceGoal(sessionId, cmd.objective ?? '')
+                : cmd.action === 'clear'
+                    ? await backend.clearGoal(sessionId)
+                    : cmd.action === 'pause'
+                        ? await backend.pauseGoal(sessionId)
+                        : await backend.resumeGoal(sessionId);
+
+        this.messageBuffer.addMessage(result.response?.split('\n')[0]?.trim() || `[GOAL] ${cmd.action}`, 'system');
+        await this.emitGoalState(sessionId, extractGoalTarget(result));
+
+        if (result.startedTurn) {
+            await this.waitForTurnEnd();
+            // The control turn may have moved usage/time state — re-poll.
+            await this.recordGoalState(sessionId);
+        }
+    }
+
+    /** Wait for a backend-observed turn (e.g. a goal control turn) to finish. */
+    private async waitForTurnEnd(budgetMs = 300_000): Promise<void> {
+        const backend = this.backend;
+        if (!backend) return;
+        const t0 = Date.now();
+        // Phase 1: the turn-started operation event should arrive shortly.
+        while (Date.now() - t0 < 8_000 && !backend.isTurnActive()) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        // Phase 2: wait for the turn to end.
+        while (Date.now() - t0 < budgetMs && backend.isTurnActive()) {
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+    }
+
+    /** Diff-emitted goal state for the web SessionStatusPanel. */
+    private async emitGoalState(sessionId: string, target: ZCodeGoalTarget | null): Promise<void> {
+        if (!target || typeof target.objective !== 'string' || !target.objective) {
+            if (this.lastGoalEmitJson !== null) {
+                this.lastGoalEmitJson = null;
+                this.session.client.sendAgentMessage({ type: 'thread_goal_cleared', thread_id: sessionId });
+            }
+            return;
+        }
+        const goal = {
+            threadId: String(target.sessionId ?? sessionId),
+            objective: target.objective,
+            status: mapGoalStatus(target.status),
+            ...(typeof target.tokenBudget === 'number' ? { tokenBudget: target.tokenBudget } : {}),
+            tokensUsed: typeof target.tokensUsed === 'number' ? target.tokensUsed : 0,
+            timeUsedSeconds: typeof target.timeUsedSeconds === 'number' ? target.timeUsedSeconds : 0,
+            createdAt: typeof target.createdAt === 'number' ? target.createdAt : 0,
+            updatedAt: typeof target.updatedAt === 'number' ? target.updatedAt : 0,
+        };
+        const json = JSON.stringify(goal);
+        if (json === this.lastGoalEmitJson) return;
+        this.lastGoalEmitJson = json;
+        this.session.client.sendAgentMessage({ type: 'thread_goal_updated', thread_id: sessionId, goal });
+    }
+
+    /** Post-turn goal poll (busy-guarded: a running turn defers to the next poll). */
+    private async recordGoalState(sessionId: string | null): Promise<void> {
+        const backend = this.backend;
+        if (!backend || !sessionId) return;
+        try {
+            const view = await backend.getGoal(sessionId);
+            if (view.busy) return;
+            await this.emitGoalState(sessionId, view.target);
+        } catch (error) {
+            logger.debug('[zcode-remote] goal poll failed', error);
+        }
     }
 
     private setSteeringActive(active: boolean): void {
