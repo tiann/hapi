@@ -37,9 +37,11 @@ describe('ClaudeToolResultImages', () => {
         const client = { sendClaudeSessionMessage: vi.fn(), sendAgentMessage: vi.fn() };
 
         images.send(client, readCall());
-        images.send(client, readResult());
+        images.send(client, readResult(), { nativeChainIds: true });
 
         expect(client.sendClaudeSessionMessage).toHaveBeenCalledTimes(2);
+        expect(client.sendClaudeSessionMessage.mock.calls[0][1]).toBeUndefined();
+        expect(client.sendClaudeSessionMessage.mock.calls[1][1]).toEqual({ nativeChainIds: true });
         const forwarded = client.sendClaudeSessionMessage.mock.calls[1][0];
         expect(JSON.stringify(forwarded)).not.toContain(DATA);
         expect(forwarded.message.content[0].content[0]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/png' } });
