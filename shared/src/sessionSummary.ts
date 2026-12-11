@@ -62,6 +62,8 @@ export type SessionSummaryMetadata = {
     name?: string
     titleLocked?: boolean
     path: string
+    /** Display-only project folder (launcher git-root probe) — folder labels. */
+    projectPath?: string | null
     machineId?: string
     summary?: { text: string }
     promptTitle?: string
@@ -266,6 +268,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         name: metadata.name,
         titleLocked: metadata.titleLocked,
         path: metadata.path,
+        projectPath: metadata.projectPath ?? undefined,
         machineId: metadata.machineId ?? undefined,
         summary: metadata.summary ? { text: metadata.summary.text } : undefined,
         promptTitle: metadata.promptTitle,

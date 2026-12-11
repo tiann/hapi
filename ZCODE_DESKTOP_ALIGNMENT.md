@@ -169,6 +169,16 @@ session/{create,resume,list,read,messages,events,subscribe,send,stop,usage,subag
 
 **镜像活性终审**:773e2ca5 tick pulled=3 emitted=0(cursor 推进=reminder finalized 正确跳过;旁白长流式期间 pending,定身后 emit——d5cb6f02/d94d57f9 已证 emitted=1)。
 
+### 审核第二轮(用户报"页面没有变",23:0x-23:1x)
+
+服务端三连验:hub index.html/sw.js **md5 = dist** ✓(新 bundle 在 serve)+ sessions API 14 条 ✓ + 773e2ca5 active ✓ → 定罪 **metadata 双重剥离**:
+1. `toSessionSummaryMetadata`(shared/sessionSummary.ts:261)显式挑 16 键——projectPath 不在列
+2. **MetadataSchema**(shared/schemas.ts:186)zod strip——SessionCache.refreshSession 与 CLI api.ts 都 parse(**"strips unknown keys (tiann/hapi#1404)"** 注释自证)
+
+→ projectPath 进了 DB(22 键)但**永远到不了 web**(API 只回 8 键)→ folder 标签停在 draft-uuid。**修**:schema + 白名单投影各加 projectPath → API 回传 ✓。**教训:新 metadata 键要三处登记**(CLI 写 → MetadataSchema 声明 → summary 白名单),DB 有 ≠ API 有。
+
+附:attach CLI **socket.io 自动重连**——扛过两次 hub 重启不建新会话(847 ticks 连续,cursor 推进);sw.js 未变(本轮纯 shared/hub 侧)→ 手机只需重拉会话列表(SSE/刷新)即见 "hapi" folder。
+
 ## 5. 决策点
 
 | # | 决策 | 选项 | 推荐 |

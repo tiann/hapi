@@ -185,6 +185,10 @@ export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
 
 export const MetadataSchema = z.object({
     path: z.string(),
+    /** Display-only project folder (launcher git-root probe) — folder labels.
+     *  Must be declared here: SessionCache.refreshSession and the CLI api
+     *  client both parse via MetadataSchema and strip unknown keys (#1404). */
+    projectPath: z.string().optional(),
     host: z.string(),
     version: z.string().optional(),
     name: z.string().optional(),
