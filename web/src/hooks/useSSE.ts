@@ -241,6 +241,15 @@ function buildEventsUrl(
     if (lastEventId) {
         params.set('lastEventId', lastEventId)
     }
+    // Hold while hidden. A phone that has put the browser away stops
+    // acknowledging what the hub sends it, and whatever the hub keeps sending
+    // waits in the socket: the first request the page makes on waking queues
+    // behind it, for as long as the socket's retransmissions stay unanswered.
+    // With this the hub ends the connection a little after the page goes
+    // hidden, while the phone still acknowledges, and the page reconnects
+    // with its cursor once it is visible again — as it does on its own
+    // after 45 s away in any case.
+    params.set('hold', 'true')
 
     const path = `/api/events?${params.toString()}`
     try {
@@ -1170,6 +1179,12 @@ export function useSSE(options: {
             if (invalidationTimerRef.current) {
                 clearTimeout(invalidationTimerRef.current)
                 invalidationTimerRef.current = null
+                // The refresh was queued for a frame the page did get, and the
+                // cursor is past that frame: a reconnect will not bring it again.
+                // (In a hidden tab these timers run late, so one is often still
+                // queued when the page comes back and its stream is replaced.)
+                // Run the refresh now rather than drop it.
+                flushInvalidations()
             }
             pendingInvalidationsRef.current.sessions = false
             pendingInvalidationsRef.current.machines = false
