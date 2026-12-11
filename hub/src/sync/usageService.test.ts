@@ -125,6 +125,60 @@ describe('usage service', () => {
         store.close()
     })
 
+    it('diffs ZCode cumulative token_count snapshots with cache-exclusive input', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession(
+            'zcode-usage-test',
+            { path: '/tmp', host: 'test', flavor: 'zcode' },
+            null,
+            'default',
+            'qwen4-v100'
+        )
+
+        // The ZCode launcher emits sendAgentMessage({type:'token_count', info}),
+        // wrapped by AGENT_MESSAGE_PAYLOAD_TYPE ('codex') on the wire. No `model`
+        // in the payload → cache-exclusive input normalization (Anthropic shape).
+        // Turn 1: first cumulative snapshot (total == last).
+        addAgentMessage(store, session.id, {
+            type: 'codex',
+            data: {
+                type: 'token_count',
+                info: {
+                    total: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 50, cacheCreationTokens: 10 },
+                    last: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 50, cacheCreationTokens: 10 },
+                },
+            },
+        })
+        // Turn 2: cumulative grew by the per-turn delta.
+        addAgentMessage(store, session.id, {
+            type: 'codex',
+            data: {
+                type: 'token_count',
+                info: {
+                    total: { inputTokens: 180, outputTokens: 45, cacheReadTokens: 90, cacheCreationTokens: 15 },
+                    last: { inputTokens: 80, outputTokens: 25, cacheReadTokens: 40, cacheCreationTokens: 5 },
+                },
+            },
+        })
+
+        const result = getUsageSummary(store, 'default', 'all')
+        // event1 (previous=null) → delta = last, normalized input = 100+50+10 = 160.
+        // event2 → delta = current - previous = (180+90+15) - 160 = 125 input.
+        expect(result.totals.requests).toBe(2)
+        expect(result.totals.inputTokens).toBe(285)
+        expect(result.totals.outputTokens).toBe(45)
+        expect(result.totals.cacheReadTokens).toBe(90)
+        expect(result.totals.cacheCreationTokens).toBe(15)
+        expect(result.totals.totalTokens).toBe(330)
+        // uncached = (input - cacheRead) + output per event: (160-50+20) + (125-40+25) = 240
+        expect(result.totals.uncachedTokens).toBe(240)
+        expect(result.byAgent.find((row) => row.key === 'zcode')?.totalTokens).toBe(330)
+        // byModel falls back to the session model (no `model` in the payload).
+        expect(result.byModel.find((row) => row.key === 'qwen4-v100')?.totalTokens).toBe(330)
+        expect(result.totals.sessions).toBe(1)
+        store.close()
+    })
+
     it('normalizes historical Kimi usage totals as inclusive per-request deltas', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession(

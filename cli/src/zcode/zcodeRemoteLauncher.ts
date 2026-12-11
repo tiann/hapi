@@ -115,6 +115,18 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     private activeModeHash: string | null = null;
     /** Last `session/subagents` digest, for post-turn change detection. */
     private lastSubagentDigest: string | null = null;
+    /**
+     * Cumulative `session/usage` snapshot from the previous settled turn — the
+     * per-turn delta (`info.last`) for the emitted token_count usage message.
+     * The hub diffs cumulative snapshots per stream, so a missed emission only
+     * delays a turn's usage until the next one rather than losing it.
+     */
+    private lastUsageSnapshot: {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        cacheCreationTokens: number;
+    } | null = null;
     /** Last emitted goal JSON, for diff-based thread_goal_updated emits. */
     private lastGoalEmitJson: string | null = null;
     /** Last applied native title, for dedupe. */
@@ -1116,7 +1128,18 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    /** Cumulative `session/usage` after every turn, as a display-only status line. */
+    /**
+     * Cumulative `session/usage` after every turn:
+     *  1. display-only status line (TUI buffer);
+     *  2. a `token_count` usage message → the hub usageService folds it into
+     *     settings/usage. `info.total` is the cumulative snapshot (diffed per
+     *     stream, so a missed emission only delays a turn's usage until the
+     *     next one); `info.last` is the per-turn delta for the context bar.
+     * `model` is deliberately absent from the payload: its presence flips the
+     * input-token semantics to includes-cache, but ZCode reports the Anthropic
+     * shape (inputTokens excludes cache reads), so the byModel bucket falls
+     * back to the session's model instead.
+     */
     private async recordTurnUsage(sessionId: string | null): Promise<void> {
         const backend = this.backend;
         if (!backend || !sessionId) return;
@@ -1126,6 +1149,29 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(
                     `[USAGE] ${usage.totalTokens} tokens total · ${usage.modelRequestCount ?? 0} model request(s)`,
                     'system',
+                );
+            }
+            const total = {
+                inputTokens: usage.inputTokens ?? 0,
+                outputTokens: usage.outputTokens ?? 0,
+                cacheReadTokens: usage.cacheReadTokens ?? 0,
+                cacheCreationTokens: usage.cacheCreationTokens ?? 0,
+            };
+            if (total.inputTokens + total.outputTokens + total.cacheReadTokens + total.cacheCreationTokens > 0) {
+                const prev = this.lastUsageSnapshot;
+                const last = prev
+                    ? {
+                        inputTokens: Math.max(0, total.inputTokens - prev.inputTokens),
+                        outputTokens: Math.max(0, total.outputTokens - prev.outputTokens),
+                        cacheReadTokens: Math.max(0, total.cacheReadTokens - prev.cacheReadTokens),
+                        cacheCreationTokens: Math.max(0, total.cacheCreationTokens - prev.cacheCreationTokens),
+                    }
+                    : total;
+                this.lastUsageSnapshot = total;
+                this.session.client.sendAgentMessage(
+                    { type: 'token_count', info: { total, last } },
+                    undefined,
+                    Date.now(),
                 );
             }
         } catch (error) {

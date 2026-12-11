@@ -128,7 +128,10 @@ function makeBackend() {
         async cancelPrompt(): Promise<void> {},
         async getUsage(sessionId: string): Promise<unknown> {
             harness.usageCalls.push(sessionId)
-            return { sessionId, totalTokens: 100, modelRequestCount: 2 }
+            return {
+                sessionId, totalTokens: 100, modelRequestCount: 2,
+                inputTokens: 40, outputTokens: 30, cacheReadTokens: 25, cacheCreationTokens: 5,
+            }
         },
         async forkSession(sessionId: string, target?: unknown): Promise<unknown> {
             harness.forkCalls.push(sessionId)
@@ -454,11 +457,25 @@ describe('zcodeRemoteLauncher fork/compact/usage', () => {
     })
 
     it('records usage and subagent digests after the turn', async () => {
-        const { stop } = await startTurn()
+        const { client, stop } = await startTurn()
         try {
             harness.endTurn!()
             await vi.waitFor(() => expect(harness.usageCalls.length).toBe(1))
             expect(harness.subagentCalls.length).toBe(1)
+            // The cumulative session/usage snapshot is emitted as a token_count
+            // usage message the hub usageService folds into settings/usage.
+            // First turn (no previous snapshot): last == total.
+            await vi.waitFor(() => expect(client.sendAgentMessage).toHaveBeenCalledWith(
+                {
+                    type: 'token_count',
+                    info: {
+                        total: { inputTokens: 40, outputTokens: 30, cacheReadTokens: 25, cacheCreationTokens: 5 },
+                        last: { inputTokens: 40, outputTokens: 30, cacheReadTokens: 25, cacheCreationTokens: 5 },
+                    },
+                },
+                undefined,
+                expect.any(Number),
+            ))
         } finally {
             await stop()
         }

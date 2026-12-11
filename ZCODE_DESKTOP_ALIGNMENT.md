@@ -291,3 +291,39 @@ P1-P4 让内容跑通;§8 让壳长得像桌面。
 - composer 图标行 side gutter +4px
 - send fill `rounded-r-[20px]` squircle vs 桌面圆
 - content-max-w 960/1200 vs 桌面 576-900(仅宽屏)
+
+## 9. 功能对齐(2026-12-12 00:0x-,"主要是功能对齐")
+
+视觉(§8)落地后转向**功能 parity**。矩阵复审(§3 判决≠齐的行)+ 活体探针定 gap:
+
+### 9.0 功能 gap 审计
+
+| 行 | gap | 现状(探针) | 判决 |
+|---|---|---|---|
+| **C9 Usage** | settings/usage 统计页 | `GET /api/usage/summary` **全空**(totals 0 / byAgent[] / byModel[] / sessions 0)——hub usageService 从消息 content 解析 usage(claude `data.message.usage` / codex `data.type=token_count\|usage`),zcode 镜像消息**不带 usage** | **真缺口(最大)** |
+| C14 Checkpoint | 边界 UI | launcher fork@message 已工作(boundaryIndex + latest-checkpoint 回退),events 面 checkpoint.created 喂边界;**web 无 checkpoint 边界标记 UI** | 真缺口(中) |
+| C8 Subagents | 结构化 | launcher `recordSubagentDigest` 每轮后 `session/subagents` digest → 变更发 `[SUBAGENTS]` system 文本行;StatusPanel.subagents 由 Agent tool 免费搭车点亮 | 基本齐(G-F 结构化=增强) |
+| C18/C19 | files/terminal | 路由在 sessions.ts(P5 已验 rg unpack + socket) | 齐(attach 功能走查) |
+| C20 | 新建会话 | DirectorySection + runner spawn ✓;suggestions/recent paths 对 zcode 待验 | 尾项 |
+| S5/S6/S10/S12 | MCP 设置面/replyLanguage/附件/导入 | 尾项 | 缓做 |
+
+### 9.1 C9 Usage 实施
+
+**链路**:`sendAgentMessage(body)` → hub 存 `{role:'agent', content:{type:'codex'(AGENT_MESSAGE_PAYLOAD_TYPE), data:body}, meta}` → usageService 增量扫描(messageEpoch+lastSeq)`parseUsageEvent` → `usage_events` 表 → `getUsageSummary` 聚合(totals/daily/byAgent/byModel/sessions)。
+
+- **数据源**:zcodeBackend `getUsage(sessionId)`(`session/usage` RPC,累积 ZCodeUsageResult)。launcher `recordTurnUsage` 每轮 finally 已调(原仅 display-only `[USAGE]` 状态行)。
+- **发射类型**:`token_count`(normalizeAgent:1285 滤为 `role:'event'` context display,不污染聊天;parseUsageEvent codex/usage 分支收 `data.type='token_count'|'usage'`)。
+- **usageService:119**:`cumulativeTotal = agent==='codex'` → `=== 'codex' || === 'zcode'`(zcode 走 cumulative diff 流:首事件 previous=null→delta=last,后续 delta=current−previous,重启安全)。
+- **累积 vs 增量**:`info.total`=累积快照(getUsage 原值,喂 diff);`info.last`=每轮增量(追踪 `lastUsageSnapshot` 差值,喂上下文条)。
+- **input 语义**:body **省略 `model`** → `hasOwnProperty(data,'model')` 假 → `excludes-cache`(Anthropic 形状:inputTokens 不含 cacheRead,总输入=input+cacheRead+cacheCreation);byModel 回落 session.model='qwen4-v100'。
+- **覆盖**:recordTurnUsage 只在 own turns(手机发起)触发;但累积 diff 自动涵盖**中间桌面 turn** 的 usage(zcode getUsage 是全会话累积)——仅尾段(最后 own turn 后的桌面 turn)延迟到下次 own turn。
+
+**文件**:
+| 层 | 文件 | 改动 |
+|---|---|---|
+| hub | `sync/usageService.ts` | :119 zcode 入 cumulative 分支 |
+| CLI | `zcode/zcodeRemoteLauncher.ts` | `lastUsageSnapshot` 字段 + recordTurnUsage 发 token_count(total 累积/last 增量) |
+| 测试 | `usageService.test.ts` | zcode cumulative diff 用例(input 285/output 45/cacheRead 90/cacheCreation 15/total 330/uncached 240/byAgent zcode/byModel qwen4-v100)26/26 |
+| 测试 | `zcodeRemoteLauncher.steer.test.ts` | getUsage mock 补 breakdown + 「records usage」断言 token_count 发射 32/32 |
+
+**部署**:`systemctl --user restart hapi-hub.service`(usageService)+ `echo kill > /tmp/p6probe/cmd-resume.txt`(runner 退出)→ 重拉 `node ~/.local/bin/zcode-attach.mjs`(新 recordTurnUsage)。双双重启缺一不可(新 runner 发累积 + 新 hub diff 累积,错开过计)。
