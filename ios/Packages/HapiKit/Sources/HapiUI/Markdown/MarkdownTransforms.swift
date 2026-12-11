@@ -524,8 +524,7 @@ public enum MarkdownTransforms {
     /// paths (with `#fragment` / `?query` / `:line` stripped); canonical local
     /// file URLs additionally require workspace containment and become relative;
     /// nil for other absolute / parent / scheme-bearing / non-file targets.
-    /// iOS delta: Windows absolute paths are rejected instead of deferred to
-    /// containment; the line number is preserved on the link (the web drops it).
+    /// The line number is preserved on the link (the web drops it).
     public static func fileLinkTarget(forExplicitHref href: String, workspacePath: String? = nil) -> FilePathLink? {
         guard !href.lowercased().hasPrefix("hapi-file:") else { return nil }
 
@@ -543,19 +542,23 @@ public enum MarkdownTransforms {
         if let cut { withoutMeta = String(href[..<cut]) }
 
         if withoutMeta.hasPrefix("file:///"), !withoutMeta.hasPrefix("file:////") {
-            guard let workspacePath, workspacePath.hasPrefix("/"),
+            guard let workspacePath else { return nil }
+            let windows = isWindowsAbsolutePath(workspacePath)
+            guard windows || workspacePath.hasPrefix("/"),
                   let decoded = String(withoutMeta.dropFirst("file://".count)).removingPercentEncoding,
+                  !windows || isWindowsAbsolutePath(String(decoded.dropFirst())),
                   hasKnownFileExtension(decoded),
-                  let path = resolvedAbsolutePath(stripLineSuffix(decoded)),
-                  let root = resolvedAbsolutePath(workspacePath)
+                  let path = resolvedAbsolutePath(stripLineSuffix(decoded), windows: windows),
+                  let root = resolvedAbsolutePath(workspacePath, windows: windows)
             else { return nil }
             let prefix = root == "/" ? "/" : root + "/"
-            guard path.hasPrefix(prefix) else { return nil }
+            guard (windows ? path.lowercased().hasPrefix(prefix.lowercased()) : path.hasPrefix(prefix)) else { return nil }
             let relative = String(path.dropFirst(prefix.count))
             guard shouldLinkPath(relative) else { return nil }
             return FilePathLink(path: relative, line: lineNumber(fromSuffixOf: decoded))
         }
 
+        guard HrefPolicy.normalizedScheme(of: withoutMeta) != "file" else { return nil }
         let target = stripLineSuffix(withoutMeta)
         if isWindowsAbsolutePath(target) { return nil }
         if target.hasPrefix("/") { return nil }
@@ -564,13 +567,14 @@ public enum MarkdownTransforms {
         return FilePathLink(path: target, line: lineNumber(fromSuffixOf: withoutMeta))
     }
 
-    /// Lexical POSIX containment, independent of the phone's filesystem.
-    private static func resolvedAbsolutePath(_ path: String) -> String? {
+    /// Lexical containment using the workspace host's path separators.
+    private static func resolvedAbsolutePath(_ path: String, windows: Bool) -> String? {
         var parts: [Substring] = []
-        for part in path.replacingOccurrences(of: "\\", with: "/").split(separator: "/") {
+        let normalized = windows ? path.replacingOccurrences(of: "\\", with: "/") : path
+        for part in normalized.split(separator: "/") {
             if part == "." { continue }
             if part == ".." {
-                guard !parts.isEmpty else { return nil }
+                guard !parts.isEmpty, !(windows && parts.count == 1) else { return nil }
                 parts.removeLast()
             } else {
                 parts.append(part)

@@ -179,6 +179,20 @@ describe('file URLs through the Markdown renderer', () => {
         expect(atob(url.searchParams.get('path')!)).toBe('/home/ada/coding/hapi/docs/a b.md')
     })
 
+    it.each(['C:/workspace', 'C:\\workspace'])('opens drive-qualified file URLs within %s', (root) => {
+        renderFileUrl('file:///c:/WORKSPACE/docs/a%20b.md:12', chatContext({ metadata: { path: root, host: "dev" } }))
+        const link = screen.getByRole('link', { name: 'file' })
+        const url = new URL(link.getAttribute('href')!, 'https://hapi.example')
+        expect(atob(url.searchParams.get('path')!)).toBe('c:/WORKSPACE/docs/a b.md')
+    })
+
+    it.each(['file:///D:/workspace/a.md', 'file:///C:/workspace-other/a.md', 'file:///C:/workspace/%2e%2e/a.md'])(
+        'keeps out-of-workspace Windows URL %s inert', (href) => {
+            renderFileUrl(href, chatContext({ metadata: { path: 'C:/workspace', host: 'dev' } }))
+            expect(screen.queryByRole('link')).toBeNull()
+        }
+    )
+
     it.each([
         'file:///etc/secret.md',
         'file:///home/ada/coding/hapi-other/a.md',

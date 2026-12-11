@@ -66,9 +66,9 @@ export function isExternalHttpHref(href: string | null | undefined): boolean {
 
 /** Only canonical, host-less file URLs are workspace-file candidates. */
 export function localFileHrefPath(url: string): string | null {
-    return url.startsWith('file:///') && !url.startsWith('file:////')
-        ? url.slice('file://'.length)
-        : null
+    if (!url.startsWith('file:///') || url.startsWith('file:////')) return null
+    const path = url.slice('file://'.length)
+    return /^\/[A-Za-z]:(?:\/|%5[Cc])/.test(path) ? path.slice(1) : path
 }
 
 /** Preserve local-file candidates for the renderer's workspace/extension checks. */

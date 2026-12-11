@@ -443,15 +443,19 @@ object MarkdownTransforms {
         }
         val withoutMeta = if (cut >= 0) url.substring(0, cut) else url
         if (withoutMeta.startsWith("file:///") && !withoutMeta.startsWith("file:////")) {
-            val root = workspacePath?.takeIf { it.startsWith('/') } ?: return null
+            val root = workspacePath ?: return null
+            val windows = isWindowsAbsolutePath(root)
+            if (!windows && !root.startsWith('/')) return null
             val decoded = HrefPolicy.percentDecodeOrNull(withoutMeta.removePrefix("file://")) ?: return null
             if (!hasKnownFileExtension(decoded)) return null
-            val path = resolvedAbsolutePath(stripLineSuffix(decoded)) ?: return null
-            val prefix = (resolvedAbsolutePath(root) ?: return null).trimEnd('/') + "/"
-            if (!path.startsWith(prefix)) return null
-            val relative = path.removePrefix(prefix)
+            if (windows && !isWindowsAbsolutePath(decoded.removePrefix("/"))) return null
+            val path = resolvedAbsolutePath(stripLineSuffix(decoded), windows) ?: return null
+            val prefix = (resolvedAbsolutePath(root, windows) ?: return null).trimEnd('/') + "/"
+            if (!path.startsWith(prefix, ignoreCase = windows)) return null
+            val relative = path.substring(prefix.length)
             return relative.takeIf { shouldLinkPath(it) }
         }
+        if (HrefPolicy.normalizedScheme(withoutMeta) == "file") return null
         val target = stripLineSuffix(withoutMeta)
 
         if (isWindowsAbsolutePath(target)) {
@@ -463,14 +467,15 @@ object MarkdownTransforms {
         return target
     }
 
-    /** Lexical POSIX containment, independent of the phone's filesystem. */
-    private fun resolvedAbsolutePath(path: String): String? {
+    /** Lexical containment using the workspace host's path separators. */
+    private fun resolvedAbsolutePath(path: String, windows: Boolean): String? {
         val parts = mutableListOf<String>()
-        for (part in path.replace('\\', '/').split('/')) {
+        val normalized = if (windows) path.replace('\\', '/') else path
+        for (part in normalized.split('/')) {
             when (part) {
                 "", "." -> Unit
                 ".." -> {
-                    if (parts.isEmpty()) return null
+                    if (parts.isEmpty() || (windows && parts.size == 1)) return null
                     parts.removeAt(parts.lastIndex)
                 }
                 else -> parts += part

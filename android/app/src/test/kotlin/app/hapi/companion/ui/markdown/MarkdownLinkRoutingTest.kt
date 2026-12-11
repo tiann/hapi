@@ -80,7 +80,7 @@ class MarkdownLinkRoutingTest {
         val link = annotated.getLinkAnnotations(0, annotated.length).first().item as LinkAnnotation.Clickable
         link.linkInteractionListener?.onClick(link)
         assertEquals(listOf("file:docs/a.md"), events)
-        for (href in listOf("file:///etc/a.md", "file://$root/a.log", "file://host/share/a.md", "FILE://$root/a.md")) {
+        for (href in listOf("file:///etc/a.md", "file://$root/a.log", "file://host/share/a.md", "FILE://$root/a.md", "file%3A//$root/a.md", "file%253A//$root/a.md")) {
             assertEquals(emptyList(), linkTags(render("[file]($href)", root)))
         }
         assertEquals(emptyList(), linkTags(render("[file](file://$root/docs/a.md)")))

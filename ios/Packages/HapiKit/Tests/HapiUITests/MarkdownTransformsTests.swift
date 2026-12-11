@@ -18,6 +18,8 @@ struct MarkdownTransformsTests {
             ("docs/a%20b.md?download=1", "docs/a b.md", nil),
             ("docs/%E4%B8%AD%E6%96%87.md", "docs/中文.md", nil),
             ("docs/../src/a.ts", "src/a.ts", nil),
+            ("docs%5Cnotes.md", "docs\\notes.md", nil),
+            ("docs/notes.md", "docs/notes.md", nil),
         ] {
             #expect(MarkdownTransforms.fileLinkTarget(
                 forExplicitHref: "file://\(root)/\(suffix)", workspacePath: root
@@ -35,7 +37,7 @@ struct MarkdownTransformsTests {
             "file:///sessions/session-2", "file://host/share/a.md", "file://localhost/share/a.md",
             "file:\(root)/a.md", "file://", "FILE://\(root)/a.md", "File://\(root)/a.md",
             " file://\(root)/a.md", "\tfile://\(root)/a.md", "file:///\(root)/a.md",
-            "file%3A//\(root)/a.md",
+            "file%3A//\(root)/a.md", "file%253A//\(root)/a.md", "%66ile%3A//\(root)/a.md",
         ] + ["a.log", "a.pdf", "a.patch", "a.diff", "README", "docs/", "docs.md/"]
             .map { "file://\(root)/\($0)" }
         for href in rejected {
@@ -54,13 +56,24 @@ struct MarkdownTransformsTests {
             let url = try #require(text.runs.compactMap { $0.link }.first)
             #expect(FilePathLink(url: url) == FilePathLink(path: "docs/a.md", line: 12))
         }
-        for href in ["file:///etc/secret.md", "file://\(root)/a.log", "file://host/share/a.md", "FILE://\(root)/a.md"] {
+        for href in ["file:///etc/secret.md", "file://\(root)/a.log", "file://host/share/a.md", "FILE://\(root)/a.md", "file%3A//\(root)/a.md", "file%253A//\(root)/a.md"] {
             let blocks = MarkdownBlockTree.build(from: "[file](\(href))", workspacePath: root)
             guard case .paragraph(let text) = try #require(blocks.first) else {
                 Issue.record("expected paragraph")
                 continue
             }
             #expect(text.runs.allSatisfy { $0.link == nil })
+        }
+    }
+
+    @Test func localFileURLsSupportWindowsWorkspaceContainment() {
+        for root in ["C:/workspace", "C:\\workspace"] {
+            for href in ["file:///C:/workspace/docs/a.md", "file:///c:/WORKSPACE/docs/a.md", "file:///C:/workspace/docs%5Ca.md"] {
+                #expect(MarkdownTransforms.fileLinkTarget(forExplicitHref: href, workspacePath: root) == FilePathLink(path: "docs/a.md", line: nil))
+            }
+            for href in ["file:///D:/workspace/a.md", "file:///C:/workspace-other/a.md", "file:///C:/workspace/%2e%2e/a.md", "file:///C:/workspace/../../workspace/a.md"] {
+                #expect(MarkdownTransforms.fileLinkTarget(forExplicitHref: href, workspacePath: root) == nil)
+            }
         }
     }
 
