@@ -11,6 +11,7 @@ type UsageRange = '7d' | '30d' | 'all'
 const AGENT_LABELS: Record<string, string> = {
     codex: 'Codex',
     agy: 'Antigravity (agy)',
+    cursor: 'Cursor',
     claude: 'Claude Code',
 }
 
@@ -123,6 +124,17 @@ function AccountQuotaCard(props: { account: AgentQuotaAccount; machineLabel?: st
                 <div className="text-xs text-[var(--app-hint)]">
                     {account.note ?? fallbackStatusNote}
                 </div>
+            ) : null}
+
+            {account.agent === 'cursor' && account.buckets.length === 0 ? (
+                <a
+                    href="https://cursor.com/dashboard?tab=usage"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-block text-xs text-[var(--app-link)] hover:underline"
+                >
+                    {t('settings.usage.quotas.cursorDashboard')}
+                </a>
             ) : null}
         </div>
     )

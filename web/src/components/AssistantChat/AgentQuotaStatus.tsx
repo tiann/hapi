@@ -14,10 +14,11 @@ const DAY_MS = 24 * HOUR_MS
 
 const WINDOW_SHORT_LABELS: Record<string, string> = {
     '5h': '5h',
-    weekly: '7d'
+    weekly: '7d',
+    billing: 'Plan'
 }
 
-/** The account-wide 5h and weekly windows for this agent, in that order. */
+/** The account-wide 5h, weekly and billing-cycle windows for this agent, in that order. */
 export function selectComposerQuotaBuckets(
     response: AgentQuotasResponse | undefined,
     agentFlavor: string | null | undefined
