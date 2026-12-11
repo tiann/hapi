@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError, type ApiClient } from '@/api/client'
 import { sessionReopenMutationKey, type useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { formatReopenError } from '@/lib/reopenError'
+import { formatReopenError, isReopenOutcomeUnknown } from '@/lib/reopenError'
 import { useAddToast } from '@/lib/toast-context'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -23,11 +23,15 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
                 sessionLinkLabel: fromSidebar ? t('session.action.enter') : undefined,
             })
         } catch (error) {
-            const uncertain = error instanceof TypeError || error instanceof SyntaxError
-                || (error instanceof Error && error.name === 'TimeoutError')
-                || (error instanceof ApiError && (error.status === 408 || error.status >= 500))
+            const uncertain = isReopenOutcomeUnknown(error)
+            const detail = formatReopenError(error)
+            let body = detail
+            if (uncertain) {
+                body = t('dialog.reopen.unconfirmedDescription')
+                if (error instanceof ApiError && error.code === 'resume_failed') body = `${detail} · ${body}`
+            }
             addToast({ title: t(uncertain ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle'),
-                body: uncertain ? t('dialog.reopen.unconfirmedDescription') : formatReopenError(error), sessionId: '', url: '',
+                body, sessionId: '', url: '',
             })
         } finally {
             dismiss()

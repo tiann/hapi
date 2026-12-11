@@ -55,6 +55,7 @@ import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer
 import { ApiError } from '@/api/client'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { queryKeys } from '@/lib/query-keys'
+import { isReopenOutcomeUnknown } from '@/lib/reopenError'
 import { sessionReopenMutationKey, type ReopenOptions } from '@/hooks/mutations/useSessionActions'
 import type { Session, SessionResponse } from '@/types/api'
 import { useAddToast } from '@/lib/toast-context'
@@ -1065,25 +1066,29 @@ function SessionDetailRoute() {
         const sessionKey = queryKeys.session(sessionId)
         const reopenKey = sessionReopenMutationKey(sessionId)
         const fromSidebar = (variables: unknown) => (variables as ReopenOptions | undefined)?.fromSidebar === true
-        const retain = (source: Session | undefined, frozen: boolean) => {
+        const retain = (source: Session | undefined, frozen: boolean, requireSnapshot = false) => {
             const next = source?.id === sessionId ? { api, session: source, window: getMessageWindowState(sessionId), frozen } : null
-            setRetained(previous => previous?.frozen ? previous
-                : next ?? (previous && frozen ? { ...previous, frozen } : previous))
+            setRetained(previous => {
+                if (previous?.frozen || (requireSnapshot && !previous)) return previous
+                return next ?? (previous && frozen ? { ...previous, frozen } : previous)
+            })
         }
         // A session-removed event drops the detail query before clearing the
         // message window. Take the snapshot while the old transcript is intact.
         const unsubscribeQueries = queryClient.getQueryCache().subscribe(event => {
             if (event.type !== 'removed' || event.query.queryKey[0] !== sessionKey[0] || event.query.queryKey[1] !== sessionId) return
-            if (queryClient.isMutating({ mutationKey: reopenKey, exact: true, predicate: mutation => fromSidebar(mutation.state.variables) })) {
-                retain((event.query.state.data as SessionResponse | undefined)?.session, true)
-            }
+            const isReopening = queryClient.isMutating({ mutationKey: reopenKey, exact: true,
+                predicate: mutation => fromSidebar(mutation.state.variables) }) > 0
+            retain((event.query.state.data as SessionResponse | undefined)?.session, true, !isReopening)
         })
         const unsubscribeMutations = queryClient.getMutationCache().subscribe(event => {
             if (event.type !== 'updated' || !fromSidebar(event.mutation.state.variables)) return
             const key = event.mutation.options.mutationKey
             if (key?.[0] !== reopenKey[0] || key[1] !== sessionId) return
             if (event.action.type === 'pending') retain(queryClient.getQueryData<SessionResponse>(sessionKey)?.session, false)
-            if (event.action.type === 'error') setRetained(previous => previous?.frozen ? previous : null)
+            if (event.action.type === 'error' && !isReopenOutcomeUnknown(event.action.error)) {
+                setRetained(previous => previous?.frozen ? previous : null)
+            }
             if (event.action.type === 'success') {
                 if (event.action.data.sessionId === sessionId) setRetained(null)
                 else retain(queryClient.getQueryData<SessionResponse>(sessionKey)?.session, true)

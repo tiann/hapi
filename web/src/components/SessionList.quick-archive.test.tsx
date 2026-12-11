@@ -184,7 +184,14 @@ describe('session row hover archive', () => {
 })
 
 it.each([
-    [new ApiError('Runner offline', 422), 'Could not reopen session', 'Runner offline'],
+    [new ApiError('HTTP 422', 422, undefined, '{"error":"Missing resume information"}'),
+        'Could not reopen session', 'Missing resume information'],
+    [new ApiError('HTTP 503', 503, 'no_machine_online', '{"error":"No machine online","code":"no_machine_online"}'),
+        'Could not reopen session', 'No machine online'],
+    [new ApiError('HTTP 503', 503, undefined, '{"error":"Service unavailable"}'),
+        'Reopen status unknown', 'Check whether the session is online before trying again.'],
+    [new ApiError('HTTP 500', 500, 'resume_failed', '{"error":"Pi resume requires an upgraded runner"}'),
+        'Reopen status unknown', 'Pi resume requires an upgraded runner · Check whether the session is online before trying again.'],
     [new TypeError('Failed to fetch'), 'Reopen status unknown', 'Check whether the session is online before trying again.'],
 ])('reports a sidebar reopen error without offering a session link (%s)', async (error, title, body) => {
     const reopenSession = vi.fn(async () => { throw error })

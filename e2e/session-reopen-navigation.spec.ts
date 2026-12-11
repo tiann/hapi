@@ -2,8 +2,10 @@ import { expect, test } from '@playwright/test'
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } })
 
-for (const selected of [false, true]) {
-    test(`sidebar reopen keeps the ${selected ? 'source' : 'other'} chat and scroll position`, async ({ page }) => {
+for (const scenario of ['other chat', 'source chat', 'source chat after a lost response'] as const) {
+    test(`sidebar reopen keeps the ${scenario} and scroll position`, async ({ page }) => {
+        const selected = scenario !== 'other chat'
+        const lostResponse = scenario === 'source chat after a lost response'
         const now = Date.now()
         const source = {
             id: 'source', namespace: 'default', seq: 1, createdAt: now, updatedAt: now, active: false,
@@ -23,7 +25,7 @@ for (const selected of [false, true]) {
         let finish!: () => void
         const response = new Promise<void>(resolve => { finish = resolve })
         const payload = Buffer.from(JSON.stringify({ ns: 'default', exp: Math.floor(now / 1000) + 3600 })).toString('base64url')
-        await page.addInitScript(() => {
+        await page.addInitScript(target => {
             localStorage.setItem(`hapi_access_token::${location.origin}`, 'fixture-credential')
             localStorage.setItem('hapi-lang', 'en')
             localStorage.setItem('hapi-session-preview-limit', '50')
@@ -32,9 +34,12 @@ for (const selected of [false, true]) {
                 readyState = FixtureEvents.OPEN
                 onopen: (() => void) | null = null
                 onmessage: ((event: MessageEvent<string>) => void) | null = null
-                private receive = () => this.onmessage?.(new MessageEvent('message', {
-                    data: JSON.stringify({ type: 'session-removed', sessionId: 'source', namespace: 'default' }),
-                }))
+                private receive = () => {
+                    for (const data of [
+                        { type: 'session-removed', sessionId: 'source', namespace: 'default' },
+                        { type: 'session-added', sessionId: target.id, namespace: 'default', data: target },
+                    ]) this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) }))
+                }
                 constructor() {
                     window.addEventListener('test:remove-source', this.receive)
                     queueMicrotask(() => this.onopen?.())
@@ -42,7 +47,7 @@ for (const selected of [false, true]) {
                 close() { window.removeEventListener('test:remove-source', this.receive) }
             }
             window.EventSource = FixtureEvents as unknown as typeof EventSource
-        })
+        }, target)
         await page.route(url => url.pathname.startsWith('/api/'), async route => {
             const { pathname: path } = new URL(route.request().url())
             if (path === '/api/auth') return route.fulfill({ json: { token: `fixture.${payload}.signature`, user: { id: 'fixture' } } })
@@ -50,6 +55,7 @@ for (const selected of [false, true]) {
             if (path === '/api/sessions/source/reopen') {
                 posts += 1
                 await response
+                if (lostResponse) return route.fulfill({ status: 502, json: { error: 'Bad Gateway' } })
                 return route.fulfill({ json: { ok: true, resumed: true, sessionId: target.id } })
             }
             const id = path.split('/')[3]
@@ -83,6 +89,10 @@ for (const selected of [false, true]) {
         await expect.poll(() => posts).toBe(1)
         try {
             await expect(page.getByText('Reopening…', { exact: true })).toBeVisible()
+            if (lostResponse) {
+                finish()
+                await expect(page.getByText('Reopen status unknown', { exact: true })).toBeVisible()
+            }
             merged = true
             await page.evaluate(() => window.dispatchEvent(new Event('test:remove-source')))
             await expect(row).toHaveCount(0)
@@ -90,11 +100,17 @@ for (const selected of [false, true]) {
         } finally {
             finish()
         }
-        await expect(page.getByText('Session reopened', { exact: true })).toBeVisible()
+        if (!lostResponse) await expect(page.getByText('Session reopened', { exact: true })).toBeVisible()
         await expect(page).toHaveURL(new RegExp(`/sessions/${current.id}$`))
         await expect(transcript).toBeVisible()
         if (selected) await expect(composer).toHaveCount(0)
         await expect.poll(async () => Math.abs((await anchor.boundingBox())!.y - before)).toBeLessThan(3)
+        if (lostResponse) {
+            await expect(page.getByRole('link', { name: 'Enter session', exact: true })).toHaveCount(0)
+            await page.getByRole('button', { name: /Reopened chat/ }).click()
+            await expect(page).toHaveURL(/\/sessions\/target$/)
+            return
+        }
         await page.getByRole('link', { name: 'Enter session', exact: true }).click()
         await expect(page).toHaveURL(/\/sessions\/target$/)
         await expect(page.getByText('Transcript target 24', { exact: true })).toBeVisible()
