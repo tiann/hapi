@@ -3620,6 +3620,13 @@ export function SessionList(props: {
         setFilterBlockedSectionCollapsed(false)
         setFilterPinnedSectionCollapsed(false)
     }, [showBlockedOnly])
+    useEffect(() => {
+        if (!isSearchFiltering) return
+        // A fold made under another filter must not hide the new search matches.
+        setFilterRunningSectionCollapsed(false)
+        setFilterPinnedSectionCollapsed(false)
+        setFilterBlockedSectionCollapsed(false)
+    }, [isSearchFiltering])
     const runningSectionCollapsedNow = isFiltering ? filterRunningSectionCollapsed : runningSectionCollapsed
     const pinnedSectionCollapsedNow = isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed
     const blockedSectionCollapsedNow = isFiltering ? filterBlockedSectionCollapsed : blockedSectionCollapsed

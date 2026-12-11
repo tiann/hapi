@@ -13,6 +13,7 @@ afterEach(() => {
     localStorage.removeItem('hapi-session-preview-limit')
     localStorage.removeItem('hapi-pin-in-progress-sessions')
     localStorage.removeItem('hapi-session-list-status')
+    localStorage.removeItem('hapi-session-list-unread-only')
     localStorage.removeItem('hapi-session-list-machine-filter')
     delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
 })
@@ -262,6 +263,41 @@ describe('SessionList blocked chrome (#1717)', () => {
         fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
         expect(header().getAttribute('aria-expanded')).toBe('true')
         expect(document.querySelector('[data-session-id="stuck-pin"]')).toBeTruthy()
+    })
+
+    it('reopens Pinned when a search starts after Unread only collapsed it (#1996)', () => {
+        const readState = (readRevision: number) => ({ readRevision, manualUnread: false, version: 0 })
+        renderList([
+            makeSession({
+                id: 'pinned-unread',
+                globalPinned: true,
+                updatedAt: 500,
+                contentRevision: 1,
+                readState: readState(0),
+                metadata: { path: '/home/ubuntu', name: 'Pinned unread session', flavor: 'claude' }
+            }),
+            makeSession({
+                id: 'pinned-seen',
+                globalPinned: true,
+                updatedAt: 500,
+                contentRevision: 1,
+                readState: readState(1),
+                metadata: { path: '/home/ubuntu', name: 'Pinned seen session', flavor: 'claude' }
+            })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Pinned unread session' } })
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="pinned-unread"]')).toBeTruthy()
     })
 
     it('collapses Pinned immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
