@@ -144,6 +144,7 @@ Clients (Web/PWA · iOS · Android · Telegram)
 | **P4-B** | VPS:derper 腾口 + caddy + DNS-01 证书 + 公网入口 | ✅ |
 | **Toolkit** | 火山引擎 6 技能 + ve CLI | ✅ |
 | **P5** | 本地 handoff(`zcode tui --resume` 交接 + space-to-switch 接线) | ✅ 代码完成(见 §10 caveat) |
+| **C₀** | ZCode 桌面**原生 WebRemoteControl** 手机遥控(见 §11) | ✅ 已验证(asar 解剖 + QR 配对实测) |
 | **C/D** | 手机 PWA 登录 + passkey + 双入口验证 | ⏳ 遗留 |
 | **P6** | steering / usage / subagents / todos / fork / compact / wire 镜像 | 🔜 下一站 |
 
@@ -228,4 +229,45 @@ ZCode TUI 与 app-server **共享持久化会话库** → handoff 无需 kimi �
 
 ---
 
-**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(53+10 测试,PR #2864 + P5 handoff),P4 用 Tailscale 组网 + VPS 自建 DERP/caddy + 火山引擎 DNS-01 证书打出 `https://hapi.aimi-lab.top:8443` 公网入口——**双入口全通 + 本地/远程无缝交接已就位,剩 C/D(手机 PWA)与 P6(高级特性)**。
+## 11. ZCode 桌面解剖 + 原生 WebRemoteControl(C₀,已验证)
+
+> 素材:`~/.local/opt/zcode-extract/opt/ZCode/resources/orig/app.asar`(405MB,v4.2.0,Linux)。
+> asar 解析法:header JSON 在 offset 16,长度 `readUInt32LE(12)`,数据基址 `16+len`。
+
+### 桌面架构
+```
+out/renderer(2859+ chunks React SPA:lexical/xterm/radix/ACP SDK/MCP SDK)
+  │ window.zcode 预加载桥(157 方法 / 96 IPC channels)
+  ▼
+out/main(WebRemoteControlManager、设备存储、updater、deep-link)
+  ▼
+out/host(spawn `app-server --stdio --prepare-storage`,presentationSurface:"desktop")
+  ▲│▼ 同一个 ZCode Protocol —— hapi flavor 包的也是它(--surface terminal)
+```
+
+### 原生 WebRemoteControl(relay-V2)
+- **URL 推导**(chunk-HB6RLGT7 `Tf()`):web 客户端 `${origin}/remote/v4`,中继 `wss://<host>/api/v1/remote/ws2`;origin = 登录 endpoint(**zcode.z.ai**)
+- **流程**:桌面用 JWT 向云中继注册设备(持久化 `~/.zcode/v2/setting.json` → `webRemoteControlRelayV2Device{deviceSid,userId,endpointOrigin}`)→ QR 配对 → 手机开 `/remote/v4` → `bindRemoteWorkspaceSessionContext` 把窗口 renderer 桥给手机(**活镜像原生 UI**,非协议重实现)
+- **Linux 入口**:侧边栏顶栏小图标(tooltip「移动端远程控制」,i18n key `webRemoteControl.trigger`)。门控链 `kOt enabled={props.webRemoteControlFeatureEnabled}`——入口不传 → 解构默认 `DOt=true`;trigger 渲染条件 `isDesktop && workspacePath`(入口 `isDesktop:!0`,开着工作区即显)。**不是设置菜单项,容易漏看**
+- **自托管开关(env)**:`ZCODE_WEB_REMOTE_CONTROL_URL`(web 客户端)、`ZCODE_WEB_REMOTE_CONTROL_RELAY_WS_URL`(中继)
+- **devtools 直启**(打包版无 UI 入口时):`zcode --remote-debugging-port=9222` → console 调 `window.zcode.startWebRemoteControl({workspacePath})` / `getWebRemoteControlStatus()`(status 带 qrUrl/connectUrl)
+
+### 2026-12-11 实测(日志 `~/.zcode/v2/logs/`)
+```
+09:44:31 connecting → token acquired → authenticating → waiting_terminal(QR)
+09:46:26 paired(手机扫码,同账号)
+09:46:28 attaching workspace bridge(window=1)
+09:47:00 bridge → draft-967de56a(本工作区)  ✅ 全链路通
+```
+
+### 两条遥控线定位(互补不冲突)
+| | C₀ 原生 WebRemoteControl | hapi 线 |
+|---|---|---|
+| 依赖 | ZCode 云 relay + 同账号 JWT | 全自主:tailnet/DERP/caddy + PWA + passkey |
+| UI | 原生桌面活镜像(零开发) | hapi web SPA(需 P6 事件转换补保真度) |
+| 增值 | 扫码即用 | P5 本地交接、多 agent flavor、256-bit token |
+| 终局选项 | env 自托管 relay = 原生 UI + 自建 infra | — |
+
+---
+
+**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(53+10 测试,PR #2864 + P5 handoff),P4 打出 `https://hapi.aimi-lab.top:8443` 公网入口,外加 **ZCode 桌面原生 WebRemoteControl 已解剖并实测配对成功**(§11)——**双入口全通 + 本地/远程无缝交接 + 原生手机遥控三路就位,剩 C/D(手机 PWA)与 P6(高级特性)**。
