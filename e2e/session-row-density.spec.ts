@@ -48,7 +48,9 @@ test.describe('session row density geometry (#2891)', () => {
         expect((await stoppedAge.textContent())?.length ?? 0).toBeGreaterThan(0)
         expect((await importedAge.textContent())?.length ?? 0).toBeGreaterThan(0)
         await expect(stoppedAge).toHaveText(/^stop /)
-        await expect(importedAge).toHaveText(/^import /)
+        // Prior-year imports must stay compact MM/DD (no year) inside the age floor.
+        await expect(importedAge).toHaveText(/^imp \d{2}\/\d{2}$/)
+        expect(await importedAge.textContent()).not.toMatch(/20\d{2}/)
 
         const stoppedTitle = members.locator('[data-session-row-id="density-stopped-member"] [data-testid="session-row-title"]')
         const titleBox = await stoppedTitle.boundingBox()
@@ -56,6 +58,13 @@ test.describe('session row density geometry (#2891)', () => {
         expect(titleBox && ageBox).toBeTruthy()
         expect(titleBox!.width).toBeGreaterThan(32)
         expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(ageBox!.x + 1)
+
+        await page.evaluate(() => { document.documentElement.style.fontSize = '130%' })
+        await expect(importedAge).toBeVisible()
+        const priorOverflow = await measureOverflow(importedAge)
+        expect(priorOverflow.text).toMatch(/^imp \d{2}\/\d{2}$/)
+        expect(priorOverflow.scrollWidth).toBeLessThanOrEqual(priorOverflow.clientWidth + 1)
+        expect(priorOverflow.clientWidth).toBeGreaterThan(40)
     })
 
     test('mention preview keeps title and Codex age from overlapping at 320px', async ({ page }) => {
@@ -120,7 +129,7 @@ test.describe('session row density geometry (#2891)', () => {
         const row = page.locator('[data-session-row-id="density-fresh-import"]')
         const age = row.getByTestId('session-row-age')
         const title = row.getByTestId('session-row-title')
-        await expect(age).toHaveText(/import/i)
+        await expect(age).toHaveText(/^imp /i)
         const titleBox = await title.boundingBox()
         const ageBox = await age.boundingBox()
         expect(titleBox && ageBox).toBeTruthy()
@@ -147,10 +156,33 @@ test.describe('session row density geometry (#2891)', () => {
         await open(page)
         const row = page.locator('[data-session-row-id="density-leader"]')
         const chip = row.getByTestId('session-pr-chip')
+        const summary = row.getByTestId('session-group-summary')
         await chip.focus()
-        // HoverTooltip portals outside the chip; the bubble must be visible.
+        // HoverTooltip stays inside refs; the bubble must paint above the fold label.
         const tip = page.locator('[role="tooltip"]').filter({ hasText: /#123456|PR/i }).first()
         await expect(tip).toBeVisible({ timeout: 3000 })
+        const tipBox = await tip.boundingBox()
+        const summaryBox = await summary.boundingBox()
+        expect(tipBox && summaryBox).toBeTruthy()
+        // Bubble is pointer-events:none, so hit-test via a temporary enable.
+        const hit = await tip.evaluate((el, point) => {
+            const prev = (el as HTMLElement).style.pointerEvents
+            ;(el as HTMLElement).style.pointerEvents = 'auto'
+            const top = document.elementFromPoint(point.x, point.y)
+            ;(el as HTMLElement).style.pointerEvents = prev
+            return Boolean(top?.closest('[role="tooltip"]'))
+        }, { x: tipBox!.x + tipBox!.width / 2, y: tipBox!.y + tipBox!.height / 2 })
+        expect(hit).toBe(true)
+        const layers = await page.evaluate(() => {
+            const tipEl = document.querySelector('[role="tooltip"]')
+            const refs = tipEl?.closest('.session-row-refs')
+            const summaryEl = document.querySelector('[data-testid="session-group-summary"]')
+            return {
+                refsZ: Number(refs ? getComputedStyle(refs).zIndex : NaN),
+                summaryZ: Number(summaryEl ? getComputedStyle(summaryEl).zIndex : NaN),
+            }
+        })
+        expect(layers.refsZ).toBeGreaterThan(layers.summaryZ)
     })
 
     test('PR chip does not cover the group fold control', async ({ page }) => {

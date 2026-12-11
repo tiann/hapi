@@ -6,15 +6,14 @@ export function formatSessionListDate(date: Date): string {
 }
 
 /**
- * Compact calendar stamp for session-row ages. Same-year dates omit the year
- * so a stop/import prefix still fits a 280px indented member at enlarged text.
- * Tooltips keep the full absolute datetime.
+ * Compact calendar stamp for session-row ages. Always MM/DD so a stop/import
+ * prefix still fits a 280px indented member at enlarged text, including
+ * prior-year stamps. Tooltips keep the full absolute datetime (with year).
  */
-export function formatSessionRowAbsoluteDate(date: Date, now: Date = new Date()): string {
+export function formatSessionRowAbsoluteDate(date: Date): string {
     const month = String(date.getMonth() + 1).padStart(2, '0')
     const day = String(date.getDate()).padStart(2, '0')
-    if (date.getFullYear() === now.getFullYear()) return `${month}/${day}`
-    return formatSessionListDate(date)
+    return `${month}/${day}`
 }
 
 /**

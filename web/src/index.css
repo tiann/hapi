@@ -515,14 +515,17 @@ html:has(.chat-scroll-y) #root {
     position: absolute;
     top: 2.25rem;
     right: 0.5rem;
-    z-index: 1;
+    z-index: 2;
     margin: 0;
 }
 .session-list-row > [data-testid="session-group-summary"] {
     grid-column: 1;
     grid-row: 2;
+    /* Stay under the PR refs stacking context so HoverTooltip (z-30 inside
+       refs) can paint over the fold label; the chip itself stays on the
+       right and does not cover the fold control hit box. */
     position: relative;
-    z-index: 2;
+    z-index: 0;
 }
 .session-row-meta {
     /* Later flat-mode parent chip: 1.75rem (SESSION_ROW_PARENT_AFFORDANCE_REM).

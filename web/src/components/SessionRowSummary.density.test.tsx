@@ -1,5 +1,5 @@
 import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { SessionRowSummary } from './SessionRowSummary'
@@ -60,7 +60,8 @@ describe('SessionRowSummary density', () => {
         expect(age.className).toContain('min-w-0')
         expect(age.getAttribute('title') ?? '').toMatch(/Last activity/)
         expect(age).toHaveAttribute('data-time-referent', 'lastActivity')
-        expect(age.parentElement?.className ?? '').toMatch(/max-w-\[42%\]/)
+        expect(age.parentElement?.className ?? '').toMatch(/max-w-\[48%\]/)
+        expect(age.parentElement?.className ?? '').toMatch(/min-w-\[9ch\]/)
     })
 
     it('labels stop time when a stopped row is ordered by it', () => {
@@ -136,30 +137,36 @@ describe('SessionRowSummary density', () => {
         )
         let age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/^import /)
+        expect(age.textContent ?? '').toMatch(/^imp /)
 
-        rerender(
-            <I18nProvider>
-                <SessionRowSummary
-                    session={makeSummary({
-                        thinking: false,
-                        metadata: {
-                            path: '/demo/status',
-                            name: 'upstream issue/pr discovery with a long title',
-                            flavor: 'codex',
-                            codexImportedAt: Date.now() - 20 * 24 * 60 * 60_000,
-                        },
-                    })}
-                />
-            </I18nProvider>
-        )
-        age = screen.getByTestId('session-row-age')
-        expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/^import \d{2}\/\d{2}$/)
-        expect(age.getAttribute('title') ?? '').toMatch(/Imported from Codex/i)
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0))
+        try {
+            rerender(
+                <I18nProvider>
+                    <SessionRowSummary
+                        session={makeSummary({
+                            thinking: false,
+                            metadata: {
+                                path: '/demo/status',
+                                name: 'upstream issue/pr discovery with a long title',
+                                flavor: 'codex',
+                                codexImportedAt: Date.now() - 20 * 24 * 60 * 60_000,
+                            },
+                        })}
+                    />
+                </I18nProvider>
+            )
+            age = screen.getByTestId('session-row-age')
+            expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
+            expect(age.textContent ?? '').toMatch(/^imp \d{2}\/\d{2}$/)
+            expect(age.getAttribute('title') ?? '').toMatch(/Imported from Codex/i)
+        } finally {
+            vi.useRealTimers()
+        }
     })
 
-    it('lets a blocked badge truncate while the todo count can yield', () => {
+    it('lets a blocked badge truncate while the todo count keeps its digits', () => {
         const since = Date.now() - 60_000
         const { container } = render(
             <I18nProvider>
@@ -184,7 +191,7 @@ describe('SessionRowSummary density', () => {
         expect(badge.className).toContain('min-w-0')
         expect(badge.className).not.toContain('shrink-0')
         const metaTrail = container.querySelector('.session-row-meta .ml-auto')
-        expect(metaTrail?.className ?? '').toMatch(/max-w-\[50%\]/)
+        expect(metaTrail?.className ?? '').toContain('shrink-0')
         expect(metaTrail?.textContent ?? '').toContain('12/120')
     })
 

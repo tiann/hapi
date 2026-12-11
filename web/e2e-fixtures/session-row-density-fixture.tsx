@@ -98,17 +98,21 @@ const stoppedMember = base({
     },
 })
 
+// Prior-year absolute stamp: the age column must stay MM/DD (no YYYY) so
+// "import …" still fits the 42% budget on a 280px indented member at 130%.
+const priorYearImportAt = new Date(2025, 11, 4, 12, 0, 0).getTime()
+
 const importedMember = base({
     id: 'density-imported-member',
     name: 'Imported Codex member that shows a compact import age',
     active: true,
     thinking: false,
-    updatedAt: NOW - 3 * 60 * 60_000,
+    updatedAt: priorYearImportAt,
     metadata: {
         path: '/work/density/import',
         name: 'Imported Codex member that shows a compact import age',
         flavor: 'codex',
-        codexImportedAt: NOW - 3 * 60 * 60_000,
+        codexImportedAt: priorYearImportAt,
         externalRefs: [prRef],
         groupLeaderId: 'density-leader',
     },
