@@ -18,6 +18,7 @@ import {
     bucketRunningSessions,
     filterSessionsForListStatus,
     getExpandedSessionPreviewLimit,
+    getCollapsedSessionPreviewLimit,
     getNextSessionVisibleCount,
     getPullRefreshIndicatorRotation,
     getPreviousSessionVisibleCount,
@@ -976,6 +977,20 @@ describe('getExpandedSessionPreviewLimit', () => {
 
         expect(visible).toEqual(sessions)
         expect(getExpandedSessionPreviewLimit(sessions, visible, 8, 8)).toBe(8)
+    })
+})
+
+describe('getCollapsedSessionPreviewLimit', () => {
+    it('skips a required tail to restore the initial preview', () => {
+        const sessions = Array.from({ length: 17 }, (_, index) => makeSession({ id: `s-${index}` }))
+        expect(getCollapsedSessionPreviewLimit(sessions, sessions.slice(9), 17, 8)).toBe(8)
+    })
+
+    it('hides a batch of ordinary rows while retaining required rows', () => {
+        const sessions = Array.from({ length: 32 }, (_, index) => makeSession({ id: `s-${index}` }))
+        expect(getCollapsedSessionPreviewLimit(sessions, sessions.slice(16, 24), 32, 8)).toBe(24)
+        expect(getCollapsedSessionPreviewLimit(sessions, sessions.slice(16, 24), 24, 8)).toBe(8)
+        expect(getCollapsedSessionPreviewLimit(sessions, [], 8, 8)).toBe(8)
     })
 })
 

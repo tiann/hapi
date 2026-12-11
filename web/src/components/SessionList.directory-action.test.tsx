@@ -1848,6 +1848,30 @@ describe('SessionList collapse behavior', () => {
         expect(screen.getByRole('button', { name: 'Expand 2' })).toBeInTheDocument()
     })
 
+    it('keeps Collapse after expanding a partial batch before an unread tail', async () => {
+        localStorage.setItem('hapi-session-preview-limit', '8')
+        const sessions = Array.from({ length: 17 }, (_, index) => makeSession({
+            id: `session-${index + 1}`,
+            updatedAt: 100 - index,
+            createdAt: 100 - index,
+            active: true,
+            readState: index >= 9 ? { readRevision: 0, manualUnread: true, version: 0 } : undefined,
+            metadata: { path: '/work/hapi', name: `Row ${index + 1}`, flavor: 'pi' },
+        }))
+
+        render(renderSessionList(sessions, null))
+        expect(screen.getByTitle('/work/hapi')).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.queryByRole('button', { name: /Row 9\b/ })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Expand 1' }))
+        await waitFor(() => expect(screen.getByRole('button', { name: /Row 9\b/ })).toBeInTheDocument())
+        expect(screen.queryByRole('button', { name: /Expand/ })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse 1' }))
+        expect(screen.queryByRole('button', { name: /Row 9\b/ })).toBeNull()
+        expect(screen.getByRole('button', { name: /Row 17\b/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Expand 1' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Collapse/ })).toBeNull()
+    })
+
     it('does not offer a no-op collapse when required sessions exceed the preview limit', () => {
         localStorage.setItem('hapi-session-preview-limit', '2')
         const sessions = Array.from({ length: 4 }, (_, index) => makeSession({
