@@ -48,9 +48,8 @@ test.describe('session row density geometry (#2891)', () => {
         expect((await stoppedAge.textContent())?.length ?? 0).toBeGreaterThan(0)
         expect((await importedAge.textContent())?.length ?? 0).toBeGreaterThan(0)
         await expect(stoppedAge).toHaveText(/^stop /)
-        // Prior-year imports must stay compact MM/DD (no year) inside the age floor.
-        await expect(importedAge).toHaveText(/^imp \d{2}\/\d{2}$/)
-        expect(await importedAge.textContent()).not.toMatch(/20\d{2}/)
+        // Prior-year imports keep a two-digit year so years stay distinct without YYYY width.
+        await expect(importedAge).toHaveText(/^import \d{2}\/\d{2}\/\d{2}$/)
 
         const stoppedTitle = members.locator('[data-session-row-id="density-stopped-member"] [data-testid="session-row-title"]')
         const titleBox = await stoppedTitle.boundingBox()
@@ -62,9 +61,15 @@ test.describe('session row density geometry (#2891)', () => {
         await page.evaluate(() => { document.documentElement.style.fontSize = '130%' })
         await expect(importedAge).toBeVisible()
         const priorOverflow = await measureOverflow(importedAge)
-        expect(priorOverflow.text).toMatch(/^imp \d{2}\/\d{2}$/)
+        expect(priorOverflow.text).toMatch(/^import \d{2}\/\d{2}\/\d{2}$/)
         expect(priorOverflow.scrollWidth).toBeLessThanOrEqual(priorOverflow.clientWidth + 1)
         expect(priorOverflow.clientWidth).toBeGreaterThan(40)
+        // Indicators stay inside the title cluster; they must not paint over the age.
+        const cluster = members.locator('[data-session-row-id="density-stopped-member"] .session-row-title-cluster')
+        const clusterBox = await cluster.boundingBox()
+        const ageAt130 = await stoppedAge.boundingBox()
+        expect(clusterBox && ageAt130).toBeTruthy()
+        expect(clusterBox!.x + clusterBox!.width).toBeLessThanOrEqual(ageAt130!.x + 1)
     })
 
     test('mention preview keeps title and Codex age from overlapping at 320px', async ({ page }) => {
@@ -128,13 +133,15 @@ test.describe('session row density geometry (#2891)', () => {
         await page.evaluate(() => { document.documentElement.style.fontSize = '130%' })
         const row = page.locator('[data-session-row-id="density-fresh-import"]')
         const age = row.getByTestId('session-row-age')
-        const title = row.getByTestId('session-row-title')
-        await expect(age).toHaveText(/^imp /i)
-        const titleBox = await title.boundingBox()
+        const cluster = row.locator('.session-row-title-cluster')
+        await expect(age).toHaveText(/^import /i)
+        const clusterBox = await cluster.boundingBox()
         const ageBox = await age.boundingBox()
-        expect(titleBox && ageBox).toBeTruthy()
-        expect(titleBox!.width).toBeGreaterThan(40)
-        expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(ageBox!.x + 1)
+        expect(clusterBox && ageBox).toBeTruthy()
+        expect(clusterBox!.width).toBeGreaterThan(40)
+        // Cluster clips indicators; compare cluster edge to age, not the
+        // title element's unclipped flex min-width box.
+        expect(clusterBox!.x + clusterBox!.width).toBeLessThanOrEqual(ageBox!.x + 1)
     })
 
     test('absolute stop dates leave title space with indicators at 130% font', async ({ page }) => {

@@ -48,6 +48,7 @@ describe('sessionRowDensity width budget', () => {
         const refsBlock = css.match(/\.session-list-row\s*>\s*\.session-row-refs\s*\{[^}]*\}/)?.[0] ?? ''
         expect(refsBlock).toContain('top: 2.25rem')
         expect(refsBlock).toMatch(/z-index:\s*2/)
+        expect(refsBlock).toMatch(/max-width:\s*40%/)
         expect(refsBlock).not.toContain('overflow: hidden')
         expect(refsBlock).not.toContain('max-height:')
         expect(css).toMatch(/\.session-row-quick-action[\s\S]*z-index:\s*2/)
@@ -105,7 +106,7 @@ describe('sessionRowDensity relative time', () => {
     it('keeps last-activity ages bare and names stop and import ages in the visible text', () => {
         const t = (key: string, params?: Record<string, string | number>) => {
             if (key === 'session.time.visible.stopped') return `stop ${params?.time}`
-            if (key === 'session.time.visible.imported') return `imp ${params?.time}`
+            if (key === 'session.time.visible.imported') return `import ${params?.time}`
             return key
         }
         expect(sessionRowVisibleAge({
@@ -137,13 +138,13 @@ describe('sessionRowDensity relative time', () => {
             relativeLabel: '2w',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('imp 2w')
+        })).toBe('import 2w')
         expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
             relativeLabel: '11/01',
             importAgeAlreadyNamed: false,
             t,
-        })).toBe('imp 11/01')
+        })).toBe('import 11/01')
     })
 
     it('keeps the age visible while a turn is running', () => {

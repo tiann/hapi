@@ -29,9 +29,10 @@ describe('formatSessionListDate', () => {
 })
 
 describe('formatSessionRowAbsoluteDate', () => {
-    it('always uses a compact month/day stamp', () => {
-        expect(formatSessionRowAbsoluteDate(new Date(2026, 11, 4))).toBe('12/04')
-        expect(formatSessionRowAbsoluteDate(new Date(2025, 11, 4))).toBe('12/04')
+    it('uses MM/DD for same-year dates and MM/DD/YY for prior years', () => {
+        const now = new Date(2026, 11, 11)
+        expect(formatSessionRowAbsoluteDate(new Date(2026, 11, 4), now)).toBe('12/04')
+        expect(formatSessionRowAbsoluteDate(new Date(2025, 11, 4), now)).toBe('12/04/25')
     })
 })
 
@@ -108,7 +109,7 @@ describe('formatSessionRowRelativeTime', () => {
     it('uses a compact month/day stamp after the relative window', () => {
         const tenDaysAgo = NOW - 10 * 24 * 60 * 60_000
         expect(formatSessionRowRelativeTime(tenDaysAgo, t)).toBe(
-            formatSessionRowAbsoluteDate(new Date(tenDaysAgo))
+            formatSessionRowAbsoluteDate(new Date(tenDaysAgo), new Date(NOW))
         )
     })
 })

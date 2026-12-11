@@ -335,8 +335,11 @@ export function SessionRowSummary(props: {
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 {/* Fade the disconnected title, keeping activity/unread indicators
                     and outliving job progress at full contrast. */}
-                <div className="session-row-header flex min-w-0 flex-nowrap items-center gap-x-2">
-                    <div className="session-row-title-cluster flex min-w-0 flex-1 flex-nowrap items-center gap-x-2">
+                    <div className="session-row-header flex min-w-0 flex-nowrap items-center gap-x-2">
+                    {/* overflow-hidden: shrink-0 indicators must clip inside the
+                        cluster instead of painting over the age sibling when the
+                        8ch title floor + icons exceed the remaining width. */}
+                    <div className="session-row-title-cluster flex min-w-0 flex-1 flex-nowrap items-center gap-x-2 overflow-hidden">
                         <div
                             className={`session-row-title min-w-0 flex-1 truncate text-sm text-[var(--app-fg)] ${emphasizeUnread ? 'font-semibold' : 'font-normal'} ${!s.active ? 'opacity-50' : ''}`}
                             title={sessionName}
@@ -412,10 +415,10 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                     {(showAge && visibleAge) || trailingClassName ? (
-                        <div className={`ml-auto flex min-w-[9ch] max-w-[48%] flex-nowrap items-center justify-end gap-2 overflow-hidden text-xs ${trailingClassName ?? ''}`}>
+                        <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 text-xs ${trailingClassName ?? ''}`}>
                             {showAge && visibleAge ? (
                                 <span
-                                    className={`min-w-0 truncate translate-y-[0.5px] tabular-nums ${
+                                    className={`whitespace-nowrap translate-y-[0.5px] tabular-nums ${
                                         emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
                                     }`}
                                     title={timeTitle}

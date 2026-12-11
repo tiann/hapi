@@ -49,19 +49,18 @@ describe('SessionRowSummary density', () => {
         expect(title.className).toContain('truncate')
     })
 
-    it('bounds the age column so a long stop date cannot erase the title', () => {
+    it('keeps the age untruncated so the title yields first', () => {
         render(
             <I18nProvider>
                 <SessionRowSummary session={makeSummary({ thinking: false })} />
             </I18nProvider>
         )
         const age = screen.getByTestId('session-row-age')
-        expect(age.className).toContain('truncate')
-        expect(age.className).toContain('min-w-0')
+        expect(age.className).toContain('whitespace-nowrap')
+        expect(age.className).not.toContain('truncate')
         expect(age.getAttribute('title') ?? '').toMatch(/Last activity/)
         expect(age).toHaveAttribute('data-time-referent', 'lastActivity')
-        expect(age.parentElement?.className ?? '').toMatch(/max-w-\[48%\]/)
-        expect(age.parentElement?.className ?? '').toMatch(/min-w-\[9ch\]/)
+        expect(age.parentElement?.className ?? '').toContain('shrink-0')
     })
 
     it('labels stop time when a stopped row is ordered by it', () => {
@@ -137,7 +136,7 @@ describe('SessionRowSummary density', () => {
         )
         let age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/^imp /)
+        expect(age.textContent ?? '').toMatch(/^import /)
 
         vi.useFakeTimers()
         vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0))
@@ -159,7 +158,7 @@ describe('SessionRowSummary density', () => {
             )
             age = screen.getByTestId('session-row-age')
             expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-            expect(age.textContent ?? '').toMatch(/^imp \d{2}\/\d{2}$/)
+            expect(age.textContent ?? '').toMatch(/^import \d{2}\/\d{2}$/)
             expect(age.getAttribute('title') ?? '').toMatch(/Imported from Codex/i)
         } finally {
             vi.useRealTimers()

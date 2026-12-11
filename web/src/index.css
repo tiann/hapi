@@ -509,7 +509,9 @@ html:has(.chat-scroll-y) #root {
 .session-list-row > .session-row-refs {
     /* Pin to the metadata line below the title-line Archive/Unpin hit box
        (top-1.5 + h-7 ends at 2.125rem). Keep the chip inside the control
-       so it cannot cover the group fold control on grid-row 2. */
+       so it cannot cover the group fold control on grid-row 2. Cap width so
+       a long glyph profile cannot own the whole metadata line. Leave overflow
+       visible so HoverTooltip can paint below the chip. */
     grid-column: 1;
     grid-row: 1;
     position: absolute;
@@ -517,6 +519,12 @@ html:has(.chat-scroll-y) #root {
     right: 0.5rem;
     z-index: 2;
     margin: 0;
+    max-width: 40%;
+}
+.session-list-row > .session-row-refs > [data-testid="session-pr-chip-wrap"],
+.session-list-row > .session-row-refs > [data-testid="session-pr-chip"] {
+    min-width: 0;
+    max-width: 100%;
 }
 .session-list-row > [data-testid="session-group-summary"] {
     grid-column: 1;

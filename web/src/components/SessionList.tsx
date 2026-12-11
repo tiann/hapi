@@ -2047,7 +2047,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         const refs = row.querySelector<HTMLElement>(':scope > .session-row-refs')
         const apply = () => {
             const width = refs ? Math.ceil(refs.getBoundingClientRect().width) : 0
-            row.style.setProperty('--session-row-ref-reserve', width > 0 ? `${width + 8}px` : '0px')
+            // Cap the reserved padding so a wide glyph+number chip cannot
+            // claim the entire metadata line and sit on top of the todo count.
+            const capped = width > 0
+                ? Math.min(width + 8, Math.max(48, Math.floor(row.clientWidth * 0.4)))
+                : 0
+            row.style.setProperty('--session-row-ref-reserve', capped > 0 ? `${capped}px` : '0px')
         }
         apply()
         if (!refs || typeof ResizeObserver === 'undefined') return
