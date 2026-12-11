@@ -48,7 +48,7 @@ function punctuationBoundary(url: string): number {
             const continuation = url.slice(end + 1)
             const inQuery = url.slice(0, i).includes('?') && !url.slice(0, i).includes('#')
             if (depth === 0 && (/^(?:[/?#]|(?:[-_][\p{L}\p{N}._-]+)?\.[\p{L}\p{N}])/u.test(continuation)
-                || (inQuery && /^&[\p{L}\p{N}._~-]+=/u.test(continuation)))) {
+                || (inQuery && /^(?:$|&[\p{L}\p{N}._~-]+=|[、。，．；：！？　…｡､])/u.test(continuation)))) {
                 i = end
                 continue
             }
@@ -60,6 +60,9 @@ function punctuationBoundary(url: string): number {
 
 function hasLiteralClosing(source: string, span: SourceSpan | undefined, text: string, end: number, closing: string): boolean {
     if (!span) return false
+    if (source.slice(span.start, span.end) === text) {
+        return source.slice(span.start + end - closing.length, span.start + end) === closing
+    }
     const decoded = decodeSourceSpan(source, span)
     if (decoded.value !== text) return false
     const raw = decoded.sourceSpan(end - closing.length, end)

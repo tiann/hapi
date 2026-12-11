@@ -72,6 +72,15 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         )
     })
 
+    it.each(['Note（第2版）', 'Note（第（2）版）'])(
+        'preserves balanced brackets in a terminal query value: %s', (filename) => {
+            const url = `editor://open?file=${filename}`
+            const link = `<a href="${encodeURI(url)}">${url}</a>`
+            expect(render(url)).toBe(`<p>${link}</p>`)
+            expect(render(`${url}，`)).toBe(`<p>${link}，</p>`)
+        }
+    )
+
     it.each(['）', '】'])('preserves a closing %s before sentence punctuation', (bracket) => {
         const url = `https://example.com/路径${bracket}`
         expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
@@ -186,6 +195,12 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
     it('repairs custom protocol emphasis when Markdown decodes an entity in the URI', () => {
         expect(render('**editor://open?vault=V&amp;file=Note**，后续')).toBe(
             '<p><strong><a href="editor://open?vault=V&#x26;file=Note">editor://open?vault=V&#x26;file=Note</a></strong>，后续</p>'
+        )
+    })
+
+    it('repairs emphasis when a GFM label retains a raw entity', () => {
+        expect(render('**https://example.com/search?q=R&amp;D**，')).toBe(
+            '<p><strong><a href="https://example.com/search?q=R&#x26;amp;D">https://example.com/search?q=R&#x26;amp;D</a></strong>，</p>'
         )
     })
 
