@@ -1391,17 +1391,43 @@ export function getVisibleSessionPreview(
         requiredIds.add(options.selectedSessionId)
     }
 
-    const visible: SessionSummary[] = sessions.filter((session, index) => {
+    return sessions.filter((session, index) => {
         return index < limit || requiredIds.has(session.id)
     })
+}
 
-    for (let index = visible.length - 1; visible.length > limit && index >= 0; index -= 1) {
-        const session = visible[index]
-        if (!session || requiredIds.has(session.id)) continue
-        visible.splice(index, 1)
+export function getExpandedSessionPreviewLimit(
+    sessions: SessionSummary[],
+    visibleSessions: SessionSummary[],
+    currentLimit: number,
+    step: number
+): number {
+    if (visibleSessions.length === sessions.length) return currentLimit
+    const visibleIds = new Set(visibleSessions.map(session => session.id))
+    let nextLimit = currentLimit
+    let revealedCount = 0
+    while (nextLimit < sessions.length && revealedCount < step) {
+        if (!visibleIds.has(sessions[nextLimit]!.id)) revealedCount += 1
+        nextLimit += 1
     }
+    return nextLimit
+}
 
-    return visible
+export function getCollapsedSessionPreviewLimit(
+    sessions: SessionSummary[],
+    requiredSessions: SessionSummary[],
+    currentLimit: number,
+    step: number
+): number {
+    const floor = Math.max(1, step)
+    const requiredIds = new Set(requiredSessions.map(session => session.id))
+    let previousLimit = Math.min(currentLimit, sessions.length)
+    let hiddenCount = 0
+    while (previousLimit > floor && hiddenCount < floor) {
+        previousLimit -= 1
+        if (!requiredIds.has(sessions[previousLimit]!.id)) hiddenCount += 1
+    }
+    return previousLimit
 }
 
 export function shouldShowPinnedDivider(sessions: SessionSummary[], index: number): boolean {
@@ -3679,38 +3705,36 @@ export function SessionList(props: {
 
     const showMoreSessions = (group: SessionGroup) => {
         setSessionVisibleCounts(prev => {
-            const next = new Map(prev)
             const currentLimit = Math.min(
                 prev.get(group.key) ?? sessionPreviewLimit,
                 group.sessions.length
             )
-            const currentVisibleCount = getVisibleSessionPreview(group.sessions, {
+            const visibleSessions = getVisibleSessionPreview(group.sessions, {
                 selectedSessionId: folderSelectedId,
                 limit: currentLimit,
                 isUnread: rowPreviewIsUnread,
                 isRequired: rowHasWaitingMember
-            }).length
-            next.set(group.key, getNextSessionVisibleCount(
-                Math.max(currentLimit, currentVisibleCount),
-                sessionPreviewLimit,
-                group.sessions.length
-            ))
+            })
+            const nextLimit = getExpandedSessionPreviewLimit(
+                group.sessions,
+                visibleSessions,
+                currentLimit,
+                sessionPreviewLimit
+            )
+            if (nextLimit === currentLimit) return prev
+            const next = new Map(prev)
+            next.set(group.key, nextLimit)
             return next
         })
     }
 
-    const showFewerSessions = (group: SessionGroup) => {
+    const showFewerSessions = (group: SessionGroup, previousLimit: number) => {
         setSessionVisibleCounts(prev => {
             const next = new Map(prev)
-            const current = Math.min(
-                prev.get(group.key) ?? sessionPreviewLimit,
-                group.sessions.length
-            )
-            const previous = getPreviousSessionVisibleCount(current, sessionPreviewLimit)
-            if (previous <= sessionPreviewLimit) {
+            if (previousLimit <= sessionPreviewLimit) {
                 next.delete(group.key)
             } else {
-                next.set(group.key, previous)
+                next.set(group.key, previousLimit)
             }
             return next
         })
@@ -4034,7 +4058,15 @@ export function SessionList(props: {
             getGroupVisibleCount(group),
             group.sessions.length
         )
-        const previousLimit = getPreviousSessionVisibleCount(currentLimit, sessionPreviewLimit)
+        const requiredSessions = getVisibleSessionPreview(group.sessions, {
+            selectedSessionId: folderSelectedId,
+            limit: 0,
+            isUnread: rowPreviewIsUnread,
+            isRequired: rowHasWaitingMember
+        })
+        const previousLimit = getCollapsedSessionPreviewLimit(
+            group.sessions, requiredSessions, currentLimit, sessionPreviewLimit
+        )
         const previousGroupSessions = getVisibleSessionPreview(group.sessions, {
             selectedSessionId: folderSelectedId,
             limit: previousLimit,
@@ -4144,7 +4176,7 @@ export function SessionList(props: {
                                 {canShowFewerSessions ? (
                                     <button
                                         type="button"
-                                        onClick={() => showFewerSessions(group)}
+                                        onClick={() => showFewerSessions(group, previousLimit)}
                                         className="flex min-w-0 flex-1 items-center justify-center gap-1 rounded-md border border-dashed border-[var(--app-border)] px-2 py-1 text-center text-xs text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
                                     >
                                         <SessionPreviewArrowIcon direction="up" className="h-3 w-3 shrink-0" />
@@ -4286,13 +4318,7 @@ export function SessionList(props: {
             const targetIndex = targetGroup.sessions.findIndex((session) => session.id === revealId)
             if (targetIndex >= 0 && !getVisibleGroupSessions(targetGroup).some((session) => session.id === revealId)) {
                 expanding = true
-                let neededLimit = targetIndex + 1
-                for (let i = targetIndex + 1; i < targetGroup.sessions.length; i += 1) {
-                    const s = targetGroup.sessions[i]!
-                    if (s.id === folderSelectedId || (s.active && s.pendingRequestsCount > 0) || rowHasWaitingMember(s) || rowPreviewIsUnread?.(s)) {
-                        neededLimit += 1
-                    }
-                }
+                const neededLimit = targetIndex + 1
                 setSessionVisibleCounts((prev) => {
                     if (neededLimit <= (prev.get(targetGroup.key) ?? sessionPreviewLimit)) return prev
                     const next = new Map(prev)
