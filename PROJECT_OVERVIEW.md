@@ -446,4 +446,29 @@ boot → ping-peer 2135e067 注册 ✓ → send "PHONGOK" → 往返 ✓(+[USAGE
 
 ---
 
-**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff(**TUI 运行时已从 source-server 发行包救活**)+ **P6 steering/todos/MCP/usage/fork-compact + fork 边界,101 单测 + 活体集成全绿**),P4 打出 `https://hapi.aimi-lab.top:8443` 公网入口,**原生 WebRemoteControl 解剖+配对成功+relay 协议面取证完毕**(§11/§13)——**三条遥控线就位,剩 C/D(手机 PWA)与可选的 relay 自托管**。
+## 14. C/D 手机 PWA + F 批次:runner 守护 / 金坑 #9-10 / G1 Goal(2026-12-11 下午)
+
+### C/D 实况
+- 手机 PWA 登录全通:`/api/bind`(token→JWT)→ SSE `/api/events` → `sw.js` 注册 → machines/sessions/usage/voice 全 200
+- **-101 根因(金坑 #9)**:caddy `alt-svc: h3`(ma=30d)→ 手机缓存后转 QUIC → SG 只有 TCP 8443 → UDP 黑洞 → RST。修:`AuthorizeSecurityGroup udp 8443/8443` → 319 请求全 HTTP/3
+- **金坑 #10**:用户裸终端跑 CLI → app-server `exit 1`「无法定位 Built-in Provider Config」——server 树不带 `provider/zcode-builtin.json`,`W5s` 只搜 `<entry>/provider/` 与 `~/config/provider/`;桌面靠 spawn env 活。修:从 `~/.zcode/v2/runtime/provider/linux-x86_64/4.2.0/endpoint-*/zcode-builtin.json`(309KB rev 53)复制到两条路径
+- **队列徽标卡死(a095bd6)**:ZcodeSession `acknowledgeMessagesOnDequeue:false` 但 launcher 只在 steer 路径手动 ACK → 普通批次 commitBatch 后 `onBatchConsumed=null` 永远不 ack。修:去掉 flag(标准接线,dispatch commit 点 ACK)
+
+### F1 runner 守护(systemd)
+- `hapi runner start` = machine 守护(WebSocket→hub + RPC `spawn-happy-session`/`stop-session`)——**PWA 创建会话的机器来源**;没起 runner → 「无可用机器」
+- `~/.config/systemd/user/hapi-runner.service`:`bun src/index.ts runner start-sync --workspace-root /home/zealotq`,`HAPI_RUNNER_SUPERVISED=1`,Restart=on-failure
+- 坑:旧 nohup runner 持锁 → systemd 实例 "already running" 退出 → 先 `runner stop` 再 restart
+
+### F2 对照矩阵 → `ZCODE_UI_PARITY.md`
+23 项功能:17 项已通/免费搭车(todos=codex wrap 命中 hub 提取器;subagents=Agent 工具名命中 isSubagentToolName;steer/fork/usage/files/terminal 已接),缺口 G1-G6。
+
+### G1 Goal Mode(a8d40fd,活体验证 ✓)
+- 探针:`session/goal {action, objective?}` → `{response, snapshot, startedTurn}`;**goal 对象在 `snapshot.projection.target`**;set 启动 control turn(executionKind controlOnly)+ turn 期间 -32010 守卫;snapshot 附带 goalStats/todos/todoGroups
+- 实现:backend 6 方法 + turn-started 事件喂 turnActive;launcher `/goal` 拦截(show/set/replace/clear/pause/resume)+ control-turn 等待 + **diff 发射 `thread_goal_updated`/`thread_goal_cleared`**(web SessionStatusPanel goal 区消费)+ 每 turn 后 goal 轮询 + steer 守卫
+- 活体:ping-peer `/goal` → "[GOAL] No goal is set" ✓;`/goal Ship the parity matrix` → "Goal active" ✓ → **control turn 真跑**(模型朝目标干活,Bash 权限请求每 10s 重排队等手机审批)
+- 测试:110 passed | 2 skipped,tsc 0
+- 小缺口( cosmetic):goal control turn 不走 prompt 路径 → hub thinking 态不置(busy 显示 idle)
+
+---
+
+**一句话总结**:ZCode flavor 让 hapi 能远程操控 ZCode 会话(PR #2864 + P5 handoff + P6 特性 + **G1 goal**),P4 公网入口 + **手机 PWA 全通(QUIC 修复)** + **runner systemd 守护(手机建会话)** + 原生 WebRemoteControl 对照矩阵(`ZCODE_UI_PARITY.md`)——**三条遥控线 + 手机创建会话就位,剩 G2-G6 缺口与 passkey/tailnet 复验**。
