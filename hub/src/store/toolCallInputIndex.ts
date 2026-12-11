@@ -53,13 +53,29 @@ function addMessageToIndex(index: ToolCallInputIndex, content: unknown): void {
     }
 }
 
+function messageHasSameToolCallInputs(beforeContent: unknown, afterContent: unknown): boolean {
+    const before: ToolCallInputIndex = new Map()
+    const after: ToolCallInputIndex = new Map()
+    addMessageToIndex(before, beforeContent)
+    addMessageToIndex(after, afterContent)
+    if (before.size !== after.size) return false
+    for (const [id, call] of before) {
+        const updated = after.get(id)
+        if (!updated || call.name !== updated.name || call.ambiguous !== updated.ambiguous || !isDeepStrictEqual(call.input, updated.input)) {
+            return false
+        }
+    }
+    return true
+}
+
 /**
  * A cold index reads the transcript once. Later appends extend the same map
  * from rows after its cached head, without decoding the earlier transcript.
  * The message epoch changes for structural changes (rewinds, merges and
- * copies), and an in-place tool-call edit explicitly invalidates the cache;
- * either case builds a fresh map. Session deletion also ages the generation
- * so a recreated session id cannot reuse the deleted session's index.
+ * copies), and an in-place call id, name or input edit explicitly invalidates
+ * the cache; either case builds a fresh map. Session deletion also ages the
+ * generation so a recreated session id cannot reuse the deleted session's
+ * index.
  */
 export function getToolCallInputIndex(db: Database, sessionId: string): ToolCallInputIndex {
     const epoch = getMessageEpoch(db, sessionId)
@@ -90,13 +106,22 @@ export function getToolCallInputIndex(db: Database, sessionId: string): ToolCall
     return index
 }
 
-/**
- * Drop one session's memoized index. Any mutation of a tool-call row's
- * content must call this before the next verification: an in-place content
- * swap keeps the row's seq and the message epoch, so the cache key alone
- * cannot see it and a stale map would prove an input the transcript no
- * longer carries.
- */
+/** Preserve the memo across status, progress and other edits that leave every
+ *  call id, name and input unchanged. A real id, name or input edit drops the
+ *  whole map so the next verification rebuilds the ambiguity rule from the
+ *  transcript. */
+export function invalidateToolCallInputIndexForEdit(
+    db: Database,
+    sessionId: string,
+    beforeContent: unknown,
+    afterContent: unknown
+): void {
+    if (messageHasSameToolCallInputs(beforeContent, afterContent)) return
+    invalidateToolCallInputIndex(db, sessionId)
+}
+
+/** Drop one session's memoized index. An in-place content swap keeps the row's
+ *  seq and the message epoch, so the cache key alone cannot see it. */
 export function invalidateToolCallInputIndex(db: Database, sessionId: string): void {
     indexByDb.get(db)?.delete(sessionId)
 }

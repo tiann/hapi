@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store } from './index'
+import * as messageFunctions from './messages'
 import type { VersionedUpdateResult } from './types'
 import { getToolCallInputIndex, transcriptCarriesInput } from './toolCallInputIndex'
 
@@ -17,12 +18,12 @@ function claudeCall(id: string, input: unknown): unknown {
     }
 }
 
-function acpCall(callId: string, input: unknown, name = 'shell'): unknown {
+function acpCall(callId: string, input: unknown, name = 'shell', patch: Record<string, unknown> = {}): unknown {
     return {
         role: 'agent',
         content: {
             type: AGENT_MESSAGE_PAYLOAD_TYPE,
-            data: { type: 'tool-call', callId, name, input }
+            data: { type: 'tool-call', callId, name, input, ...patch }
         }
     }
 }
@@ -138,38 +139,125 @@ describe('tool call input index', () => {
         store.close()
     })
 
-    it('keeps a copied input when its call row is edited in place after the index was built', () => {
+    it('builds the index once across ACP status ticks and state writes with an unprovable input', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('index-status-ticks', { path: '/tmp' }, null, 'default')
+        const copiedInput = { plan: 'an answer the call cannot prove' }
+        const completed = {
+            tool: 'plan', toolCallId: 'cursor-plan', arguments: copiedInput,
+            createdAt: 1, completedAt: 2, status: 'approved'
+        }
+        store.messages.addMessage(session.id, acpCall('cursor-plan', null, 'plan'))
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            for (let step = 0; step < 6; step += 1) {
+                if (step > 0) {
+                    const tick = acpCall('cursor-plan', null, 'plan', {
+                        status: 'in_progress', progress: { step }
+                    })
+                    expect(store.messages.upsertToolCallMessage(session.id, tick, 'cursor-plan').updated).toBe(true)
+                }
+                const written = store.sessions.updateSessionAgentState(session.id, {
+                    requests: step === 0
+                        ? { 'request-pending': { tool: 'AskUserQuestion', arguments: { questions: [] }, createdAt: 3 } }
+                        : {},
+                    completedRequests: { 'request-old': completed }
+                }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+                expect(written.result).toBe('success')
+                expect(completedMap(ackedState(written))['request-old']?.arguments).toEqual(copiedInput)
+            }
+
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it('invalidates an in-place input edit and verifies against the new input', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('index-inplace-edit', { path: '/tmp' }, null, 'default')
         const first = { command: 'echo first' }
         const second = { command: 'echo second' }
+        const older = {
+            tool: 'shell', toolCallId: 'missing-call', arguments: { command: 'unprovable' },
+            createdAt: 1, completedAt: 2, status: 'approved'
+        }
+        const firstAnswer = {
+            tool: 'shell', toolCallId: 'call-1', arguments: first,
+            createdAt: 1, completedAt: 2, status: 'approved'
+        }
+        const secondAnswer = { ...firstAnswer, arguments: second }
         store.messages.addMessage(session.id, acpCall('call-1', first))
-        // Building the index caches the map while the live row still carries
-        // the first input.
-        const built = store.messages.getToolCallInputIndex(session.id)
-        expect(built.get('call-1')?.input).toEqual(first)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            const initial = store.sessions.updateSessionAgentState(session.id, {
+                requests: {}, completedRequests: { 'request-old': older }
+            }, session.agentStateVersion, 'default')
+            expect(initial.result).toBe('success')
+            const built = store.messages.getToolCallInputIndex(session.id)
+            expect(built.get('call-1')?.input).toEqual(first)
 
-        // The same live call is re-emitted with a different non-null input:
-        // the row content changes in place, leaving its seq and message
-        // epoch untouched.
-        const upserted = store.messages.upsertToolCallMessage(session.id, acpCall('call-1', second), 'call-1')
-        expect(upserted.updated).toBe(true)
+            const statusTick = acpCall('call-1', first, 'shell', {
+                status: 'in_progress', progress: { step: 1 }
+            })
+            expect(store.messages.upsertToolCallMessage(session.id, statusTick, 'call-1').updated).toBe(true)
+            const statusWrite = store.sessions.updateSessionAgentState(session.id, {
+                requests: {}, completedRequests: { 'request-old': older }
+            }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+            expect(statusWrite.result).toBe('success')
 
-        // A completed entry still carrying the first input keeps it: the
-        // transcript no longer carries that input, so it cannot prove the
-        // copy.
-        const stored = { tool: 'shell', toolCallId: 'call-1', arguments: first, createdAt: 1, completedAt: 2, status: 'approved' }
-        const written = store.sessions.updateSessionAgentState(session.id, {
-            requests: {}, completedRequests: { 'req-1': stored }
-        }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
-        expect(written.result).toBe('success')
-        expect(completedMap(ackedState(written))['req-1']?.arguments).toEqual(first)
+            // The same live row keeps its seq and epoch when a later tick
+            // changes the input, so only explicit invalidation can see it.
+            expect(store.messages.upsertToolCallMessage(session.id, acpCall('call-1', second), 'call-1').updated).toBe(true)
+            const written = store.sessions.updateSessionAgentState(session.id, {
+                requests: {},
+                completedRequests: {
+                    'request-old': older,
+                    'request-first': firstAnswer,
+                    'request-second': secondAnswer
+                }
+            }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+            expect(written.result).toBe('success')
+            const completed = completedMap(ackedState(written))
+            expect(completed['request-old']?.arguments).toEqual(older.arguments)
+            expect(completed['request-first']?.arguments).toEqual(first)
+            expect(completed['request-second']?.arguments).toBeNull()
 
-        // The index must have been rebuilt from the edited row.
-        const rebuilt = store.messages.getToolCallInputIndex(session.id)
-        expect(rebuilt).not.toBe(built)
-        expect(rebuilt.get('call-1')?.input).toEqual(second)
-        store.close()
+            const rebuilt = store.messages.getToolCallInputIndex(session.id)
+            expect(rebuilt).not.toBe(built)
+            expect(rebuilt.get('call-1')?.input).toEqual(second)
+            expect(transcriptReads).toHaveBeenCalledTimes(2)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it('invalidates an in-place tool name edit', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('index-inplace-name-edit', { path: '/tmp' }, null, 'default')
+        const input = { command: 'echo unchanged' }
+        store.messages.addMessage(session.id, acpCall('call-1', input, 'shell'))
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            const built = store.messages.getToolCallInputIndex(session.id)
+            expect(built.get('call-1')?.name).toBe('shell')
+
+            expect(store.messages.upsertToolCallMessage(
+                session.id,
+                acpCall('call-1', input, 'editor'),
+                'call-1'
+            ).updated).toBe(true)
+
+            const rebuilt = store.messages.getToolCallInputIndex(session.id)
+            expect(rebuilt).not.toBe(built)
+            expect(rebuilt.get('call-1')?.name).toBe('editor')
+            expect(transcriptReads).toHaveBeenCalledTimes(2)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
     })
 
     it('does not reuse a deleted session\'s cached index when a session is recreated with the same head and epoch', () => {
