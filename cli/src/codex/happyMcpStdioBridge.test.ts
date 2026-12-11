@@ -154,6 +154,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'inspect_peer',
             'list_peers',
             'ping_peer',
+            'search_peers',
             'session_job',
             'session_waiting',
             'spawn_peer',
@@ -264,6 +265,20 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         ])
     })
 
+    it('registers search_peers when included in --tools', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'change_title,search_peers'
+        ])
+
+        expect([...harness.tools.keys()]).toEqual([
+            'change_title',
+            'search_peers',
+        ])
+    })
+
 
     it('hides peer tools under HAPI_DISABLE_PEER_TOOLS even when listed in --tools', async () => {
         process.env.HAPI_DISABLE_PEER_TOOLS = '1'
@@ -272,7 +287,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 '--url',
                 'http://127.0.0.1:43006',
                 '--tools',
-                'change_title,list_peers,ping_peer,inspect_peer,spawn_peer'
+                'change_title,list_peers,search_peers,ping_peer,inspect_peer,spawn_peer'
             ])
 
             expect([...harness.tools.keys()]).toEqual(['change_title'])
@@ -297,7 +312,8 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'ping_peer',
             'spawn_peer',
             'inspect_peer',
-            'list_peers'
+            'list_peers',
+            'search_peers',
         ])
 
         harness.tools.clear()

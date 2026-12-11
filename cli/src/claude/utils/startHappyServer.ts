@@ -43,7 +43,7 @@ import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
 import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
-import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, formatSearchPeersEmptyMessage, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
 import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
@@ -97,6 +97,7 @@ export type HapiMcpToolName =
     | 'display_video'
     | 'display_media'
     | 'list_peers'
+    | 'search_peers'
     | 'ping_peer'
     | 'inspect_peer'
     | 'spawn_peer'
@@ -174,7 +175,7 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
  * Map HAPI MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
  * `inspect_peer`, and `spawn_peer` off the auto-allow list so they still prompt.
- * `list_peers` stays allowed (discovery shortlist only).
+ * `list_peers` / `search_peers` stay allowed (discovery shortlist / keyword inventory).
  */
 export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
     return toolNames
@@ -373,6 +374,15 @@ function createHapiMcpServer(
             'Max sessions to return (default 30, max 100). Newest updatedAt first.'
         ),
         includeInactive: z.boolean().optional().describe(LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION),
+    });
+
+    const searchPeersInputSchema: z.ZodTypeAny = z.object({
+        query: z.string().trim().min(1).max(256).describe(
+            'Keyword to match against session name, summary/displayed title, path, agentSessionId, or id.'
+        ),
+        limit: z.number().int().min(1).max(100).optional().describe(
+            'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
+        ),
     });
 
     async function displayInlineMedia(
@@ -853,6 +863,57 @@ function createHapiMcpServer(
                 };
             }
         });
+
+        registerTool('search_peers', {
+            description: 'Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, promptTitle, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.',
+            title: 'Search Peer Sessions',
+            inputSchema: searchPeersInputSchema,
+        }, async (args: { query: string; limit?: number }) => {
+            // Do not log the raw query — it may contain private paths/titles and
+            // logger.debug always writes the session log even when DEBUG is unset.
+            // Outcome-only lines keep discovery traffic auditable without the needle.
+            logger.debug('[hapiMCP] search_peers');
+            try {
+                const limit = args.limit ?? 30;
+                const sessions = await searchPeerSessions({
+                    query: args.query,
+                    limit: peerListFetchLimit(limit, { excludeCaller: true }),
+                });
+                const peers = sessions.filter((session) => session.id !== client.sessionId);
+                const hasMore = peers.length > limit;
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: formatPeerSessionsList(peers, {
+                                maxRows: limit,
+                                hasMore,
+                                preserveOrder: true,
+                                dense: true,
+                                emptyMessage: formatSearchPeersEmptyMessage(args.query),
+                            }),
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof PingPeerError
+                    ? error.message
+                    : error instanceof Error
+                        ? error.message
+                        : String(error);
+                logger.debug('[hapiMCP] search_peers failed');
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to search peers: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
     }
 
 
@@ -933,7 +994,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         if (includeTool(name)) toolNames.push(name);
     }
     if (!peerToolsDisabled) {
-        for (const name of ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
+        for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
         }
     }
