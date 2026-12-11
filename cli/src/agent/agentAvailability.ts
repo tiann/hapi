@@ -10,6 +10,7 @@ import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { hasKnownGrokAlias, isKnownUnifiedGrokCli, refreshGrokCommandCache, resolveGrokExecutable, type GrokCommandAlias } from './grokCommand'
 
 type LaunchEnvironment = Record<string, string | undefined>
 type LaunchContext = 'runner' | 'terminal'
@@ -93,7 +94,7 @@ export function getAgentAvailability(
         }
     }
 
-    if (hasResolvableCommand(spec, env)) {
+    if (hasResolvableCommand(spec, env) || (agent === 'grok' && hasKnownGrokAlias(env))) {
         return { agent, available: true }
     }
     return {
@@ -105,11 +106,50 @@ export function getAgentAvailability(
     }
 }
 
+/**
+ * Preflight for one spawn. A new chat may fall back to a unified Grok alias; a
+ * reopened or resumed one needs the command it was created with.
+ */
+export async function getSpawnAvailability(
+    agent: AgentFlavor,
+    spawn: { existingSessionId?: string; resumeSessionId?: string },
+    loadSavedGrokCommand: (sessionId: string) => Promise<GrokCommandAlias | undefined>,
+    env: NodeJS.ProcessEnv = process.env,
+): Promise<AgentAvailabilityEntry> {
+    if (agent !== 'grok') return getAgentAvailability(agent, env)
+    if (!spawn.existingSessionId && !spawn.resumeSessionId) {
+        await refreshGrokCommandCache(env)
+        return getAgentAvailability(agent, env)
+    }
+    // Mirrors runGrok: a native chat resumed by id has no saved command.
+    let saved: GrokCommandAlias | undefined
+    try {
+        saved = spawn.existingSessionId ? await loadSavedGrokCommand(spawn.existingSessionId) : undefined
+    } catch {
+        // The hub is unreachable; the child reports that itself when it loads the row.
+        return getAgentAvailability(agent, env)
+    }
+    return resolveGrokExecutable(saved ?? 'grok', env)
+        ? { agent, available: true }
+        : { agent, available: false, reason: 'not_found' }
+}
+
+/**
+ * Unified Grok Build 2.x replaces Cursor's `agent` in place, so both choices
+ * would start the same CLI. New-session pickers then offer only Grok Build;
+ * the runner still launches Cursor to reopen existing Cursor chats.
+ */
+export function isNewSessionChoice(agent: AgentFlavor, env: LaunchEnvironment = process.env): boolean {
+    return agent !== 'cursor' || !isKnownUnifiedGrokCli(getAgentLaunchCommand('cursor', env), env)
+}
+
 export function getAgentAvailabilityResponse(
     env: LaunchEnvironment = process.env,
 ): AgentAvailabilityResponse {
     return {
-        agents: CREATABLE_AGENT_FLAVORS.map((agent) => getAgentAvailability(agent, env)),
+        agents: CREATABLE_AGENT_FLAVORS
+            .filter((agent) => isNewSessionChoice(agent, env))
+            .map((agent) => getAgentAvailability(agent, env)),
     }
 }
 

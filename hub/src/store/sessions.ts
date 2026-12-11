@@ -78,6 +78,7 @@ const SIMPLE_RESUME_TOKENS = [
     'geminiSessionId',
     'opencodeSessionId',
     'grokSessionId',
+    'grokCommand',
     'cursorSessionId',
     'kimiSessionId',
     'copilotSessionId',

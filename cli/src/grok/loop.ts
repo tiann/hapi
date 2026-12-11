@@ -6,9 +6,11 @@ import { grokLocalLauncher } from './grokLocalLauncher'
 import { grokRemoteLauncher } from './grokRemoteLauncher'
 import { ApiClient, ApiSessionClient } from '@/lib'
 import type { GrokMode, PermissionMode } from './types'
+import type { GrokCommandAlias } from '@/agent/grokCommand'
 
 interface GrokLoopOptions {
     path: string
+    command?: GrokCommandAlias
     hapiSessionId: string
     startingMode: 'local' | 'remote'
     startedBy: 'runner' | 'terminal'
@@ -58,10 +60,12 @@ export async function grokLoop(opts: GrokLoopOptions): Promise<void> {
         startingMode: opts.startingMode,
         logTag: 'grok-loop',
         runLocal: (instance) => grokLocalLauncher(instance, {
+            command: opts.command,
             model: instance.getModel() ?? undefined,
             effort: instance.getEffort() ?? undefined
         }),
         runRemote: (instance) => grokRemoteLauncher(instance, {
+            command: opts.command,
             model: instance.getModel() ?? undefined,
             effort: instance.getEffort() ?? undefined,
             onModelRollback: opts.onModelRollback,

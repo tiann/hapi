@@ -1,5 +1,5 @@
 import { AcpSdkBackend } from '@/agent/backends/acp'
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import { needsWindowsShell, resolveGrokLaunchCommand } from '@/agent/grokCommand'
 import { assertSafeWindowsShellArg } from './windowsShellArgs'
 
 const ANSI_SGR_PATTERN = /\u001b\[[0-9;]*m/g
@@ -18,8 +18,9 @@ function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     return result
 }
 
-export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?: string }): string[] {
-    assertSafeWindowsShellArg(opts.cwd, 'cwd')
+export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?: string; command?: string }): string[] {
+    // A directly spawned executable takes any workspace path as one argument.
+    if (needsWindowsShell(opts.command ?? 'grok')) assertSafeWindowsShellArg(opts.cwd, 'cwd')
     if (opts.model) assertSafeWindowsShellArg(opts.model, 'model')
     if (opts.effort) assertSafeWindowsShellArg(opts.effort, 'effort')
 
@@ -38,13 +39,15 @@ export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?:
 }
 
 export function createGrokBackend(opts: {
+    command?: string
     cwd: string
     model?: string
     effort?: string
 }): AcpSdkBackend {
+    const command = resolveGrokLaunchCommand(opts.command)
     return new AcpSdkBackend({
-        command: getAgentLaunchCommand('grok'),
-        args: buildGrokAgentArgs(opts),
+        command,
+        args: buildGrokAgentArgs({ ...opts, command }),
         env: filterEnv(process.env),
         // Grok ACP emits true agent_message_chunk deltas. Default overlap
         // dedupe treats a later "0" after "300" as an already-buffered suffix
@@ -57,7 +60,7 @@ export function createGrokBackend(opts: {
 export function formatGrokError(error: unknown): string {
     const message = stripAnsi(error instanceof Error ? error.message : String(error))
     if (/authentication required|no auth method id provided/i.test(message)) {
-        return 'Grok authentication required. Run `grok login --device-auth` on this machine, or configure XAI_API_KEY.'
+        return 'Grok authentication required. Run `grok login --device-auth` (or `agent login` if Grok Build is installed as `agent`) on this machine, or configure XAI_API_KEY.'
     }
     return message
 }

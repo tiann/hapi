@@ -250,6 +250,8 @@ export const MetadataSchema = z.object({
     geminiSessionId: z.string().optional(),
     opencodeSessionId: z.string().optional(),
     grokSessionId: z.string().optional(),
+    /** Set when a new Grok chat was created on a unified Grok Build alias; absent means `grok`. */
+    grokCommand: z.enum(['agent', 'cursor-agent']).optional(),
     agySessionId: z.string().optional(),
     /** Set while an agy session runs on `agy acp`; absent otherwise. */
     agyProtocol: z.literal('acp').optional(),

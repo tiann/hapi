@@ -1,7 +1,8 @@
 import React from 'react'
 import { render } from 'ink'
 import { CREATABLE_AGENT_FLAVORS, type AgentFlavor } from '@hapi/protocol'
-import { getAgentAvailability } from '@/agent/agentAvailability'
+import { getAgentAvailability, isNewSessionChoice } from '@/agent/agentAvailability'
+import { refreshGrokCommandCache } from '@/agent/grokCommand'
 import { AgentPicker, formatAgentChoice } from './ink/AgentPicker'
 import { restoreTerminalState } from './terminalState'
 
@@ -10,7 +11,8 @@ export type AgentSelection =
     | { type: 'exit'; exitCode: 0 | 1 | 130 }
 
 export async function selectAgent(): Promise<AgentSelection> {
-    const agents = [...CREATABLE_AGENT_FLAVORS].sort().map((agent) => (
+    await refreshGrokCommandCache()
+    const agents = CREATABLE_AGENT_FLAVORS.filter((agent) => isNewSessionChoice(agent)).sort().map((agent) => (
         getAgentAvailability(agent, process.env, 'terminal')
     ))
     if (!agents.some((entry) => entry.available)) {
