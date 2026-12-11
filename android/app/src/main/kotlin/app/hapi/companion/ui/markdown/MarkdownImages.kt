@@ -113,7 +113,7 @@ internal fun resolveMarkdownImageSrc(
     // Known in-app routes are anchors on the web, never images.
     if (isKnownSpaHref(raw)) return null
 
-    val decoded = percentDecodeOrNull(stripHrefMeta(raw)) ?: return null
+    val decoded = HrefPolicy.percentDecodeOrNull(stripHrefMeta(raw)) ?: return null
     if (decoded.isEmpty() || decoded.startsWith("~/")) return null
     if (!MarkdownTransforms.hasKnownFileExtension(decoded) && markdownImageMimeType(decoded) == null) return null
 
@@ -183,29 +183,6 @@ private fun stripHrefMeta(value: String): String {
         else -> minOf(hash, query)
     }
     return if (cut < 0) value else value.substring(0, cut)
-}
-
-/** Web `decodeHref`: tolerant percent-decoding (malformed sequences stay as-is). */
-internal fun percentDecodeOrNull(value: String): String? {
-    if ('%' !in value) return value
-    val out = java.io.ByteArrayOutputStream(value.length)
-    var i = 0
-    while (i < value.length) {
-        val c = value[i]
-        if (c == '%') {
-            if (i + 3 > value.length) return null
-            val hi = Character.digit(value[i + 1], 16)
-            val lo = Character.digit(value[i + 2], 16)
-            if (hi < 0 || lo < 0) return null
-            out.write((hi shl 4) or lo)
-            i += 3
-        } else {
-            val b = c.toString().toByteArray(Charsets.UTF_8)
-            out.write(b, 0, b.size)
-            i += 1
-        }
-    }
-    return out.toByteArray().toString(Charsets.UTF_8)
 }
 
 /**

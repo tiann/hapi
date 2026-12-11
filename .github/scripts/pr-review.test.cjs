@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const {
-    VERDICT_LABELS, inputId, marker, botReviews, hasReview, prepareReview, validateResult, verdict,
+    VERDICT_LABELS, inputId, marker, botReviews, hasReview, discoverReviews, prepareReview, validateResult, verdict,
     changedLines, readDiff, renderReview, publishReview, markReviewError,
 } = require('./pr-review.cjs');
 
@@ -536,4 +536,159 @@ test('a failed review is labeled only while its inputs are still current', async
     h.state.pull.head.sha = 'c'.repeat(40);
     assert.equal((await h.markError()).skipped, true);
     assert.deepEqual(h.labels(), []);
+});
+
+function discoverHarness(pulls, reviewsByPr = {}) {
+    const state = { outputs: {}, infos: [], getCalls: [], reviewCalls: [], listCalls: 0 };
+    const env = { GITHUB_WORKSPACE: path.resolve(__dirname, '../..') };
+    const context = { repo: { owner: 'tiann', repo: 'hapi' }, payload: {} };
+    const core = {
+        info: message => { state.infos.push(message); },
+        setOutput: (key, value) => { state.outputs[key] = value; },
+    };
+    const github = {
+        rest: {
+            pulls: {
+                list: () => {},
+                listReviews: () => {},
+                get: async ({ pull_number }) => {
+                    state.getCalls.push(pull_number);
+                    const found = pulls.find(item => item.number === pull_number);
+                    if (!found) throw Object.assign(new Error('Not Found'), { status: 404 });
+                    return { data: structuredClone(found) };
+                },
+            },
+        },
+        paginate: async (method, params) => {
+            if (method === github.rest.pulls.list) {
+                state.listCalls++;
+                assert.equal(params.state, 'open');
+                assert.equal(params.sort, 'updated');
+                assert.equal(params.direction, 'desc');
+                return structuredClone(pulls);
+            }
+            if (method === github.rest.pulls.listReviews) {
+                state.reviewCalls.push(params.pull_number);
+                return structuredClone(reviewsByPr[params.pull_number] || []);
+            }
+            throw new Error('Unexpected paginate method');
+        },
+    };
+    return {
+        state, env,
+        discover: extraEnv => discoverReviews({ github, context, core, env: { ...env, ...extraEnv } }),
+    };
+}
+
+test('discoverReviews sweeps eligible PRs, skips ineligible/error/reviewed ones, and enforces cap', async t => {
+    const hPrepare = harness(t);
+    const reviewedPull = { ...pull(), number: 100 };
+    hPrepare.state.pull = structuredClone(reviewedPull);
+    const snapshot = await hPrepare.prepare();
+    const reviewedBody = renderReview(result(), snapshot).body;
+
+    const pulls = [
+        { ...pull(), number: 101, draft: true },
+        { ...pull(), number: 102, user: { login: 'dependabot[bot]', type: 'Bot' } },
+        { ...pull(), number: 103, user: { login: 'custom-ci[bot]' } },
+        { ...pull(), number: 104, labels: [{ name: 'bot-skip' }] },
+        { ...pull(), number: 105, labels: [{ name: label('error') }] },
+        reviewedPull,
+        { ...pull(), number: 106 },
+        { ...pull(), number: 107 },
+        { ...pull(), number: 108 },
+    ];
+    const h = discoverHarness(pulls, { 100: [review({ body: reviewedBody })] });
+    const found = await h.discover({ MAX_REVIEWS_PER_SWEEP: '2' });
+
+    assert.deepEqual(found.prs, [106, 107]);
+    assert.equal(h.state.outputs.prs, '[106,107]');
+    // Ineligible PRs and PRs beyond the cap must not query listReviews.
+    assert.deepEqual(h.state.reviewCalls, [100, 106, 107]);
+});
+
+test('discoverReviews outputs an empty array when no open PRs need review', async t => {
+    const h = discoverHarness([{ ...pull(), number: 201, labels: [{ name: label('error') }] }]);
+    const found = await h.discover();
+    assert.deepEqual(found.prs, []);
+    assert.equal(h.state.outputs.prs, '[]');
+    assert.deepEqual(h.state.reviewCalls, []);
+});
+
+test('discoverReviews manual PR_NUMBER retries codex-review:error and rejects invalid input', async () => {
+    const pulls = [
+        { ...pull(), number: 301, labels: [{ name: label('error') }] },
+        { ...pull(), number: 302, labels: [{ name: 'bot-skip' }] },
+    ];
+    const h = discoverHarness(pulls);
+    const retry = await h.discover({ PR_NUMBER: '301' });
+    assert.deepEqual(retry.prs, [301]);
+    assert.equal(h.state.outputs.prs, '[301]');
+    assert.equal(h.state.listCalls, 0);
+    assert.deepEqual(h.state.getCalls, [301]);
+
+    const skipped = await h.discover({ PR_NUMBER: '302' });
+    assert.deepEqual(skipped.prs, []);
+    assert.equal(h.state.outputs.prs, '[]');
+
+    await assert.rejects(h.discover({ PR_NUMBER: 'abc' }), /Invalid PR number/);
+    await assert.rejects(h.discover({ PR_NUMBER: '0' }), /Invalid PR number/);
+});
+
+test('prepare, publish, and markError resolve PR number from env.PR_NUMBER without pull_request payload', async t => {
+    const h = harness(t);
+    h.env.PR_NUMBER = '1842';
+    const noPayloadContext = { repo: { owner: 'tiann', repo: 'hapi' }, payload: {} };
+    const github = {
+        rest: {
+            issues: {
+                removeLabel: async () => {},
+                createLabel: async () => {},
+                addLabels: async ({ labels }) => {
+                    for (const name of labels) h.state.pull.labels.push({ name });
+                },
+            },
+            pulls: {
+                get: async ({ pull_number }) => {
+                    assert.equal(pull_number, 1842);
+                    return { data: structuredClone(h.state.pull) };
+                },
+                listReviews: () => {},
+                createReview: async payload => {
+                    h.state.posts.push(payload);
+                    return { data: { html_url: 'https://github.com/tiann/hapi/pull/1842#pullrequestreview-1' } };
+                },
+            },
+        },
+        paginate: async () => [],
+    };
+    const core = {
+        info: () => {},
+        warning: () => {},
+        setOutput: (key, value) => { h.state.outputs[key] = value; },
+        summary: { addRaw: () => ({ write: async () => {} }) },
+    };
+
+    await prepareReview({ github, context: noPayloadContext, core, env: h.env });
+    h.env.REVIEW_CONTEXT_PATH = h.state.outputs.context_path;
+    assert.equal(h.state.outputs.should_review, 'true');
+
+    h.env.REVIEW_RESULT = JSON.stringify(result());
+    await publishReview({ github, context: noPayloadContext, core, env: h.env, getDiff: () => DIFF });
+    assert.equal(h.state.outputs.published, 'true');
+
+    h.state.pull.labels = [];
+    assert.deepEqual(
+        await markReviewError({ github, context: noPayloadContext, core, env: h.env }),
+        { labeled: label('error') },
+    );
+});
+
+test('prepareReview and publishReview skip bot-authored PRs', async t => {
+    const h = harness(t);
+    await h.prepare();
+    h.state.pull.user = { login: 'dependabot[bot]', type: 'Bot' };
+    assert.equal((await h.publish(result())).skipped, true);
+    assert.equal((await h.prepare()).skipped, true);
+    assert.equal(h.state.posts.length, 0);
 });

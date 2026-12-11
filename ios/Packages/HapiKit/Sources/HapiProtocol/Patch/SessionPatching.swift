@@ -5,17 +5,12 @@ import Foundation
 // docs/api/client-contract/sse.md "Versioned patch algorithm").
 //
 // Portability notes against the TS source:
-// - `activeTurnStartedAt` and `scratchlistUpdatedAt` are carried by
-//   `SessionPatch` but deliberately NEVER applied to the `Session`, exactly
-//   like the reference implementation (`scratchlistUpdatedAt` is a bare
-//   refetch trigger; `activeTurnStartedAt` is simply not assigned there).
+// - `scratchlistUpdatedAt` is carried by `SessionPatch` but deliberately
+//   NEVER applied to the `Session`, exactly like the reference
+//   implementation (it is a bare refetch trigger).
 // - JS distinguishes a `null` and an *absent* `activeTurnStartedAt` on the
-//   cached session; Swift folds both into `nil`. The only observable
-//   difference is which side of the render-irrelevance gate a
-//   `activeTurnStartedAt: null` patch lands on — and since the field is never
-//   assigned, `applySessionDetailPatch` returns the same result either way
-//   unless the patch also carries other changed fields (then TS may
-//   additionally refresh a sub-minute `activeAt`; harmless keep-alive data).
+//   cached session; Swift folds both into `nil`. An explicit `null` patch
+//   clears the cached value either way, so the observable result matches.
 
 /// Version-monotonicity gate for structured patches carrying
 /// metadata / agentState / todos / teamState.
@@ -93,6 +88,7 @@ public func applySessionDetailPatch(session: Session, patch: SessionPatch) -> Se
     if let value = patch.active { assign(\.active, value) }
     if let value = patch.thinking { assign(\.thinking, value) }
     if let value = patch.activeAt { assign(\.activeAt, value) }
+    if let field = patch.activeTurnStartedAt { assign(\.activeTurnStartedAt, field.wireValue) }
     // Monotonic with the hub's applySessionPatch: a rejected stale
     // metadata/agentState replay must not rewind updatedAt.
     if let value = patch.contentRevision { assign(\.contentRevision, max(next.contentRevision ?? 0, value)) }
@@ -140,7 +136,6 @@ public func applySessionDetailPatch(session: Session, patch: SessionPatch) -> Se
     }
 
     // Deliberately NOT applied (mirrors web/src/lib/sessionPatch.ts):
-    // - patch.activeTurnStartedAt — the reference never assigns it.
     // - patch.scratchlistUpdatedAt — refetch trigger only.
 
     return changed ? next : nil
