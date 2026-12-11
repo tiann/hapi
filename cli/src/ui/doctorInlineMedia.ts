@@ -13,7 +13,7 @@ import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
 import { assertValidDisplayLinksHubUrl, buildDisplayLinksToolName } from '@hapi/protocol'
 import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
 import { displayLinksCredentialAccessible, readDisplayLinksToken } from '@/claude/utils/displayLinksAuth'
-import { probeDisplayLinksCredentialAccepted, probeDisplayLinksPaintBase } from '@/commands/displayLinks'
+import { listDisplayLinksPaintBases, probeDisplayLinksCredentialAccepted, probeDisplayLinksPaintBase } from '@/commands/displayLinks'
 
 /**
  * Conditions under which doctor may report display-links publishable from the
@@ -33,6 +33,8 @@ export type DisplayLinksPublishReadiness = {
     owningSessionId: string | null
     conditions: Record<DisplayLinksPublishCondition, boolean>
     publishable: boolean
+    credentialAbsent: boolean
+    credentialRejected: boolean
 }
 
 const DISPLAY_LINKS_PUBLISH_LABELS: Record<DisplayLinksPublishCondition, string> = {
@@ -54,32 +56,56 @@ function emptyPublishConditions(): Record<DisplayLinksPublishCondition, boolean>
 }
 
 export async function evaluateDisplayLinksPublishReadiness(
-    bridges: Array<{ id: string, hapiDisplayLinksUrl?: string | null }>,
+    bridges: Array<{ id: string, hapiDisplayLinksUrl?: string | null, hapiMcpUrl?: string | null }>,
     owningSessionId: string | null = resolveDisplayLinksOwningSessionId(),
 ): Promise<DisplayLinksPublishReadiness> {
     const conditions = emptyPublishConditions()
     const owningId = owningSessionId?.trim() || null
+    const unreadiness = (
+        credentialAbsent = false,
+        credentialRejected = false,
+    ): DisplayLinksPublishReadiness => ({
+        owningSessionId: owningId,
+        conditions,
+        publishable: false,
+        credentialAbsent,
+        credentialRejected,
+    })
     conditions.owningSessionResolved = Boolean(owningId)
     if (!owningId) {
-        return { owningSessionId: null, conditions, publishable: false }
+        return { ...unreadiness(), owningSessionId: null }
     }
 
-    const advertised = bridges.find((bridge) => bridge.id === owningId && Boolean(bridge.hapiDisplayLinksUrl))
-    conditions.listenerAdvertised = Boolean(advertised?.hapiDisplayLinksUrl)
-    if (!advertised?.hapiDisplayLinksUrl) {
-        return { owningSessionId: owningId, conditions, publishable: false }
+    const owning = bridges.find((bridge) => bridge.id === owningId)
+    // Same candidate list and order the shell publisher uses, so doctor cannot
+    // disagree with listDisplayLinksPaintBases about where this session can publish.
+    const candidates = listDisplayLinksPaintBases({
+        hapiDisplayLinksUrl: owning?.hapiDisplayLinksUrl,
+        hapiMcpUrl: owning?.hapiMcpUrl,
+    })
+    conditions.listenerAdvertised = candidates.length > 0
+    if (candidates.length === 0) {
+        return unreadiness()
     }
 
-    try {
-        await probeDisplayLinksPaintBase(advertised.hapiDisplayLinksUrl, owningId)
-        conditions.listenerReachable = true
-    } catch {
-        return { owningSessionId: owningId, conditions, publishable: false }
+    let selected: string | null = null
+    for (const paintBase of candidates) {
+        try {
+            await probeDisplayLinksPaintBase(paintBase, owningId)
+            selected = paintBase
+            conditions.listenerReachable = true
+            break
+        } catch {
+            // Stale dedicated URL falls through to the MCP candidate, matching publish.
+        }
+    }
+    if (!selected) {
+        return unreadiness()
     }
 
     conditions.credentialAccessible = displayLinksCredentialAccessible(owningId)
     if (!conditions.credentialAccessible) {
-        return { owningSessionId: owningId, conditions, publishable: false }
+        return unreadiness()
     }
 
     let token: string | null = null
@@ -89,18 +115,26 @@ export async function evaluateDisplayLinksPublishReadiness(
         token = null
     }
     if (!token) {
-        return { owningSessionId: owningId, conditions, publishable: false }
+        return unreadiness(true, false)
     }
 
     try {
-        await probeDisplayLinksCredentialAccepted(advertised.hapiDisplayLinksUrl, owningId, token)
+        await probeDisplayLinksCredentialAccepted(selected, owningId, token)
         conditions.credentialAccepted = true
-    } catch {
+    } catch (error) {
         conditions.credentialAccepted = false
+        const message = error instanceof Error ? error.message : String(error)
+        return unreadiness(false, /rejected this terminal credential/.test(message))
     }
 
     const publishable = DISPLAY_LINKS_PUBLISH_CONDITIONS.every((name) => conditions[name])
-    return { owningSessionId: owningId, conditions, publishable }
+    return {
+        owningSessionId: owningId,
+        conditions,
+        publishable,
+        credentialAbsent: false,
+        credentialRejected: false,
+    }
 }
 
 export type InlineMediaDoctorCheck = {
@@ -403,7 +437,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
 
     // Advertised metadata is not current-terminal availability. Doctor reports
     // publishable only when every enumerated condition holds.
-    const readiness = await evaluateDisplayLinksPublishReadiness(withDisplayLinks)
+    const readiness = await evaluateDisplayLinksPublishReadiness(bridges)
     const shellUsableHere = readiness.publishable
     const listenerReachable = readiness.conditions.listenerReachable
     console.log(chalk.bold('\nDisplay-links publish readiness'))
@@ -415,9 +449,11 @@ export async function runDoctorInlineMedia(): Promise<number> {
     if (shellUsableHere) {
         console.log(chalk.green('  Shell publishing is available from this terminal for the owning session.'))
     } else if (listenerReachable && !readiness.conditions.credentialAccessible) {
-        console.log(chalk.yellow('  Dedicated display-links listener is reachable, but the session credential is not ready.'))
-    } else if (listenerReachable && !readiness.conditions.credentialAccepted) {
-        console.log(chalk.yellow('  Dedicated display-links listener is reachable, but it does not accept this terminal credential.'))
+        console.log(chalk.yellow('  Display-links listener is reachable, but the session credential is not ready.'))
+    } else if (listenerReachable && readiness.credentialAbsent) {
+        console.log(chalk.yellow('  Display-links listener is reachable. The first publish will initialize the credential, and acceptance is unverified.'))
+    } else if (listenerReachable && readiness.credentialRejected) {
+        console.log(chalk.yellow('  Display-links listener is reachable, but it does not accept this terminal credential.'))
     }
 
     // Core health: hub auth plus a live MCP bridge, a confirmed shell listener, or

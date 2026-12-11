@@ -164,6 +164,8 @@ describe('runDoctorInlineMedia output', () => {
         health?: { ok: boolean, sessionId: string } | 'refuse'
         acceptToken?: string
         rejectCredential?: boolean
+        metadata?: Record<string, unknown>
+        listeners?: Record<string, { health?: { ok: boolean, sessionId: string } | 'refuse', acceptToken?: string }>
     }): void {
         vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
             const url = String(input)
@@ -176,7 +178,7 @@ describe('runDoctorInlineMedia output', () => {
                     session: {
                         id: options.sessionId,
                         active: true,
-                        metadata: {
+                        metadata: options.metadata ?? {
                             flavor: 'pi',
                             name: 'peer-tools-off',
                             hapiDisplayLinksUrl: 'http://127.0.0.1:4555/',
@@ -193,14 +195,21 @@ describe('runDoctorInlineMedia output', () => {
                     }],
                 })
             }
-            if (url === 'http://127.0.0.1:4555/display-links' && method === 'GET') {
-                if (options.health === 'refuse') {
-                    throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4555'), { code: 'ECONNREFUSED' })
+            const listeners = options.listeners ?? {
+                'http://127.0.0.1:4555/display-links': {
+                    health: options.health,
+                    acceptToken: options.acceptToken,
+                },
+            }
+            const listener = listeners[url]
+            if (listener && method === 'GET') {
+                if (listener.health === 'refuse' || (url === 'http://127.0.0.1:4555/display-links' && options.health === 'refuse' && !options.listeners)) {
+                    throw Object.assign(new Error(`connect ECONNREFUSED ${url}`), { code: 'ECONNREFUSED' })
                 }
                 const headers = new Headers(init?.headers)
                 const presented = headers.get('x-hapi-display-links-token')
                 if (presented) {
-                    const expected = options.acceptToken ?? 'terminal-token'
+                    const expected = listener.acceptToken ?? options.acceptToken ?? 'terminal-token'
                     if (options.rejectCredential || presented !== expected) {
                         return new Response(JSON.stringify({ ok: false, error: 'unauthorized' }), { status: 401 })
                     }
@@ -210,7 +219,13 @@ describe('runDoctorInlineMedia output', () => {
                         credential: 'accepted',
                     })
                 }
-                const health = options.health ?? { ok: true, sessionId: options.sessionId }
+                const listenerHealth = listener.health
+                const optionHealth = options.health
+                const health = listenerHealth && typeof listenerHealth === 'object'
+                    ? listenerHealth
+                    : (optionHealth && typeof optionHealth === 'object'
+                        ? optionHealth
+                        : { ok: true, sessionId: options.sessionId })
                 return jsonResponse(health)
             }
             return new Response(`unexpected request: ${url}`, { status: 404 })
@@ -359,6 +374,97 @@ describe('runDoctorInlineMedia output', () => {
         expect(text).toMatch(/advertised/i)
         expect(text).not.toContain('Inline media path available')
         expect(code).not.toBe(0)
+    })
+
+    it('treats an MCP-only session as publishable when the publisher would use hapiMcpUrl', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const cred = withTerminalCredential(sessionId)
+        stubDedicatedOnlySession({
+            sessionId,
+            metadata: {
+                flavor: 'claude',
+                name: 'mcp-only',
+                hapiMcpUrl: 'http://127.0.0.1:4666/',
+            },
+            listeners: {
+                'http://127.0.0.1:4666/display-links': {
+                    health: { ok: true, sessionId },
+                },
+            },
+        })
+
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
+
+            expect(text).toContain('http://127.0.0.1:4666/')
+            expect(text).toContain('Shell publishing is available from this terminal')
+            expect(text).toContain('Inline media path available')
+            expect(code).toBe(0)
+        } finally {
+            restoreHome(cred.home, cred.previousHome)
+        }
+    })
+
+    it('falls back to the MCP listener when the dedicated display-links URL is stale', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const cred = withTerminalCredential(sessionId)
+        stubDedicatedOnlySession({
+            sessionId,
+            metadata: {
+                flavor: 'claude',
+                name: 'stale-dedicated',
+                hapiDisplayLinksUrl: 'http://127.0.0.1:4555/',
+                hapiMcpUrl: 'http://127.0.0.1:4666/',
+            },
+            listeners: {
+                'http://127.0.0.1:4555/display-links': { health: 'refuse' },
+                'http://127.0.0.1:4666/display-links': {
+                    health: { ok: true, sessionId },
+                },
+            },
+        })
+
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
+
+            expect(text).toContain('Shell publishing is available from this terminal')
+            expect(text).toContain('Inline media path available')
+            expect(code).toBe(0)
+        } finally {
+            restoreHome(cred.home, cred.previousHome)
+        }
+    })
+
+    it('does not call a missing credential a rejection', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const previousHome = process.env.HAPI_HOME
+        const home = mkdtempSync(join(tmpdir(), 'hapi-doctor-missing-token-'))
+        mkdirSync(join(home, 'sessions', sessionId), { recursive: true })
+        process.env.HAPI_HOME = home
+        stubDedicatedOnlySession({ sessionId, health: { ok: true, sessionId } })
+
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
+
+            expect(text).toMatch(/reachable/i)
+            expect(text).toMatch(/first publish will initialize the credential/i)
+            expect(text).toMatch(/acceptance is unverified/i)
+            expect(text).not.toMatch(/does not accept this terminal credential/i)
+            expect(text).not.toContain('Inline media path available')
+            expect(text).not.toContain('Shell publishing is available from this terminal')
+            expect(code).not.toBe(0)
+        } finally {
+            restoreHome(home, previousHome)
+        }
     })
 
     it('still reports a missing image helper script when a checkout exists but is incomplete', async () => {
