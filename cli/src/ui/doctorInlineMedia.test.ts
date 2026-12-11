@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -229,6 +230,48 @@ describe('runDoctorInlineMedia output', () => {
         expect(text).toContain('http://127.0.0.1:4555/')
         expect(text).toContain('Inline media path available')
         expect(code).toBe(0)
+    })
+
+    it('uses the Cursor origin chat when HAPI_SESSION_ID names a worker row', async () => {
+        const chatId = '89ed118d-1111-2222-3333-444455556666'
+        const workerId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        process.env.HAPI_CURSOR_ORIGIN_SESSION_ID = chatId
+        process.env.HAPI_SESSION_ID = workerId
+        stubDedicatedOnlySession({ sessionId: chatId, health: { ok: true, sessionId: chatId } })
+
+        const code = await runDoctorInlineMedia()
+        const text = stripAnsi(output.join('\n'))
+
+        expect(text).toContain('http://127.0.0.1:4555/')
+        expect(text).toContain('Inline media path available')
+        expect(code).toBe(0)
+    })
+
+    it('reports listener reachability without claiming publishing when the credential is not ready', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const previousHome = process.env.HAPI_HOME
+        const home = mkdtempSync(join(tmpdir(), 'hapi-doctor-cred-'))
+        process.env.HAPI_HOME = home
+        writeFileSync(join(home, 'sessions'), 'not-a-directory')
+        stubDedicatedOnlySession({ sessionId, health: { ok: true, sessionId } })
+
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
+
+            expect(text).toContain('http://127.0.0.1:4555/')
+            expect(text).toMatch(/reachable/i)
+            expect(text).not.toContain('Inline media path available')
+            expect(text).not.toContain('Shell publishing is available from this terminal')
+            expect(code).not.toBe(0)
+        } finally {
+            if (previousHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = previousHome
+            try { chmodSync(home, 0o700) } catch { /* restore before cleanup */ }
+            rmSync(home, { recursive: true, force: true })
+        }
     })
 
     it('does not treat a mismatched or stale dedicated listener as usable from this terminal', async () => {

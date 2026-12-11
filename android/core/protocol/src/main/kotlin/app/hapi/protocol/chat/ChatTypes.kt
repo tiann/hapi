@@ -582,6 +582,7 @@ class DisplayLinksBlock(
     override var invokedAt: Long?,
     val urls: List<NormalizedAgentContent.DisplayLinkItem>,
     override var meta: JsonElement?,
+    var roundSummary: RoundSummary? = null,
 ) : ChatBlock() {
     override val kind: String get() = "display-links"
 }

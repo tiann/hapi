@@ -159,6 +159,20 @@ describe('CLI entrypoint', () => {
         },
     )
 
+    it('preserves Cursor origin for doctor inline-media so the visible chat stays selected', async () => {
+        getCliArgsMock.mockReturnValue(['doctor', 'inline-media'])
+        await runCli()
+        expect(clearInheritedCursorOriginMock).not.toHaveBeenCalled()
+        expect(runMock).toHaveBeenCalledOnce()
+    })
+
+    it('still clears inherited Cursor origin for other doctor commands', async () => {
+        getCliArgsMock.mockReturnValue(['doctor'])
+        await runCli()
+        expect(clearInheritedCursorOriginMock).toHaveBeenCalledOnce()
+        expect(runMock).toHaveBeenCalledOnce()
+    })
+
     it.each(['unknown', '--yolo', '--resume', 'a prompt'])('rejects %s instead of starting Claude', async (arg) => {
         getCliArgsMock.mockReturnValue([arg])
         resolveCommandMock.mockResolvedValue(null)

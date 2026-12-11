@@ -12,6 +12,7 @@ import { isBunCompiled, projectPath } from '@/projectPath'
 import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
 import { assertValidDisplayLinksHubUrl, buildDisplayLinksToolName } from '@hapi/protocol'
 import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
+import { displayLinksCredentialAccessible } from '@/claude/utils/displayLinksAuth'
 import { probeDisplayLinksPaintBase } from '@/commands/displayLinks'
 
 export type InlineMediaDoctorCheck = {
@@ -316,12 +317,18 @@ export async function runDoctorInlineMedia(): Promise<number> {
     // is usable here only when the owning chat resolves and health confirms it.
     const owningId = resolveDisplayLinksOwningSessionId()
     let shellUsableHere = false
+    let listenerReachable = false
     if (owningId) {
         for (const bridge of withDisplayLinks) {
             if (bridge.id !== owningId || !bridge.hapiDisplayLinksUrl) continue
             try {
                 await probeDisplayLinksPaintBase(bridge.hapiDisplayLinksUrl, owningId)
-                shellUsableHere = true
+                listenerReachable = true
+                // Health proves the listener answers. Publishing also needs the
+                // session credential to be readable or mintable from this home.
+                if (displayLinksCredentialAccessible(owningId)) {
+                    shellUsableHere = true
+                }
                 break
             } catch {
                 // Stale, unreachable, or another session's listener stays advertised only.
@@ -330,6 +337,8 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
     if (shellUsableHere) {
         console.log(chalk.green('  Shell publishing is available from this terminal for the owning session.'))
+    } else if (listenerReachable) {
+        console.log(chalk.yellow('  Dedicated display-links listener is reachable, but the session credential is not ready.'))
     }
 
     // Core health: hub auth plus a live MCP bridge, a confirmed shell listener, or

@@ -1,11 +1,14 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
+    accessSync,
+    constants,
     existsSync,
     linkSync,
     mkdirSync,
     readFileSync,
     renameSync,
     rmSync,
+    statSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs'
@@ -271,6 +274,33 @@ export class DisplayLinksCredentialError extends Error {
     constructor(message: string) {
         super(message)
         this.name = 'DisplayLinksCredentialError'
+    }
+}
+
+/**
+ * True when this process can load the session credential, or mint one if it
+ * is missing. Does not publish a card. An unreadable token or an unwritable
+ * credential directory is not ready.
+ */
+export function displayLinksCredentialAccessible(
+    sessionId: string,
+    homeDir = resolveHapiHomeDir(),
+): boolean {
+    try {
+        const existing = readDisplayLinksToken(sessionId, homeDir)
+        if (existing) return true
+        const dir = dirname(displayLinksTokenPath(sessionId, homeDir))
+        let current = dir
+        while (!existsSync(current)) {
+            const parent = dirname(current)
+            if (parent === current) return false
+            current = parent
+        }
+        if (!statSync(current).isDirectory()) return false
+        accessSync(current, constants.R_OK | constants.W_OK)
+        return true
+    } catch {
+        return false
     }
 }
 

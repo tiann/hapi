@@ -11,6 +11,8 @@ import { printCliHelp } from './help'
  * stranger's chat, while clearing too much only yields a printed refusal that
  * names the variable. Keep this exemption list tiny (mcp + display-links) —
  * do not flip it back into an eleven-flavour allowlist of wrappers.
+ * `doctor inline-media` also keeps the origin: it diagnoses the visible chat
+ * and does not paint.
  */
 const PRESERVE_CURSOR_ORIGIN_COMMANDS = new Set([
     'mcp',
@@ -68,7 +70,8 @@ export async function runCli(): Promise<void> {
     // unless this command is an intentional stamp consumer (mcp / display-links).
     // Static import from dependency-free cursorOriginEnv (not hapiSessionEnv):
     // that module pulls Configuration's module-scope mkdirSync(HAPI_HOME).
-    if (!PRESERVE_CURSOR_ORIGIN_COMMANDS.has(command.name)) {
+    const preserveDoctorOrigin = command.name === 'doctor' && context.commandArgs[0] === 'inline-media'
+    if (!PRESERVE_CURSOR_ORIGIN_COMMANDS.has(command.name) && !preserveDoctorOrigin) {
         clearInheritedCursorOrigin()
     }
 
