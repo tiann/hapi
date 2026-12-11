@@ -459,13 +459,17 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(chalk.yellow('  Display-links listener is reachable, but it does not accept this terminal credential.'))
     }
 
-    // Core health uses the owning session from the shared publish context.
-    // The capped overview is display only and does not decide the exit status.
+    // Link readiness stays on the owning session from the shared publish context.
+    // Image/media availability is a separate diagnostic: an advertised MCP bridge
+    // remains success from an ordinary terminal, and a rejected link credential
+    // does not hide that media path. Overview media presence is not link readiness.
     // Repo shell helper is optional. Shell publishing is independent of MCP media.
     const dedicatedOnly = !owningBridge?.hapiMcpUrl && Boolean(owningBridge?.hapiDisplayLinksUrl)
-    const ok = jwt !== null && !readiness.credentialRejected && (
+    const mediaBridgeAvailable = Boolean(owningBridge?.hapiMcpUrl) || withBridge.length > 0
+    const linkRejectedWithoutMedia = readiness.credentialRejected && !mediaBridgeAvailable
+    const ok = jwt !== null && !linkRejectedWithoutMedia && (
         shellUsableHere
-        || Boolean(owningBridge?.hapiMcpUrl)
+        || mediaBridgeAvailable
     )
 
     if (ok) {
@@ -475,7 +479,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
 
     if (dedicatedOnly) {
         console.log(chalk.yellow('\n⚠ Dedicated display-links listener is advertised — run hapi display-links inside the target wrapped session.\n'))
-    } else if (!owningBridge?.hapiMcpUrl && !owningBridge?.hapiDisplayLinksUrl && !envSessionId) {
+    } else if (!mediaBridgeAvailable && !owningBridge?.hapiDisplayLinksUrl && !envSessionId) {
         console.log(chalk.yellow('\n⚠ No active session with hapiMcpUrl or hapiDisplayLinksUrl — start or resume a remote session first.\n'))
     } else {
         console.log(chalk.red('\n✗ Inline media checks failed — fix items marked ✗ above.\n'))

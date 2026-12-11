@@ -602,6 +602,72 @@ describe('runDoctorInlineMedia output', () => {
         }
     })
 
+    it('reports media availability from an ordinary terminal when an active session has an MCP bridge', async () => {
+        delete process.env.HAPI_SESSION_ID
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        stubDedicatedOnlySession({
+            sessionId,
+            metadata: {
+                flavor: 'claude',
+                name: 'mcp-bridge',
+                hapiMcpUrl: 'http://127.0.0.1:4666/',
+            },
+            listeners: {
+                'http://127.0.0.1:4666/display-links': {
+                    health: { ok: true, sessionId },
+                },
+            },
+        })
+
+        const code = await runDoctorInlineMedia()
+        const text = stripAnsi(output.join('\n'))
+
+        expect(text).toContain('http://127.0.0.1:4666/')
+        expect(text).toContain('Inline media path available')
+        expect(text).not.toContain('No active session with hapiMcpUrl or hapiDisplayLinksUrl')
+        expect(code).toBe(0)
+    })
+
+    it('keeps media availability when the owning link credential is rejected and an MCP bridge is advertised', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const cred = withTerminalCredential(sessionId, 'other-home-token')
+        stubDedicatedOnlySession({
+            sessionId,
+            health: { ok: true, sessionId },
+            acceptToken: 'listener-token',
+            metadata: {
+                flavor: 'claude',
+                name: 'mcp-and-links',
+                hapiMcpUrl: 'http://127.0.0.1:4666/',
+                hapiDisplayLinksUrl: 'http://127.0.0.1:4555/',
+            },
+            listeners: {
+                'http://127.0.0.1:4555/display-links': {
+                    health: { ok: true, sessionId },
+                    acceptToken: 'listener-token',
+                },
+                'http://127.0.0.1:4666/display-links': {
+                    health: { ok: true, sessionId },
+                    acceptToken: 'listener-token',
+                },
+            },
+        })
+
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
+
+            expect(text).toMatch(/does not accept this terminal credential/i)
+            expect(text).toContain('Inline media path available')
+            expect(code).toBe(0)
+        } finally {
+            restoreHome(cred.home, cred.previousHome)
+        }
+    })
+
     it('treats an MCP-only session as publishable when the publisher would use hapiMcpUrl', async () => {
         const sessionId = '89ed118d-1111-2222-3333-444455556666'
         process.env.HAPI_SESSION_ID = sessionId
