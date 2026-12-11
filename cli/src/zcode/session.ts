@@ -11,8 +11,14 @@ type LocalLaunchFailure = {
 };
 
 /**
- * The remote launcher acknowledges a queued message once `session/send` is
- * accepted by the ZCode runtime, so the queue does not acknowledge on dequeue.
+ * Message consumption ACKs follow the shared default wiring: the remote loop's
+ * `commitBatch` dispatch commit point fires `onBatchConsumed` →
+ * `emitMessagesConsumed`, so the hub clears the queued badge as the turn goes
+ * out. (The deferred `acknowledgeMessagesOnDequeue: false` variant was set at
+ * P5 time intending a post-`session/send` ACK, but the launcher never emitted
+ * one — phone-side messages stayed stuck "waiting in queue". The steer path
+ * keeps its own manual `emitMessagesConsumed([localId], { steered: true })`;
+ * reserved rows are taken out of the queue, so the two never double-ack.)
  */
 export class ZcodeSession extends AgentSessionBase<ZcodeMode> {
     readonly startedBy: 'runner' | 'terminal';
@@ -53,8 +59,7 @@ export class ZcodeSession extends AgentSessionBase<ZcodeMode> {
             }),
             permissionMode: opts.permissionMode,
             model: opts.model,
-            effort: opts.effort,
-            acknowledgeMessagesOnDequeue: false
+            effort: opts.effort
         });
 
         this.startedBy = opts.startedBy;

@@ -388,6 +388,17 @@ describe('zcodeRemoteLauncher fork/compact/usage', () => {
         }
     })
 
+    it('acks the dispatched batch to the hub so the queued badge clears', async () => {
+        const { client, stop } = await startTurn()
+        try {
+            // The queue's onBatchConsumed → emitMessagesConsumed wiring fires
+            // at commitBatch (dispatch commit point), before the prompt runs.
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']))
+        } finally {
+            await stop()
+        }
+    })
+
     it('forks at a mapped message boundary', async () => {
         const { client, stop } = await startTurn()
         try {
