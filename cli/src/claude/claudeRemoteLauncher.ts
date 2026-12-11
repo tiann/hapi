@@ -571,6 +571,18 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 // tracked fields on top of the last delivered mode's
                 // process-affecting ones, so a rewind or crash cannot strip
                 // the launch configuration.
+                // Reconstitute before deriveSpawnArgs: a bound fork child whose
+                // transcript is missing must materialize (or soft-fail) before
+                // we decide whether --fork-session is still pending. Deriving
+                // first keeps forkSession:true after a successful rebuild.
+                const { maybeReconstituteClaudeTranscriptBeforeLaunch } = await import('./ensureClaudeColdResume');
+                await maybeReconstituteClaudeTranscriptBeforeLaunch({
+                    api: session.api,
+                    hapiSessionId: session.client.sessionId,
+                    agentSessionId: session.sessionId,
+                    claudeArgs: session.claudeArgs,
+                    workingDirectory: session.path
+                });
                 // Spawn-time boundary derivation (deriveSpawnArgs): the
                 // durable rewind intent plus a fresh transcript evaluation
                 // decide the boundary; a fork-at-message request's boundary

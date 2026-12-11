@@ -30,11 +30,40 @@ function isInterruptMarker(message: RawJSONLines): boolean {
 }
 
 export async function claudeLocalLauncher(session: Session): Promise<'switch' | 'exit'> {
+    // Restore a missing transcript before the scanner seeds its cursor. Writing
+    // after start() would make the next scan forward reconstituted history as
+    // brand-new hub messages (no localId / no uuid dedupe on the socket path).
+    const {
+        maybeReconstituteClaudeTranscriptBeforeLaunch,
+        resolveColdResumeAgentSessionId
+    } = await import('./ensureClaudeColdResume');
+    const cold = await maybeReconstituteClaudeTranscriptBeforeLaunch({
+        api: session.api,
+        hapiSessionId: session.client.sessionId,
+        agentSessionId: session.sessionId,
+        claudeArgs: session.claudeArgs,
+        workingDirectory: session.path
+    });
+
     const toolResultImages = new ClaudeToolResultImages();
+
+    // Seed from an argument-only resume UUID when cold resume found or rebuilt
+    // the transcript (including terminal-only history with no web prompt ids,
+    // and remote→local switch after a prior recovery left the file present).
+    // Fork resumes keep null until the child materializes. Unmanaged native
+    // import without a cold-resume hit still leaves the scanner unseeded.
+    const forkResume = Boolean(session.claudeArgs?.includes('--fork-session'))
+    const resumeId = resolveColdResumeAgentSessionId(session.sessionId, session.claudeArgs)
+    const coldResumeHit = cold?.status === 'reconstituted' || cold?.status === 'present'
+    const scannerSessionId = forkResume
+        ? session.sessionId
+        : (session.sessionId
+            ?? (coldResumeHit ? resumeId : null)
+            ?? null)
 
     // Create scanner
     const scanner = await createSessionScanner({
-        sessionId: session.sessionId,
+        sessionId: scannerSessionId,
         workingDirectory: session.path,
         onMessage: (message) => {
             session.localPermissionBridge.onTranscript(message);
