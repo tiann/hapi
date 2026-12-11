@@ -233,6 +233,8 @@ export function SessionRowSummary(props: {
         imported: importedAt !== null,
         showStoppedTime,
         active: s.active,
+        activeAt: s.activeAt,
+        updatedAt: s.updatedAt,
     })
     const timeStamp = getSessionTimeStamp(s, importedAt, showStoppedTime)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
@@ -409,10 +411,10 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                     {(showAge && visibleAge) || trailingClassName ? (
-                        <div className={`ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 overflow-visible text-xs ${trailingClassName ?? ''}`}>
+                        <div className={`ml-auto flex min-w-0 max-w-[40%] flex-nowrap items-center justify-end gap-2 overflow-hidden text-xs ${trailingClassName ?? ''}`}>
                             {showAge && visibleAge ? (
                                 <span
-                                    className={`shrink-0 translate-y-[0.5px] whitespace-nowrap tabular-nums ${
+                                    className={`min-w-0 truncate translate-y-[0.5px] tabular-nums ${
                                         emphasizeUnread ? 'font-semibold text-[var(--app-link)]' : 'text-[var(--app-hint)]'
                                     }`}
                                     title={timeTitle}
@@ -424,6 +426,70 @@ export function SessionRowSummary(props: {
                             ) : null}
                         </div>
                     ) : null}
+                </div>
+                {/* Later flat-mode parent chip belongs on this line.
+                    Budget: SESSION_ROW_PARENT_AFFORDANCE_REM. Do not reserve
+                    that width until the chip exists. Path/todos stay on the
+                    second line; job meter and search excerpt render below. */}
+                <div
+                    className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs"
+                    data-parent-affordance-rem={SESSION_ROW_PARENT_AFFORDANCE_REM}
+                >
+                    {blocked && blockedLabel ? (
+                        <span
+                            data-testid="session-blocked-chip"
+                            className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
+                                blocked.stale
+                                    ? 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                    : sessionBlockedIsError(blocked)
+                                        ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
+                                        : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
+                            }`}
+                            title={blocked.note ?? blockedLabel}
+                            aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
+                        >
+                            {blockedLabel}
+                        </span>
+                    ) : null}
+                    {projectLabel || machineLabel ? (
+                        <div className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
+                            {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
+                        </div>
+                    ) : showPath || worktreeLabel ? (
+                        <div
+                            className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]"
+                            title={worktreeLabel
+                                ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
+                                : undefined}
+                        >
+                            {worktreeLabel ?? s.metadata?.path ?? s.id}
+                        </div>
+                    ) : (
+                        <div className="min-w-0 flex-1" />
+                    )}
+                    <div className="ml-auto flex min-w-0 max-w-[45%] shrink-0 flex-nowrap items-center justify-end gap-2 overflow-hidden text-xs">
+                        {todoProgress ? (
+                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
+                                <BulbIcon className="h-3 w-3" />
+                                {todoProgress.completed}/{todoProgress.total}
+                            </span>
+                        ) : null}
+                        {/* The blocked chip already names the reason; repeating
+                            "pending N" here just crowds the title out of a narrow row. */}
+                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
+                            <span className="shrink-0 text-[var(--app-badge-warning-text)]">
+                                {t('session.item.pending')} {s.pendingRequestsCount}
+                            </span>
+                        ) : null}
+                        {primaryPrRef && showPrChip ? (
+                            <SessionPrChip
+                                refs={s.metadata?.externalRefs}
+                                displayProfile={prChipDisplay}
+                                nowMs={prNowMs}
+                                interactive={false}
+                            />
+                        ) : null}
+                    </div>
                 </div>
                 {attachedJob && jobProgressLabel ? (
                     <div
@@ -513,69 +579,6 @@ export function SessionRowSummary(props: {
                         ) : null}
                     </div>
                 ) : null}
-                {/* Later flat-mode parent chip belongs on this line.
-                    Budget: SESSION_ROW_PARENT_AFFORDANCE_REM. Do not reserve
-                    that width until the chip exists. */}
-                <div
-                    className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs"
-                    data-parent-affordance-rem={SESSION_ROW_PARENT_AFFORDANCE_REM}
-                >
-                    {blocked && blockedLabel ? (
-                        <span
-                            data-testid="session-blocked-chip"
-                            className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
-                                blocked.stale
-                                    ? 'border-[var(--app-border)] text-[var(--app-hint)]'
-                                    : sessionBlockedIsError(blocked)
-                                        ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
-                                        : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
-                            }`}
-                            title={blocked.note ?? blockedLabel}
-                            aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
-                        >
-                            {blockedLabel}
-                        </span>
-                    ) : null}
-                    {projectLabel || machineLabel ? (
-                        <div className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
-                            {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
-                        </div>
-                    ) : showPath || worktreeLabel ? (
-                        <div
-                            className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]"
-                            title={worktreeLabel
-                                ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
-                                : undefined}
-                        >
-                            {worktreeLabel ?? s.metadata?.path ?? s.id}
-                        </div>
-                    ) : (
-                        <div className="min-w-0 flex-1" />
-                    )}
-                    <div className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2 overflow-visible text-xs">
-                        {todoProgress ? (
-                            <span className="flex shrink-0 items-center gap-1 text-[var(--app-hint)]">
-                                <BulbIcon className="h-3 w-3" />
-                                {todoProgress.completed}/{todoProgress.total}
-                            </span>
-                        ) : null}
-                        {/* The blocked chip already names the reason; repeating
-                            "pending N" here just crowds the title out of a narrow row. */}
-                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
-                            <span className="shrink-0 text-[var(--app-badge-warning-text)]">
-                                {t('session.item.pending')} {s.pendingRequestsCount}
-                            </span>
-                        ) : null}
-                        {primaryPrRef && showPrChip ? (
-                            <SessionPrChip
-                                refs={s.metadata?.externalRefs}
-                                displayProfile={prChipDisplay}
-                                nowMs={prNowMs}
-                                interactive={false}
-                            />
-                        ) : null}
-                    </div>
-                </div>
             </div>
         </div>
     )

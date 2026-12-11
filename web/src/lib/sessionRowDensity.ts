@@ -25,13 +25,32 @@ export const SESSION_ROW_PARENT_AFFORDANCE_REM = 1.75
 
 export type SessionRowTimeReferent = 'lastActivity' | 'stoppedAt' | 'importedFromCodex'
 
+/**
+ * Absolute calendar labels from formatSessionListDate (`YYYY/MM/DD`).
+ * Prefixing those with "stopped"/"imported" wastes the age column.
+ */
+export function isSessionRowAbsoluteDateLabel(label: string): boolean {
+    return /^\d{4}\/\d{2}\/\d{2}$/.test(label)
+}
+
 export function sessionRowTimeReferent(opts: {
     imported: boolean
     showStoppedTime: boolean
     active: boolean
+    /** Last connected/stop stamp. Used with updatedAt when Active-first. */
+    activeAt?: number | null
+    /** Last update stamp. Used with activeAt when Active-first. */
+    updatedAt?: number | null
 }): SessionRowTimeReferent {
     if (opts.imported) return 'importedFromCodex'
-    if (opts.showStoppedTime && !opts.active) return 'stoppedAt'
+    if (opts.showStoppedTime && !opts.active) {
+        // getStoppedSessionTime uses max(activeAt, updatedAt). Name the field
+        // that actually won so a post-stop update is not labeled "stopped".
+        const activeAt = opts.activeAt ?? 0
+        const updatedAt = opts.updatedAt ?? 0
+        if (updatedAt > activeAt) return 'lastActivity'
+        return 'stoppedAt'
+    }
     return 'lastActivity'
 }
 
@@ -49,7 +68,8 @@ export function shouldShowSessionRowAge(opts: {
 
 /**
  * Visible age text names its referent when that referent is not last activity.
- * Last activity stays bare (`23h`). Hover titles remain the detail layer.
+ * Last activity stays bare (`23h`). Absolute dates stay bare too — the tooltip
+ * still names the referent. Hover titles remain the detail layer.
  */
 export function sessionRowVisibleAge(opts: {
     referent: SessionRowTimeReferent
@@ -57,6 +77,9 @@ export function sessionRowVisibleAge(opts: {
     importAgeAlreadyNamed: boolean
     t: (key: string, params?: Record<string, string | number>) => string
 }): string {
+    if (isSessionRowAbsoluteDateLabel(opts.relativeLabel)) {
+        return opts.relativeLabel
+    }
     if (opts.referent === 'stoppedAt') {
         return opts.t('session.time.visible.stopped', { time: opts.relativeLabel })
     }

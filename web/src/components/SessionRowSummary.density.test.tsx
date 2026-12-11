@@ -49,24 +49,33 @@ describe('SessionRowSummary density', () => {
         expect(title.className).toContain('truncate')
     })
 
-    it('does not truncate the relative age', () => {
+    it('bounds the relative age so a long stop label cannot starve the title', () => {
         render(
             <I18nProvider>
                 <SessionRowSummary session={makeSummary({ thinking: false })} />
             </I18nProvider>
         )
         const age = screen.getByTestId('session-row-age')
-        expect(age.className).not.toContain('truncate')
-        expect(age.className).toContain('shrink-0')
+        expect(age.className).toContain('truncate')
+        expect(age.className).toContain('min-w-0')
+        expect(age.className).not.toContain('shrink-0')
         expect(age.getAttribute('title') ?? '').toMatch(/Last activity/)
         expect(age).toHaveAttribute('data-time-referent', 'lastActivity')
+        const trailing = age.parentElement
+        expect(trailing?.className ?? '').toMatch(/max-w-\[40%\]/)
     })
 
     it('labels stop time when a stopped row is ordered by it', () => {
+        const stoppedAt = Date.now() - 23 * 60 * 60_000
         render(
             <I18nProvider>
                 <SessionRowSummary
-                    session={makeSummary({ active: false, thinking: false })}
+                    session={makeSummary({
+                        active: false,
+                        thinking: false,
+                        activeAt: stoppedAt,
+                        updatedAt: stoppedAt,
+                    })}
                     showStoppedTime
                 />
             </I18nProvider>
@@ -79,6 +88,29 @@ describe('SessionRowSummary density', () => {
         expect(age.textContent ?? '').not.toMatch(/ago/)
     })
 
+    it('labels a post-stop update as last activity, not stop time', () => {
+        const stoppedAt = Date.now() - 6 * 60 * 60_000
+        const updatedAt = Date.now() - 5 * 60_000
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        active: false,
+                        thinking: false,
+                        activeAt: stoppedAt,
+                        updatedAt,
+                    })}
+                    showStoppedTime
+                />
+            </I18nProvider>
+        )
+        const age = screen.getByTestId('session-row-age')
+        expect(age).toHaveAttribute('data-time-referent', 'lastActivity')
+        expect(age.textContent ?? '').toMatch(/^5m$/)
+        expect(age.textContent ?? '').not.toMatch(/stopped/)
+        expect(age.getAttribute('title') ?? '').toMatch(/Last activity/)
+    })
+
     it('keeps last-activity ages bare on an active row', () => {
         render(
             <I18nProvider>
@@ -88,8 +120,27 @@ describe('SessionRowSummary density', () => {
         expect(screen.getByTestId('session-row-age').textContent).toBe('23h')
     })
 
-    it('names import age in the visible text when the import label would otherwise be bare', () => {
-        render(
+    it('names recent import ages and leaves absolute import dates bare', () => {
+        const { rerender } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        metadata: {
+                            path: '/demo/status',
+                            name: 'upstream issue/pr discovery with a long title',
+                            flavor: 'codex',
+                            codexImportedAt: Date.now() - 3 * 60 * 60_000,
+                        },
+                    })}
+                />
+            </I18nProvider>
+        )
+        let age = screen.getByTestId('session-row-age')
+        expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
+        expect(age.textContent ?? '').toMatch(/imported from Codex/i)
+
+        rerender(
             <I18nProvider>
                 <SessionRowSummary
                     session={makeSummary({
@@ -104,9 +155,10 @@ describe('SessionRowSummary density', () => {
                 />
             </I18nProvider>
         )
-        const age = screen.getByTestId('session-row-age')
+        age = screen.getByTestId('session-row-age')
         expect(age).toHaveAttribute('data-time-referent', 'importedFromCodex')
-        expect(age.textContent ?? '').toMatch(/^imported /)
+        expect(age.textContent ?? '').toMatch(/^\d{4}\/\d{2}\/\d{2}$/)
+        expect(age.getAttribute('title') ?? '').toMatch(/Imported from Codex/i)
     })
 
     it('hides the age while a turn is running unless unread', () => {
@@ -141,6 +193,36 @@ describe('SessionRowSummary density', () => {
         expect(meta?.querySelector('[data-testid="session-row-age"]')).toBeNull()
         expect(meta?.textContent ?? '').toContain('0/1')
         expect(container.querySelector('.session-row-header [data-testid="session-row-age"]')).not.toBeNull()
+    })
+
+    it('keeps metadata on the second line above the job meter and search excerpt', () => {
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        attachedJob: {
+                            key: 'batch',
+                            label: 'import batch',
+                            status: 'running',
+                            heartbeatAt: Date.now(),
+                            startedAt: Date.now() - 60_000,
+                            updatedAt: Date.now(),
+                        },
+                        attachedJobUpdatedAt: Date.now(),
+                    })}
+                    contentSnippet="matched search text"
+                />
+            </I18nProvider>
+        )
+        const header = container.querySelector('.session-row-header')
+        const meta = container.querySelector('.session-row-meta')
+        const job = container.querySelector('[data-testid="attached-job-progress-bar"]')
+        const excerpt = container.querySelector('.line-clamp-2')
+        expect(header && meta && job && excerpt).toBeTruthy()
+        expect(header!.compareDocumentPosition(meta!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        expect(meta!.compareDocumentPosition(job!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        expect(job!.compareDocumentPosition(excerpt!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
     it('still shows incomplete todo progress', () => {

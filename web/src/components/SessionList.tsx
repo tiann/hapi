@@ -2403,9 +2403,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     <div
                         data-testid="session-pr-chip-wrap"
                         className="session-row-refs flex shrink-0 items-center pr-2"
-                        style={hasQuickAction
-                            ? { paddingRight: 'calc(var(--session-row-action-span, 2rem) + 0.5rem)' }
-                            : undefined}
                     >
                         <SessionPrChip
                             refs={s.metadata?.externalRefs}

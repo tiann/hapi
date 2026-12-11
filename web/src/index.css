@@ -496,6 +496,10 @@ html:has(.chat-scroll-y) #root {
 }
 .session-row-title {
     flex-basis: 55%;
+    min-width: 12rem;
+}
+.session-row-trailing {
+    max-width: 40%;
 }
 .session-row-refs {
     display: flex;
@@ -503,12 +507,15 @@ html:has(.chat-scroll-y) #root {
     align-items: center;
 }
 .session-list-row > .session-row-refs {
+    /* Pin to the metadata line (title + gap), not the bottom of a tall
+       control that also holds a job meter or search excerpt. */
     grid-column: 1;
     grid-row: 1;
-    justify-self: end;
-    align-self: end;
-    margin: 0 0.5rem 0.45rem 0;
+    position: absolute;
+    top: calc(0.5rem + 1.25rem + 0.125rem);
+    right: 0.5rem;
     z-index: 1;
+    margin: 0;
 }
 .session-list-row > [data-testid="session-group-summary"] {
     grid-column: 1;
@@ -534,7 +541,7 @@ html:has(.chat-scroll-y) #root {
     }
     .session-row-title {
         flex: 1 1 auto;
-        min-width: 0;
+        min-width: 12rem;
         max-width: 100%;
     }
 }

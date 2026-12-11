@@ -100,10 +100,42 @@ describe('SessionList row density', () => {
         const chip = await screen.findByTestId('session-pr-chip')
         const wrap = screen.getByTestId('session-pr-chip-wrap')
         expect(wrap.className).toContain('session-row-refs')
+        expect(wrap.style.paddingRight).toBe('')
         expect(chip.closest('button')).toBeNull()
         expect(chip.closest('.session-list-row')).toHaveAttribute('data-ref-chips', 'pr')
         fireEvent.click(chip)
         expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('does not pad the metadata PR chip for title-line archive actions', async () => {
+        renderWithProviders(
+            <SessionList
+                sessions={[makeSession({
+                    id: 'active-pr',
+                    active: true,
+                    pinned: true,
+                    metadata: {
+                        path: '/tmp/density',
+                        name: 'Active pinned pull request session',
+                        flavor: 'codex',
+                        externalRefs: [prRef]
+                    }
+                })]}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                renderHeader={false}
+                api={null}
+            />
+        )
+
+        const wrap = await screen.findByTestId('session-pr-chip-wrap')
+        const row = wrap.closest('.session-list-row')
+        expect(row).toHaveAttribute('data-quick-action-count', '2')
+        expect(wrap.style.paddingRight).toBe('')
+        expect(wrap.style.paddingRight).not.toContain('session-row-action-span')
     })
 
     it('keeps the group summary under the leader and the member indent', async () => {

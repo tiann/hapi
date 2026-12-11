@@ -27,6 +27,8 @@ describe('sessionRowDensity width budget', () => {
         expect(css).toContain('container-name: session-row')
         expect(css).toContain('@container session-row (max-width: 32rem)')
         expect(css).toContain('flex-basis: 55%')
+        expect(css).toContain(`min-width: ${SESSION_ROW_TITLE_MIN_REM}rem`)
+        expect(css).toMatch(/\.session-row-trailing[\s\S]*max-width:\s*40%/)
     })
 
     it('reserves grouping indent and a future flat-mode parent affordance', () => {
@@ -61,11 +63,25 @@ describe('sessionRowDensity relative time', () => {
             imported: false,
             showStoppedTime: true,
             active: false,
+            activeAt: 1_000,
+            updatedAt: 900,
         })).toBe('stoppedAt')
         expect(sessionRowTimeReferent({
             imported: false,
             showStoppedTime: true,
             active: true,
+            activeAt: 1_000,
+            updatedAt: 1_100,
+        })).toBe('lastActivity')
+    })
+
+    it('uses last activity when a post-stop update is later than the stop', () => {
+        expect(sessionRowTimeReferent({
+            imported: false,
+            showStoppedTime: true,
+            active: false,
+            activeAt: 1_000,
+            updatedAt: 2_000,
         })).toBe('lastActivity')
     })
 
@@ -96,6 +112,12 @@ describe('sessionRowDensity relative time', () => {
             t,
         })).toBe('stopped 23h')
         expect(sessionRowVisibleAge({
+            referent: 'stoppedAt',
+            relativeLabel: '2026/12/04',
+            importAgeAlreadyNamed: false,
+            t,
+        })).toBe('2026/12/04')
+        expect(sessionRowVisibleAge({
             referent: 'importedFromCodex',
             relativeLabel: 'imported from Codex 3h',
             importAgeAlreadyNamed: true,
@@ -107,6 +129,12 @@ describe('sessionRowDensity relative time', () => {
             importAgeAlreadyNamed: false,
             t,
         })).toBe('imported 2w')
+        expect(sessionRowVisibleAge({
+            referent: 'importedFromCodex',
+            relativeLabel: '2026/11/01',
+            importAgeAlreadyNamed: false,
+            t,
+        })).toBe('2026/11/01')
     })
 
     it('hides the age while a turn is running unless the row is unread', () => {
