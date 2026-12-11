@@ -467,7 +467,14 @@ boot → ping-peer 2135e067 注册 ✓ → send "PHONGOK" → 往返 ✓(+[USAGE
 - 实现:backend 6 方法 + turn-started 事件喂 turnActive;launcher `/goal` 拦截(show/set/replace/clear/pause/resume)+ control-turn 等待 + **diff 发射 `thread_goal_updated`/`thread_goal_cleared`**(web SessionStatusPanel goal 区消费)+ 每 turn 后 goal 轮询 + steer 守卫
 - 活体:ping-peer `/goal` → "[GOAL] No goal is set" ✓;`/goal Ship the parity matrix` → "Goal active" ✓ → **control turn 真跑**(模型朝目标干活,Bash 权限请求每 10s 重排队等手机审批)
 - 测试:110 passed | 2 skipped,tsc 0
-- 小缺口( cosmetic):goal control turn 不走 prompt 路径 → hub thinking 态不置(busy 显示 idle)
+- 小缺口(cosmetic):goal control turn 不走 prompt 路径 → hub thinking 态不置(busy 显示 idle)——**G2.5 已修**(turn-started 喂 turnActive)
+
+### G2 批次:rewind + title sync + turn 加固(a8d40fd 后续)
+- **G2 Rewind**:`RewindConversation {messageLocalId}` → 边界索引 → `fork@message` → 指针重指向 → `{success:true, truncateFromLocalId}`(hub 截断转录);未映射 → **`ambiguous_native_boundary_fork_safe`** → web 自动转 fork 对话框(useForkFlow 契约);busy 守卫
+- **G-title**:探针发现 **envelope 家族就在 wire 上**(`session/event` payload.type = turn.started/completed/session.titleUpdated;BLr `{previousTitle, source, title}`)→ backend `onTitle`(双形态)→ launcher 写 `metadata.summary`(name/titleLocked/acpManualTitle 锁语义)+ 去重
+- **G2.5 turn 加固**:turn-started 事件喂 turnActive;setGoal startedTurn → turnActive;**goal control turn 可链式**(探针:turn-completed 后秒接下一个 turn-started)→ waitForTurnEnd 3s 空闲宽限;`subscribeAndSend` **-32010 busy-wait 重试**(任何面发起的 turn 期间 send 不再直接失败)
+- **G3 plumbing**:`usage/stats` = sessionStore 跨会话聚合(totals/turnTotals/toolTotals/models/tools,range+timeZone)→ backend `getUsageStats`;web settings/usage 走 UsageQuery provider 模板(enum ['claude','codex','kimi'])——zcode 接入排队
+- 测试:118 passed | 2 skipped,tsc 0(backend +4、launcher +4)
 
 ---
 

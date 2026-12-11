@@ -72,6 +72,8 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     private lastSubagentDigest: string | null = null;
     /** Last emitted goal JSON, for diff-based thread_goal_updated emits. */
     private lastGoalEmitJson: string | null = null;
+    /** Last applied native title, for dedupe. */
+    private lastTitle: string | null = null;
 
     constructor(session: ZcodeSession, opts: { model?: string }) {
         super(process.env.DEBUG ? session.logPath : undefined);
@@ -153,6 +155,19 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                     'system',
                 );
             }
+        });
+
+        // Native title sync: ZCode generates session titles (titleUpdated
+        // envelope family). Mirror the ACP convention — never overwrite a
+        // user `name`, a title lock, or a manual MCP title.
+        backend.onTitle((title) => {
+            if (title === this.lastTitle) return;
+            this.lastTitle = title;
+            session.client.updateMetadata((metadata) => {
+                if (metadata.name?.trim() || metadata.titleLocked || metadata.acpManualTitle) return metadata;
+                return { ...metadata, summary: { text: title, updatedAt: Date.now() } };
+            });
+            this.messageBuffer.addMessage(`[TITLE] ${title}`, 'system');
         });
 
         const zcodeMcpServers = toMcpServerStdio(mcpServers);
@@ -582,6 +597,46 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
             }
             return {};
         });
+
+        // G2 rewind: ZCode has no in-place wire rewind — the codex precedent
+        // is "fork at the message instead". The hub truncates the transcript
+        // from the boundary localId; the native session re-points to the
+        // boundary fork. An unmapped boundary answers
+        // `ambiguous_native_boundary_fork_safe`, which the web turns into the
+        // fork dialog at the same boundary.
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (raw: unknown) => {
+            const parsed = (raw ?? {}) as { messageLocalId?: unknown };
+            const backend = this.backend;
+            const currentSessionId = this.zcodeSessionId;
+            const messageLocalId = typeof parsed.messageLocalId === 'string' ? parsed.messageLocalId : '';
+            if (!messageLocalId) {
+                return { success: false as const, error: 'Rewind requires a message boundary', outcome: 'rejected' as const };
+            }
+            if (!backend || !currentSessionId) {
+                return { success: false as const, error: 'No active ZCode session', outcome: 'rejected' as const };
+            }
+            if (this.steerTarget) {
+                return { success: false as const, error: 'Session is busy', outcome: 'rejected' as const };
+            }
+            const messageId = backend.findBoundaryMessageId(messageLocalId);
+            if (!messageId) {
+                return {
+                    success: false as const,
+                    error: 'No native history point for this message',
+                    code: 'ambiguous_native_boundary_fork_safe' as const,
+                    outcome: 'rejected' as const,
+                };
+            }
+            const result = await backend.forkSession(currentSessionId, { kind: 'message', messageId });
+            if (!result.forkedSessionId) {
+                return { success: false as const, error: 'Fork returned no forkedSessionId', outcome: 'rejected' as const };
+            }
+            logger.debug(`[zcode-remote] Rewound at ${messageLocalId} → fork ${result.forkedSessionId}`);
+            this.zcodeSessionId = result.forkedSessionId;
+            session.onSessionFound(result.forkedSessionId);
+            this.messageBuffer.addMessage('[REWIND] Session rewound at message boundary', 'system');
+            return { success: true as const, truncateFromLocalId: messageLocalId };
+        });
     }
 
     /** `/compact` special command → native `session/compact`. */
@@ -667,9 +722,19 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         while (Date.now() - t0 < 8_000 && !backend.isTurnActive()) {
             await new Promise((resolve) => setTimeout(resolve, 250));
         }
-        // Phase 2: wait for the turn to end.
-        while (Date.now() - t0 < budgetMs && backend.isTurnActive()) {
-            await new Promise((resolve) => setTimeout(resolve, 1_000));
+        // Phase 2: wait for the turn to end, tolerating short gaps between
+        // chained goal-continuation turns (probe-verified: turn-completed can
+        // be followed by another turn-started a second later).
+        const t1 = Date.now();
+        let idleMs = 0;
+        while (Date.now() - t1 < budgetMs) {
+            if (backend.isTurnActive()) {
+                idleMs = 0;
+            } else {
+                idleMs += 500;
+                if (idleMs >= 3_000) break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 500));
         }
     }
 

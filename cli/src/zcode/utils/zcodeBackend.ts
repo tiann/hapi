@@ -97,6 +97,7 @@ export class ZCodeSdkBackend implements AgentBackend {
     private steerEventHandler:
         | ((kind: 'queued' | 'drained', payload: ZCodeSteerQueuedPayload | ZCodeSteerDrainedPayload) => void)
         | null = null
+    private titleHandler: ((title: string, source?: string) => void) | null = null
 
     constructor(options: ZCodeSdkBackendOptions) {
         this.options = options
@@ -171,15 +172,24 @@ export class ZCodeSdkBackend implements AgentBackend {
             case 'session/event': {
                 const payload = params.payload as Parameters<typeof convertZCodeEvent>[0] | undefined
                 if (!payload) return
-                // Envelope family: steer events can ride inside session/event
-                // payloads (typed `type`) alongside the kind-discriminated
-                // conversation stream.
+                // Envelope family: steer/title events can ride inside
+                // session/event payloads (typed `type`) alongside the
+                // kind-discriminated conversation stream.
                 const envelopeType = typeof payload.type === 'string' ? payload.type : undefined
                 if (envelopeType === 'turn.steerQueued' || envelopeType === 'turn.steerDrained') {
                     this.handleSteerEnvelope(
                         envelopeType === 'turn.steerQueued' ? 'queued' : 'drained',
                         payload as ZCodeSteerQueuedPayload & ZCodeSteerDrainedPayload,
                     )
+                    return
+                }
+                if (envelopeType === 'session.titleUpdated') {
+                    this.handleTitleEvent(payload)
+                    return
+                }
+                // Kindless title family (title + previousTitle present).
+                if (typeof payload.title === 'string' && payload.title && payload.previousTitle !== undefined) {
+                    this.handleTitleEvent(payload)
                     return
                 }
                 for (const message of convertZCodeEvent(payload)) {
@@ -322,14 +332,23 @@ export class ZCodeSdkBackend implements AgentBackend {
     }
 
     /**
-     * Subscribe + send. If the app-server unloaded this session while idle
-     * (`-32004 runtimeNotReady`), re-materialize it with `session/resume` and
-     * retry once.
+     * Subscribe + send. Two recovery paths:
+     *  - `-32010` (a turn is already running — wire-started, goal control, or
+     *    another surface): wait the turn out, then retry once.
+     *  - `-32004 runtimeNotReady` (idle unload): re-materialize with
+     *    `session/resume`; a cold-evicted session reports "Session not
+     *    found" and gets recreated in the same workspace.
      */
     private async subscribeAndSend(sessionId: string, text: string): Promise<void> {
         try {
             await this.sendOnce(sessionId, text)
         } catch (error) {
+            if (isPromptRunning(error)) {
+                logger.debug(`[zcode] Session ${sessionId} has a running turn; waiting it out`)
+                await this.waitForIdleTurn()
+                await this.sendOnce(sessionId, text)
+                return
+            }
             if (!isRuntimeNotReady(error)) throw error
             logger.debug(`[zcode] Session ${sessionId} runtime not ready (idle unload); resuming`)
             try {
@@ -343,6 +362,14 @@ export class ZCodeSdkBackend implements AgentBackend {
                 sessionId = await this.recreateSession()
             }
             await this.sendOnce(sessionId, text)
+        }
+    }
+
+    /** Wait out a running turn (event-tracked via turn-started/completed). */
+    private async waitForIdleTurn(budgetMs = 300_000): Promise<void> {
+        const t0 = Date.now()
+        while (this.turnActive && Date.now() - t0 < budgetMs) {
+            await new Promise((resolve) => setTimeout(resolve, 1_000))
         }
     }
 
@@ -454,9 +481,35 @@ export class ZCodeSdkBackend implements AgentBackend {
         this.steerEventHandler = handler
     }
 
+    /**
+     * Register a callback for native session-title updates (`session.titleUpdated`
+     * envelopes and the kindless title family). Probe-verified shape:
+     * `{messageID?, previousTitle, source: default|first_input|generated|custom, title}`.
+     */
+    onTitle(handler: ((title: string, source?: string) => void) | null): void {
+        this.titleHandler = handler
+    }
+
+    private handleTitleEvent(payload: Record<string, unknown>): void {
+        const title = typeof payload.title === 'string' ? payload.title : null
+        if (!title) return
+        const source = typeof payload.source === 'string' ? payload.source : undefined
+        this.titleHandler?.(title, source)
+    }
+
     /** Cumulative session usage (probe-verified result shape). */
     async getUsage(sessionId: string): Promise<ZCodeUsageResult> {
         return this.transport.request('session/usage', { sessionId })
+    }
+
+    /**
+     * Cross-session usage aggregation (sessionStore-backed): totals/turnTotals/
+     * toolTotals/models/tools for a range ('1d'|'7d'|'30d'|'90d'|'all') and
+     * time zone. The web settings/usage page integration is a follow-up (the
+     * UsageQuery agent enum is provider-template based).
+     */
+    async getUsageStats(range = '30d', timeZone = 'UTC'): Promise<Record<string, unknown>> {
+        return this.transport.request('usage/stats', { range, timeZone })
     }
 
     /** Fork the session from a checkpoint (default: latest). Re-points currentSessionId. */
@@ -516,12 +569,16 @@ export class ZCodeSdkBackend implements AgentBackend {
 
     /** Set the goal objective. Starts a control turn (`startedTurn`). */
     async setGoal(sessionId: string, objective: string): Promise<ZCodeGoalResult> {
-        return this.goalAction(sessionId, 'set', objective)
+        const res = await this.goalAction(sessionId, 'set', objective)
+        if (res.startedTurn) this.turnActive = true
+        return res
     }
 
     /** Replace the goal objective (same control-turn semantics as set). */
     async replaceGoal(sessionId: string, objective: string): Promise<ZCodeGoalResult> {
-        return this.goalAction(sessionId, 'replace', objective)
+        const res = await this.goalAction(sessionId, 'replace', objective)
+        if (res.startedTurn) this.turnActive = true
+        return res
     }
 
     async clearGoal(sessionId: string): Promise<ZCodeGoalResult> {

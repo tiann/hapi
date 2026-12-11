@@ -28,6 +28,7 @@ const harness = vi.hoisted(() => ({
     boundaryMap: new Map<string, string>(),
     goalCalls: [] as Array<{ action: string; objective?: string }>,
     goalTarget: null as Record<string, unknown> | null,
+    titleHandler: null as ((title: string, source?: string) => void) | null,
 }))
 
 vi.mock('./utils/zcodeBackend', () => ({
@@ -60,6 +61,9 @@ function makeBackend() {
         onSessionRecreated(): void {},
         onSteerEvent(handler: (kind: string, payload: unknown) => void): void {
             harness.steerHandler = handler
+        },
+        onTitle(handler: (title: string, source?: string) => void): void {
+            harness.titleHandler = handler
         },
         isTurnActive(): boolean { return harness.endTurn !== null },
         async prompt(sessionId: string, content: unknown): Promise<void> {
@@ -211,6 +215,7 @@ async function startTurn() {
     harness.boundaryMap = new Map()
     harness.goalCalls = []
     harness.goalTarget = null
+    harness.titleHandler = null
 
     queue.push('Run the probe', DEFAULT_MODE, 'first')
     const launched = zcodeRemoteLauncher(session as any, {})
@@ -555,6 +560,75 @@ describe('zcodeRemoteLauncher goal (G1)', () => {
             })
             expect(harness.goalCalls.filter((c) => c.action === 'set')).toHaveLength(0)
             expect(queue.pendingLocalIds()).toContain('goal-row')
+        } finally {
+            await stop()
+        }
+    })
+})
+
+describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
+    afterEach(() => {
+        harness.steerHandler = null
+        harness.titleHandler = null
+        harness.endTurn = null
+        harness.pendingDecision = false
+    })
+
+    it('rewinds at a mapped message boundary via a fork', async () => {
+        const { client, stop } = await startTurn()
+        try {
+            harness.boundaryMap.set('local-9', 'msg_9')
+            harness.endTurn!()
+            await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(false))
+
+            const result = await client.rpcHandlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'local-9' }) as
+                { success: boolean; truncateFromLocalId?: string; error?: string }
+            expect(result).toEqual({ success: true, truncateFromLocalId: 'local-9' })
+            expect(harness.forkTargets).toEqual([{ kind: 'message', messageId: 'msg_9' }])
+        } finally {
+            await stop()
+        }
+    })
+
+    it('answers fork-safe for an unmapped rewind boundary', async () => {
+        const { client, stop } = await startTurn()
+        try {
+            harness.endTurn!()
+            await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(false))
+
+            const result = await client.rpcHandlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'local-x' }) as
+                { success: boolean; code?: string; outcome?: string }
+            expect(result.success).toBe(false)
+            expect(result.code).toBe('ambiguous_native_boundary_fork_safe')
+            expect(result.outcome).toBe('rejected')
+            expect(harness.forkTargets).toEqual([])
+        } finally {
+            await stop()
+        }
+    })
+
+    it('rejects a rewind while a turn is running', async () => {
+        const { client, stop } = await startTurn()
+        try {
+            // steerTarget is live (turn running) — no endTurn.
+            const result = await client.rpcHandlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'local-9' }) as
+                { success: boolean; error?: string }
+            expect(result).toEqual({ success: false, error: 'Session is busy', outcome: 'rejected' })
+        } finally {
+            await stop()
+        }
+    })
+
+    it('applies native titles to metadata and dedupes', async () => {
+        const { client, stop } = await startTurn()
+        try {
+            harness.titleHandler?.('Generated Title')
+            expect((client.getMetadata().summary as { text?: string } | undefined)?.text).toBe('Generated Title')
+
+            // A user-set name locks the title (ACP sync convention).
+            client.updateMetadata((m) => ({ ...m, name: 'My Name' }))
+            harness.titleHandler?.('Second Title')
+            expect((client.getMetadata().summary as { text?: string } | undefined)?.text).toBe('Generated Title')
         } finally {
             await stop()
         }

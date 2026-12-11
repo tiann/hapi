@@ -38,11 +38,11 @@ WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
 | 4 | 模型/effort/permissionMode 切换 | settings/chat + 新建字段 | session/setModel/setMode/setThoughtLevel | backend 三方法 + state.updated 缓存 | ✅ |
 | 5 | Todos | checklist + StatusPanel.tasks | TodoWrite tool_call | P6 plan 镜像 | ✅(免费搭车) |
 | 6 | Subagents | StatusPanel.subagents | Agent tool_call(+session/subagents 轮询) | 工具名免费;生命周期 P6 摘要行 | ✅/G4 增强 |
-| 7 | **Goal Mode** | StatusPanel.goal | **session/goal**(show/set/replace/pause/resume/clear) | ❌ 未接 | **G1** |
+| 7 | **Goal Mode** | StatusPanel.goal | **session/goal**(show/set/replace/pause/resume/clear) | ✅ G1 拦截+diff 发射+轮询,活体验证 | ✅ |
 | 8 | Steering(插话) | QueuedMessagesBar | wire 无 steer(-32010);envelope 观测 | P6 诚实回退 | ✅ |
 | 9 | Fork/分支 | BranchConversationDialog | session/fork(latestCheckpoint/message/checkpoint/turn) | P5-c 边界索引 | ✅ |
-| 10 | **Rewind/Edit History** | ForkPreview + MessageActions | checkpoint.created + rewind.triggered(codex 有 RewindConversation RPC 先例) | ❌ | **G2** |
-| 11 | Usage Stats | settings/usage | session/usage ✅ + usage/stats | 每 turn 已通;stats 未接 | ✅/G5 尾巴 |
+| 10 | **Rewind/Edit History** | ForkPreview + MessageActions | checkpoint.created + rewind.triggered(codex 有 RewindConversation RPC 先例) | ✅ G2 fork-at-message + fork-safe 码 | ✅ |
+| 11 | Usage Stats | settings/usage | session/usage ✅ + usage/stats | 每 turn ✅;stats plumbing ✅,web 面 follow-up | ✅/G3 尾 |
 | 12 | 文件管理 | sessions/files + viewer | machine 级 | 通用 | ✅ |
 | 13 | 终端 | sessions/terminal | machine 级 | 通用 | ✅ |
 | 14 | **Dynamic Workflows** | 无 | workflows/*(13 方法) | ❌ | **G3**(低,桌面向) |
@@ -58,7 +58,9 @@ WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
 
 ## 3. 缺口实现计划(G1-G6,按价值排序)
 
-### G1 Goal Mode(高——面板/事件机制全就绪,只差 flavor 发射)
+> **进度**:G1 ✅ 活体验证 · G2 ✅ · G-title ✅(搭车发现)· G3 plumbing ✅ · G4-G6 排队。
+
+### G1 Goal Mode ✅(高——面板/事件机制全就绪,只差 flavor 发射)
 **探针判决**:
 - `session/goal {sessionId, action: show|set|replace|pause|resume|clear, objective?}`
 - show/set 返回 `{response, snapshot, startedTurn?}`;**goal 对象在 `snapshot.projection.target`**(也是 `snapshot.session.target`):`{targetId, objective, sessionId, status:"active", summaryTitle, tokenBudget, tokensUsed, timeUsedSeconds, createdAt, updatedAt, activeInputId, activeRun*}`
@@ -71,12 +73,28 @@ WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
 - launcher:① `/goal <objective>` 与 `/goal show|clear|pause|resume` 特殊命令拦截(同 /compact 路径);② 每 turn 后 goal 轮询(同 usage/subagent digest 位置)→ **diff 上次发射** → `sendAgentMessage({type:'thread_goal_updated', goal: mapped})` / `{type:'thread_goal_cleared', thread_id}`
 - 测试:backend(请求形状 + -32010 容错)+ launcher(拦截 + diff 发射)
 
-### G2 Rewind / Edit History(中)
-- hub `RewindConversation` RPC(codex/root.ts 有 handler 先例)→ zcode:`checkpoint.created`/`rewind.triggered` envelope 观测 + `session/fork {kind:"message"}` 组合(codex 语义:fork-at-message 即 rewind 的 hapi 形态)
-- PreviewForkBoundary 补真 pin(nativeTurnId ← 边界索引)
+### G2 Rewind / Edit History ✅(中)
+**契约取证**:web `useForkFlow` → `POST /sessions/:id/rewind` → hub rpcGateway → CLI `RewindConversation {messageLocalId, boundary?}` → 结果 `{success:true, truncateFromLocalId}`(hub 截断转录)|`{success:false, error, code?, outcome}`;错误码 **`ambiguous_native_boundary_fork_safe`** → web 自动转 fork 对话框。codex 先例:in-place 不支持 → "fork at the message instead"。
 
-### G3 Usage Stats 聚合(低)
-- `usage/stats` RPC(全局聚合)→ apiMachine UsageQuery 已 generic;补 zcode 分支可选
+**实现**(zcode 无 wire rewind 方法 → fork-at-message 语义):
+- `RewindConversation` handler:busy 守卫(steerTarget)→ 边界索引解析 messageLocalId → `forkSession {kind:"message",messageId}` → 指针重指向 + `onSessionFound`(同 fork 路径)→ `{success:true, truncateFromLocalId}`
+- 未映射边界 → `{success:false, code:'ambiguous_native_boundary_fork_safe'}` → web fork 对话框兜底
+- PreviewForkBoundary:message 模式已回 `{cutBeforeLocalId}`(P5-c)
+
+### G-title 会话标题同步 ✅(搭车发现)
+**探针**:control turn 事件流里 **envelope 家族就在 wire 上**——`session/event` payload.type = `turn.started|turn.completed|session.updated|session.titleUpdated`;BLr schema `{messageID?, previousTitle, source: default|first_input|generated|custom, title}`。converter 的 kindless title 跳过注释("handled by title sync")一直**没有消费方**。
+
+**实现**:backend `onTitle`(envelope + kindless 双形态)→ launcher 写 `metadata.summary`(ACP 惯例:name/titleLocked/acpManualTitle 不覆写)+ `[TITLE]` 行 + 去重。
+
+### G2.5 turn 生命周期加固 ✅(活体调试发现)
+- `computer-use/operation-event turn-started` 现在喂 turnActive(control turn 可见)
+- `setGoal/replaceGoal` startedTurn → turnActive=true
+- **goal control turn 可链式**(turn-completed 后秒接下一个 turn-started)→ waitForTurnEnd 加 3s 空闲宽限
+- `subscribeAndSend` **-32010 busy-wait 重试**:turn 期间(任何面发起)的 send 不再直接报 prompt failed,等 turn 结束重试一次
+
+### G3 Usage Stats 聚合 ✅plumbing / web 面 follow-up
+- `usage/stats` = sessionStore 跨会话聚合 `{range, timeZone, totals{totalTokens,…,avgTimeToFirstTokenMs}, turnTotals{totalSessions,…}, toolTotals, models[], tools[]}`
+- backend `getUsageStats(range?, timeZone?)` 已接;web settings/usage 走 **UsageQuery provider 模板**(agent enum ['claude','codex','kimi'])——zcode 接入需扩 enum + adapter(凭据=ZCode OAuth)或 hub 侧直读,排队
 
 ### G4 Subagent 生命周期增强(低中)
 - P6 摘要是文本行;增强:session/subagents 轮询结果 → 结构化(status panel 已有 tool_call 派生;后台任务/child session 增量小)

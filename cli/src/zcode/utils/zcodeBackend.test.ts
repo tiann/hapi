@@ -699,3 +699,88 @@ describe('ZCodeSdkBackend — session/goal (G1)', () => {
         expect(backend.isTurnActive()).toBe(false)
     })
 })
+
+describe('ZCodeSdkBackend — titles + goal control turns + busy retry', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    it('forwards titleUpdated envelopes and kindless title events', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        const titles: Array<[string, string | undefined]> = []
+        backend.onTitle((t, s) => titles.push([t, s]))
+
+        eventHandler()({
+            method: 'session/event',
+            params: { payload: { type: 'session.titleUpdated', title: 'Generated Title', previousTitle: 'Old', source: 'generated' } },
+        })
+        eventHandler()({
+            method: 'session/event',
+            params: { payload: { title: 'Kindless Title', previousTitle: 'Old' } },
+        })
+
+        expect(titles).toEqual([['Generated Title', 'generated'], ['Kindless Title', undefined]])
+    })
+
+    it('marks the turn active when session/goal set starts a control turn', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ response: 'Goal active', snapshot: {}, startedTurn: true })
+        expect(backend.isTurnActive()).toBe(false)
+
+        await backend.setGoal('sess_g', 'x')
+
+        expect(backend.isTurnActive()).toBe(true)
+    })
+
+    it('waits out a -32010 busy turn and retries the send', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        let sends = 0
+        fakeTransport.request.mockImplementation(async (method: string) => {
+            if (method === 'session/subscribe') return { eventSeq: 0, events: [], sessionId: 'sess_b' }
+            if (method === 'session/create') return { session: { sessionId: 'sess_b' } }
+            if (method === 'session/send') {
+                sends++
+                if (sends === 1) throw new ZCodeRpcError('A prompt is already running for this session', -32010)
+                return { accepted: true }
+            }
+            return {}
+        })
+        await backend.newSession({ cwd: '/work', mcpServers: [] })
+        // A goal control turn is running (startedTurn flips turnActive).
+        fakeTransport.request.mockResolvedValueOnce({ response: 'Goal active', snapshot: {}, startedTurn: true })
+        await backend.setGoal('sess_g', 'x')
+
+        const promptPromise = backend.prompt('sess_b', [{ type: 'text', text: 'hi' }], () => {})
+        await vi.waitFor(() => expect(sends).toBe(1), { timeout: 5000 })
+
+        // The turn ends mid-wait → the send retries.
+        setTimeout(() => {
+            eventHandler()({ method: 'computer-use/operation-event', params: { kind: 'turn-completed' } })
+        }, 1500)
+        await vi.waitFor(() => expect(sends).toBe(2), { timeout: 10000 })
+
+        // The retried send is a live turn now — complete it to settle prompt().
+        setTimeout(() => {
+            eventHandler()({ method: 'computer-use/operation-event', params: { kind: 'turn-completed' } })
+        }, 2500)
+        await promptPromise
+        expect(sends).toBe(2)
+    })
+})
+
+describe('ZCodeSdkBackend — usage/stats (G3)', () => {
+    it('requests the cross-session aggregation with range and time zone', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({ range: '7d', totals: { totalTokens: 42 } })
+
+        const stats = await backend.getUsageStats('7d', 'Asia/Shanghai')
+
+        expect((stats.totals as { totalTokens?: number })?.totalTokens).toBe(42)
+        const call = fakeTransport.request.mock.calls.find((c) => c[0] === 'usage/stats')
+        expect(call?.[1]).toEqual({ range: '7d', timeZone: 'Asia/Shanghai' })
+    })
+})
