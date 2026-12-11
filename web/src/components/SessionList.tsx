@@ -3624,7 +3624,6 @@ export function SessionList(props: {
         setFilterPinnedSectionCollapsed(false)
     }, [showBlockedOnly, isFiltering])
     useEffect(() => {
-        if (!isSearchFiltering) return
         // A fold made under another filter must not hide the new search matches.
         // `isSearchFiltering` alone is not enough: a text query starting (or
         // changing) while a date range is already active — or vice versa —
@@ -3633,11 +3632,14 @@ export function SessionList(props: {
         // search mode (metadata/content) change which rows match without
         // touching the query or dates at all, so they need the same
         // treatment — a query held steady while toggling Exclude must still
-        // reveal whatever newly matches.
+        // reveal whatever newly matches. Clearing the last search constraint
+        // makes isSearchFiltering false while another filter can keep the
+        // list narrowed, so that wider match set needs the same reveal.
+        if (!isSearchFiltering && !isFiltering) return
         setFilterRunningSectionCollapsed(false)
         setFilterPinnedSectionCollapsed(false)
         setFilterBlockedSectionCollapsed(false)
-    }, [isSearchFiltering, normalizedQuery, customStart, customEnd, searchMode, searchMatchMode])
+    }, [isSearchFiltering, isFiltering, normalizedQuery, customStart, customEnd, searchMode, searchMatchMode])
     const runningSectionCollapsedNow = isFiltering ? filterRunningSectionCollapsed : runningSectionCollapsed
     const pinnedSectionCollapsedNow = isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed
     const blockedSectionCollapsedNow = isFiltering ? filterBlockedSectionCollapsed : blockedSectionCollapsed
@@ -4293,6 +4295,17 @@ export function SessionList(props: {
                 if (isFiltering) setFilterRunningSectionCollapsed(false)
                 else setRunningSectionCollapsed(false)
                 return
+            }
+            // Nested members only react to their own member-list panel. After
+            // In progress reopens, that inner panel stays open, so the row
+            // effect does not rerun and focus would otherwise stay on body.
+            if (revealId !== target.sessionId) {
+                const row = scrollContainerRef.current?.querySelector<HTMLElement>(
+                    `button[data-session-scroll-anchor][data-session-id="${target.sessionId}"]`
+                )
+                if (row && !row.closest('.collapsible-panel:not([data-open])') && document.activeElement !== row) {
+                    row.focus({ preventScroll: true })
+                }
             }
             if (!target.pending) quickUnpinFocusRef.current = null
             return

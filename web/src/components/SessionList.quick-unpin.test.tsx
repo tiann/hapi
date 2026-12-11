@@ -547,6 +547,58 @@ describe('session row hover unpin', () => {
         await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-blocked/ })))
     })
 
+    it('preserves focus when keyboard-unpinning a member into a filtered In progress section (#1996)', async () => {
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const now = Date.now()
+        markSessionSeen('member-work', now)
+        markSessionSeen('leader-work', now - 100)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'member-work',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned,
+                updatedAt: now,
+                metadata: { path: '/work/quiet', name: 'Title member-work', groupLeaderId: 'leader-work' },
+            }),
+            makeSession({
+                id: 'leader-work',
+                active: true,
+                backgroundTaskCount: 1,
+                updatedAt: now - 100,
+                metadata: { path: '/work/quiet', name: 'Working leader' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.keyDown(screen.getByRole('menu', { name: 'Sort and filter' }), { key: 'Escape' })
+
+        const runningHeader = screen.getByTitle('In progress')
+        fireEvent.click(runningHeader)
+        const runningPanel = runningHeader.nextElementSibling as HTMLElement
+        expect(runningPanel.getAttribute('data-open')).toBeNull()
+
+        const memberRow = document.querySelector('[data-session-row-id="member-work"]') as HTMLElement
+        const unpinButton = within(memberRow).getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-work', 'none'))
+
+        await act(async () => finishUnpin())
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(screen.getByTitle('In progress').nextElementSibling?.getAttribute('data-open')).toBe('true')
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-work/ })))
+    })
+
     it('reveals a destination row past the preview limit and preserves focus on keyboard unpin', async () => {
         let finishUnpin: () => void = () => {}
         const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {

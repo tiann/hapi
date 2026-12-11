@@ -392,6 +392,33 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(document.querySelector('[data-session-id="busy-pin"]')).toBeTruthy()
     })
 
+    it('reopens Pinned when search is cleared while Blocked only stays on (#1996)', () => {
+        renderList([
+            blocked('pin-alpha', { globalPinned: true, metadata: { path: '/home/ubuntu', name: 'Alpha pin', flavor: 'claude' } }),
+            blocked('pin-beta', { globalPinned: true, metadata: { path: '/home/ubuntu', name: 'Beta pin', flavor: 'claude' } })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        fireEvent.keyDown(screen.getByRole('menu', { name: 'Sort and filter' }), { key: 'Escape' })
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Alpha pin' } })
+        expect(document.querySelector('[data-session-id="pin-alpha"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="pin-beta"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        // Clearing the last search constraint widens the match set again while
+        // Blocked only keeps the list filtered, so the fold from the narrower
+        // results must not keep the newly matching pin hidden.
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: '' } })
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="pin-beta"]')).toBeTruthy()
+    })
+
     it('collapses Pinned immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
         renderList([
             blocked('stuck-pin', { globalPinned: true }),
