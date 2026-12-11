@@ -12,6 +12,14 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join, basename } from 'node:path'
 import { readRunnerState } from '@/persistence'
 
+// Postmortem 2026-12-01: a runaway retry loop in runnerLifecycle.ts wrote
+// thousands of lines/sec to its log file for ~8 hours, growing it to 19.8GB
+// and filling the host's root filesystem, which crashed the production hub
+// (SQLITE_FULL). This cap is the backstop for that failure mode in general —
+// whatever future bug causes unbounded rapid logging, no single CLI log file
+// can grow past this size, ever.
+const MAX_LOG_FILE_BYTES = 100 * 1024 * 1024
+
 /**
  * Consistent date/time formatting functions
  */
@@ -44,11 +52,15 @@ function getSessionLogPath(): string {
   return join(configuration.logsDir, filename)
 }
 
-class Logger {
+export class Logger {
   private dangerouslyUnencryptedServerLoggingUrl: string | undefined
+  private bytesWrittenToFile = 0
+  private capSentinelWritten = false
 
   constructor(
-    public readonly logFilePath = getSessionLogPath()
+    public readonly logFilePath = getSessionLogPath(),
+    // Overridable only so tests can exercise the cap without writing 100MB.
+    private readonly maxLogFileBytes: number = MAX_LOG_FILE_BYTES
   ) {
     // Remote logging enabled only when explicitly set with API URL
     if (process.env.DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING
@@ -200,11 +212,15 @@ class Logger {
   }
 
   private logToFile(prefix: string, message: string, ...args: unknown[]): void {
-    const logLine = `${prefix} ${message} ${args.map(arg => 
+    const logLine = `${prefix} ${message} ${args.map(arg =>
       typeof arg === 'string' ? arg : JSON.stringify(arg)
     ).join(' ')}\n`
-    
-    // Send to remote server if configured
+
+    // Send to remote server if configured. This is independent of local disk
+    // space (opt-in via two env vars; see constructor) — the byte cap below
+    // guards local file writes only, so it must never also cut off the one
+    // channel that stays visible during the kind of runaway-logging incident
+    // the cap exists to contain.
     if (this.dangerouslyUnencryptedServerLoggingUrl) {
       // Determine log level from prefix
       let level = 'info'
@@ -216,10 +232,30 @@ class Logger {
         // Silently ignore remote logging errors to prevent loops
       })
     }
-    
+
+    // Hard disk-fill backstop (see MAX_LOG_FILE_BYTES above). Once a single
+    // process's log file hits the cap, stop writing to it — including the
+    // one-time sentinel, which is best-effort and never retried if it itself
+    // fails.
+    if (this.bytesWrittenToFile >= this.maxLogFileBytes) {
+      if (!this.capSentinelWritten) {
+        this.capSentinelWritten = true
+        try {
+          appendFileSync(
+            this.logFilePath,
+            `[${this.localTimezoneTimestamp()}] [LOGGER] ${this.maxLogFileBytes} byte log cap reached; suppressing further writes to this file\n`
+          )
+        } catch {
+          // Best-effort only.
+        }
+      }
+      return
+    }
+
     // Handle async file path
     try {
       appendFileSync(this.logFilePath, logLine)
+      this.bytesWrittenToFile += Buffer.byteLength(logLine)
     } catch (appendError) {
       if (process.env.DEBUG) {
         console.error('[DEV MODE ONLY THROWING] Failed to append to log file:', appendError)

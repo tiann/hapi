@@ -37,3 +37,17 @@ if (config.stubClaudePath) process.env.HAPI_CLAUDE_PATH = config.stubClaudePath
 process.env.HAPI_RUNNER_HTTP_TIMEOUT ??= '60000'
 // Keep heartbeat short so the version-mismatch test doesn't need to wait 60s
 process.env.HAPI_RUNNER_HEARTBEAT_INTERVAL ??= '30000'
+
+// Postmortem 2026-12-01 (oos-linux root disk fill): a vitest worker outlived
+// its orchestrator (reparented to ppid 1) and kept running — including, in
+// that incident, a runner lifecycle stuck in a log-spamming retry loop —
+// with nothing left to reap it. globalSetup's own teardown only runs if the
+// orchestrator gets to run it; this is the independent backstop for when it
+// doesn't. SIGKILL (not process.exit) because the orchestrator dying is
+// exactly the kind of abnormal environment where process.exit is unreliable.
+// .unref() so a healthy worker's normal exit is never blocked by this timer.
+setInterval(() => {
+    if (process.ppid === 1) {
+        process.kill(process.pid, 'SIGKILL')
+    }
+}, 5_000).unref()
