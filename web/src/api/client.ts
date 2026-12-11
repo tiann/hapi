@@ -237,6 +237,32 @@ function parseErrorDisplay(bodyText: string): string | undefined {
     }
 }
 
+const MAX_ERROR_BODY_IN_MESSAGE = 300
+const HTML_ERROR_BODY_PLACEHOLDER = '(HTML error page omitted)'
+
+/**
+ * Error-body text that is safe to put in `Error.message`. A reverse proxy in
+ * front of the hub can answer with its own HTML error page (e.g. a Cloudflare
+ * 524); that page must not surface verbatim wherever the message is shown.
+ * Short plain-text proxy errors (`error code: 502`) stay visible, and long
+ * text is capped. Callers keep the raw body in `ApiError.body`.
+ */
+export function errorBodyForMessage(body: string, contentType: string | null): string {
+    const trimmed = body.trim()
+    if (!trimmed) return ''
+    const head = trimmed.slice(0, 64).toLowerCase()
+    if (
+        contentType?.toLowerCase().includes('text/html')
+        || head.startsWith('<!doctype html')
+        || head.startsWith('<html')
+    ) {
+        return HTML_ERROR_BODY_PLACEHOLDER
+    }
+    return trimmed.length > MAX_ERROR_BODY_IN_MESSAGE
+        ? `${trimmed.slice(0, MAX_ERROR_BODY_IN_MESSAGE)}…`
+        : trimmed
+}
+
 /**
  * User-facing message for a failed API call: unwrap the hub's human error
  * string instead of leaking the raw `HTTP <status>: <body>` envelope.
@@ -395,7 +421,7 @@ export class ApiClient {
                 return await this.request<T>(path, init, attempt + 1, refreshed)
             }
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${body}`,
+                `HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(body, res.headers.get('content-type'))}`,
                 res.status,
                 code,
                 body || undefined
@@ -428,7 +454,8 @@ export class ApiClient {
                 throw error
             }
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const shown = errorBodyForMessage(body, res.headers.get('content-type'))
+            const detail = shown ? `: ${shown}` : ''
             throw new ApiError(`Auth failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -489,7 +516,8 @@ export class ApiClient {
         if (!res.ok) {
             const text = await res.text().catch(() => '')
             const code = parseErrorCode(text)
-            const detail = text ? `: ${text}` : ''
+            const shown = errorBodyForMessage(text, res.headers.get('content-type'))
+            const detail = shown ? `: ${shown}` : ''
             throw new ApiError(`${label}: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, text || undefined)
         }
         return await res.json() as T
@@ -524,7 +552,8 @@ export class ApiClient {
         if (!res.ok) {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const shown = errorBodyForMessage(body, res.headers.get('content-type'))
+            const detail = shown ? `: ${shown}` : ''
             throw new ApiError(`Bind failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -1154,7 +1183,7 @@ export class ApiClient {
         if (!res.ok) {
             const detail = body?.error ?? text
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${detail}`,
+                `HTTP ${res.status} ${res.statusText}: ${body?.error ?? errorBodyForMessage(text, res.headers.get('content-type'))}`,
                 res.status,
                 undefined,
                 detail || undefined
@@ -1234,7 +1263,7 @@ export class ApiClient {
         if (parsed && typeof parsed === 'object' && 'ok' in parsed) {
             return parsed
         }
-        throw new Error(`HTTP ${res.status} ${res.statusText}: ${text}`)
+        throw new Error(`HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(text, res.headers.get('content-type'))}`)
     }
 
     async switchSession(sessionId: string): Promise<void> {
@@ -1707,6 +1736,20 @@ export class ApiClient {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/pin`, {
             method: 'PUT',
             body: JSON.stringify({ mode })
+        })
+    }
+
+    /** #1717: manually mark a blocked session as not blocked, with a rationale. */
+    async acknowledgeSessionBlocked(
+        sessionId: string,
+        reason: string,
+        observed?: { at: number; key: string }
+    ): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/blocked-ack`, {
+            method: 'PUT',
+            body: JSON.stringify(observed === undefined
+                ? { reason }
+                : { reason, observedAt: observed.at, observedKey: observed.key })
         })
     }
 

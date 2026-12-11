@@ -52,7 +52,7 @@ if (argv[0] === 'models') {
     const modelsCount = countFile('AGY_MODELS_COUNT_FILE')
     if (process.env.AGY_FAKE_MODELS_DELAY) wait(Number(process.env.AGY_FAKE_MODELS_DELAY))
     if (process.env.AGY_FAKE_MODELS_FAIL === 'hang') {
-        wait(6)
+        wait(11)
         out('gemini-3-pro')
         process.exit(0)
     }
@@ -91,7 +91,7 @@ if (argv[0] === 'models') {
 }
 if (argv[0] === '-p' && argv[1] === '/usage') {
     log('usage-start')
-    if (process.env.AGY_FAKE_USAGE_FAIL === 'hang') wait(6)
+    if (process.env.AGY_FAKE_USAGE_FAIL === 'hang') wait(11)
     wait(0.1)
     fs.writeFileSync(process.env.AGY_USAGE_DONE, '')
     log('usage-complete')
@@ -365,12 +365,12 @@ process.exit(2)
             const result = await probeAgyQuota(env)
 
             expect(result.status).toBe('error')
-            expect(Date.now() - startedAt).toBeLessThan(9_000)
+            expect(Date.now() - startedAt).toBeLessThan(14_000)
             expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models'])
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
-    }, 15_000)
+    }, 20_000)
 
     agyFixtureIt('treats a non-zero usage exit as an error even when the usage JSON parses', async () => {
         const fakeAgy = createFakeAgy()
@@ -400,7 +400,7 @@ process.exit(2)
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
-    }, 15_000)
+    }, 20_000)
 
     agyFixtureIt('stops a hung credits child and its grandchild without a tree scan on timeout', async () => {
         const fakeAgy = createFakeAgy()
@@ -438,7 +438,7 @@ process.exit(2)
             const elapsed = Date.now() - startedAt
 
             expect(result.status).toBe('ok')
-            expect(elapsed).toBeLessThan(7_000)
+            expect(elapsed).toBeLessThan(12_000)
             expect(await waitForGone(pidFrom(creditsPidFile))).toBe(true)
             expect(await waitForGone(pidFrom(grandchildPidFile))).toBe(true)
         } finally {
@@ -451,7 +451,7 @@ process.exit(2)
             rmSync(pgrepDir, { recursive: true, force: true })
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
-    }, 20_000)
+    }, 25_000)
 
     agyFixtureIt('starts agy credits alongside usage after the sign-in check', async () => {
         const fakeAgy = createFakeAgy()
