@@ -2,19 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, waitFor } from '@testing-library/react'
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
-import * as attachmentStore from '@/lib/composer-attachment-drafts'
 import {
     clearDraftAttachments,
     getDraftAttachments,
-    getRestoredUploadMetadata,
     saveDraftAttachments,
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
-import { transferReopenDraft, useComposerDraft } from '@/hooks/useComposerDraft'
+import { useComposerDraft } from '@/hooks/useComposerDraft'
 import {
     attachmentDraftRevision,
     clearComposerDraftSnapshot,
-    forgetComposerDraftHandoff,
     persistInactiveComposerAttachments,
     resetInactiveComposerAttachmentVisibility,
     setComposerDraftSnapshot,
@@ -31,7 +28,6 @@ function DraftLifecycleComposer(props: {
     active: boolean
     initialText?: string
     initialAttachments?: AttachmentDraftInput[]
-    beforeRestoreAttachment?: (file: File) => Promise<void>
 }): ReactElement {
     const [composerText, setComposerText] = useState(props.initialText ?? '')
     const [attachmentDrafts, setAttachmentDrafts] = useState<AttachmentDraftInput[]>(
@@ -56,12 +52,11 @@ function DraftLifecycleComposer(props: {
         canRestoreAttachments,
         setComposerText,
         async (file) => {
-            await props.beforeRestoreAttachment?.(file)
             setAttachmentDrafts((current) => {
                 if (current.some((item) => item.file.name === file.name && item.file.size === file.size)) {
                     return current
                 }
-                return [...current, { id: getRestoredUploadMetadata(file)?.id ?? `restored-${file.name}`, file }]
+                return [...current, { id: `restored-${file.name}`, file }]
             })
         },
     )
@@ -126,7 +121,6 @@ describe('inactive composer draft lifecycle', () => {
             clearDraft(sessionId)
             clearDraftAttachments(sessionId)
             clearComposerDraftSnapshot(sessionId)
-            forgetComposerDraftHandoff(sessionId)
         }
     })
 
@@ -243,87 +237,5 @@ describe('inactive composer draft lifecycle', () => {
         clearComposerDraftSnapshot('session-source')
         await transferComposerDraft('session-source', 'session-reopened')
         expect((await getDraftAttachments('session-reopened')).map((item) => item.name)).toEqual(['notes.txt'])
-    })
-
-    it('restores every transferred file on return after leaving during the first upload', async () => {
-        const target = { id: 'target-file', file: new File(['target'], 'target.txt') }
-        const source = ['first', 'second'].map(id => ({ id, file: new File([id], `${id}.txt`) }))
-        saveDraftAttachments('session-source', source)
-        let finishUpload!: () => void
-        const beforeRestoreAttachment = vi.fn(() => new Promise<void>(resolve => { finishUpload = resolve }))
-        const opened = render(<DraftLifecycleComposer sessionId="session-reopened" active
-            initialAttachments={[target]} beforeRestoreAttachment={beforeRestoreAttachment} />)
-        await flushRAF()
-        await waitFor(() => expect(opened.getByTestId('lifecycle-composer')).toHaveAttribute('data-hydration', 'complete'))
-
-        const transfer = transferReopenDraft('session-source', 'session-reopened')
-        await waitFor(() => expect(beforeRestoreAttachment).toHaveBeenCalledOnce())
-        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-        try {
-            document.dispatchEvent(new Event('visibilitychange'))
-            expect((await getDraftAttachments('session-reopened')).map(file => file.name)).toEqual(['target.txt', 'first.txt', 'second.txt'])
-        } finally {
-            visibility.mockRestore()
-        }
-        opened.unmount()
-        await act(async () => { finishUpload(); await transfer })
-        expect(await getDraftAttachments('session-source')).toEqual([])
-
-        const returned = render(<DraftLifecycleComposer sessionId="session-reopened" active />)
-        await flushRAF()
-        await waitFor(() => expect(returned.getByTestId('lifecycle-composer')).toHaveAttribute('data-attachments', 'target.txt,first.txt,second.txt'))
-        returned.unmount()
-    })
-
-    it.each(['leave', 'hide'] as const)('keeps incoming files when the operator chooses to %s during the final draft write', async action => {
-        const target = { id: 'target-file', file: new File(['target'], 'target.txt') }
-        const source = ['first', 'second'].map(id => ({ id, file: new File([id], `${id}.txt`) }))
-        saveDraftAttachments('session-source', source)
-        const beforeRestoreAttachment = vi.fn(async (_file: File) => {})
-        const opened = render(<DraftLifecycleComposer sessionId="session-reopened" active
-            initialAttachments={[target]} beforeRestoreAttachment={beforeRestoreAttachment} />)
-        await flushRAF()
-        await waitFor(() => expect(opened.getByTestId('lifecycle-composer')).toHaveAttribute('data-hydration', 'complete'))
-
-        let finishWrite!: () => void
-        const writing = new Promise<void>(resolve => { finishWrite = resolve })
-        const move = attachmentStore.moveDraftAttachments
-        const writeStarted = vi.fn()
-        const moveSpy = vi.spyOn(attachmentStore, 'moveDraftAttachments').mockImplementation(async (...args) => {
-            const files = await move(...args)
-            if (args[0] === args[1]) {
-                // The corrective write has published its cache. Hold the caller
-                // here as an uncommitted IndexedDB write would.
-                writeStarted()
-                await writing
-            }
-            return files
-        })
-        const transfer = transferReopenDraft('session-source', 'session-reopened')
-        try {
-            await waitFor(() => expect(writeStarted).toHaveBeenCalledOnce())
-            expect(beforeRestoreAttachment).not.toHaveBeenCalled()
-            expect(await getDraftAttachments('session-source')).toEqual([])
-            if (action === 'leave') {
-                opened.unmount()
-            } else {
-                const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-                try {
-                    document.dispatchEvent(new Event('visibilitychange'))
-                } finally {
-                    visibility.mockRestore()
-                }
-            }
-            expect((await getDraftAttachments('session-reopened')).map(file => file.name)).toEqual(['target.txt', 'first.txt', 'second.txt'])
-        } finally {
-            await act(async () => { finishWrite(); await transfer })
-            moveSpy.mockRestore()
-            opened.unmount()
-        }
-
-        const returned = render(<DraftLifecycleComposer sessionId="session-reopened" active />)
-        await flushRAF()
-        await waitFor(() => expect(returned.getByTestId('lifecycle-composer')).toHaveAttribute('data-attachments', 'target.txt,first.txt,second.txt'))
-        returned.unmount()
     })
 })

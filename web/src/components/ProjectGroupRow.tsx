@@ -10,7 +10,7 @@ import { queryKeys } from '@/lib/query-keys'
 import { usePlatform } from '@/hooks/usePlatform'
 import { useLongPress } from '@/hooks/useLongPress'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
-import { sessionArchiveMutationKey, useArchiveSessionWithRecoveryCleanup } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveIcon, CopyIcon, PlusIcon } from '@/components/icons'
 
@@ -40,7 +40,6 @@ export function ProjectGroupRow(props: {
     const { haptic } = usePlatform()
     const addToast = useAddToast()
     const queryClient = useQueryClient()
-    const archiveSession = useArchiveSessionWithRecoveryCleanup()
     const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
     const [confirmOpen, setConfirmOpen] = useState(false)
     const liveSessions = props.sessions.filter(isArchivable)
@@ -68,7 +67,7 @@ export function ProjectGroupRow(props: {
             const results = await Promise.allSettled(liveSessions.map((s) => {
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(s.id),
-                    mutationFn: () => archiveSession(s.id, api)
+                    mutationFn: () => api.archiveSession(s.id)
                 })
                 // Detach once settled so the mutation can be garbage-collected.
                 return observer.mutate().finally(() => observer.reset())

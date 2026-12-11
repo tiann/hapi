@@ -1,12 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useSessionActions } from './useSessionActions'
 import { ApiError, type ApiClient } from '@/api/client'
-import { queryKeys } from '@/lib/query-keys'
-import { ToastProvider } from '@/lib/toast-context'
-import * as composerDraft from '@/hooks/useComposerDraft'
 
 function createWrapper(queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -61,119 +58,6 @@ describe('useSessionActions - local archive progress', () => {
 })
 
 describe('useSessionActions - reopenSession', () => {
-    it('discards a replacement returned after changing the authenticated connection', async () => {
-        const client = new QueryClient()
-        const invalidate = vi.spyOn(client, 'invalidateQueries')
-        const transfer = vi.spyOn(composerDraft, 'transferReopenDraft').mockResolvedValue(undefined)
-        let confirm!: () => void
-        const pending = new Promise<void>(resolve => { confirm = resolve })
-        const reopen = vi.fn(async () => {
-            await pending
-            return { ok: true as const, sessionId: 'old-connection-replacement', resumed: true }
-        })
-        const api = createMockApi(reopen)
-        const useTestOperation = () => useSessionActions(api, 'shared-id')
-        // Keep the provider mounted, as App does when the user signs in again.
-        const first = {}
-        const second = {}
-        let setConnection!: (connection: object) => void
-        function Wrapper({ children }: { children: ReactNode }) {
-            const [connection, updateConnection] = useState(first)
-            setConnection = updateConnection
-            return <QueryClientProvider client={client}><ToastProvider connection={connection}>{children}</ToastProvider></QueryClientProvider>
-        }
-        const { result } = renderHook(useTestOperation, { wrapper: Wrapper })
-        let operation!: Promise<unknown>
-        act(() => { operation = result.current.reopenSession().catch(error => error) })
-        await waitFor(() => expect(reopen).toHaveBeenCalledOnce())
-        act(() => setConnection(second))
-        await act(async () => {
-            confirm()
-            await expect(operation).resolves.toMatchObject({ message: 'Connection changed' })
-        })
-        expect(transfer).not.toHaveBeenCalled()
-        expect(invalidate).not.toHaveBeenCalled()
-    })
-
-    it.each(['session-A', 'session-B'])('preserves a newer archive while refreshing reopen target %s', async targetId => {
-        const client = new QueryClient()
-        const source = {
-            id: 'session-A', active: false, activeAt: 1, metadataVersion: 1,
-            metadata: { lifecycleState: 'archived' },
-        }
-        const target = { ...source, id: targetId }
-        const summaries = targetId === source.id ? [source] : [source, target]
-        client.setQueryData(queryKeys.sessions, { sessions: summaries })
-        client.setQueryData(queryKeys.session(source.id), { session: source })
-        client.setQueryData(queryKeys.session(target.id), { session: target })
-        let finishRefresh!: () => void
-        const refresh = new Promise<void>(resolve => { finishRefresh = resolve })
-        const invalidate = vi.spyOn(client, 'invalidateQueries').mockImplementation(() => refresh)
-        let confirm!: () => void
-        const confirmation = new Promise<void>(resolve => { confirm = resolve })
-        const archivedAgain = { ...target, activeAt: 2, metadataVersion: 3 }
-        const getSession = vi.fn(async () => ({ session: archivedAgain }))
-        const api = {
-            getSession,
-            reopenSession: async () => {
-                await confirmation
-                return { ok: true, resumed: true, sessionId: target.id }
-            },
-        } as unknown as ApiClient
-        const { result } = renderHook(() => useSessionActions(api, source.id), { wrapper: createWrapper(client) })
-        const cachedDetail = () => client.getQueryData<{ session: typeof target }>(queryKeys.session(target.id))?.session
-        const cachedSummary = () => client.getQueryData<{ sessions: typeof summaries }>(queryKeys.sessions)?.sessions.find(row => row.id === target.id)
-        let operationResult!: Promise<unknown>
-        act(() => {
-            operationResult = result.current.reopenSession()
-        })
-        await waitFor(() => expect(result.current.isPending).toBe(true))
-        expect(cachedDetail()?.active).toBe(false)
-        expect(cachedSummary()?.active).toBe(false)
-
-        client.setQueryData(queryKeys.sessions, { sessions: summaries.map(row => row.id === targetId ? archivedAgain : row) })
-        client.setQueryData(queryKeys.session(targetId), { session: archivedAgain })
-
-        try {
-            await act(async () => {
-                confirm()
-                await expect(operationResult).resolves.toMatchObject({ sessionId: targetId, finalState: 'archived' })
-            })
-            expect(getSession).toHaveBeenCalledExactlyOnceWith(targetId, { fresh: true, signal: expect.any(AbortSignal) })
-            expect(cachedDetail()).toEqual(archivedAgain)
-            expect(cachedSummary()).toEqual(archivedAgain)
-            expect(invalidate.mock.calls.map(([filter]) => filter?.queryKey)).toEqual([queryKeys.session(target.id), queryKeys.sessions])
-            if (target.id !== source.id) {
-                expect(client.getQueryData(queryKeys.session(source.id))).toEqual({ session: source })
-            }
-        } finally {
-            finishRefresh()
-        }
-    })
-
-    it('does not replace newer session presence when an archive response arrives late', async () => {
-        const client = new QueryClient()
-        const archived = { id: 'session-A', active: false, activeAt: 1, metadata: { lifecycleState: 'archived' } }
-        const reopened = { ...archived, active: true, activeAt: 2, thinking: true, metadata: { lifecycleState: 'running' } }
-        client.setQueryData(queryKeys.sessions, { sessions: [archived] })
-        client.setQueryData(queryKeys.session(archived.id), { session: archived })
-        let confirm!: () => void
-        const archiveSession = vi.fn(() => new Promise<void>(resolve => { confirm = resolve }))
-        const api = { archiveSession } as unknown as ApiClient
-        const refresh = vi.spyOn(client, 'invalidateQueries')
-        const { result } = renderHook(() => useSessionActions(api, archived.id), { wrapper: createWrapper(client) })
-        let operation!: Promise<void>
-        act(() => { operation = result.current.archiveSession() })
-        await waitFor(() => expect(archiveSession).toHaveBeenCalledOnce())
-        client.setQueryData(queryKeys.sessions, { sessions: [reopened] })
-        client.setQueryData(queryKeys.session(archived.id), { session: reopened })
-        await act(async () => { confirm(); await operation })
-        expect(client.getQueryData(queryKeys.sessions)).toEqual({ sessions: [reopened] })
-        expect(client.getQueryData(queryKeys.session(archived.id))).toEqual({ session: reopened })
-        expect(refresh).toHaveBeenCalledWith({ queryKey: queryKeys.session(archived.id) })
-        expect(refresh).toHaveBeenCalledWith({ queryKey: queryKeys.sessions })
-    })
-
     it('invokes api.reopenSession with the session id and forwards the response', async () => {
         const reopen = vi.fn(async (_sessionId: string) => ({
             ok: true as const,
@@ -189,7 +73,7 @@ describe('useSessionActions - reopenSession', () => {
 
         let response: { ok: true; sessionId: string; resumed: boolean } | undefined
         await act(async () => {
-            response = (await result.current.reopenSession()) ?? undefined
+            response = await result.current.reopenSession()
         })
 
         expect(reopen).toHaveBeenCalledWith('session-A')

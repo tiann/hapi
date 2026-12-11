@@ -10,8 +10,15 @@ const mocks = vi.hoisted(() => ({
     navigate: vi.fn(),
     fileSearch: vi.fn(),
     sessionId: 'session-1',
+    transferComposerDraftThenNavigate: vi.fn(async (
+        _source: string,
+        _target: string,
+        navigate: () => void | Promise<void>,
+    ) => {
+        await navigate()
+    }),
     sessionHeaderProps: null as null | {
-        onSessionReopened?: (newSessionId: string) => void
+        onSessionReopened?: (newSessionId: string) => void | Promise<void>
     },
     search: {} as { tab?: 'changes' | 'directories'; query?: string },
     fileSearchResult: null as null | {
@@ -32,6 +39,10 @@ vi.mock('@tanstack/react-router', () => ({
     useNavigate: () => mocks.navigate,
     useParams: () => ({ sessionId: mocks.sessionId }),
     useSearch: () => mocks.search,
+}))
+
+vi.mock('@/lib/composer-draft-transfer', () => ({
+    transferComposerDraftThenNavigate: mocks.transferComposerDraftThenNavigate,
 }))
 
 vi.mock('@/lib/app-context', () => ({
@@ -80,7 +91,7 @@ vi.mock('@/hooks/queries/useSessionFileSearch', () => ({
 }))
 
 vi.mock('@/components/SessionHeader', () => ({
-    SessionHeader: (props: { onSessionReopened?: (newSessionId: string) => void }) => {
+    SessionHeader: (props: { onSessionReopened?: (newSessionId: string) => void | Promise<void> }) => {
         mocks.sessionHeaderProps = props
         return null
     },
@@ -241,7 +252,7 @@ describe('FilesPage tab preference', () => {
     })
 })
 
-describe('FilesPage reopen navigation', () => {
+describe('FilesPage reopen draft transfer', () => {
     beforeEach(() => {
         vi.clearAllMocks()
         mocks.sessionId = 'session-1'
@@ -251,11 +262,17 @@ describe('FilesPage reopen navigation', () => {
         window.sessionStorage.clear()
     })
 
-    it('keeps the files route and sidebar scroll when the header follows a replacement', () => {
+    it('transfers the composer draft before navigating to a reopened files route', async () => {
         renderFilesPage()
         expect(mocks.sessionHeaderProps?.onSessionReopened).toEqual(expect.any(Function))
 
-        mocks.sessionHeaderProps!.onSessionReopened!('session-reopened')
+        await mocks.sessionHeaderProps!.onSessionReopened!('session-reopened')
+
+        expect(mocks.transferComposerDraftThenNavigate).toHaveBeenCalledWith(
+            'session-1',
+            'session-reopened',
+            expect.any(Function),
+        )
         expect(mocks.navigate).toHaveBeenCalledWith({
             to: '/sessions/$sessionId/files',
             params: { sessionId: 'session-reopened' },

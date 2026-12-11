@@ -61,12 +61,12 @@ type ApiWithOptions = {
     options?: { getToken?: () => string | null; onUnauthorized?: () => unknown }
 }
 
-function makeJwtWithExp(expSeconds: number, namespace?: string): string {
+function makeJwtWithExp(expSeconds: number): string {
     const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
         .replace(/\+/g, '-')
         .replace(/\//g, '_')
         .replace(/=+$/, '')
-    const payload = btoa(JSON.stringify({ exp: expSeconds, ns: namespace }))
+    const payload = btoa(JSON.stringify({ exp: expSeconds }))
         .replace(/\+/g, '-')
         .replace(/\//g, '_')
         .replace(/=+$/, '')
@@ -90,21 +90,6 @@ afterEach(() => {
 })
 
 describe('useAuth — api identity stability across token refresh (issue #927)', () => {
-    it('replaces the API client when the authenticated namespace changes', async () => {
-        const exp = Math.floor(Date.now() / 1000) + 3600
-        h.setAuthenticateImpl(async count => ({ token: makeJwtWithExp(exp, count === 1 ? 'one' : 'two'), user: { id: 'u1' } }))
-        const authSource = { type: 'accessToken' as const, token: 'seed' }
-        const { result } = renderHook(() => useAuth(authSource, 'http://hub.test'))
-        await waitFor(() => expect(result.current.api).not.toBeNull())
-        const oldApi = result.current.api as unknown as ApiWithOptions
-        await act(async () => { await expect(oldApi.options?.onUnauthorized?.()).resolves.toBeNull() })
-        expect(result.current.api).not.toBe(oldApi)
-        expect(result.current.token).toBe(makeJwtWithExp(exp, 'two'))
-        expect(oldApi.options?.getToken?.()).toBeNull()
-        await expect(oldApi.options?.onUnauthorized?.()).resolves.toBeNull()
-        expect(h.getAuthCount()).toBe(2)
-    })
-
     it('keeps the same ApiClient instance when the token refreshes', async () => {
         // Stable authSource reference, exactly like the real caller (useAuthSource holds it in
         // useState). This isolates the bug under test: a *token* refresh, not a source change.

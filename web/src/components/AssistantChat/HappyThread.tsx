@@ -702,8 +702,6 @@ export function ConversationOutlinePanel(props: {
 
 export function HappyThread(props: {
     api: ApiClient
-    retainedScrollTop?: number | null
-    retainedMessageIds?: ReadonlySet<string>
     session: Session
     serviceTier?: string | null
     sessionId: string
@@ -845,19 +843,12 @@ export function HappyThread(props: {
         staleTime: 30_000,
         retry: false
     })
-    const { retainedMessageIds } = props
-    const searchMatches = useMemo(() => {
-        const matches: SessionContentMatch[] = sessionContentMatchesQuery.data?.matches ?? []
-        return retainedMessageIds ? matches.filter(match => retainedMessageIds.has(match.messageId)) : matches
-    }, [retainedMessageIds, sessionContentMatchesQuery.data?.matches])
-    const selectedSearchTargetId = activeSearchMatchRequestIdRef.current === props.searchRequestId
+    const searchMatches: SessionContentMatch[] = sessionContentMatchesQuery.data?.matches ?? []
+    const activeSearchTargetId = activeSearchMatchRequestIdRef.current === props.searchRequestId
         ? activeSearchMatchId ?? initialSearchTargetId
         : initialSearchTargetId
-    const activeSearchTargetId = retainedMessageIds && !retainedMessageIds.has(selectedSearchTargetId)
-        ? ''
-        : selectedSearchTargetId
     const activeSearchMatchIndex = searchMatches.findIndex((match) => match.messageId === activeSearchTargetId)
-    const searchMatchTotal = retainedMessageIds ? searchMatches.length : sessionContentMatchesQuery.data?.total ?? searchMatches.length
+    const searchMatchTotal = sessionContentMatchesQuery.data?.total ?? searchMatches.length
     const searchMatchTotalLabel = sessionContentMatchesQuery.isLoading
         ? '…'
         : searchMatchTotal > searchMatches.length
@@ -1094,9 +1085,7 @@ export function HappyThread(props: {
     const navigateSearchMatch = useCallback((direction: -1 | 1) => {
         if (searchMatches.length === 0) return
         const currentIndex = activeSearchMatchIndex >= 0 ? activeSearchMatchIndex : 0
-        const nextIndex = retainedMessageIds && activeSearchMatchIndex < 0
-            ? (direction === 1 ? 0 : searchMatches.length - 1)
-            : (currentIndex + direction + searchMatches.length) % searchMatches.length
+        const nextIndex = (currentIndex + direction + searchMatches.length) % searchMatches.length
         const nextMatch = searchMatches[nextIndex]
         if (nextMatch) {
             activeSearchMatchRequestIdRef.current = props.searchRequestId
@@ -1111,7 +1100,7 @@ export function HappyThread(props: {
             }
             setActiveSearchMatchId(nextMatch.messageId)
         }
-    }, [activeSearchMatchIndex, activeSearchTargetId, props.searchRequestId, retainedMessageIds, searchMatches])
+    }, [activeSearchMatchIndex, activeSearchTargetId, props.searchRequestId, searchMatches])
 
     const isInitialScrollSettling = useCallback(() => {
         return initialScrollSessionRef.current === sessionIdRef.current && Date.now() < initialScrollDeadlineRef.current
@@ -1160,18 +1149,6 @@ export function HappyThread(props: {
         }
         initialScrollTimersRef.current = []
     }, [])
-    useLayoutEffect(() => {
-        const viewport = viewportRef.current
-        if (!viewport || props.retainedScrollTop == null) return
-        clearInitialScrollTimers()
-        initialScrollSessionRef.current = props.sessionId
-        initialScrollDeadlineRef.current = 0
-        autoScrollEnabledRef.current = false
-        tailScrollInProgressRef.current = false
-        pendingScrollRef.current = null
-        viewport.scrollTo({ top: props.retainedScrollTop, behavior: 'instant' })
-        lastScrollTopRef.current = viewport.scrollTop
-    }, [clearInitialScrollTimers, props.retainedScrollTop, props.sessionId])
     const clearSearchTargetScrollTimers = useCallback(() => {
         for (const timer of searchTargetScrollTimersRef.current) {
             window.clearTimeout(timer)
@@ -2051,7 +2028,9 @@ export function HappyThread(props: {
             return
         }
         setIsLocatingSearchTarget(true)
-        if (jump.phase === 'loading' && props.onLoadMessageContext) return
+        if (jump.phase === 'loading') {
+            return
+        }
 
         // assistant-ui can still have the previous window's DOM mounted for
         // one or more renders after the message store publishes a new window.
@@ -2175,9 +2154,10 @@ export function HappyThread(props: {
 
         jump.phase = 'loading'
         setIsLocatingSearchTarget(true)
+        const searchRequestId = props.searchRequestId
         void props.onLoadMessageContext(targetMessageId).then((loaded) => {
             const current = searchTargetJumpRef.current
-            if (current !== jump || current.phase !== 'loading') return
+            if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
             if (!loaded) {
                 // A false result can be a transient busy/invalidated window.
                 // Retry a few times while preserving the route target instead
@@ -2198,7 +2178,7 @@ export function HappyThread(props: {
             setSearchTargetRetryVersion((version) => version + 1)
         }).catch(() => {
             const current = searchTargetJumpRef.current
-            if (current !== jump || current.phase !== 'loading') return
+            if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
             if (searchTargetContextRetryCountRef.current < MAX_SEARCH_TARGET_CONTEXT_RETRIES) {
                 searchTargetContextRetryCountRef.current += 1
                 current.phase = 'idle'

@@ -7,20 +7,6 @@ export const PRESERVE_SESSION_SIDEBAR_SCROLL = {
     resetScroll: false,
 } as const
 
-export function getSessionReplacementNavigation(sourceId: string, pathname: string) {
-    const base = `/sessions/${sourceId}`
-    if (pathname === `${base}/file` || pathname === `${base}/file/`) {
-        return { to: '/sessions/$sessionId/file' as const, search: true as const }
-    }
-    if (pathname === `${base}/files` || pathname === `${base}/files/`) {
-        return { to: '/sessions/$sessionId/files' as const, search: true as const }
-    }
-    if (pathname === `${base}/terminal` || pathname === `${base}/terminal/`) {
-        return { to: '/sessions/$sessionId/terminal' as const }
-    }
-    return { to: '/sessions/$sessionId' as const }
-}
-
 export const SESSION_SIDEBAR_HIDDEN = 'hidden' as const
 
 export function isSessionSidebarHidden(search: unknown): boolean {

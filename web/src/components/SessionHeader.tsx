@@ -1,33 +1,28 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { Link, useLocation } from '@tanstack/react-router'
-import { getSessionReplacementNavigation, PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
-import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, sessionReopenStatusMutationKey, subscribeToConfirmedSessionLifecycle, subscribeToReopenStart, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
-import { SessionLifecycleProgress } from '@/components/SessionLifecycleProgress'
-import { LoaderIcon } from '@/components/icons'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
-import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessage, reopenErrorMessageKey } from '@/lib/reopenError'
-import { inactiveSessionCanResume } from '@/lib/sessionResume'
+import { useReopenSessionFeedback } from '@/hooks/useReopenSessionFeedback'
 import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
+import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
 import { useTranslation } from '@/lib/use-translation'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
-import { useAddToast, useIsCurrentToastConnection, useRemoveReopenToast, type Toast } from '@/lib/toast-context'
+import { useToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useFeatures } from '@/hooks/queries/useFeatures'
@@ -45,18 +40,6 @@ import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { selectMobileSessionHeaderSecondary } from '@/lib/sessionHeaderMobileMetadata'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
-
-function EnterReplacementLink({ sourceId, targetId, linkRef }: {
-    sourceId: string; targetId: string; linkRef: React.Ref<HTMLAnchorElement>
-}) {
-    const { t } = useTranslation()
-    const pathname = useLocation({ select: location => location.pathname })
-    return <Link ref={linkRef} {...getSessionReplacementNavigation(sourceId, pathname)}
-        params={{ sessionId: targetId }} {...PRESERVE_SESSION_SIDEBAR_SCROLL}
-        className="rounded-md px-2 py-2 text-sm font-medium text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]">
-        {t('session.action.enter')}
-    </Link>
-}
 
 /** Same preference order as session-list chips: display label → host → short id. */
 export function resolveSessionHeaderMachineLabel(
@@ -203,19 +186,14 @@ export function SessionHeader(props: {
     canReopen?: boolean
     reopenDisabledReason?: string
     reopenHint?: string
-    reopenFeedbackTarget?: HTMLElement | null
     onSessionDeleted?: () => void
-    onSessionReopened?: (newSessionId: string) => void
+    onSessionReopened?: (newSessionId: string) => void | Promise<void>
     readOnly?: boolean
-    replacementId?: string | null
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
-    const addToast = useAddToast()
-    const removeReopenToast = useRemoveReopenToast()
-    const isCurrentConnection = useIsCurrentToastConnection()
-    const { session, onSessionDeleted, onSessionReopened } = props
-    const api = props.readOnly ? null : props.api
+    const { addToast } = useToast()
+    const { session, api, onSessionDeleted, onSessionReopened } = props
     const title = useMemo(() => getSessionTitle(session), [session])
     const projectPath = getSessionProjectPath(session.metadata)
     const projectLabel = projectPath ? getSessionProjectLabel(projectPath) : null
@@ -278,7 +256,6 @@ export function SessionHeader(props: {
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
     const menuId = useId()
     const menuAnchorRef = useRef<HTMLButtonElement | null>(null)
-    const replacementLinkRef = useRef<HTMLAnchorElement | null>(null)
     const [renameOpen, setRenameOpen] = useState(false)
     const [linkPrOpen, setLinkPrOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
@@ -305,72 +282,14 @@ export function SessionHeader(props: {
         }
     }, [githubPrAwarenessEnabled, primaryPrRef, prChipDisplay, prClockTick, t])
 
-    const { archiveSession, reopenSession, checkReopenStatus: readReopenStatus, hasUnconfirmedReopen, shouldFollowUnconfirmedReopen, hasPendingLifecycleAction, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
-        props.api,
+    const { archiveSession, reopenSession, renameSession, upsertExternalRef, removePrimaryExternalRef, suggestSessionTitle, updateSessionSummary, setPinMode, deleteSession, isPending: isActionPending } = useSessionActions(
+        api,
         session.id,
         session.metadata?.flavor ?? null
     )
-    const checkingReopenOutcome = hasUnconfirmedReopen()
     const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
-    const isReopening = useIsMutating({ mutationKey: sessionReopenMutationKey(session.id), exact: true }) > 0
-    const isCheckingReopenStatus = useIsMutating({ mutationKey: sessionReopenStatusMutationKey(session.id), exact: true }) > 0
-    const isPending = isActionPending || isArchiving || isReopening
-    const [reopenFeedback, setReopenFeedback] = useState<{
-        sessionId: string
-        kind: 'success' | 'error' | 'unconfirmed' | 'checking'
-        body?: string
-        retry?: boolean
-        retryOffline?: boolean
-    } | null>(null)
-    // A sidebar reopen can outlive its row and its notification. The retained
-    // transcript can still recover the original operation through the shared state.
-    const reopenResult: typeof reopenFeedback = isArchiving ? null
-        : reopenFeedback?.sessionId === session.id ? reopenFeedback
-            : props.readOnly && checkingReopenOutcome ? {
-                sessionId: session.id,
-                kind: isCheckingReopenStatus ? 'checking' : 'unconfirmed',
-            } : null
-    const mountedSession = useRef<string | null>(null)
-    const readOnlyRef = useRef(props.readOnly)
-    useLayoutEffect(() => { readOnlyRef.current = props.readOnly }, [props.readOnly])
-    const reopenInProgress = useRef(false)
-    const followReopenReplacement = useRef(true)
-    const reopenRecoveryFocused = useRef(false)
-    const unconfirmedNotice = useRef<Omit<Toast, 'id'> | null>(null)
-    useLayoutEffect(() => {
-        mountedSession.current = session.id
-        setReopenFeedback(current => current?.sessionId === session.id ? null : current)
-        return () => {
-            mountedSession.current = null
-            const notice = unconfirmedNotice.current
-            unconfirmedNotice.current = null
-            // A replacement can remove this detail view along with the source row.
-            if (notice) addToast(notice)
-        }
-    }, [session.id, addToast])
-    useLayoutEffect(() => subscribeToConfirmedSessionLifecycle(queryClient, (id, action) => {
-        if (id !== session.id || (action === 'reopen' && !unconfirmedNotice.current)) return
-        if (!isCurrentConnection()) return
-        unconfirmedNotice.current = null
-        setReopenFeedback(null)
-    }), [isCurrentConnection, queryClient, session.id])
-    useLayoutEffect(() => subscribeToReopenStart(queryClient, (id, fromDetail) => {
-        if (fromDetail || id !== session.id || !isCurrentConnection()) return
-        unconfirmedNotice.current = null
-        setReopenFeedback(null)
-    }), [isCurrentConnection, queryClient, session.id])
-    useLayoutEffect(() => {
-        if (!reopenRecoveryFocused.current || (reopenResult && reopenResult.kind !== 'success' && !isReopening)) return
-        reopenRecoveryFocused.current = false
-        if (document.activeElement === document.body) {
-            (replacementLinkRef.current ?? menuAnchorRef.current)?.focus({ preventScroll: true })
-        }
-    }, [reopenResult, isReopening])
-    useEffect(() => {
-        if (reopenResult?.kind !== 'success') return undefined
-        const timer = window.setTimeout(() => setReopenFeedback(current => current === reopenResult ? null : current), 6000)
-        return () => window.clearTimeout(timer)
-    }, [reopenResult])
+    const isPending = isActionPending || isArchiving
+    const reopenWithFeedback = useReopenSessionFeedback(api, session.id, title, reopenSession)
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
         try {
@@ -408,171 +327,12 @@ export function SessionHeader(props: {
         onSessionDeleted?.()
     }
 
-    const reportReopenSuccess = (targetId: string) => {
-        if (!isCurrentConnection()) return
-        const inDetail = mountedSession.current === session.id
-        if (targetId !== session.id) {
-            if (inDetail) {
-                setReopenFeedback(null)
-                if (followReopenReplacement.current) onSessionReopened?.(targetId)
-            }
-        }
-        if (targetId !== session.id || !inDetail) {
-            addToast({ title: t('session.reopened.title'), body: title, sessionId: targetId, url: '', reopenFeedback: { key: session.id } })
-        } else {
-            removeReopenToast(session.id)
-            setReopenFeedback({ sessionId: session.id, kind: 'success' })
-        }
-    }
-
-    const reportReopenFailure = (body: string, retry: boolean, unconfirmed = false, retryOffline = false) => {
-        if (!isCurrentConnection()) return
-        const notice: Omit<Toast, 'id'> = {
-            title: t(unconfirmed ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle'),
-            body: `${title} · ${body}`,
-            sessionId: '', url: '', reopenFeedback: { key: session.id, unconfirmed },
-            action: unconfirmed ? { label: t('dialog.reopen.checkStatus'), onClick: () => void checkReopenStatus() }
-                : retry ? { label: t('button.retry'), onClick: () => void handleReopen(false) } : undefined,
-            secondaryAction: retryOffline ? { label: t('button.retry'), onClick: () => void handleReopen(false, true) } : undefined,
-        }
-        if (mountedSession.current === session.id) {
-            unconfirmedNotice.current = unconfirmed ? notice : null
-            setReopenFeedback(unconfirmed ? { sessionId: session.id, kind: 'unconfirmed', body, retryOffline }
-                : { sessionId: session.id, kind: 'error', body, retry })
-            return
-        }
-        addToast(notice)
-    }
-
-    const reportReopenStopped = (targetId: string, archived: boolean) => {
-        if (!isCurrentConnection()) return
-        if (mountedSession.current === session.id) setReopenFeedback(null)
-        const message = archived ? 'dialog.reopen.finalArchived'
-            : targetId === session.id ? 'dialog.reopen.finalOffline' : 'dialog.reopen.replacementOffline'
-        addToast({ title: t(message),
-            body: title, sessionId: targetId, url: '', sessionLinkLabel: t('session.action.view'), reopenFeedback: { key: session.id } })
-    }
-
-    const reportReopenError = (error: unknown, fromStatusCheck = false) => {
-        const retry = canRetryReopen(error)
-        if (fromStatusCheck && retry) reportReopenFailure(t('dialog.reopen.checkFailed'), false, true)
-        else if (isReopenUnconfirmed(error)) reportReopenFailure(reopenErrorMessage(error, t('dialog.reopen.unconfirmedDescription')), false, true)
-        else reportReopenFailure(reopenErrorMessage(error, t(reopenErrorMessageKey(error))), retry)
-    }
-
-    const checkReopenStatus = async () => {
-        if (!props.api || !isCurrentConnection() || reopenInProgress.current || hasPendingLifecycleAction()) return
-        followReopenReplacement.current = shouldFollowUnconfirmedReopen()
-        reopenInProgress.current = true
-        unconfirmedNotice.current = null
-        const inDetail = mountedSession.current === session.id
-        if (inDetail) {
-            removeReopenToast(session.id)
-            setReopenFeedback({ sessionId: session.id, kind: 'checking' })
-        } else {
-            addToast({
-                title: t('dialog.reopen.checkingStatus'), body: title,
-                sessionId: '', url: '', reopenFeedback: { key: session.id, checking: true },
-                action: { label: t('dialog.reopen.checkingStatus'), onClick: () => {} },
-            })
-        }
-        try {
-            const result = await readReopenStatus({ fromDetail: true, followReplacement: followReopenReplacement.current })
-            if (!isCurrentConnection()) return
-            if (!result) {
-                if (mountedSession.current === session.id) setReopenFeedback(null)
-                return
-            }
-            const { sessionId: targetId, status, canRetryOffline } = result
-            if (status === 'online') reportReopenSuccess(targetId)
-            else if (status === 'archived' && targetId === session.id) {
-                if (mountedSession.current === session.id) removeReopenToast(session.id)
-                reportReopenFailure(t('dialog.reopen.archivedRetry'), true)
-            } else if (status === 'pending' || status === 'quarantined') {
-                const message = canRetryOffline ? 'dialog.reopen.cleanupRetry'
-                    : status === 'pending' ? 'dialog.reopen.runnerPending' : 'dialog.reopen.cleanupPending'
-                reportReopenFailure(t(message), false, true, canRetryOffline)
-            } else if (targetId !== session.id) {
-                reportReopenStopped(targetId, status === 'archived')
-            } else reportReopenFailure(t('dialog.reopen.stillOffline'), false, true, canRetryOffline)
-        } catch (error) {
-            reportReopenError(error, true)
-        } finally {
-            reopenInProgress.current = false
-        }
-    }
-
-    const handleReopen = async (followReplacement = true, retryOffline = false) => {
-        if (readOnlyRef.current || reopenInProgress.current || hasPendingLifecycleAction()) return
-        if (!retryOffline && hasUnconfirmedReopen()) return await checkReopenStatus()
-        followReopenReplacement.current = followReplacement
-        reopenInProgress.current = true
-        unconfirmedNotice.current = null
-        removeReopenToast(session.id)
-        if (mountedSession.current === session.id) {
-            setReopenFeedback(null)
-        }
-        try {
-            const result = await reopenSession({ followReplacement, retryOffline, fromDetail: true })
-            if (result?.finalState) reportReopenStopped(result.sessionId, result.finalState === 'archived')
-            else if (result) reportReopenSuccess(result.sessionId)
-        } catch (error) {
-            reportReopenError(error)
-        } finally {
-            reopenInProgress.current = false
-        }
-    }
-
-    const checkingStatus = reopenResult?.kind === 'checking'
-    const canCheckStatus = reopenResult?.kind === 'unconfirmed' || checkingStatus
-    const canRetry = !props.readOnly && reopenResult?.retry
-    const statusFeedback = reopenResult ? (
-        <div className="mx-auto flex w-full max-w-content items-center justify-between gap-2 px-3 py-2 text-sm">
-            <div className="min-w-0 [overflow-wrap:anywhere]" role={reopenResult.kind === 'error' ? 'alert' : 'status'}>
-                {reopenResult.kind === 'success' ? (
-                    <span className="text-[var(--app-badge-success-text)]">{t('session.reopened.title')}</span>
-                ) : (
-                    <>
-                        <div className={checkingStatus ? 'text-[var(--app-hint)]' : 'text-[var(--app-badge-error-text)]'}>
-                            {t(checkingStatus ? 'dialog.reopen.checkingStatus'
-                                : canCheckStatus ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle')}
-                        </div>
-                        {reopenResult.body || (canCheckStatus && !checkingStatus) ? (
-                            <div className="text-xs text-[var(--app-hint)]">{reopenResult.body ?? t('dialog.reopen.unconfirmedDescription')}</div>
-                        ) : null}
-                    </>
-                )}
-            </div>
-            {canCheckStatus || canRetry ? <div className="flex shrink-0 flex-col items-end">
-                <button
-                    type="button"
-                    aria-disabled={checkingStatus || isCheckingReopenStatus || isReopening || undefined}
-                    aria-label={checkingStatus ? t('dialog.reopen.checkingStatus') : undefined}
-                    className="min-h-8 shrink-0 rounded px-2 text-xs font-medium text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] aria-disabled:opacity-70 [@media(pointer:coarse)]:min-h-11"
-                    onClick={event => {
-                        if (checkingStatus) return
-                        reopenRecoveryFocused.current = document.activeElement === event.currentTarget
-                        if (canCheckStatus) void checkReopenStatus()
-                        else void handleReopen(followReopenReplacement.current)
-                    }}
-                >{checkingStatus ? <LoaderIcon className="h-4 w-4 motion-safe:animate-spin" />
-                    : t(canCheckStatus ? 'dialog.reopen.checkStatus' : 'button.retry')}</button>
-                {!props.readOnly && reopenResult.retryOffline ? <button
-                    type="button"
-                    className="min-h-8 rounded px-2 text-xs font-medium text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] [@media(pointer:coarse)]:min-h-11"
-                    onClick={event => {
-                        reopenRecoveryFocused.current = document.activeElement === event.currentTarget
-                        void handleReopen(followReopenReplacement.current, true)
-                    }}
-                >{t('button.retry')}</button> : null}
-            </div> : null}
-        </div>
-    ) : null
-    const reopenFeedbackContent = statusFeedback && props.reopenFeedbackTarget
-        ? createPortal(statusFeedback, props.reopenFeedbackTarget)
-        : statusFeedback
-    // Entering the replacement before recovery finishes can leave the source draft behind.
-    const enterReplacementId = isReopening || isCheckingReopenStatus || checkingReopenOutcome ? null : props.replacementId
+    const handleReopen = () => reopenWithFeedback({
+        onReplacement: newSessionId => {
+            retargetSharePendingTransfer(session.id, newSessionId)
+            return onSessionReopened?.(newSessionId)
+        },
+    })
 
     const handleSyncCodex = async () => {
         if (!api || !codexSessionId || isSyncingCodex || session.active) return
@@ -671,7 +431,7 @@ export function SessionHeader(props: {
 
     // In Telegram, don't render header (Telegram provides its own)
     if (isTelegramApp()) {
-        return reopenFeedbackContent
+        return null
     }
 
     return (
@@ -704,7 +464,6 @@ export function SessionHeader(props: {
                         <div className="truncate font-semibold">
                             {title}
                         </div>
-                        <SessionLifecycleProgress active={session.active} archiving={isArchiving} reopening={isReopening} />
                         {showMobileMetadata ? (
                             <div className="flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden text-xs text-[var(--app-hint)] sm:hidden">
                                 {headerMetadata.agent && agentLabel ? (
@@ -822,37 +581,27 @@ export function SessionHeader(props: {
                         </button>
                     ) : null}
 
-                    {props.readOnly ? (enterReplacementId ? (
-                        <EnterReplacementLink sourceId={session.id} targetId={enterReplacementId} linkRef={replacementLinkRef} />
-                    ) : null) : <>
                     <NativeAppPromoButton className="hidden split:block" />
-                    <button
+
+                    {!props.readOnly && <button
                         type="button"
                         onClick={handleMenuToggle}
                         onPointerDown={(e) => e.stopPropagation()}
                         ref={menuAnchorRef}
                         aria-haspopup="menu"
-                        aria-label={t('session.more')}
                         aria-expanded={menuOpen}
                         aria-controls={menuOpen ? menuId : undefined}
                         className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
                         title={t('session.more')}
                     >
                         <MoreVerticalIcon />
-                    </button>
-                    </>}
+                    </button>}
                 </div>
             </div>
 
-            {reopenFeedbackContent}
-
-            {!props.readOnly && <><SessionActionMenu
-                isOpen={menuOpen}
+            <SessionActionMenu
+                isOpen={menuOpen && !props.readOnly}
                 onClose={() => setMenuOpen(false)}
-                onEscape={() => {
-                    setMenuOpen(false)
-                    menuAnchorRef.current?.focus({ preventScroll: true })
-                }}
                 sessionId={session.id}
                 sessionTitle={title}
                 sessionActive={session.active}
@@ -870,22 +619,16 @@ export function SessionHeader(props: {
                 onSyncCodex={api && codexSessionId && !session.active ? handleSyncCodex : undefined}
                 onSyncPi={api && piSessionId && !session.active ? handleSyncPi : undefined}
                 onArchive={() => setArchiveOpen(true)}
-                onReopen={!checkingReopenOutcome && props.canReopen === false ? undefined : () => {
-                    menuAnchorRef.current?.focus({ preventScroll: true })
-                    void handleReopen()
-                }}
-                lifecycleActionPending={isArchiving || isReopening || isCheckingReopenStatus}
-                reopening={isReopening}
-                checkingReopenOutcome={checkingReopenOutcome}
-                reopenDisabledReason={checkingReopenOutcome ? undefined : props.reopenDisabledReason}
-                reopenHint={checkingReopenOutcome ? undefined : props.reopenHint}
+                onReopen={props.canReopen === false ? undefined : handleReopen}
+                reopenDisabledReason={props.reopenDisabledReason}
+                reopenHint={props.reopenHint}
                 onDelete={() => setDeleteOpen(true)}
                 anchorPoint={menuAnchorPoint}
                 menuId={menuId}
             />
 
             <RenameSessionDialog
-                isOpen={renameOpen}
+                isOpen={renameOpen && !props.readOnly}
                 onClose={() => setRenameOpen(false)}
                 currentName={title}
                 currentTitleLocked={session.metadata?.titleLocked === true}
@@ -897,7 +640,7 @@ export function SessionHeader(props: {
             />
 
             <LinkPrDialog
-                isOpen={linkPrOpen}
+                isOpen={linkPrOpen && !props.readOnly}
                 onClose={() => setLinkPrOpen(false)}
                 currentPrimaryLabel={primaryPrRef ? `${primaryPrRef.repo}#${primaryPrRef.number}` : null}
                 onUpsert={upsertExternalRef}
@@ -913,22 +656,18 @@ export function SessionHeader(props: {
             />
 
             <ArchiveSessionDialog
-                isOpen={archiveOpen}
+                isOpen={archiveOpen && !props.readOnly}
                 onClose={() => setArchiveOpen(false)}
                 sessionId={session.id}
                 sessionName={title}
                 active={session.active}
                 onConfirm={archiveSession}
-                onReopen={api && props.canReopen !== false && !props.reopenDisabledReason
-                    && inactiveSessionCanResume({ ...session, active: false }, session.hasConversationContent ? 1 : 0)
-                    ? () => void handleReopen(false) : undefined}
-                isPending={isPending}
-                isConfirmDisabled={isCheckingReopenStatus}
+                isPending={isArchiving}
             />
 
             <DeleteSessionDialog
                 api={api}
-                isOpen={deleteOpen}
+                isOpen={deleteOpen && !props.readOnly}
                 sessionId={session.id}
                 onClose={() => setDeleteOpen(false)}
                 description={
@@ -944,7 +683,6 @@ export function SessionHeader(props: {
                 onConfirm={handleDelete}
                 isPending={isPending}
             />
-            </>}
         </>
     )
 }

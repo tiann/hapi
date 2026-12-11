@@ -4,18 +4,9 @@ const mocks = vi.hoisted(() => ({
     getDraft: vi.fn(),
     saveDraft: vi.fn(),
     clearDraft: vi.fn(),
-    clearDraftAttachments: vi.fn(),
     getDraftAttachments: vi.fn(),
     getRestoredUploadMetadata: vi.fn(),
     saveDraftAttachments: vi.fn(),
-    finalizeDraftAttachmentMove: vi.fn(async () => {}),
-    createAttachmentMoveRollback: () => ({ id: 'draft-move', movedFileIds: new Set<string>() }),
-    restoreDraftAttachmentMove: vi.fn(async (
-        _source: string,
-        _target: string,
-        readSource: () => readonly { id: string; file: File }[],
-        _rollback: { id: string; movedFileIds: ReadonlySet<string> },
-    ) => readSource()),
     moveDraftAttachments: vi.fn(async (
         _source: string,
         _target: string,
@@ -30,13 +21,9 @@ vi.mock('@/lib/composer-drafts', () => ({
 }))
 vi.mock('@/lib/composer-attachment-drafts', () => ({
     getDraftAttachments: mocks.getDraftAttachments,
-    createAttachmentMoveRollback: mocks.createAttachmentMoveRollback,
-    finalizeDraftAttachmentMove: mocks.finalizeDraftAttachmentMove,
     getRestoredUploadMetadata: mocks.getRestoredUploadMetadata,
     saveDraftAttachments: mocks.saveDraftAttachments,
     moveDraftAttachments: mocks.moveDraftAttachments,
-    restoreDraftAttachmentMove: mocks.restoreDraftAttachmentMove,
-    clearDraftAttachments: mocks.clearDraftAttachments,
 }))
 
 import {
@@ -96,55 +83,6 @@ describe('transferComposerDraft', () => {
         resetSession('new-pending')
         resetSession('source-a')
         resetSession('target-a')
-    })
-
-    it('keeps the source draft if a status check loses the target during the attachment write', async () => {
-        const file = new File(['source'], 'source.txt')
-        setComposerDraftSnapshot('source-a', 'source text', [{ id: 'source-file', file }])
-        let targetAvailable = true
-        mocks.moveDraftAttachments.mockImplementationOnce(async (_source, _target, resolve) => {
-            targetAvailable = false
-            return resolve()
-        })
-
-        await expect(transferComposerDraft('source-a', 'target-a', [], { canCommit: () => targetAvailable }))
-            .rejects.toThrow('Draft replacement is no longer available')
-        expect(mocks.moveDraftAttachments).toHaveBeenNthCalledWith(1, 'source-a', 'target-a', expect.any(Function), expect.any(Function), expect.anything())
-        expect(mocks.restoreDraftAttachmentMove).toHaveBeenCalledExactlyOnceWith('source-a', 'target-a', expect.any(Function), {
-            id: 'draft-move', movedFileIds: new Set(['source-file']),
-        })
-        expect(await mocks.restoreDraftAttachmentMove.mock.results[0]?.value).toEqual([{ id: 'source-file', file }])
-        expect(mocks.saveDraft).toHaveBeenCalledWith('source-a', 'source text')
-        expect(mocks.clearDraft).not.toHaveBeenCalled()
-        expect(mocks.clearDraftAttachments).not.toHaveBeenCalled()
-        expect(composerDraftWasHandedOff('source-a')).toBe(false)
-    })
-
-    it('keeps hidden files and applies late visible picks when a guarded handoff aborts', async () => {
-        const hidden = new File(['hidden'], 'hidden.txt')
-        const removed = new File(['removed'], 'removed.txt')
-        const added = new File(['added'], 'added.txt')
-        mocks.getDraftAttachments.mockResolvedValue([hidden, removed])
-        mocks.getRestoredUploadMetadata.mockImplementation((file: File) => ({ id: file.name }))
-        await persistInactiveComposerAttachments('source-a', 'Initial text', [{ id: removed.name, file: removed }])
-        mocks.saveDraftAttachments.mockClear()
-
-        let targetAvailable = true
-        mocks.moveDraftAttachments.mockImplementationOnce(async (_source, _target, resolve) => {
-            const attachments = resolve()
-            await persistInactiveComposerAttachments('source-a', 'Latest text', [{ id: added.name, file: added }])
-            targetAvailable = false
-            return attachments
-        })
-        await expect(transferComposerDraft('source-a', 'target-a', [], { canCommit: () => targetAvailable }))
-            .rejects.toThrow('Draft replacement is no longer available')
-
-        expect(await mocks.restoreDraftAttachmentMove.mock.results[0]?.value).toEqual([
-            expect.objectContaining({ id: hidden.name, file: hidden }),
-            { id: added.name, file: added },
-        ])
-        expect(mocks.saveDraft).toHaveBeenCalledWith('source-a', 'Latest text')
-        expect(composerDraftWasHandedOff('source-a')).toBe(false)
     })
 
     it('preserves target upload metadata while transferring source attachments', async () => {
@@ -823,16 +761,15 @@ describe('persistInactiveComposerAttachments', () => {
             uploadSessionId: 'session-inactive',
         })
 
-        const merged = await persistInactiveComposerAttachments('session-inactive', 'typed', [{
+        await persistInactiveComposerAttachments('session-inactive', 'typed', [{
             id: 'picked-b',
             file: picked,
         }])
 
-        expect(merged).toEqual([
+        expect(mocks.saveDraftAttachments).toHaveBeenCalledWith('session-inactive', [
             expect.objectContaining({ id: 'stored-a', file: stored }),
             expect.objectContaining({ id: 'picked-b', file: picked }),
         ])
-        expect(mocks.saveDraftAttachments).toHaveBeenCalledWith('session-inactive', [{ id: 'picked-b', file: picked }], { observedIds: new Set() })
     })
 
     it('removes a previously visible failed pick from storage when the operator clears it', async () => {
@@ -857,7 +794,9 @@ describe('persistInactiveComposerAttachments', () => {
         }])
         await persistInactiveComposerAttachments('session-inactive', 'typed', [])
 
-        expect(mocks.saveDraftAttachments).toHaveBeenLastCalledWith('session-inactive', [], { observedIds: new Set(['picked-b']) })
+        expect(mocks.saveDraftAttachments).toHaveBeenLastCalledWith('session-inactive', [
+            expect.objectContaining({ id: 'stored-a', file: storedA }),
+        ])
     })
 
     it('serializes concurrent persist calls so an older read cannot overwrite a newer merge', async () => {
@@ -892,13 +831,12 @@ describe('persistInactiveComposerAttachments', () => {
             file: pickedC,
         }])
         releaseFirstRead()
-        const [, merged] = await Promise.all([first, second])
+        await Promise.all([first, second])
 
-        expect(merged).toEqual([
+        expect(mocks.saveDraftAttachments.mock.calls.at(-1)?.[1]).toEqual([
             expect.objectContaining({ id: 'stored-a', file: storedA }),
             expect.objectContaining({ id: 'picked-c', file: pickedC }),
         ])
-        expect(mocks.saveDraftAttachments).toHaveBeenLastCalledWith('session-inactive', [{ id: 'picked-c', file: pickedC }], { observedIds: new Set(['picked-b']) })
     })
 
     it('awaits a pending inactive persist before transferComposerDraft reads storage', async () => {

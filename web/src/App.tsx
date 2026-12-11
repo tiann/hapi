@@ -65,8 +65,10 @@ export function App() {
     const server = useServerUrl()
     const credentials = useAuthSource(server.baseUrl)
     const auth = useAuth(credentials.authSource, server.baseUrl)
+    const readStateScope = auth.api?.getReadStateScope()
+    const connection = useMemo(() => ({}), [auth.api, auth.user?.id, credentials.authSource, readStateScope])
     return (
-        <ToastProvider connection={auth.api}>
+        <ToastProvider connection={connection}>
             <PwaUpdateProvider>
                 <AppInner server={server} credentials={credentials} auth={auth} />
             </PwaUpdateProvider>

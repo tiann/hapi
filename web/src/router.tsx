@@ -55,10 +55,9 @@ import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer
 import { ApiError } from '@/api/client'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { queryKeys } from '@/lib/query-keys'
-import { useAddToast, useIsCurrentToastConnection } from '@/lib/toast-context'
-import { subscribeToDefinitiveReopenFailure, subscribeToReopenResolution, subscribeToReopenStart, useBackgroundReopenPending } from '@/hooks/mutations/useSessionActions'
-import { subscribeToSessionRemoval } from '@/lib/sessionDetailRead'
-import type { Session } from '@/types/api'
+import { sessionReopenMutationKey, type ReopenOptions } from '@/hooks/mutations/useSessionActions'
+import type { Session, SessionResponse } from '@/types/api'
+import { useAddToast } from '@/lib/toast-context'
 import { useTranslation } from '@/lib/use-translation'
 import { getMessageWindowState, seedMessageWindowFromSession, syncTailMessages, type MessageWindowState } from '@/lib/message-window-store'
 import { clearDraftsAfterSend } from '@/lib/clearDraftsAfterSend'
@@ -77,7 +76,7 @@ import { normalizeMessageSearchTarget } from '@/lib/messageSearchTarget'
 import { buildFileMentionSearchQuery } from '@/lib/file-search-query'
 import FilesPage from '@/routes/sessions/files'
 import FilePage from '@/routes/sessions/file'
-import TerminalPage, { RetainedTerminalSession } from '@/routes/sessions/terminal'
+import TerminalPage from '@/routes/sessions/terminal'
 import SettingsLayout from '@/routes/settings/layout'
 import SettingsHubPage from '@/routes/settings'
 import SettingsGeneralPage from '@/routes/settings/general'
@@ -432,10 +431,9 @@ function classifySendError(
     return { message: t('chat.sendError.fallback'), code: null }
 }
 
-function SessionPage({ retainedSession, retainedWindow, retainedScrollTop, replacementId }: {
-    retainedSession: Session | null; retainedWindow: MessageWindowState | null
-    retainedScrollTop: number | null; replacementId: string | null
-}) {
+type ReopenTranscript = { session: Session; window: MessageWindowState }
+
+function SessionPage({ retained }: { retained: ReopenTranscript | null }) {
     const { api, titleSuggestionAvailable = false } = useAppContext()
     const { t } = useTranslation()
     const goBack = useAppGoBack()
@@ -460,7 +458,7 @@ function SessionPage({ retainedSession, retainedWindow, retainedScrollTop, repla
         isFetching: checkingSession,
         refetch: refetchSession,
     } = useSession(api, sessionId)
-    const session = retainedSession ?? queriedSession
+    const session = retained?.session ?? queriedSession
     const {
         status: cursorChatStoreStatus,
         isApplicable: cursorChatStoreApplicable,
@@ -468,7 +466,7 @@ function SessionPage({ retainedSession, retainedWindow, retainedScrollTop, repla
         isLoading: cursorChatStoreLoading,
     } = useCursorChatStoreStatus({ api, session })
     const {
-        messages: liveMessages,
+        messages,
         warning: messagesWarning,
         isSyncingTail: messagesSyncingTail,
         isCatchingUpFromCache: messagesCatchingUpFromCache,
@@ -488,10 +486,9 @@ function SessionPage({ retainedSession, retainedWindow, retainedScrollTop, repla
         readThroughRevision,
         setViewMode,
         jumpToTail,
-    } = useMessages(retainedWindow ? null : api, retainedWindow ? null : sessionId, {
+    } = useMessages(retained ? null : api, retained ? null : sessionId, {
         skipInitialTailSync: hasCompleteInitialMessageTarget
     })
-    const messages = retainedWindow?.messages ?? liveMessages
 
     // Must stay above the `if (!session)` early return below: declaring it
     // after that branch changes the hook count once session data resolves.
@@ -978,9 +975,7 @@ function SessionPage({ retainedSession, retainedWindow, retainedScrollTop, repla
 
     return (
         <SessionChat
-            readOnly={Boolean(retainedWindow)}
-            retainedScrollTop={retainedScrollTop}
-            replacementId={replacementId}
+            readOnly={Boolean(retained)}
             checkingSession={checkingSession}
             readThroughRevision={readThroughRevision}
             api={api}
@@ -989,19 +984,19 @@ function SessionPage({ retainedSession, retainedWindow, retainedScrollTop, repla
             cursorChatOnDisk={cursorChatStoreStatus?.onDisk}
             reopenDisabledReason={cursorReopenDisabledReason}
             reopenHint={cursorReopenUnverifiedHint}
-            messages={messages}
+            messages={retained?.window.messages ?? messages}
             messagesWarning={messagesWarning}
-            hasMoreMessages={!retainedWindow && messagesHasMore}
-            hasMoreNewerMessages={!retainedWindow && messagesHasMoreNewer}
+            hasMoreMessages={messagesHasMore}
+            hasMoreNewerMessages={messagesHasMoreNewer}
             isSyncingTail={messagesSyncingTail}
             isCatchingUpFromCache={messagesCatchingUpFromCache}
             cachedTailFirstFrame={messagesCachedTailFirstFrame}
             isLoadingMoreMessages={messagesLoadingMore}
             isSending={isSending}
-            viewMode={retainedWindow?.viewMode ?? messagesViewMode}
-            messagesVersion={retainedWindow?.messagesVersion ?? messagesVersion}
-            historyVersion={retainedWindow?.historyVersion ?? historyVersion}
-            tailRevision={retainedWindow?.tailRevision ?? tailRevision}
+            viewMode={retained?.window.viewMode ?? messagesViewMode}
+            messagesVersion={retained?.window.messagesVersion ?? messagesVersion}
+            historyVersion={retained?.window.historyVersion ?? historyVersion}
+            tailRevision={retained?.window.tailRevision ?? tailRevision}
             onBack={goBack}
             onRefresh={refreshSelectedSession}
             onLoadMore={loadMoreMessages}
@@ -1054,92 +1049,49 @@ function SessionPage({ retainedSession, retainedWindow, retainedScrollTop, repla
 function SessionDetailRoute() {
     const { api } = useAppContext()
     const queryClient = useQueryClient()
-    const isCurrentConnection = useIsCurrentToastConnection()
     const pathname = useLocation({ select: location => location.pathname })
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
     const navigate = useNavigate()
     const { session, notFound: sessionNotFound } = useSession(api, sessionId)
     const basePath = `/sessions/${sessionId}`
     const isChat = pathname === basePath || pathname === `${basePath}/`
-    const isFiles = pathname === `${basePath}/files` || pathname === `${basePath}/files/`
-    const isFilePreview = pathname === `${basePath}/file` || pathname === `${basePath}/file/`
-    const isFilesRoute = isFiles || isFilePreview
-    const isTerminal = pathname === `${basePath}/terminal` || pathname === `${basePath}/terminal/`
-    const filesPanelAvailable = useSessionFilesPanelAvailable()
-    const backgroundReopenPending = useBackgroundReopenPending(sessionId)
-    const chatPane = useRef<HTMLDivElement>(null)
-    const [retained, setRetained] = useState<{
-        session: Session; connection: () => boolean; window: MessageWindowState; removed: boolean; scrollTop: number | null
-        replacementId?: string
-    } | null>(null)
-    const retainSource = retained?.session.id === sessionId && retained.connection === isCurrentConnection
-    const resolvedId = getMergedSessionRedirectId(sessionId, session)
-    const replacementId = (retainSource ? retained.replacementId : undefined) ?? resolvedId
-    const retainedView = retainSource && !sessionNotFound && (retained.removed || replacementId) ? retained : null
-    const retainedSession = retainedView?.session ?? null
-    const displayedSession = retainedSession ?? session
-    useSessionBrowserTitle(displayedSession)
+    const [retained, setRetained] = useState<(ReopenTranscript & { api: typeof api; frozen: boolean }) | null>(null)
+    const snapshot = retained?.session.id === sessionId && retained.api === api && isChat ? retained : null
+    const transcript = snapshot && (snapshot.frozen || session?.id !== sessionId) ? snapshot : null
+    useSessionBrowserTitle(transcript?.session ?? session)
     useLayoutEffect(() => {
         setRetained(null)
-    }, [sessionId, isCurrentConnection])
-    const captureTranscript = useCallback(() => ({
-        window: getMessageWindowState(sessionId),
-        scrollTop: chatPane.current?.querySelector('.chat-scroll-y')?.scrollTop ?? null,
-    }), [sessionId])
-    const retainTranscript = useCallback((source: Session) => {
-        setRetained({ session: { ...source, active: false, thinking: false }, connection: isCurrentConnection,
-            removed: false, ...captureTranscript() })
-    }, [captureTranscript, isCurrentConnection])
-    useLayoutEffect(() => {
-        if (backgroundReopenPending && !retainSource && session?.id === sessionId && isCurrentConnection()) {
-            retainTranscript(session)
+        if (!api || !isChat) return
+        const sessionKey = queryKeys.session(sessionId)
+        const reopenKey = sessionReopenMutationKey(sessionId)
+        const fromSidebar = (variables: unknown) => (variables as ReopenOptions | undefined)?.fromSidebar === true
+        const retain = (source: Session | undefined, frozen: boolean) => {
+            const next = source?.id === sessionId ? { api, session: source, window: getMessageWindowState(sessionId), frozen } : null
+            setRetained(previous => previous?.frozen ? previous
+                : next ?? (previous && frozen ? { ...previous, frozen } : previous))
         }
-    }, [backgroundReopenPending, isCurrentConnection, retainSource, retainTranscript, session, sessionId])
-    useLayoutEffect(() => subscribeToReopenStart(queryClient, id => {
-        if (id !== sessionId || !isCurrentConnection()) return
-        // Keep the source header mounted so a detail reopen can follow the
-        // verified result after draft transfer, or offer status recovery.
-        if (!retainSource && session?.id === id) {
-            retainTranscript(session)
-        }
-    }), [isCurrentConnection, queryClient, retainSource, retainTranscript, session, sessionId])
-    useLayoutEffect(() => subscribeToDefinitiveReopenFailure(queryClient, isCurrentConnection, id => {
-        if (id !== sessionId || !isCurrentConnection()) return
-        setRetained(current => current?.session.id === id && current.connection === isCurrentConnection && !current.replacementId
-            ? null : current)
-    }), [isCurrentConnection, queryClient, sessionId])
-    const updateRetained = useCallback((replacement?: string) => {
-        const snapshot = captureTranscript()
-        setRetained(current => {
-            if (current?.session.id !== sessionId || current.connection !== isCurrentConnection) return current
-            if (replacement === sessionId) return null
-            return {
-                ...current,
-                ...(current.removed || current.replacementId ? {} : {
-                    window: snapshot.window.messages.length ? snapshot.window : current.window,
-                    scrollTop: snapshot.scrollTop ?? current.scrollTop,
-                }),
-                ...(replacement ? { replacementId: replacement } : { removed: true }),
+        // A session-removed event drops the detail query before clearing the
+        // message window. Take the snapshot while the old transcript is intact.
+        const unsubscribeQueries = queryClient.getQueryCache().subscribe(event => {
+            if (event.type !== 'removed' || event.query.queryKey[0] !== sessionKey[0] || event.query.queryKey[1] !== sessionId) return
+            if (queryClient.isMutating({ mutationKey: reopenKey, exact: true, predicate: mutation => fromSidebar(mutation.state.variables) })) {
+                retain((event.query.state.data as SessionResponse | undefined)?.session, true)
             }
         })
-    }, [captureTranscript, isCurrentConnection, sessionId])
-    useLayoutEffect(() => subscribeToReopenResolution(queryClient, (source, target) => {
-        if (source === sessionId && isCurrentConnection()) updateRetained(target)
-    }), [isCurrentConnection, queryClient, sessionId, updateRetained])
-    const [removed, setRemoved] = useState(false)
-    useLayoutEffect(() => {
-        setRemoved(false)
-        return subscribeToSessionRemoval(queryClient, sessionId, () => {
-            if (!isCurrentConnection()) return
-            updateRetained()
-            setRemoved(true)
+        const unsubscribeMutations = queryClient.getMutationCache().subscribe(event => {
+            if (event.type !== 'updated' || !fromSidebar(event.mutation.state.variables)) return
+            const key = event.mutation.options.mutationKey
+            if (key?.[0] !== reopenKey[0] || key[1] !== sessionId) return
+            if (event.action.type === 'pending') retain(queryClient.getQueryData<SessionResponse>(sessionKey)?.session, false)
+            if (event.action.type === 'error') setRetained(previous => previous?.frozen ? previous : null)
+            if (event.action.type === 'success') {
+                if (event.action.data.sessionId === sessionId) setRetained(null)
+                else retain(queryClient.getQueryData<SessionResponse>(sessionKey)?.session, true)
+            }
         })
-    }, [isCurrentConnection, queryClient, sessionId, updateRetained])
-    useEffect(() => {
-        if (!removed) return
-        setRemoved(false)
-        void queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId) })
-    }, [queryClient, removed, sessionId])
+        return () => { unsubscribeQueries(); unsubscribeMutations() }
+    }, [api, isChat, queryClient, sessionId])
+    const filesPanelAvailable = useSessionFilesPanelAvailable()
     const filesPanel = useSidebarResize(SESSION_FILES_PANEL_RESIZE)
     const closeFilesPanel = useCallback(() => {
         navigate({
@@ -1153,27 +1105,26 @@ function SessionDetailRoute() {
         inPanel: false,
         close: closeFilesPanel,
     }), [closeFilesPanel, isChat])
-    const filesReopenSource = isFilesRoute ? retainedSession : null
-    const filesPanelState = useMemo(() => ({
+    const panelFilesPanelState = useMemo(() => ({
         open: true,
-        inPanel: filesPanelAvailable,
+        inPanel: true,
         close: closeFilesPanel,
-        reopenSource: filesReopenSource ? { session: filesReopenSource, replacementId } : null,
-    }), [closeFilesPanel, filesPanelAvailable, filesReopenSource, replacementId])
-    const supersedingSessionId = getSupersedingSessionId(sessionId, displayedSession?.metadata)
+    }), [closeFilesPanel])
+    const supersedingSessionId = getSupersedingSessionId(sessionId, session?.metadata)
     const observedSessionRef = useRef<{
         sessionId: string
         supersedingSessionId: string | null
     } | null>(null)
 
     useEffect(() => {
-        if (!displayedSession) {
+        if (snapshot) return
+        if (!session) {
             return
         }
         const shouldFollow = shouldFollowSupersedingSession(
             observedSessionRef.current,
             sessionId,
-            displayedSession.metadata
+            session.metadata
         )
         observedSessionRef.current = { sessionId, supersedingSessionId }
         if (!shouldFollow || !supersedingSessionId) return
@@ -1184,11 +1135,11 @@ function SessionDetailRoute() {
             replace: true,
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, displayedSession, sessionId, supersedingSessionId])
+    }, [navigate, session, sessionId, supersedingSessionId, snapshot])
 
     // A merged-away id resolves to the surviving session on the hub; move the
     // URL there so SSE updates (keyed by the live id) reach this view.
-    const mergedRedirectId = retainSource ? null : replacementId
+    const mergedRedirectId = transcript ? null : getMergedSessionRedirectId(sessionId, session)
     useEffect(() => {
         if (!mergedRedirectId) return
         prepareFollowSupersedingSession(sessionId, mergedRedirectId)
@@ -1201,16 +1152,15 @@ function SessionDetailRoute() {
     }, [navigate, mergedRedirectId, sessionId])
 
     useEffect(() => {
-        if (!sessionNotFound) {
+        if (!sessionNotFound || transcript) {
             return
         }
-        setRetained(null)
         navigate({
             to: '/sessions',
             replace: true,
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, sessionNotFound, sessionId])
+    }, [navigate, sessionNotFound, sessionId, transcript])
 
     if (mergedRedirectId) {
         return (
@@ -1220,7 +1170,7 @@ function SessionDetailRoute() {
         )
     }
 
-    if (sessionNotFound) {
+    if (sessionNotFound && !transcript) {
         return (
             <div className="flex-1 flex items-center justify-center p-4">
                 <LoadingState label="Session not found. Returning to sessions…" className="text-sm" />
@@ -1228,18 +1178,14 @@ function SessionDetailRoute() {
         )
     }
 
-    const filesPanelOpen = filesPanelAvailable && isFilesRoute
+    const isFilesPanelRoute = pathname === `${basePath}/files`
+        || pathname === `${basePath}/files/`
+        || pathname === `${basePath}/file`
+        || pathname === `${basePath}/file/`
+    const filesPanelOpen = filesPanelAvailable && isFilesPanelRoute
 
-    if (isFilesRoute && !filesPanelAvailable) {
-        return <SessionFilesPanelProvider value={filesPanelState}><Outlet /></SessionFilesPanelProvider>
-    }
-
-    if (isTerminal) {
-        return <RetainedTerminalSession.Provider value={retainedSession}><Outlet /></RetainedTerminalSession.Provider>
-    }
-
-    // Other detail outlets keep the full-pane behavior.
-    if (!retainedView && !isChat && !filesPanelOpen) {
+    // Narrow viewports (and the terminal route) keep the full-pane behavior.
+    if (!isChat && !filesPanelOpen) {
         return <Outlet />
     }
 
@@ -1248,9 +1194,8 @@ function SessionDetailRoute() {
     return (
         <div className="flex h-full min-h-0">
             <SessionFilesPanelProvider value={chatFilesPanelState}>
-                <div ref={chatPane} className="flex min-w-0 flex-1 flex-col">
-                    <SessionPage retainedSession={retainedSession} retainedWindow={retainedView?.window ?? null}
-                        retainedScrollTop={retainedView?.scrollTop ?? null} replacementId={replacementId} />
+                <div className="flex min-w-0 flex-1 flex-col">
+                    <SessionPage retained={transcript} />
                 </div>
             </SessionFilesPanelProvider>
             {filesPanelOpen ? (
@@ -1260,7 +1205,7 @@ function SessionDetailRoute() {
                         data-dragging={filesPanel.isDragging || undefined}
                         onPointerDown={filesPanel.onPointerDown}
                     />
-                    <SessionFilesPanelProvider value={filesPanelState}>
+                    <SessionFilesPanelProvider value={panelFilesPanelState}>
                         <aside
                             className="flex min-w-0 shrink-0 flex-col bg-[var(--app-bg)]"
                             style={{ width: `min(${filesPanel.width}px, calc(100% - 424px))` }}

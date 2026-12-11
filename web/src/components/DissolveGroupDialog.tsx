@@ -5,7 +5,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { useAddToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { summarizeGroupDissolve } from '@/lib/sessionGroups'
-import { sessionArchiveMutationKey, useArchiveSessionWithRecoveryCleanup } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { isArchivable } from '@/components/ProjectGroupRow'
 
@@ -94,7 +94,6 @@ export function DissolveGroupDialog(props: {
     const { t } = useTranslation()
     const addToast = useAddToast()
     const queryClient = useQueryClient()
-    const archiveSession = useArchiveSessionWithRecoveryCleanup()
     const scope = api?.getReadStateScope?.() ?? null
     const { members: targetMembers, leader: liveLeader, live } = getGroupDissolveTargets(leader, props.members, scope)
 
@@ -109,7 +108,7 @@ export function DissolveGroupDialog(props: {
                 updateUnconfirmed(scope, leader.id, ids => ids.add(session.id))
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
-                    mutationFn: () => archiveSession(session.id, api)
+                    mutationFn: () => api.archiveSession(session.id)
                 })
                 await observer.mutate().finally(() => observer.reset())
                 updateUnconfirmed(scope, leader.id, ids => ids.delete(session.id))

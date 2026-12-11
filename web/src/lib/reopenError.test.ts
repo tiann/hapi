@@ -1,52 +1,53 @@
-import { describe, expect, it, vi } from 'vitest'
-import { ApiClient, ApiError, apiErrorMessage } from '@/api/client'
-import { canRetryReopen, isReopenUnconfirmed, reopenErrorMessage, reopenErrorMessageKey } from './reopenError'
+import { describe, expect, it } from 'vitest'
+import { ApiError } from '@/api/client'
+import { formatReopenError } from './reopenError'
 
-describe('reopen failure feedback', () => {
-    it('preserves a specific failure reason from the Hub', () => {
-        const error = new ApiError('HTTP 500', 500, 'resume_failed', JSON.stringify({ error: 'Pi resume requires an upgraded runner' }))
-        expect(isReopenUnconfirmed(error)).toBe(false)
-        expect(reopenErrorMessage(error, 'Try again')).toBe('Pi resume requires an upgraded runner')
-    })
-    it('asks for sign-in instead of retry when the reopen request exhausts auth refresh', async () => {
-        const response = vi.fn(async () => new Response('', { status: 401 }))
-        vi.stubGlobal('fetch', response)
-        try {
-            const onUnauthorized = vi.fn(async () => 'refreshed-token')
-            const api = new ApiClient('token', { onUnauthorized })
-            const error = await api.reopenSession('archived').catch((cause: unknown) => cause)
-            expect(onUnauthorized).toHaveBeenCalledOnce()
-            expect(response).toHaveBeenCalledTimes(2)
-            expect(reopenErrorMessageKey(error)).toBe('dialog.reopen.error.signIn')
-            expect(canRetryReopen(error)).toBe(false)
-            expect(apiErrorMessage(error, 'fallback')).toBe('Session expired. Please sign in again.')
-        } finally {
-            vi.unstubAllGlobals()
-        }
+describe('formatReopenError', () => {
+    it('renders error + missing fields from a 422 ApiError body', () => {
+        const error = new ApiError(
+            'HTTP 422 Unprocessable Entity: {"error":"Cursor session id is missing","missing":["cursorSessionId"]}',
+            422,
+            'Cursor session id is missing',
+            '{"error":"Cursor session id is missing","missing":["cursorSessionId"]}'
+        )
+
+        expect(formatReopenError(error)).toBe(
+            'Cursor session id is missing (missing: cursorSessionId)'
+        )
     })
 
-    it.each([
-        [new ApiError('No machine online', 503, 'no_machine_online'), 'runnerOffline', true],
-        [new ApiError('Missing cursorSessionId', 422), 'missingResumeInfo', false],
-        [new ApiError('Resume unavailable', 409, 'resume_unavailable'), 'unavailable', false],
-        [new ApiError('Metadata changed', 409, 'metadata_conflict'), 'tryAgain', true],
-        [new ApiError('Unauthorized', 401), 'signIn', false],
-        [new ApiError('Access denied', 403), 'accessDenied', false],
-        [new ApiError('Missing session', 404), 'notFound', false],
-        [new ApiError('Rate limited', 429), 'rateLimited', true],
-        [new ApiError('HTTP 500: {bad}', 500), 'tryAgain', true],
-    ])('uses recovery copy for %s', (error, message, retry) => {
-        expect(reopenErrorMessageKey(error)).toBe(`dialog.reopen.error.${message}`)
-        expect(canRetryReopen(error)).toBe(retry)
-        expect(isReopenUnconfirmed(error)).toBe(false)
+    it('renders error only when missing is empty', () => {
+        const error = new ApiError(
+            'HTTP 503 Service Unavailable: {"error":"No machine online","code":"no_machine_online"}',
+            503,
+            'no_machine_online',
+            '{"error":"No machine online","code":"no_machine_online"}'
+        )
+
+        expect(formatReopenError(error)).toBe('No machine online')
     })
 
-    it.each([
-        new TypeError('Failed to fetch'), new ApiError('Bad gateway', 502), new ApiError('Service unavailable', 503),
-        new ApiError('Gateway timeout', 504), new ApiError('Proxy error', 520, 'no_machine_online'),
-    ])(
-        'requires checking the session after %s', error => {
-            expect(isReopenUnconfirmed(error)).toBe(true)
-        },
-    )
+    it('falls back to Error.message when there is no JSON body to parse', () => {
+        expect(formatReopenError(new Error('boom'))).toBe('boom')
+    })
+
+    it('falls back to a generic message when the value is not an Error', () => {
+        expect(formatReopenError('plain string')).toBe('Failed to reopen session')
+    })
+
+    it('parses JSON embedded in plain Error messages when no ApiError body is set', () => {
+        // Older callers wrap the body in the Error message string.
+        const error = new Error(
+            'HTTP 422: {"error":"Cursor session id is missing","missing":["cursorSessionId","cursorSessionProtocol"]}'
+        )
+
+        expect(formatReopenError(error)).toBe(
+            'Cursor session id is missing (missing: cursorSessionId, cursorSessionProtocol)'
+        )
+    })
+
+    it('falls back to the raw message when JSON cannot be parsed', () => {
+        const error = new Error('HTTP 500: not actually json {bad}')
+        expect(formatReopenError(error)).toBe('HTTP 500: not actually json {bad}')
+    })
 })

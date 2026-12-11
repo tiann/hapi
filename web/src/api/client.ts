@@ -1,7 +1,6 @@
 import { HubClock } from '@/lib/hubClock'
-import { randomId } from '@/lib/randomId'
 import type { AttachedJob } from '@hapi/protocol'
-import { ReopenSessionResponseSchema, type BranchConversationRequest, type BranchConversationResponse } from '@hapi/protocol/apiTypes'
+import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
 import type {
     AttachmentMetadata,
@@ -270,7 +269,6 @@ export function apiErrorMessage(error: unknown, fallback: string): string {
     if (!(error instanceof ApiError)) {
         return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback
     }
-    if (error.status === 401 && !error.body && !error.code) return error.message
     return parseErrorDisplay(error.body ?? '') ?? error.code?.trim() ?? fallback
 }
 
@@ -287,16 +285,6 @@ export class ApiError extends Error {
         this.body = body
     }
 }
-
-export class ReopenResponseError extends Error {
-    constructor(cause: unknown) {
-        super('Could not confirm the reopen response.', { cause })
-        this.name = 'ReopenResponseError'
-    }
-}
-
-// Allow for Runner RPCs, connection and native readiness waits, and cleanup.
-const REOPEN_RESPONSE_TIMEOUT_MS = 180_000
 
 export class ApiClient {
     readonly hubClock = new HubClock()
@@ -324,22 +312,17 @@ export class ApiClient {
         }
     }
 
-    private async request<T>(path: string, init?: RequestInit): Promise<T> {
-        const response = await this.requestResponse(path, init)
-        return await response.json() as T
-    }
-
-    private async requestResponse(
+    private async request<T>(
         path: string,
         init?: RequestInit,
-        options?: {
-            onServerErrorBodyReadFailure?: (error: unknown) => never
-            refreshedToken?: string
-        }
-    ): Promise<Response> {
+        attempt: number = 0,
+        overrideToken?: string | null
+    ): Promise<T> {
         const headers = new Headers(init?.headers)
         const liveToken = this.getToken ? this.getToken() : null
-        const authToken = options?.refreshedToken ?? liveToken ?? this.token
+        const authToken = overrideToken !== undefined
+            ? (overrideToken ?? (liveToken ?? this.token))
+            : (liveToken ?? this.token)
         if (authToken) {
             headers.set('authorization', `Bearer ${authToken}`)
         }
@@ -353,25 +336,20 @@ export class ApiClient {
             ...init,
             headers
         })
-        init?.signal?.throwIfAborted()
 
         if (res.status === 401) {
-            if (!options?.refreshedToken && this.onUnauthorized) {
+            if (attempt === 0 && this.onUnauthorized) {
                 const refreshed = await this.onUnauthorized()
-                init?.signal?.throwIfAborted()
                 if (refreshed) {
                     this.token = refreshed
-                    return await this.requestResponse(path, init, { ...options, refreshedToken: refreshed })
+                    return await this.request<T>(path, init, attempt + 1, refreshed)
                 }
             }
-            throw new ApiError('Session expired. Please sign in again.', res.status)
+            throw new Error('Session expired. Please sign in again.')
         }
 
         if (!res.ok) {
-            const body = await res.text().catch((error: unknown) => {
-                if (res.status >= 500) options?.onServerErrorBodyReadFailure?.(error)
-                return ''
-            })
+            const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
             throw new ApiError(
                 `HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(body, res.headers.get('content-type'))}`,
@@ -381,7 +359,7 @@ export class ApiClient {
             )
         }
 
-        return res
+        return await res.json() as T
     }
 
     async authenticate(
@@ -693,15 +671,8 @@ export class ApiClient {
         })
     }
 
-    async getSession(sessionId: string, options?: { signal?: AbortSignal; fresh?: boolean }): Promise<SessionResponse> {
-        const path = `/api/sessions/${encodeURIComponent(sessionId)}`
-        if (options?.fresh) {
-            // A unique URL also avoids cache hits in an older running Service Worker.
-            return await this.request<SessionResponse>(`${path}?reopenStatus=${randomId()}`, {
-                cache: 'no-store', signal: options.signal,
-            })
-        }
-        return await this.request<SessionResponse>(path, { signal: options?.signal })
+    async getSession(sessionId: string): Promise<SessionResponse> {
+        return await this.request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`)
     }
 
     async getSessionExport(
@@ -1132,33 +1103,10 @@ export class ApiClient {
     }
 
     async reopenSession(sessionId: string): Promise<ReopenSessionResponse> {
-        const controller = new AbortController()
-        let timeout: ReturnType<typeof setTimeout> | undefined
-        const deadline = new Promise<never>((_, reject) => {
-            timeout = setTimeout(() => {
-                const error = new ReopenResponseError(new DOMException('Reopen response timed out', 'TimeoutError'))
-                reject(error)
-                controller.abort(error)
-            }, REOPEN_RESPONSE_TIMEOUT_MS)
-        })
-        const request = async () => {
-            const response = await this.requestResponse(
-                `/api/sessions/${encodeURIComponent(sessionId)}/reopen`,
-                { method: 'POST', body: JSON.stringify({}), signal: controller.signal },
-                { onServerErrorBodyReadFailure: error => { throw new ReopenResponseError(error) } }
-            )
-            const body: unknown = await response.json().catch((error: unknown) => {
-                throw new ReopenResponseError(error)
-            })
-            const result = ReopenSessionResponseSchema.safeParse(body)
-            if (!result.success) throw new ReopenResponseError(result.error)
-            return result.data
-        }
-        try {
-            return await Promise.race([request(), deadline])
-        } finally {
-            clearTimeout(timeout)
-        }
+        return await this.request<ReopenSessionResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/reopen`,
+            { method: 'POST', body: JSON.stringify({}), signal: AbortSignal.timeout(180_000) }
+        )
     }
 
     /**

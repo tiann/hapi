@@ -14,7 +14,7 @@ function pendingArchive() {
     return { promise, resolve, reject }
 }
 
-function Harness(props: { active: boolean; confirm: () => Promise<void>; unmountOnClose?: boolean; reopen?: () => void }) {
+function Harness(props: { active: boolean; confirm: () => Promise<void>; unmountOnClose?: boolean }) {
     const [open, setOpen] = useState(true)
     const [pending, setPending] = useState(false)
     const { toasts } = useToast()
@@ -22,23 +22,18 @@ function Harness(props: { active: boolean; confirm: () => Promise<void>; unmount
         {open || !props.unmountOnClose ? <ArchiveSessionDialog
             isOpen={open} onClose={() => setOpen(false)}
             sessionId="session-1" sessionName="My session" active={props.active}
-            onReopen={props.reopen}
             isPending={pending} onConfirm={async () => {
                 setPending(true)
                 try { await props.confirm() } finally { setPending(false) }
             }}
         /> : null}
-        {toasts.map(toast => <div key={toast.id} role="status">
-            {toast.title}: {toast.body}
-            {toast.sessionLinkLabel ? <a href={`/sessions/${toast.sessionId}`}>{toast.sessionLinkLabel}</a> : null}
-            {toast.action ? <button type="button" onClick={toast.action.onClick}>{toast.action.label}</button> : null}
-        </div>)}
+        {toasts.map(toast => <div key={toast.id} role="alert">{toast.title}: {toast.body}</div>)}
     </>
 }
 
-function view(active: boolean, confirm: () => Promise<void>, unmountOnClose = false, reopen?: () => void) {
+function view(active: boolean, confirm: () => Promise<void>, unmountOnClose = false) {
     return <StrictMode><I18nProvider><ToastProvider>
-        <Harness active={active} confirm={confirm} unmountOnClose={unmountOnClose} reopen={reopen} />
+        <Harness active={active} confirm={confirm} unmountOnClose={unmountOnClose} />
     </ToastProvider></I18nProvider></StrictMode>
 }
 
@@ -56,11 +51,9 @@ describe('ArchiveSessionDialog', () => {
         expect(screen.getByRole('button', { name: 'Confirming cleanup…' })).toBeDisabled()
         expect(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' })[0]).toBeEnabled()
         expect(confirm).toHaveBeenCalledTimes(1)
-        expect(screen.queryByRole('status')).not.toBeInTheDocument()
         await act(async () => archive.resolve())
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-        expect(screen.getByRole('status')).toHaveTextContent('Session archived: My session')
-        expect(screen.queryByRole('button', { name: 'Reopen' })).not.toBeInTheDocument()
+        expect(await screen.findByRole('alert')).toHaveTextContent('Session archived: My session')
     })
 
     it.each([
@@ -78,16 +71,14 @@ describe('ArchiveSessionDialog', () => {
         fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' })[0]!)
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
         await act(async () => archive.reject(new Error('Session process is still running')))
-        expect(await screen.findByRole('status')).toHaveTextContent('Archive could not be confirmed: My session · Session process is still running')
-        expect(screen.getByRole('link', { name: 'View session' })).toHaveAttribute('href', '/sessions/session-1')
+        expect(await screen.findByRole('alert')).toHaveTextContent('Archive could not be confirmed: Session process is still running')
         expect(confirm).toHaveBeenCalledTimes(1)
     })
 
     it.each([true, false])('keeps the archive running after closing (active=%s)', async active => {
         const archive = pendingArchive()
         const confirm = vi.fn(() => archive.promise)
-        const reopen = vi.fn()
-        render(view(active, confirm, true, reopen))
+        render(view(active, confirm))
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         const dialog = screen.getByRole('dialog')
         const closeButtons = within(dialog).getAllByRole('button', { name: 'Close' })
@@ -97,9 +88,7 @@ describe('ArchiveSessionDialog', () => {
         expect(confirm).toHaveBeenCalledTimes(1)
         await act(async () => archive.resolve())
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-        expect(screen.getByRole('status')).toHaveTextContent('Session archived: My session')
-        fireEvent.click(screen.getByRole('button', { name: 'Reopen' }))
-        expect(reopen).toHaveBeenCalledOnce()
+        expect(await screen.findByRole('alert')).toHaveTextContent('Session archived: My session')
     })
 
     it('keeps failures visible in an open dialog without claiming success', async () => {
@@ -110,6 +99,6 @@ describe('ArchiveSessionDialog', () => {
         expect(screen.getByRole('dialog')).toBeVisible()
         expect(screen.getByText('Stop not confirmed')).toBeVisible()
         expect(screen.getByRole('button', { name: 'Archive' })).toBeEnabled()
-        expect(screen.queryByRole('status')).not.toBeInTheDocument()
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
 })

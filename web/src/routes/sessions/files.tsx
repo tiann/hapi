@@ -26,6 +26,7 @@ import {
 } from '@/lib/files-i18n'
 import { encodeBase64 } from '@/lib/utils'
 import { queryKeys } from '@/lib/query-keys'
+import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { formatFileMetadata } from '@/lib/file-metadata'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from '@/lib/use-translation'
@@ -355,9 +356,7 @@ export default function FilesPage() {
     const filesPanel = useSessionFilesPanel()
     const { sessionId } = useParams({ from: '/sessions/$sessionId/files' })
     const search = useSearch({ from: '/sessions/$sessionId/files' })
-    const { session: queriedSession } = useSession(api, sessionId)
-    const reopenSource = filesPanel?.reopenSource
-    const session = reopenSource?.session ?? queriedSession
+    const { session } = useSession(api, sessionId)
     const scrollRef = useRef<HTMLDivElement>(null)
 
     const [activeTab, setActiveTab] = useState<FilesTab>(() => search.tab ?? readFilesTab())
@@ -553,10 +552,7 @@ export default function FilesPage() {
                 </div>
             ) : (
             <SessionHeader
-                key={session.id}
                 session={session}
-                readOnly={Boolean(reopenSource)}
-                replacementId={reopenSource?.replacementId}
                 onBack={goBack}
                 onToggleFiles={session.metadata?.path ? handleToggleFiles : undefined}
                 filesActive={true}
@@ -565,12 +561,18 @@ export default function FilesPage() {
                 api={api}
                 titleSuggestionAvailable={titleSuggestionAvailable}
                 onSessionDeleted={goBack}
-                onSessionReopened={(newSessionId) => void navigate({
-                    to: '/sessions/$sessionId/files',
-                    params: { sessionId: newSessionId },
-                    replace: true,
-                    ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                })}
+                onSessionReopened={async (newSessionId) => {
+                    await transferComposerDraftThenNavigate(
+                        session.id,
+                        newSessionId,
+                        () => navigate({
+                            to: '/sessions/$sessionId/files',
+                            params: { sessionId: newSessionId },
+                            replace: true,
+                            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                        }),
+                    )
+                }}
             />
             )}
 
@@ -768,7 +770,7 @@ export default function FilesPage() {
                 relativePath={fileMenu?.path ?? ''}
                 absolutePath={resolveAbsoluteFilePath(session.metadata?.path, fileMenu?.path ?? '')}
                 anchorPoint={fileMenu?.point ?? { x: 0, y: 0 }}
-                onAddToComposer={reopenSource ? undefined : () => {
+                onAddToComposer={() => {
                     if (fileMenu) handleAddFileToComposer(fileMenu.path)
                 }}
             />

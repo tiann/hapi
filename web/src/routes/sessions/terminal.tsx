@@ -1,11 +1,10 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import type { Terminal } from '@xterm/xterm'
 import { useAppContext } from '@/lib/app-context'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useSession } from '@/hooks/queries/useSession'
-import type { Session } from '@/types/api'
 import { useTerminalSocket } from '@/hooks/useTerminalSocket'
 import { useQuickKeyInput, QuickKeyRows, type QuickInput } from '@/components/QuickKeys/QuickKeys'
 import { useLongPress } from '@/hooks/useLongPress'
@@ -261,7 +260,6 @@ function QuickKeyButton(props: {
 
 // sessionId -> terminal id of this tab's unmounted Terminal page (see TerminalPage).
 const detachedTerminalIds = new Map<string, string>()
-export const RetainedTerminalSession = createContext<Session | null>(null)
 
 export default function TerminalPage() {
     const { t } = useTranslation()
@@ -270,9 +268,7 @@ export default function TerminalPage() {
     const navigate = useNavigate()
     const { api, token, baseUrl } = useAppContext()
     const goBack = useAppGoBack()
-    const { session: queriedSession } = useSession(api, sessionId)
-    const retained = useContext(RetainedTerminalSession)
-    const session = retained ?? queriedSession
+    const { session } = useSession(api, sessionId)
     const terminalSupported = isRemoteTerminalSupported(session?.metadata)
     // A per-viewer-unique terminal id. Two browsers/tabs/devices viewing the
     // same session must each drive their own shell: the hub registry evicts a
@@ -348,17 +344,10 @@ export default function TerminalPage() {
             }
             exitNavTimerRef.current = setTimeout(() => {
                 exitNavTimerRef.current = null
-                if (!retained) goBack()
+                goBack()
             }, EXIT_NAVIGATION_DELAY_MS)
         })
-    }, [onExit, goBack, retained])
-
-    useEffect(() => {
-        if (retained && exitNavTimerRef.current) {
-            clearTimeout(exitNavTimerRef.current)
-            exitNavTimerRef.current = null
-        }
-    }, [retained])
+    }, [onExit, goBack])
 
     // Raw terminal input AND the quick-key buttons share one sticky-modifier
     // state via the dispatcher, so toggling Ctrl then typing sends the control
@@ -447,7 +436,6 @@ export default function TerminalPage() {
     }, [disconnect])
 
     const handleSendToAgent = useCallback(() => {
-        if (retained) return
         const terminal = terminalRef.current
         if (!terminal) {
             return
@@ -462,7 +450,7 @@ export default function TerminalPage() {
             params: { sessionId },
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, retained, sessionId])
+    }, [navigate, sessionId])
 
     useEffect(() => {
         if (session?.active === false || !terminalSupported) {
@@ -703,7 +691,7 @@ export default function TerminalPage() {
                             <button
                                 type="button"
                                 onClick={handleSendToAgent}
-                                disabled={!terminalSupported || Boolean(retained)}
+                                disabled={!terminalSupported}
                                 data-testid="terminal-to-agent"
                                 aria-label={
                                     hasSelection

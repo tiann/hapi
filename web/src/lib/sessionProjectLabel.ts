@@ -15,10 +15,6 @@ export function getSessionProjectPath(metadata: SessionProjectMetadata | null | 
     return metadata?.path?.trim() || null
 }
 
-export function getSessionProjectKey(metadata: (SessionProjectMetadata & { machineId?: string | null }) | null | undefined): string {
-    return `${metadata?.machineId ?? UNKNOWN_MACHINE_BUCKET}::${getSessionProjectPath(metadata) ?? 'Other'}`
-}
-
 /** Match the compact project labels used by the session sidebar. */
 export function getSessionProjectLabel(directory: string): string {
     return getPathDisplayName(directory)

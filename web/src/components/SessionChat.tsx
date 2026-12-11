@@ -101,7 +101,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { useOptionalAddToast } from '@/lib/toast-context'
 import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
 import type { SendMessageAcceptance } from '@/hooks/mutations/useSendMessage'
-import { handoffComposerDraft } from '@/lib/composer-draft-transfer'
+import { handoffComposerDraft, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { SessionHeader } from '@/components/SessionHeader'
 import { CursorMigrationBanner } from '@/components/CursorMigrationBanner'
 import { ModelErrorBanner, hasActiveModelError, isBridgeSettling, shouldKeepPendingBridge, visibleBridgeFailureReason } from '@/components/ModelErrorBanner'
@@ -677,8 +677,6 @@ type PendingRequestTarget = {
 
 type SessionChatProps = {
     readOnly?: boolean
-    retainedScrollTop?: number | null
-    replacementId?: string | null
     checkingSession?: boolean
     readThroughRevision?: number
     api: ApiClient
@@ -827,9 +825,7 @@ function SessionChatInner(props: SessionChatProps) {
         props.cursorChatOnDisk
     )
     const isReopening = useIsMutating({ mutationKey: sessionReopenMutationKey(props.session.id), exact: true }) > 0
-    const [reopenFeedbackTarget, setReopenFeedbackTarget] = useState<HTMLDivElement | null>(null)
-    const inactiveBanner = props.readOnly || isReopening
-        ? null
+    const inactiveBanner = props.readOnly || isReopening ? null
         : inactiveSessionBannerKey(props.session, Boolean(props.checkingSession), inactiveCanResume)
     const terminalSupported = isRemoteTerminalSupported(props.session.metadata)
     // Offer the agent terminal only for an ACTIVE PTY session: a 'remote'/SDK
@@ -1579,7 +1575,7 @@ function SessionChatInner(props: SessionChatProps) {
         setEffort,
         setServiceTier
     } = useSessionActions(
-        props.readOnly ? null : props.api,
+        props.api,
         props.session.id,
         agentFlavor,
         codexCollaborationModeSupported
@@ -1777,10 +1773,6 @@ function SessionChatInner(props: SessionChatProps) {
     const visibleMessages = useMemo(
         () => props.messages.filter((m) => !isQueuedForInvocation(m)),
         [props.messages]
-    )
-    const retainedMessageIds = useMemo(
-        () => props.readOnly ? new Set(visibleMessages.map(message => message.id)) : undefined,
-        [props.readOnly, visibleMessages]
     )
 
     const normalizedMessages: NormalizedMessage[] = useMemo(() => {
@@ -2130,14 +2122,13 @@ function SessionChatInner(props: SessionChatProps) {
 
     // Abort handler
     const handleAbort = useCallback(async () => {
-        if (props.readOnly) return
         await abortSession()
         // Abort cancels pending/in-flight Bridge without recovered/failed/superseded
         // metadata, and the session stays active — drop the local latch so Bridge
         // is not stuck as "Bridging…" until remount.
         setPendingBridgeEventId(null)
         props.onRefresh()
-    }, [abortSession, props.onRefresh, props.readOnly])
+    }, [abortSession, props.onRefresh])
 
     // Switch to remote handler
     const handleSwitchToRemote = useCallback(async () => {
@@ -2237,7 +2228,6 @@ function SessionChatInner(props: SessionChatProps) {
         scheduledAt?: number | null,
         intent: ComposerSendIntent = 'default',
     ) => {
-        if (props.readOnly) return
         // Route through the scratchlist-aware wrapper. When scratchlistMode
         // is on AND the payload is pure text, this turns into
         // addScratchlistEntry; otherwise it goes to props.onSend (the chat
@@ -2272,10 +2262,9 @@ function SessionChatInner(props: SessionChatProps) {
             updatePendingSchedule(null)
             setForceScrollToken((token) => token + 1)
         }
-    }, [agentFlavor, onSendForComposer, props.readOnly, props.session.thinking, scratchlistMode, updatePendingSchedule])
+    }, [agentFlavor, onSendForComposer, props.session.thinking, scratchlistMode, updatePendingSchedule])
 
     const attachmentAdapter = useMemo(() => {
-        if (props.readOnly) return undefined
         if (props.session.active && scratchlistMode) {
             const adapter = createScratchlistAttachmentAdapter(props.api, props.session.id)
             scratchlistAdapterRef.current = adapter
@@ -2321,7 +2310,7 @@ function SessionChatInner(props: SessionChatProps) {
                 )
             },
         )
-    }, [props.api, props.readOnly, props.session.id, props.session.active, props.resolveSessionIdForUpload, scratchlistMode, inactiveCanResume])
+    }, [props.api, props.session.id, props.session.active, props.resolveSessionIdForUpload, scratchlistMode, inactiveCanResume])
 
 
     const runtime = useHappyRuntime({
@@ -2344,14 +2333,12 @@ function SessionChatInner(props: SessionChatProps) {
     })
 
     return (
-        <div className="flex h-full min-h-0 flex-col" data-retained-transcript={props.readOnly || undefined}>
+        <div className="flex h-full min-h-0 flex-col">
             <SessionHeader
-                key={props.session.id}
                 session={props.session}
                 serviceTier={effectiveCodexServiceTier}
                 onBack={props.onBack}
                 readOnly={props.readOnly}
-                replacementId={props.replacementId}
                 onToggleFiles={!props.readOnly && props.session.metadata?.path ? handleToggleFiles : undefined}
                 filesActive={filesPanelOpen}
                 onToggleOutline={handleToggleOutline}
@@ -2363,16 +2350,21 @@ function SessionChatInner(props: SessionChatProps) {
                 api={props.api}
                 titleSuggestionAvailable={props.titleSuggestionAvailable}
                 canReopen={inactiveCanResume}
-                reopenFeedbackTarget={reopenFeedbackTarget}
                 reopenDisabledReason={props.reopenDisabledReason}
                 reopenHint={props.reopenHint}
                 onSessionDeleted={props.onBack}
-                onSessionReopened={(newSessionId) => void navigate({
-                    to: '/sessions/$sessionId',
-                    params: { sessionId: newSessionId },
-                    replace: true,
-                    ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                })}
+                onSessionReopened={async (newSessionId) => {
+                    await transferComposerDraftThenNavigate(
+                        props.session.id,
+                        newSessionId,
+                        () => navigate({
+                            to: '/sessions/$sessionId',
+                            params: { sessionId: newSessionId },
+                            replace: true,
+                            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                        }),
+                    )
+                }}
             />
 
             <CursorMigrationBanner metadata={props.session.metadata} />
@@ -2502,8 +2494,6 @@ function SessionChatInner(props: SessionChatProps) {
                         // React reconciliation issues when switching sessions rapidly.
                         // Without prefixes, React may reuse the wrong component's DOM/localStorage.
                         key={`thread-${props.session.id}`}
-                        retainedScrollTop={props.retainedScrollTop}
-                        retainedMessageIds={retainedMessageIds}
                         api={props.api}
                         session={props.session}
                         serviceTier={effectiveCodexServiceTier}
@@ -2524,7 +2514,7 @@ function SessionChatInner(props: SessionChatProps) {
                         assistantForkPoints={assistantForkPoints}
                         onViewModeChange={props.onViewModeChange}
                         onJumpToTail={props.onJumpToTail}
-                        readThroughRevision={!props.readOnly && !terminalVisible && props.viewMode === 'tail' ? props.readThroughRevision : undefined}
+                        readThroughRevision={!terminalVisible && props.viewMode === 'tail' ? props.readThroughRevision : undefined}
                         isSyncingTail={props.isSyncingTail}
                         isCatchingUpFromCache={props.isCatchingUpFromCache}
                         cachedTailFirstFrame={props.cachedTailFirstFrame}
@@ -2558,7 +2548,6 @@ function SessionChatInner(props: SessionChatProps) {
                     />
                     </div>
 
-                    <div ref={setReopenFeedbackTarget} />
                     {!props.readOnly && <div className={outlineOpen ? 'max-sm:hidden' : undefined}>
                         {codexCollaborationModeSupported && codexModelsState.error ? (
                             <div className="px-3 pb-2">

@@ -27,7 +27,6 @@ type MenuPosition = {
 export function useAnchoredMenu(options: {
     isOpen: boolean
     onClose: () => void
-    onEscape?: () => void
     anchorPoint: AnchoredMenuPoint
     /**
      * Horizontal alignment relative to the anchor. `center` suits a trigger
@@ -39,7 +38,7 @@ export function useAnchoredMenu(options: {
     menuRef: RefObject<HTMLDivElement | null>
     menuStyle: CSSProperties | undefined
 } {
-    const { isOpen, onClose, onEscape, anchorPoint, align = 'center' } = options
+    const { isOpen, onClose, anchorPoint, align = 'center' } = options
     const menuRef = useRef<HTMLDivElement | null>(null)
     const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null)
 
@@ -96,8 +95,7 @@ export function useAnchoredMenu(options: {
 
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
-                if (onEscape) onEscape()
-                else onClose()
+                onClose()
             }
         }
 
@@ -116,14 +114,14 @@ export function useAnchoredMenu(options: {
             window.removeEventListener('resize', handleReflow)
             window.removeEventListener('scroll', handleReflow, true)
         }
-    }, [isOpen, onClose, onEscape, updatePosition])
+    }, [isOpen, onClose, updatePosition])
 
     useEffect(() => {
         if (!isOpen) return
 
         const frame = window.requestAnimationFrame(() => {
-            const firstItem = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])')
-            firstItem?.focus({ preventScroll: true })
+            const firstItem = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')
+            firstItem?.focus()
         })
 
         return () => window.cancelAnimationFrame(frame)

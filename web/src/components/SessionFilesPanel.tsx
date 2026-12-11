@@ -1,5 +1,4 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import type { Session } from '@/types/api'
 
 /**
  * Viewport width at which the session files/file routes open as a resizable
@@ -44,8 +43,6 @@ type SessionFilesPanelState = {
     /** Content is rendered inside the side panel rather than as a full pane. */
     inPanel: boolean
     close: () => void
-    /** The full-pane Files header owns the in-progress reopen of this source. */
-    reopenSource?: { session: Session; replacementId: string | null } | null
 }
 
 const SessionFilesPanelContext = createContext<SessionFilesPanelState | null>(null)

@@ -1,14 +1,9 @@
 import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
 import {
-    createAttachmentMoveRollback,
-    finalizeDraftAttachmentMove,
     getDraftAttachments,
     getRestoredUploadMetadata,
-    isUnchangedRestoredAttachment,
     moveDraftAttachments,
-    restoreDraftAttachmentMove,
     saveDraftAttachments,
-    type AttachmentDraftEdit,
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
 
@@ -38,13 +33,12 @@ const completedHandoffs = new Map<string, string>()
 /** Last visible inactive attachment ids, so a later empty composer can drop them from IndexedDB. */
 const inactiveVisibleIds = new Map<string, Set<string>>()
 /** Serialize read/merge/write so unmount + effect cannot race, and reopen can await the latest. */
-const inactivePersistQueue = new Map<string, { promise: Promise<AttachmentDraftInput[]>; visibleIds: ReadonlySet<string> }>()
+const inactivePersistQueue = new Map<string, Promise<AttachmentDraftInput[]>>()
 /** In-flight cross-session transfers: inactive persist must not recreate the source row. */
 type PendingTransfer = {
+    targetSessionId: string
     /** Attachment-aware revision recorded during the move (never invent empty from keystrokes). */
     latest?: { text: string; attachments: AttachmentDraftInput[] }
-    /** Visible edits made while the transfer was loading the full source draft. */
-    visibleEdit?: { attachments: AttachmentDraftInput[]; previousIds: ReadonlySet<string>; submittedDuringTransfer?: boolean }
     /** Text-only keystrokes while inactive (no live attachment snapshot). */
     latestText?: string
 }
@@ -52,8 +46,8 @@ const pendingTransfers = new Map<string, PendingTransfer>()
 
 function samplePendingTransferText(sessionId: string, fallback: string): string {
     const pending = pendingTransfers.get(sessionId)
-    return pending?.latestText
-        ?? pending?.latest?.text
+    return pending?.latest?.text
+        ?? pending?.latestText
         ?? liveSnapshots.get(sessionId)?.text
         ?? fallback
 }
@@ -115,7 +109,7 @@ export function composerDraftWasHandedOff(sessionId: string): boolean {
 
 /** Drop per-mount visibility tracking so a remount does not treat hidden stored files as user-removed. */
 export function resetInactiveComposerAttachmentVisibility(sessionId: string): void {
-    inactiveVisibleIds.set(sessionId, new Set())
+    inactiveVisibleIds.delete(sessionId)
 }
 
 /** Test/helper: drop the handoff tombstone so a session id can be reused. */
@@ -146,13 +140,6 @@ function mergeAttachmentsById(
     return [...byId.values()]
 }
 
-function applyVisibleAttachmentEdit(
-    stored: readonly AttachmentDraftInput[],
-    edit: NonNullable<PendingTransfer['visibleEdit']>,
-): AttachmentDraftInput[] {
-    return mergeAttachmentsById(stored.filter(item => !edit.previousIds.has(item.id)), edit.attachments)
-}
-
 async function loadPersistedAttachments(
     sessionId: string,
     options: { throwOnError?: boolean } = {},
@@ -177,31 +164,36 @@ async function persistInactiveComposerAttachmentsNow(
     // A queued persist may settle during/after the source move — buffer onto
     // the in-flight transfer instead of recreating the retiring source row.
     if (pendingTransfers.has(sessionId)) {
+        // A newer synchronous barrier edit already recorded latest; keep it.
+        // Re-read the map after awaits — TS would otherwise keep a stale
+        // `pending.latest` narrowing across the async gap.
+        const latestBeforeRead = pendingTransfers.get(sessionId)?.latest
+        if (latestBeforeRead) {
+            return latestBeforeRead.attachments
+        }
+        saveDraft(sessionId, text)
         const previousVisibleIds = inactiveVisibleIds.get(sessionId) ?? new Set<string>()
         // Fail closed: never publish pending.latest / liveSnapshots from a
         // best-effort empty read that would erase hidden stored files on move.
         const stored = await loadPersistedAttachments(sessionId, { throwOnError: true })
-        const pending = pendingTransfers.get(sessionId)
-        if (pending) {
-            const newer = pending.visibleEdit?.submittedDuringTransfer ? pending.visibleEdit : undefined
-            const attachments = newer?.attachments ?? [...visibleAttachments]
-            // Drain queued saves in order while keeping edits submitted after
-            // the handoff started. The transaction needs all observed IDs.
-            pending.visibleEdit = {
-                attachments,
-                previousIds: new Set([
-                    ...(pending.visibleEdit?.previousIds ?? []),
-                    ...previousVisibleIds,
-                    ...visibleAttachments.map(item => item.id),
-                ]),
-                submittedDuringTransfer: newer?.submittedDuringTransfer,
+        const latestAfterRead = pendingTransfers.get(sessionId)?.latest
+        if (latestAfterRead) {
+            return latestAfterRead.attachments
+        }
+        // Transfer may have finished while we read storage.
+        if (!pendingTransfers.has(sessionId)) {
+            if (composerDraftWasHandedOff(sessionId)) {
+                return [...visibleAttachments]
             }
-            const merged = applyVisibleAttachmentEdit(stored, pending.visibleEdit)
-            const latestText = pending.latestText ?? text
-            saveDraft(sessionId, latestText)
-            pending.latest = { text: latestText, attachments: merged }
-            liveSnapshots.set(sessionId, pending.latest)
-            inactiveVisibleIds.set(sessionId, new Set(attachments.map(item => item.id)))
+        } else {
+            const retained = stored.filter((item) => !previousVisibleIds.has(item.id))
+            const merged = mergeAttachmentsById(retained, visibleAttachments)
+            const pending = pendingTransfers.get(sessionId)
+            if (pending) {
+                pending.latest = { text, attachments: merged }
+            }
+            liveSnapshots.set(sessionId, { text, attachments: merged })
+            inactiveVisibleIds.set(sessionId, new Set(visibleAttachments.map((item) => item.id)))
             return merged
         }
     }
@@ -216,18 +208,19 @@ async function persistInactiveComposerAttachmentsNow(
     const retained = stored.filter((item) => !previousVisibleIds.has(item.id))
     const merged = mergeAttachmentsById(retained, visibleAttachments)
     inactiveVisibleIds.set(sessionId, new Set(visibleAttachments.map((item) => item.id)))
-    if (visibleAttachments.length > 0 || previousVisibleIds.size > 0) {
-        saveDraftAttachments(sessionId, visibleAttachments, { observedIds: previousVisibleIds })
-    }
 
     if (visibleAttachments.length === 0) {
         // Inactive composers must not publish a live snapshot of hidden files.
         liveSnapshots.delete(sessionId)
         // Do not clear completedHandoffs here — that tombstone must survive
         // empty inactive remounts after a cross-session move.
+        if (previousVisibleIds.size > 0) {
+            saveDraftAttachments(sessionId, retained)
+        }
         return retained
     }
 
+    saveDraftAttachments(sessionId, merged)
     setComposerDraftSnapshot(sessionId, text, merged)
     return merged
 }
@@ -253,47 +246,47 @@ export async function persistInactiveComposerAttachments(
     if (pending) {
         pending.latestText = text
         saveDraft(sessionId, text)
-        // With no inactive visibility record, a prior live composer exposed
-        // its whole snapshot. An explicit empty record means a fresh inactive mount.
-        const queued = inactivePersistQueue.get(sessionId)
-        const observed = inactiveVisibleIds.get(sessionId)
-            ?? queued?.visibleIds
-            ?? new Set(liveSnapshots.get(sessionId)?.attachments.map(item => item.id))
-        if (visibleAttachments.length || queued || observed.size) {
-            pending.visibleEdit = {
-                attachments: [...visibleAttachments],
-                previousIds: new Set([...(pending.visibleEdit?.previousIds ?? []), ...observed, ...(queued?.visibleIds ?? [])]),
-                submittedDuringTransfer: true,
+        // Empty visible during transfer is common (hidden stored files). Do not
+        // invent pending.latest with attachments: [] — that would erase IDB.
+        if (visibleAttachments.length === 0) {
+            if (pending.latest) {
+                pending.latest = { ...pending.latest, text }
+                return [...pending.latest.attachments]
             }
-            inactiveVisibleIds.set(sessionId, new Set(visibleAttachments.map(item => item.id)))
+            const existing = liveSnapshots.get(sessionId)
+            if (existing) {
+                liveSnapshots.set(sessionId, { ...existing, text })
+                return [...existing.attachments]
+            }
+            return []
         }
-        return pending.visibleEdit?.attachments ?? pending.latest?.attachments ?? []
+        const attachments = [...visibleAttachments]
+        pending.latest = { text, attachments }
+        liveSnapshots.set(sessionId, { text, attachments })
+        inactiveVisibleIds.set(sessionId, new Set(attachments.map((item) => item.id)))
+        return attachments
     }
-    const previous = inactivePersistQueue.get(sessionId)?.promise ?? Promise.resolve([] as AttachmentDraftInput[])
+    const previous = inactivePersistQueue.get(sessionId) ?? Promise.resolve([] as AttachmentDraftInput[])
     const next = previous
         .catch(() => [] as AttachmentDraftInput[])
         .then(() => persistInactiveComposerAttachmentsNow(sessionId, text, visibleAttachments))
-    inactivePersistQueue.set(sessionId, { promise: next, visibleIds: new Set(visibleAttachments.map(item => item.id)) })
+    inactivePersistQueue.set(sessionId, next)
     try {
         return await next
     } finally {
-        if (inactivePersistQueue.get(sessionId)?.promise === next) {
+        if (inactivePersistQueue.get(sessionId) === next) {
             inactivePersistQueue.delete(sessionId)
         }
     }
 }
 
 async function awaitInactivePersist(sessionId: string): Promise<void> {
-    const pending = inactivePersistQueue.get(sessionId)?.promise
+    const pending = inactivePersistQueue.get(sessionId)
     if (pending) await pending.catch(() => {})
 }
 
 export type TransferComposerDraftOptions = {
     preserveTargetAttachments?: boolean
-    readSourceAttachmentEdit?: () => AttachmentDraftEdit | undefined
-    readTargetAttachmentEdit?: () => AttachmentDraftEdit | undefined
-    /** Keep the source until a status check can still commit to the target. */
-    canCommit?: () => boolean
     /**
      * Text captured at send/resume time, or a resolver sampled before saving.
      * The resolver can preserve destination edits made during attachment transfer.
@@ -335,15 +328,10 @@ export async function transferComposerDraft(
     }
 
     const crossSession = sourceSessionId !== targetSessionId
-    const transfer: PendingTransfer | undefined = crossSession ? {} : undefined
-    const canCommit = options?.canCommit
-    const assertCanCommit = () => {
-        if (canCommit && !canCommit()) throw new Error('Draft replacement is no longer available')
-    }
     // Install the barrier before any await so a concurrent inactive persist
     // cannot recreate the source or miss recording latest onto the transfer.
-    if (transfer) {
-        pendingTransfers.set(sourceSessionId, transfer)
+    if (crossSession) {
+        pendingTransfers.set(sourceSessionId, { targetSessionId })
     }
 
     try {
@@ -372,7 +360,6 @@ export async function transferComposerDraft(
                 // Resume already resolved a new id; keep the independently readable
                 // text under the target even when attachment storage aborts.
                 if (crossSession) {
-                    assertCanCommit()
                     saveDraft(targetSessionId, resolveTransferredText(text, options))
                 }
                 throw error
@@ -385,41 +372,12 @@ export async function transferComposerDraft(
                 await awaitInactivePersist(targetSessionId)
                 targetAttachments = await loadPersistedAttachments(targetSessionId, { throwOnError: true })
             } catch (error) {
-                assertCanCommit()
                 saveDraft(targetSessionId, resolveTransferredText(text, options))
                 throw error
             }
         }
 
-        const readSourceEdit = (): AttachmentDraftEdit => {
-            const visible = transfer?.visibleEdit
-            if (visible) {
-                const present = new Set(visible.attachments.map(file => file.id))
-                return {
-                    attachments: visible.attachments.filter(file => !isUnchangedRestoredAttachment(file)),
-                    removedIds: new Set([...visible.previousIds].filter(id => !present.has(id))),
-                }
-            }
-            return options?.readSourceAttachmentEdit?.() ?? {
-                attachments: (transfer?.latest?.attachments ?? liveSnapshots.get(sourceSessionId)?.attachments ?? [])
-                    .filter(file => !isUnchangedRestoredAttachment(file)),
-                removedIds: new Set(),
-            }
-        }
-
-        const readSourceAttachments = (stored?: readonly AttachmentDraftInput[]) => {
-            if (stored) {
-                const edit = readSourceEdit()
-                return mergeAttachmentsById(stored.filter(file => !edit.removedIds.has(file.id)), edit.attachments)
-            }
-            const current = transfer?.latest?.attachments ?? liveSnapshots.get(sourceSessionId)?.attachments ?? baseAttachments
-            return transfer?.visibleEdit ? applyVisibleAttachmentEdit(current, transfer.visibleEdit) : current
-        }
-
-        const rollback = canCommit ? createAttachmentMoveRollback() : undefined
-        if (rollback && options?.preserveTargetAttachments) rollback.reconcileSource = true
-        const cachedTargetIds = new Set(targetAttachments.map(file => file.id))
-        const buildTransferredAttachments = (stored?: readonly AttachmentDraftInput[]): AttachmentDraftInput[] => {
+        const buildTransferredAttachments = (): AttachmentDraftInput[] => {
             // Sample cancellation at write time (after any awaited IDB drain inside
             // moveDraftAttachments) so a remove() during the wait still drops the file.
             const cancelledIds = new Set<string>()
@@ -429,7 +387,10 @@ export async function transferComposerDraft(
 
             // Prefer edits recorded while the move was in flight over the snapshot
             // captured at transfer start.
-            const currentBase = readSourceAttachments(stored)
+            const pendingLatest = pendingTransfers.get(sourceSessionId)?.latest
+            const currentBase = pendingLatest?.attachments
+                ?? liveSnapshots.get(sourceSessionId)?.attachments
+                ?? baseAttachments
 
             // Cross-session reopen cannot reuse source-authorized upload paths.
             // Same-target staggered appends must keep path/uploadSessionId already
@@ -449,17 +410,6 @@ export async function transferComposerDraft(
                     uploadSessionId: undefined,
                 }))
             const moved = mergeAttachmentsById(normalizedBase, normalizedPending)
-            if (rollback) {
-                rollback.movedFileIds = new Set(moved.map(({ id }) => id))
-                if (options?.preserveTargetAttachments) {
-                    rollback.targetEdit = options.readTargetAttachmentEdit?.() ?? {
-                        attachments: liveSnapshots.get(targetSessionId)?.attachments.filter(file =>
-                            !cachedTargetIds.has(file.id) && getRestoredUploadMetadata(file.file)?.id !== file.id) ?? [],
-                        removedIds: new Set(),
-                    }
-                    return moved
-                }
-            }
             return options?.preserveTargetAttachments
                 ? mergeAttachmentsById(liveSnapshots.get(targetSessionId)?.attachments ?? targetAttachments, moved)
                 : moved
@@ -468,24 +418,27 @@ export async function transferComposerDraft(
         let attachments: AttachmentDraftInput[]
         let transferredText = text
         if (crossSession) {
-            let movedSource = false
+            // Durable move: await target put + source delete before navigation so a
+            // reload cannot lose the draft, and tombstone the source so unmount
+            // cleanup cannot recreate it under the obsolete id.
             try {
-                // Repeat writes until pending edits and cancellations are stable.
+                attachments = await moveDraftAttachments(
+                    sourceSessionId,
+                    targetSessionId,
+                    buildTransferredAttachments,
+                )
+                // Always rewrite the target at least once after the durable move so
+                // isCancelled flips during the IDB commit window still prune the file.
+                // Repeat until pending edits and the cancellation set are stable.
                 const cancellationRevision = () => JSON.stringify(
                     pendingAttachments
                         .filter((item) => item.isCancelled?.())
                         .map((item) => item.id)
                         .sort(),
                 )
-                if (!canCommit) {
-                    await moveDraftAttachments(sourceSessionId, targetSessionId, buildTransferredAttachments)
-                    movedSource = true
-                }
                 for (;;) {
-                    assertCanCommit()
                     const pendingState = pendingTransfers.get(sourceSessionId)
                     const latest = pendingState?.latest
-                    const visibleEdit = pendingState?.visibleEdit
                     const textMarker = pendingState?.latestText
                     const cancelMarker = cancellationRevision()
                     const targetSnapshot = liveSnapshots.get(targetSessionId)
@@ -493,17 +446,15 @@ export async function transferComposerDraft(
                         sourceSessionId,
                         getDraft(sourceSessionId),
                     )
-                    if (canCommit) {
-                        attachments = await moveDraftAttachments(sourceSessionId, targetSessionId, buildTransferredAttachments, canCommit, rollback)
-                        movedSource = true
-                    } else {
-                        attachments = buildTransferredAttachments()
-                        await moveDraftAttachments(targetSessionId, targetSessionId, () => attachments)
-                    }
+                    attachments = buildTransferredAttachments()
+                    await moveDraftAttachments(
+                        targetSessionId,
+                        targetSessionId,
+                        () => attachments,
+                    )
                     const after = pendingTransfers.get(sourceSessionId)
                     if (
                         after?.latest === latest
-                        && after?.visibleEdit === visibleEdit
                         && after?.latestText === textMarker
                         && cancellationRevision() === cancelMarker
                         && (!options?.preserveTargetAttachments || liveSnapshots.get(targetSessionId) === targetSnapshot)
@@ -511,7 +462,6 @@ export async function transferComposerDraft(
                         break
                     }
                 }
-                assertCanCommit()
                 transferredText = resolveTransferredText(
                     samplePendingTransferText(
                         sourceSessionId,
@@ -525,25 +475,6 @@ export async function transferComposerDraft(
                 liveSnapshots.delete(sourceSessionId)
                 inactiveVisibleIds.delete(sourceSessionId)
             } catch (error) {
-                if (canCommit && !canCommit()) {
-                    const pending = pendingTransfers.get(sourceSessionId)
-                    if (movedSource || pending?.latest || pending?.visibleEdit) {
-                        let attachments = movedSource && rollback
-                            ? await restoreDraftAttachmentMove(sourceSessionId, targetSessionId, readSourceAttachments, rollback)
-                            : readSourceAttachments()
-                        if (!movedSource) {
-                            if (rollback?.reconcileSource) {
-                                const edit = readSourceEdit()
-                                saveDraftAttachments(sourceSessionId, edit.attachments, { observedIds: edit.removedIds })
-                                attachments = await loadPersistedAttachments(sourceSessionId)
-                            } else saveDraftAttachments(sourceSessionId, attachments)
-                        }
-                        const text = samplePendingTransferText(sourceSessionId, getDraft(sourceSessionId))
-                        setComposerDraftSnapshot(sourceSessionId, text, attachments)
-                    }
-                    saveDraft(sourceSessionId, samplePendingTransferText(sourceSessionId, text))
-                    throw error
-                }
                 // Hub resume already succeeded; keep navigating. Copy text + in-memory
                 // attachments to the target without claiming a durable handoff so the
                 // source IndexedDB row remains if the operator reloads the old id.
@@ -556,14 +487,7 @@ export async function transferComposerDraft(
                 )
                 attachments = buildTransferredAttachments()
                 saveDraft(targetSessionId, transferredText)
-                if (rollback?.targetEdit) {
-                    const edit = rollback.targetEdit
-                    const edits = mergeAttachmentsById(edit.attachments, attachments)
-                    saveDraftAttachments(targetSessionId, edits, { observedIds: edit.removedIds })
-                    attachments = await loadPersistedAttachments(targetSessionId)
-                } else {
-                    saveDraftAttachments(targetSessionId, attachments)
-                }
+                saveDraftAttachments(targetSessionId, attachments)
                 setComposerDraftSnapshot(targetSessionId, transferredText, attachments)
                 throw error
             }
@@ -574,13 +498,6 @@ export async function transferComposerDraft(
             saveDraftAttachments(targetSessionId, attachments)
         }
         setComposerDraftSnapshot(targetSessionId, transferredText, attachments)
-        if (rollback && crossSession) {
-            // The draft has passed its final availability check. Retention is
-            // housekeeping and must not keep the reopen request pending.
-            void finalizeDraftAttachmentMove(targetSessionId, rollback).catch(error => {
-                console.warn('[composer-draft] could not prune attachment drafts after reopen', error)
-            })
-        }
     } finally {
         if (crossSession) {
             pendingTransfers.delete(sourceSessionId)

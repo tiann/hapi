@@ -11,12 +11,11 @@ vi.mock('@/lib/composer-drafts', () => ({
 vi.mock('@/lib/composer-attachment-drafts', () => ({
     getDraftAttachments: vi.fn(async () => []),
     getRestoredUploadMetadata: vi.fn(() => undefined),
-    isUnchangedRestoredAttachment: vi.fn(() => false),
     saveDraftAttachments: vi.fn(),
 }))
 
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
-import { getDraftAttachments, getRestoredUploadMetadata, isUnchangedRestoredAttachment, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
+import { getDraftAttachments, getRestoredUploadMetadata, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { getLiveComposerDraft, useComposerDraft } from './useComposerDraft'
 
 const mockGetDraft = vi.mocked(getDraft)
@@ -164,7 +163,7 @@ describe('useComposerDraft', () => {
         unmount()
 
         expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'my draft')
-        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [], { observedIds: new Set() })
+        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [])
     })
 
     it('saves draft when the page becomes hidden, without unmounting (hapi#1882)', async () => {
@@ -186,7 +185,7 @@ describe('useComposerDraft', () => {
         document.dispatchEvent(new Event('visibilitychange'))
 
         expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'my draft')
-        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [], { observedIds: new Set() })
+        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [])
 
         Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
     })
@@ -264,24 +263,6 @@ describe('useComposerDraft', () => {
         expect(addAttachment).not.toHaveBeenCalled()
     })
 
-    it('reports local attachment edits without replaying unchanged restored files', async () => {
-        const sessionId = 'reopen-target-edit'
-        const kept = new File(['kept'], 'kept.txt')
-        const removed = new File(['removed'], 'removed.txt')
-        const picked = new File(['picked'], 'picked.txt')
-        vi.mocked(isUnchangedRestoredAttachment).mockImplementation(file => file.file === kept)
-        const { rerender } = renderHook(({ attachments }) =>
-            useComposerDraft(sessionId, '', attachments, true, vi.fn(), vi.fn()), {
-            initialProps: { attachments: [{ id: 'kept', file: kept }, { id: 'removed', file: removed }] },
-        })
-        rerender({ attachments: [{ id: 'kept', file: kept }, { id: 'picked', file: picked }] })
-
-        expect(getLiveComposerDraft(sessionId)?.readAttachmentEdit()).toEqual({
-            attachments: [{ id: 'picked', file: picked }],
-            removedIds: new Set(['removed']),
-        })
-    })
-
     it('restores a stored sibling when a different attachment is already visible', async () => {
         const current = new File(['current'], 'current.png', { type: 'image/png' })
         const saved = new File(['saved'], 'saved.png', { type: 'image/png' })
@@ -319,14 +300,13 @@ describe('useComposerDraft', () => {
         expect(mockSaveDraftAttachments).not.toHaveBeenCalled()
     })
 
-    it('saves inactive selections on unmount without replacing hidden attachments', async () => {
-        const sessionId = 'inactive-pick-on-unmount'
+    it('merges a visible inactive selection into stored attachments on unmount', async () => {
         const stored = new File(['kept'], 'kept.txt', { type: 'text/plain' })
         const partial = new File(['picked'], 'picked.txt', { type: 'text/plain' })
         mockGetDraftAttachments.mockResolvedValue([stored])
         const { unmount } = renderHook(() => (
             useComposerDraft(
-                sessionId,
+                'session-1',
                 'typed',
                 [{ id: 'partial', file: partial }],
                 false,
@@ -341,11 +321,13 @@ describe('useComposerDraft', () => {
             await Promise.resolve()
         })
 
-        expect(mockSaveDraft).toHaveBeenCalledWith(sessionId, 'typed')
+        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'typed')
         expect(mockSaveDraftAttachments).toHaveBeenCalledWith(
-            sessionId,
-            [{ id: 'partial', file: partial }],
-            { observedIds: new Set() },
+            'session-1',
+            expect.arrayContaining([
+                expect.objectContaining({ file: stored }),
+                expect.objectContaining({ id: 'partial', file: partial }),
+            ]),
         )
     })
     it('reports immediate complete hydration when no session exists', () => {

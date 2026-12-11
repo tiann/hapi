@@ -13,7 +13,7 @@ type FileActionMenuProps = {
     /** Absolute path resolved against the session working directory. */
     absolutePath: string
     anchorPoint: AnchoredMenuPoint
-    onAddToComposer?: () => void
+    onAddToComposer: () => void
     menuId?: string
 }
 
@@ -46,7 +46,7 @@ export function FileActionMenu(props: FileActionMenuProps) {
 
     const handleAddToComposer = () => {
         onClose()
-        onAddToComposer?.()
+        onAddToComposer()
     }
 
     if (!isOpen) return null
@@ -94,7 +94,7 @@ export function FileActionMenu(props: FileActionMenuProps) {
                     {t('file.menu.copyAbsolutePath')}
                 </button>
 
-                {onAddToComposer && <button
+                <button
                     type="button"
                     role="menuitem"
                     className={itemClassName}
@@ -102,7 +102,7 @@ export function FileActionMenu(props: FileActionMenuProps) {
                 >
                     <PlusCircleIcon className="h-[18px] w-[18px] text-[var(--app-hint)]" />
                     {t('file.menu.addToComposer')}
-                </button>}
+                </button>
             </div>
         </div>
     )
