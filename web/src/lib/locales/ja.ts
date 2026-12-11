@@ -69,6 +69,8 @@ export default {
   'login.error.loginUnavailable': 'ログインは利用できません。',
   'login.error.bindFailed': '連携に失敗しました',
   'login.error.authFailed': '認証に失敗しました',
+  'login.cloudflare.switchAccount': '別のアカウントを使用',
+  'login.cloudflare.switchAccountHint': 'Cloudflare Access からログアウトし、この Hub へのアクセスが許可されたアカウントでサインインしてください。',
   'login.error.redirected': 'リクエストがリダイレクトされました',
   'login.redirect.open': '{host} を開く',
   'login.help': 'お困りですか？',

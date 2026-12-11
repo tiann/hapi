@@ -129,6 +129,20 @@ function notifyPendingOperation(sessionId: string): void {
     }
 }
 
+/** A queued edit is an in-flight send of the identity that made it, not durable draft state. */
+export function clearAllQueuedEditRecoveries(): void {
+    cache = null
+    listeners.clear()
+    pendingOperationTokens.clear()
+    pendingOperationListeners.clear()
+    if (typeof window === 'undefined') return
+    try {
+        sessionStorage.removeItem(STORAGE_KEY)
+    } catch {
+        // Storage errors are non-fatal; the in-memory cache is already dropped.
+    }
+}
+
 export function getQueuedEditRecovery(sessionId: string): QueuedEditRecovery | null {
     const recovery = hydrate()[sessionId]
     if (!recovery) return null

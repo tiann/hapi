@@ -6,6 +6,8 @@ type AppContextValue = {
     token: string
     baseUrl: string
     titleSuggestionAvailable?: boolean
+    /** False in Cloudflare Access sessions, where the hub refuses passkey registration. */
+    passkeyRegistrationAllowed?: boolean
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -31,4 +33,9 @@ export function useAppContext(): AppContextValue {
         throw new Error('AppContext is not available')
     }
     return context
+}
+
+/** Like `useAppContext`, but returns null in embedded / test shells. */
+export function useOptionalAppContext(): AppContextValue | null {
+    return useContext(AppContext)
 }

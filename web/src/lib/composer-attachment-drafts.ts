@@ -1,3 +1,5 @@
+import { getComposerDraftScope, scopedDraftKey } from './composerDraftScope'
+
 const DB_NAME = 'hapi-composer-drafts'
 const DB_VERSION = 1
 const STORE = 'attachments'
@@ -162,14 +164,15 @@ export async function getDraftAttachments(
     sessionId: string,
     options: { throwOnError?: boolean } = {},
 ): Promise<File[]> {
-    const cached = cache.get(sessionId)
+    const key = scopedDraftKey(sessionId)
+    const cached = cache.get(key)
     if (cached) return cached.map(copyFile)
 
     try {
         const db = await openDb()
         const record = await new Promise<StoredAttachmentDraft | undefined>((resolve, reject) => {
             const transaction = db.transaction(STORE, 'readonly')
-            const request = transaction.objectStore(STORE).get(sessionId)
+            const request = transaction.objectStore(STORE).get(key)
             transaction.oncomplete = () => {
                 db.close()
                 resolve(request.result as StoredAttachmentDraft | undefined)
@@ -180,7 +183,7 @@ export async function getDraftAttachments(
             }
         })
         const files = record?.files.map(toFile) ?? []
-        if (files.length > 0) setCachedFiles(sessionId, files)
+        if (files.length > 0) setCachedFiles(key, files)
         return files
     } catch (error) {
         if (options.throwOnError) throw error
@@ -189,22 +192,23 @@ export async function getDraftAttachments(
 }
 
 export function saveDraftAttachments(sessionId: string, attachments: AttachmentDraftInput[]): void {
+    const key = scopedDraftKey(sessionId)
     if (attachments.length === 0) {
         // Keep an empty cache entry as a tombstone until the queued IndexedDB
         // delete completes, so a fast remount cannot read and restore stale files.
-        setCachedFiles(sessionId, [])
-        queueWrite(null, sessionId)
+        setCachedFiles(key, [])
+        queueWrite(null, key)
         return
     }
 
     const storedFiles = attachments.map(toStoredFile)
     const copies = storedFiles.map(toFile)
-    setCachedFiles(sessionId, copies)
+    setCachedFiles(key, copies)
     queueWrite({
-        sessionId,
+        sessionId: key,
         files: storedFiles,
         updatedAt: Date.now(),
-    }, sessionId)
+    }, key)
 }
 
 /**
@@ -217,31 +221,34 @@ export async function moveDraftAttachments(
     targetSessionId: string,
     resolveAttachments: () => AttachmentDraftInput[],
 ): Promise<AttachmentDraftInput[]> {
+    const scope = getComposerDraftScope()
+    const sourceKey = scopedDraftKey(sourceSessionId, scope)
+    const targetKey = scopedDraftKey(targetSessionId, scope)
     if (sourceSessionId === targetSessionId) {
         const attachments = resolveAttachments()
         saveDraftAttachments(targetSessionId, attachments)
-        await awaitPendingWrites(targetSessionId)
+        await awaitPendingWrites(targetKey)
         return attachments
     }
 
-    await awaitPendingWrites(sourceSessionId, targetSessionId)
+    await awaitPendingWrites(sourceKey, targetKey)
 
     // Re-sample after the drain — cancellation during awaitPendingWrites must win.
     const attachments = resolveAttachments()
     const storedFiles = attachments.map(toStoredFile)
     const copies = storedFiles.map(toFile)
 
-    const previousSource = cache.has(sourceSessionId)
-        ? (cache.get(sourceSessionId) ?? []).map(copyFile)
+    const previousSource = cache.has(sourceKey)
+        ? (cache.get(sourceKey) ?? []).map(copyFile)
         : null
-    const previousTarget = cache.has(targetSessionId)
-        ? (cache.get(targetSessionId) ?? []).map(copyFile)
+    const previousTarget = cache.has(targetKey)
+        ? (cache.get(targetKey) ?? []).map(copyFile)
         : null
 
-    setCachedFiles(targetSessionId, copies)
+    setCachedFiles(targetKey, copies)
     // Tombstone the source immediately so unmount cleanup / remount cannot
     // re-read and re-persist the obsolete session id while the commit runs.
-    setCachedFiles(sourceSessionId, [])
+    setCachedFiles(sourceKey, [])
 
     // Environments without IndexedDB (tests / SSR) stay memory-only, matching
     // saveDraftAttachments. Real IDB open/transaction failures must not look durable.
@@ -251,14 +258,14 @@ export async function moveDraftAttachments(
 
     const restoreCaches = () => {
         if (previousSource === null) {
-            cache.delete(sourceSessionId)
+            cache.delete(sourceKey)
         } else {
-            setCachedFiles(sourceSessionId, previousSource)
+            setCachedFiles(sourceKey, previousSource)
         }
         if (previousTarget === null) {
-            cache.delete(targetSessionId)
+            cache.delete(targetKey)
         } else {
-            setCachedFiles(targetSessionId, previousTarget)
+            setCachedFiles(targetKey, previousTarget)
         }
     }
 
@@ -269,12 +276,12 @@ export async function moveDraftAttachments(
             const store = transaction.objectStore(STORE)
             // Delete the source before put/prune so a full 50-draft store does not
             // briefly look like 51 rows and evict an unrelated session.
-            store.delete(sourceSessionId)
+            store.delete(sourceKey)
             if (attachments.length === 0) {
-                store.delete(targetSessionId)
+                store.delete(targetKey)
             } else {
                 store.put({
-                    sessionId: targetSessionId,
+                    sessionId: targetKey,
                     files: storedFiles,
                     updatedAt: Date.now(),
                 })
@@ -283,7 +290,7 @@ export async function moveDraftAttachments(
                     const drafts = (allRequest.result as StoredAttachmentDraft[])
                         .sort((a, b) => b.updatedAt - a.updatedAt)
                     for (const stale of drafts.slice(MAX_DRAFTS)) {
-                        if (stale.sessionId === targetSessionId) continue
+                        if (stale.sessionId === targetKey) continue
                         store.delete(stale.sessionId)
                     }
                 }

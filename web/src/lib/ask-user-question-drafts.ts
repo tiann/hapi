@@ -118,3 +118,14 @@ export function clearAskUserQuestionDraft(key: string): void {
     delete drafts[key]
     persist()
 }
+
+/** In-flight answers belong to the identity that was asked; a new account starts blank. */
+export function clearAllAskUserQuestionDrafts(): void {
+    cache = null
+    if (typeof window === 'undefined') return
+    try {
+        sessionStorage.removeItem(STORAGE_KEY)
+    } catch {
+        // Storage errors are non-fatal; the in-memory cache is already dropped.
+    }
+}

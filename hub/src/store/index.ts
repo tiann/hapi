@@ -66,7 +66,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 42
+export const SCHEMA_VERSION: number = 43
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -446,6 +446,10 @@ export class Store {
             // same version numbers upstream itself used, or an existing v39 row
             // skips straight past them when this PR's build upgrades it (a real
             // Blocker — tiann/hapi#2520 review, 2026-12-08).
+            // Access identity binding on push/device registrations at v42→v43,
+            // appended after upstream's real slots for the same reason: a
+            // database that reached v42 via plain upstream main (no Access
+            // binding) must run the #1717 steps at the numbers upstream used.
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -471,6 +475,9 @@ export class Store {
             39: () => this.migrateFromV39ToV40(),
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
+            // Access identity binding, appended after upstream's real slots
+            // (see the ladder comment above).
+            42: () => this.migrateFromV42ToV43(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -650,6 +657,8 @@ export class Store {
                 endpoint TEXT NOT NULL,
                 p256dh TEXT NOT NULL,
                 auth TEXT NOT NULL,
+                cf_access_email TEXT,
+                cf_access_sub TEXT,
                 created_at INTEGER NOT NULL,
                 UNIQUE(namespace, endpoint)
             );
@@ -662,6 +671,8 @@ export class Store {
                 platform TEXT NOT NULL,
                 device_id TEXT NOT NULL,
                 push_key TEXT,
+                cf_access_email TEXT,
+                cf_access_sub TEXT,
                 preferences_json TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
@@ -1603,6 +1614,27 @@ export class Store {
      */
     private migrateFromV38ToV39(): void {
         this.db.exec(SESSION_RECEIPTS_TABLE_SQL)
+    }
+
+    /**
+     * v42→v43: nullable Access identity columns on both registration tables.
+     * Appended after upstream's real slots (push-prefs v37→v38, receipts
+     * v38→v39, #1717 v39→v40/v40→v41/v41→v42) rather than displacing them.
+     * Pre-existing rows stay null: they were enrolled before identity binding
+     * existed and keep delivering as token-era registrations. Idempotent.
+     * Rollback: drop cf_access_email/cf_access_sub from push_subscriptions and
+     * fcm_devices; `PRAGMA user_version = 42;`
+     */
+    private migrateFromV42ToV43(): void {
+        for (const table of ['push_subscriptions', 'fcm_devices']) {
+            const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (cols.length === 0) continue
+            for (const name of ['cf_access_email', 'cf_access_sub']) {
+                if (!cols.some((c) => c.name === name)) {
+                    this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} TEXT`)
+                }
+            }
+        }
     }
 
     private ensureUsageScanParserVersion(): void {

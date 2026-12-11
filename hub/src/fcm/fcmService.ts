@@ -1,4 +1,10 @@
 import type { Store } from '../store'
+import {
+    configurationAccessAllowlist,
+    deliverableRegistrations,
+    deliveryAccessAllowlist,
+    type AccessAllowlistSource
+} from '../config/accessAllowlist'
 import { isNativePushEventEnabled } from '../store/fcmDevices'
 import { getFcmAccessToken, FCM_REQUEST_TIMEOUT_MS, type ServiceAccount } from './fcmAuth'
 
@@ -82,7 +88,9 @@ export class FcmService {
         private readonly serviceAccount: ServiceAccount,
         private readonly store: Store,
         /** Injectable for unit tests — avoids process-wide `mock.module('./fcmAuth')`. */
-        private readonly getAccessToken: typeof getFcmAccessToken = getFcmAccessToken
+        private readonly getAccessToken: typeof getFcmAccessToken = getFcmAccessToken,
+        /** Allowlist source override (tests only); defaults to the live configuration. */
+        private readonly getAccessAllowlist: AccessAllowlistSource = configurationAccessAllowlist
     ) {}
 
     /**
@@ -119,11 +127,16 @@ export class FcmService {
     }
 
     async sendToNamespace(namespace: string, payload: FcmSendPayload): Promise<FcmSendResult> {
-        // The registry also holds iOS rows (APNs tokens + E2E push keys);
-        // those go through IosPushService, never through FCM.
-        const devices = this.store.fcm
-            .getDevicesByNamespace(namespace, ['phone', 'wear'])
-            .filter((device) => isNativePushEventEnabled(device.preferences, payload.data.type))
+        // iOS rows go through IosPushService, never through FCM.
+        const enrolled = this.store.fcm.getDevicesByNamespace(namespace, ['phone', 'wear'])
+        // Access-bound registrations recheck the current email-to-namespace
+        // allowlist at send time: enrollment happened under an Access session,
+        // so a verified email that left the allowlist must stop receiving, and
+        // its stale registration is deleted.
+        const allowlist = deliveryAccessAllowlist(enrolled, this.getAccessAllowlist)
+        const devices = deliverableRegistrations(namespace, enrolled, allowlist, (device) => {
+            this.store.fcm.removeDeviceByToken(namespace, device.token)
+        }).filter((device) => isNativePushEventEnabled(device.preferences, payload.data.type))
         if (devices.length === 0) {
             return { sent: 0, failed: 0, invalidTokens: [] }
         }

@@ -22,6 +22,19 @@ import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
 import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
+import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
+import { decodeJwtIdentityKey } from '@/lib/authIdentity'
+import {
+    clearTransientIdentityStores,
+    identityChangeNeedsReload,
+    readLastIdentityKey,
+    reconcileIdentityOnBoot,
+    reloadForIdentityChange,
+    writeLastIdentityKey,
+    writeTabIdentityKey,
+} from '@/lib/identity-switch'
+import { composerDraftIdentityScope, setComposerDraftScope } from '@/lib/composerDraftScope'
+import { postPushAudience, pushAudienceFromToken } from '@/lib/pushAudience'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useTranslation } from '@/lib/use-translation'
 import { translateInputRequestTitle } from '@/lib/input-request-toast'
@@ -51,6 +64,11 @@ type ToastEvent = Extract<SyncEvent, { type: 'toast' }>
 const REQUIRE_SERVER_URL = requireHubUrlForLogin()
 /** Matches the native apps: transient connection states show after 2s. */
 const CONNECTION_STATUS_DELAY_MS = 2_000
+// A failed push enrollment retries with growing delays, then gives up until
+// the next identity change restarts the cycle.
+const PUSH_ENROLL_MAX_ATTEMPTS = 5
+const PUSH_ENROLL_RETRY_BASE_MS = 2_000
+const PUSH_ENROLL_RETRY_MAX_MS = 30_000
 
 function withPwaBanner(content: ReactNode) {
     return (
@@ -62,20 +80,255 @@ function withPwaBanner(content: ReactNode) {
 }
 
 export function App() {
+    // The toast provider sits above the identity-keyed subtree, so it needs an
+    // explicit signal when the authenticated app is replaced.
+    const [toastEpoch, setToastEpoch] = useState(0)
+    const bumpToastEpoch = useCallback(() => setToastEpoch((epoch) => epoch + 1), [])
     return (
-        <ToastProvider>
+        <ToastProvider identityKey={String(toastEpoch)}>
             <PwaUpdateProvider>
-                <AppInner />
+                <AppInner onToastIdentityChange={bumpToastEpoch} />
             </PwaUpdateProvider>
         </ToastProvider>
     )
 }
 
-function AppInner() {
+function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void }) {
     const { t } = useTranslation()
     const { serverUrl, baseUrl, setServerUrl, clearServerUrl } = useServerUrl()
-    const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
-    const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl)
+    const queryClient = useQueryClient()
+    const syncTokenRef = useRef(0)
+    const isFirstConnectRef = useRef(true)
+    const pushPromptedRef = useRef(false)
+    // The enrollment budget belongs to the identity, not to one effect run: a
+    // same-identity token refresh re-runs the effect, and the resumed cycle
+    // keeps the attempts and the delay it has left instead of starting over.
+    const pushEnrollAttemptsRef = useRef(0)
+    const pushEnrollDelayRef = useRef(PUSH_ENROLL_RETRY_BASE_MS)
+    const pushEnrollGenerationRef = useRef(0)
+    const hadTokenRef = useRef(false)
+    const everHadTokenRef = useRef(false)
+    const bootReconciledRef = useRef(false)
+    const identityChangeDetectedRef = useRef(false)
+    const lastValidatedIdentityRef = useRef<string | null>(null)
+    // Boot reconciliation runs exactly once per document, only against the
+    // identity the hub proves: the settled effect below reconciles before any
+    // identity-scoped consumer mounts, so the authenticated tree stays gated
+    // until that run.
+    const [bootReady, setBootReady] = useState(false)
+    // The audience the service worker was last told about, as a dedupe key.
+    // Starts as undefined (not null) so the initial state is always posted
+    // once: a page loaded while signed out must clear an audience the worker
+    // still holds in IndexedDB from a previous session.
+    const lastPostedPushAudienceRef = useRef<string | null | undefined>(undefined)
+    const resetPushEnrollment = useCallback(() => {
+        pushPromptedRef.current = false
+        pushEnrollAttemptsRef.current = 0
+        pushEnrollDelayRef.current = PUSH_ENROLL_RETRY_BASE_MS
+        // Retire any cycle still in flight so it cannot spend the new
+        // identity's budget or overwrite its backoff delay before the effect
+        // cleanup runs.
+        pushEnrollGenerationRef.current += 1
+    }, [])
+    const clearUserCaches = useCallback(() => {
+        isFirstConnectRef.current = true
+        syncTokenRef.current = 0
+        // In-flight UI recovery is dropped with the identity that started it;
+        // the user starts fresh after switching accounts.
+        clearTransientIdentityStores(queryClient)
+    }, [queryClient])
+    const handleIdentityChange = useCallback((nextIdentity?: string | null) => {
+        if (!identityChangeNeedsReload(baseUrl, nextIdentity ?? null)) return
+        // Retire in-flight enrollment work before leaving this document. No
+        // persistent state is touched here: the boot after reload owns cleanup,
+        // so an outgoing component or promise cannot write into the new account.
+        resetPushEnrollment()
+        identityChangeDetectedRef.current = true
+        reloadForIdentityChange()
+    }, [baseUrl, resetPushEnrollment])
+    const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
+    // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
+    const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
+    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
+        onIdentityChange: handleIdentityChange
+    })
+    useEffect(() => {
+        if (token) {
+            hadTokenRef.current = true
+            // A later settled error is proof of sign-out only if this tab once
+            // held a token; an initial exchange failure proves nothing.
+            everHadTokenRef.current = true
+            return
+        }
+        if (hadTokenRef.current) {
+            hadTokenRef.current = false
+            void clearAuthenticatedApiCaches()
+        }
+    }, [token])
+
+    // Transient stores are cleared by the boot that follows an identity
+    // switch, not by the switch itself: the outgoing document must not keep
+    // writing behind a reload.
+    const clearAudienceForBoot = useCallback(() => {
+        lastPostedPushAudienceRef.current = null
+        postPushAudience(null)
+    }, [])
+
+    // The only boot reconciliation, run once per document once the hub has
+    // proven an identity (an exchanged HAPI token) or a proven sign-out
+    // state: it decides from that proven identity alone. Stored credentials
+    // are only a claim until the hub validates them, so they never name the
+    // boot identity here. A detected switch skips this because that document
+    // is being replaced by reload().
+    useEffect(() => {
+        if (identityChangeDetectedRef.current) {
+            if (!bootReady || isAuthSourceLoading || isAuthLoading || discoveryFailed) return
+            if (!token) {
+                const hasProvenIdentity = needsBinding || signedOut
+                    || (Boolean(authError) && everHadTokenRef.current) || !authSource
+                if (!hasProvenIdentity) return
+                const lastValidated = lastValidatedIdentityRef.current
+                if (lastValidated !== null && readLastIdentityKey(baseUrl) === lastValidated) {
+                    writeLastIdentityKey(baseUrl, null)
+                }
+                writeTabIdentityKey(baseUrl, null)
+                setBootReady(false)
+            }
+            return
+        }
+        if (isAuthSourceLoading || isAuthLoading) return
+        if (discoveryFailed) return
+        if (authSource?.type === 'cloudflareAccess' && !token && !authError) return
+        // Without a proven identity (token, binding screen, explicit sign-out,
+        // or a rejection after this tab held a token) the boot cannot say the
+        // marker is stale, so clearing waits for a settled state that can.
+        const hasProvenIdentity = Boolean(token) || needsBinding || signedOut
+            || (Boolean(authError) && everHadTokenRef.current) || !authSource
+        if (!hasProvenIdentity) return
+        const currentIdentity = token ? decodeJwtIdentityKey(token) : null
+        if (!bootReconciledRef.current) {
+            bootReconciledRef.current = true
+            if (token && currentIdentity === null) {
+                // A present token with no decodable identity is unknown, not a
+                // signed-out boot: open the gate without reconciling or writing
+                // markers so a later decodable token can reconcile normally.
+                setBootReady(true)
+                return
+            }
+            reconcileIdentityOnBoot(baseUrl, currentIdentity, queryClient, clearAudienceForBoot)
+            // A signed-out boot keeps the gate closed so the first validated
+            // sign-in records its identity before account-scoped views mount.
+            if (token) {
+                if (currentIdentity !== null) {
+                    lastValidatedIdentityRef.current = currentIdentity
+                }
+                setBootReady(true)
+            }
+            return
+        }
+        if (!token) {
+            if (bootReady) {
+                const lastValidated = lastValidatedIdentityRef.current
+                if (lastValidated !== null && readLastIdentityKey(baseUrl) === lastValidated) {
+                    writeLastIdentityKey(baseUrl, null)
+                }
+                writeTabIdentityKey(baseUrl, null)
+                setBootReady(false)
+            }
+            return
+        }
+        if (bootReady) {
+            // A token whose identity was unknown on a previous boot pass opened
+            // the gate without recording a validated identity; the first
+            // decodable token still needs a normal reconciliation.
+            if (currentIdentity === null || lastValidatedIdentityRef.current !== null) return
+        }
+        if (currentIdentity === null) {
+            // A present token with no decodable identity is unknown, not a
+            // proven sign-out: open the gate without reconciling or writing markers.
+            setBootReady(true)
+            return
+        }
+        const lastValidated = lastValidatedIdentityRef.current
+        if (lastValidated !== null && currentIdentity === lastValidated) {
+            const shared = readLastIdentityKey(baseUrl)
+            if (shared !== currentIdentity) {
+                if (shared !== null && shared !== undefined) {
+                    void clearAuthenticatedApiCaches()
+                }
+                writeLastIdentityKey(baseUrl, currentIdentity)
+            }
+            writeTabIdentityKey(baseUrl, currentIdentity)
+            lastValidatedIdentityRef.current = currentIdentity
+            setBootReady(true)
+            return
+        }
+        reconcileIdentityOnBoot(baseUrl, currentIdentity, queryClient, clearAudienceForBoot)
+        lastValidatedIdentityRef.current = currentIdentity
+        setBootReady(true)
+    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, queryClient, clearAudienceForBoot, bootReady])
+
+    // Draft helpers without a mounted composer (file/terminal composers,
+    // dictation, send cleanup) use the same partition as the chat composer.
+    // The effect runs after the outgoing composer's cleanup, so that final save
+    // still lands under the identity that wrote it.
+    const composerScope = composerDraftIdentityScope(baseUrl, token)
+    useEffect(() => {
+        setComposerDraftScope(composerScope)
+    }, [composerScope])
+
+    // The worker's audience record is shared by all tabs. A second tab still
+    // discovering Access, or whose discovery failed, must not say "signed out"
+    // and delete it: that would strip the first tab's tagged notifications to
+    // generic ones with no repost. Only proven sign-out states may clear.
+    const accessDiscoveryPending = authSource?.type === 'cloudflareAccess' && !token && !authError
+    const audienceProvenSignedOut = needsBinding || signedOut || (Boolean(authError) && everHadTokenRef.current)
+    const pushAudienceSettled = !isAuthSourceLoading && !isAuthLoading
+        && !accessDiscoveryPending && !discoveryFailed
+        && (Boolean(token) || audienceProvenSignedOut || !authSource)
+    // Keep the service worker's stored audience in step with the app's active
+    // identity: set on sign-in, replaced on an identity switch, cleared on
+    // proven sign-out. Re-posting the same audience is cheap and repairs the
+    // shared record when it was deleted externally.
+    useEffect(() => {
+        if (!pushAudienceSettled) return
+        const currentIdentity = token ? decodeJwtIdentityKey(token) : null
+        // A present token with no decodable identity is unknown, not a proven
+        // sign-out: do not post or clear the audience until identity is known.
+        if (token && currentIdentity === null) return
+        const sharedIdentity = readLastIdentityKey(baseUrl)
+        if (sharedIdentity !== undefined && sharedIdentity !== currentIdentity) return
+        const audience = pushAudienceFromToken(token)
+        const dedupeKey = audience ? `${audience.ns}\u0000${audience.sub}` : null
+        if (lastPostedPushAudienceRef.current === dedupeKey) {
+            if (audience) postPushAudience(audience)
+            return
+        }
+        lastPostedPushAudienceRef.current = dedupeKey
+        postPushAudience(audience)
+    }, [token, pushAudienceSettled, baseUrl])
+    // A record deleted while this tab is idle is repaired as soon as the tab
+    // is seen again, without waiting for the next token refresh.
+    useEffect(() => {
+        if (!pushAudienceSettled || !token) return
+        const audience = pushAudienceFromToken(token)
+        if (!audience) return
+        const currentIdentity = decodeJwtIdentityKey(token)
+        const repost = () => {
+            const sharedIdentity = readLastIdentityKey(baseUrl)
+            if (sharedIdentity !== undefined && sharedIdentity !== currentIdentity) return
+            postPushAudience(audience)
+        }
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'visible') repost()
+        }
+        window.addEventListener('focus', repost)
+        document.addEventListener('visibilitychange', onVisibilityChange)
+        return () => {
+            window.removeEventListener('focus', repost)
+            document.removeEventListener('visibilitychange', onVisibilityChange)
+        }
+    }, [token, pushAudienceSettled, baseUrl])
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)
@@ -84,6 +337,12 @@ function AppInner() {
     const matchRoute = useMatchRoute()
     const router = useRouter()
     const addToast = useAddToast()
+
+    const handleCloudflareReauth = useCallback(() => {
+        const nextUrl = new URL(window.location.href)
+        nextUrl.searchParams.set('cf_reauth', String(Date.now()))
+        window.location.assign(nextUrl.toString())
+    }, [])
 
     useEffect(() => {
         let cancelled = false
@@ -192,7 +451,6 @@ function AppInner() {
             backButton.hide()
         }
     }, [goBack, pathname])
-    const queryClient = useQueryClient()
     // The files routes can render beside a still-mounted chat (wide viewports),
     // so keep the session's message stream selected there too.
     const sessionMatch = matchRoute({ to: '/sessions/$sessionId' })
@@ -206,10 +464,7 @@ function AppInner() {
         reportConnect: reportSseConnect,
         reportDisconnect: reportSseDisconnect
     } = useReconnectingState()
-    const syncTokenRef = useRef(0)
-    const isFirstConnectRef = useRef(true)
     const baseUrlRef = useRef(baseUrl)
-    const pushPromptedRef = useRef(false)
     const { appBadgeEnabled: appBadgePreferenceEnabled } = useAppBadgePreference()
     const appBadgeEnabled = Boolean(api && token && appBadgePreferenceEnabled && canUseAppBadging())
     const {
@@ -231,17 +486,21 @@ function AppInner() {
             return
         }
         baseUrlRef.current = baseUrl
-        isFirstConnectRef.current = true
-        syncTokenRef.current = 0
-        queryClient.clear()
-    }, [baseUrl, queryClient])
+        // Token history proves sign-out only for the hub that issued the
+        // token: this hub's first failed exchange must not count as one.
+        everHadTokenRef.current = false
+        clearUserCaches()
+        onToastIdentityChange()
+    }, [baseUrl, clearUserCaches, onToastIdentityChange])
 
     const clearSignInUrl = useCallback((dropLaunchData = false) => {
         const cleanParams = (value: string, prefix: '?' | '#') => {
             const params = new URLSearchParams(value.slice(1))
             let changed = false
             for (const key of [...params.keys()]) {
-                if (['token', 'server', 'hub'].includes(key) || dropLaunchData && (key === 'initData' || key === 'startapp' || key.startsWith('tgWebApp'))) {
+                // cf_reauth is the Cloudflare Access re-login nonce added by the
+                // sign-in flow; strip it alongside the other direct-link params.
+                if (['token', 'server', 'hub', 'cf_reauth'].includes(key) || dropLaunchData && (key === 'initData' || key === 'startapp' || key.startsWith('tgWebApp'))) {
                     params.delete(key); changed = true
                 }
             }
@@ -267,7 +526,7 @@ function AppInner() {
 
     useEffect(() => {
         if (!api || !token) {
-            pushPromptedRef.current = false
+            resetPushEnrollment()
             return
         }
         if (isTelegramApp() || !isPushSupported) {
@@ -278,14 +537,58 @@ function AppInner() {
         }
         pushPromptedRef.current = true
 
+        const generation = pushEnrollGenerationRef.current + 1
+        pushEnrollGenerationRef.current = generation
+        let finished = false
+        let retryTimer: ReturnType<typeof setTimeout> | null = null
         const run = async () => {
-            if (pushPermission === 'granted' && !pushNotificationsDisabled()) {
-                await subscribe()
+            while (pushEnrollAttemptsRef.current < PUSH_ENROLL_MAX_ATTEMPTS) {
+                if (generation !== pushEnrollGenerationRef.current) return
+                // Stop when the browser no longer grants notification
+                // permission or the user disabled push: retrying would only
+                // fail again.
+                if (Notification.permission !== 'granted' || pushNotificationsDisabled()) {
+                    finished = true
+                    return
+                }
+                pushEnrollAttemptsRef.current += 1
+                const subscribed = await subscribe()
+                // An interrupted cycle's in-flight subscribe can resolve after
+                // the next cycle starts; only the current generation may spend
+                // the resumed budget or retire the cycle.
+                if (generation !== pushEnrollGenerationRef.current) return
+                if (subscribed) {
+                    finished = true
+                    return
+                }
+                if (pushEnrollAttemptsRef.current >= PUSH_ENROLL_MAX_ATTEMPTS) {
+                    finished = true
+                    return
+                }
+                const delay = pushEnrollDelayRef.current
+                await new Promise<void>((resolve) => {
+                    retryTimer = setTimeout(() => { retryTimer = null; resolve() }, delay)
+                })
+                pushEnrollDelayRef.current = Math.min(PUSH_ENROLL_RETRY_MAX_MS, delay * 2)
             }
         }
 
         void run()
-    }, [api, isPushSupported, pushPermission, subscribe, token])
+        return () => {
+            // Invalidate this cycle before the next effect run resumes it.
+            pushEnrollGenerationRef.current += 1
+            if (retryTimer !== null) {
+                clearTimeout(retryTimer)
+                retryTimer = null
+            }
+            // Deps such as the token also change on same-identity refreshes;
+            // an interrupted cycle resumes on the next run of this effect with
+            // the attempts it has left, so only a success, the attempt cap, or
+            // a revoked/denied permission retires the once-per-identity gate
+            // here.
+            if (!finished) pushPromptedRef.current = false
+        }
+    }, [api, isPushSupported, pushPermission, subscribe, token, resetPushEnrollment])
 
     const handleSseConnect = useCallback((info: { resumed: boolean }) => {
         // Clear disconnected state on successful connection
@@ -527,7 +830,28 @@ function AppInner() {
         )
     }
 
+    // Discovery answered once, so a failed Access exchange (gateway error,
+    // timeout, or verification outage) is transient rather than a lost
+    // connection: the Cloudflare prompt keeps the connection status visible,
+    // automatic retry running, and the token and passkey fallbacks reachable.
     if (connectionError && !token) {
+        if (authSource.type === 'cloudflareAccess') {
+            return withPwaBanner(
+                <LoginPrompt
+                    mode="cloudflare"
+                    onLogin={setAccessToken}
+                    onPasskeyLogin={setPasskeySession}
+                    onRetryCloudflare={retryConnection}
+                    onReauthenticateCloudflare={handleCloudflareReauth}
+                    error={connectionMessage}
+                    baseUrl={baseUrl}
+                    serverUrl={serverUrl}
+                    setServerUrl={setServerUrl}
+                    clearServerUrl={clearServerUrl}
+                    requireServerUrl={REQUIRE_SERVER_URL}
+                />,
+            )
+        }
         return withPwaBanner(
             <LoginPrompt
                 mode="reconnect"
@@ -554,6 +878,35 @@ function AppInner() {
 
     // Auth error
     if (authError || !token || !api) {
+        if (authSource.type === 'cloudflareAccess') {
+            let cloudflareLogoutUrl: string | undefined
+            if (authErrorStatus === 403) {
+                const { origin, pathname } = window.location
+                const logoutUrl = new URL('/cdn-cgi/access/logout', origin)
+                // Return to the app without passing launch parameters to Cloudflare.
+                const returnUrl = new URL(`${origin}${pathname}`)
+                returnUrl.searchParams.set('cf_reauth', String(Date.now()))
+                logoutUrl.searchParams.set('returnTo', returnUrl.toString())
+                cloudflareLogoutUrl = logoutUrl.toString()
+            }
+            return withPwaBanner(
+                <LoginPrompt
+                    mode="cloudflare"
+                    onLogin={setAccessToken}
+                    onPasskeyLogin={setPasskeySession}
+                    onRetryCloudflare={retryAuth}
+                    onReauthenticateCloudflare={handleCloudflareReauth}
+                    cloudflareLogoutUrl={cloudflareLogoutUrl}
+                    baseUrl={baseUrl}
+                    serverUrl={serverUrl}
+                    setServerUrl={setServerUrl}
+                    clearServerUrl={clearServerUrl}
+                    requireServerUrl={REQUIRE_SERVER_URL}
+                    error={authError ?? t('login.error.authFailed')}
+                />,
+            )
+        }
+
         // If using an access token or passkey and auth failed, show login again
         if (authSource.type === 'accessToken' || authSource.type === 'passkey') {
             return withPwaBanner(
@@ -584,8 +937,20 @@ function AppInner() {
         )
     }
 
+    // No identity-scoped consumer may render before boot reconciliation has
+    // run for the identity the hub proved: the boot effect above opens the
+    // gate once that settles. The document that requested a reload keeps its
+    // outgoing tree until the navigation replaces it.
+    if (!bootReady && !identityChangeDetectedRef.current) {
+        return withPwaBanner(
+            <div className="h-full flex items-center justify-center p-4">
+                <LoadingState label={t('authorizing')} className="text-sm" />
+            </div>,
+        )
+    }
+
     return (
-        <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable }}>
+        <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable, passkeyRegistrationAllowed }}>
             <VoiceProvider>
                 <SyncingBanner isSyncing={revealSyncing} />
                 <ReconnectingBanner

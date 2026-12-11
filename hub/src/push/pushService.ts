@@ -1,11 +1,26 @@
 import * as webPush from 'web-push'
 import type { Store } from '../store'
 import type { VapidKeys } from '../config/vapidKeys'
+import {
+    configurationAccessAllowlist,
+    deliverableRegistrations,
+    deliveryAccessAllowlist,
+    type AccessAllowlistSource
+} from '../config/accessAllowlist'
+import type { StoredPushSubscription } from '../store/types'
 
 export type PushPayload = {
     title: string
     body: string
     tag?: string
+    /**
+     * Identity a push registration was enrolled for. The service worker withholds
+     * notification content when the payload's audience does not match the
+     * identity the app currently holds, so a stale registration cannot surface
+     * another account's session names. Set by the hub for Access-bound
+     * subscriptions only; absent for token-bound ones.
+     */
+    audience?: { ns: string; sub: string }
     data?: {
         type: string
         sessionId: string
@@ -13,12 +28,6 @@ export type PushPayload = {
         /** First pending request id; input-request uses it for correlation, never approval. */
         requestId?: string
     }
-}
-
-type StoredSubscription = {
-    endpoint: string
-    p256dh: string
-    auth: string
 }
 
 type PushSubscription = {
@@ -33,19 +42,39 @@ export class PushService {
     constructor(
         private readonly vapidKeys: VapidKeys,
         private readonly subject: string,
-        private readonly store: Store
+        private readonly store: Store,
+        /** Allowlist source override (tests only); defaults to the live configuration. */
+        private readonly getAccessAllowlist: AccessAllowlistSource = configurationAccessAllowlist
     ) {
         webPush.setVapidDetails(this.subject, this.vapidKeys.publicKey, this.vapidKeys.privateKey)
     }
 
     async sendToNamespace(namespace: string, payload: PushPayload): Promise<{ sent: number; failed: number; subscriptions: number }> {
-        const subscriptions = this.store.push.getPushSubscriptionsByNamespace(namespace)
+        const enrolled = this.store.push.getPushSubscriptionsByNamespace(namespace)
+        // Access-bound registrations recheck the current email-to-namespace
+        // allowlist at send time: enrollment happened under an Access session,
+        // so a verified email that left the allowlist must stop receiving, and
+        // its stale registration is deleted.
+        const allowlist = deliveryAccessAllowlist(enrolled, this.getAccessAllowlist)
+        const subscriptions = deliverableRegistrations(namespace, enrolled, allowlist, (subscription) => {
+            this.store.push.removePushSubscription(namespace, subscription.endpoint)
+        })
         if (subscriptions.length === 0) {
             return { sent: 0, failed: 0, subscriptions: 0 }
         }
 
-        const body = JSON.stringify(payload)
+        // The audience tag is derived from the stored subscription, never from
+        // the caller's payload: an Access-bound registration is tagged with the
+        // identity it was enrolled for so the service worker can withhold its
+        // content once the app switches to a different Access account, and an
+        // unbound registration receives the payload with any caller-supplied
+        // audience stripped.
+        const { audience: _callerAudience, ...payloadWithoutAudience } = payload
+        const plainBody = JSON.stringify(payloadWithoutAudience)
         const results = await Promise.all(subscriptions.map((subscription) => {
+            const body = subscription.cfAccessSub
+                ? JSON.stringify({ ...payloadWithoutAudience, audience: { ns: namespace, sub: subscription.cfAccessSub } })
+                : plainBody
             return this.sendToSubscription(namespace, subscription, body)
         }))
         let sent = 0
@@ -62,7 +91,7 @@ export class PushService {
 
     private async sendToSubscription(
         namespace: string,
-        subscription: StoredSubscription,
+        subscription: StoredPushSubscription,
         body: string
     ): Promise<'sent' | 'failed'> {
         const pushSubscription: PushSubscription = {
