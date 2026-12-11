@@ -9,7 +9,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
-import { copiedInputNeedsVerification, evictToolCallInputIndex, getToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
+import { copiedInputNeedsVerification, evictToolCallInputIndex, getToolCallInputIndex, invalidateToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
 export const EMPTY_CALL_INDEX: ToolCallInputIndex = new Map()
@@ -385,9 +385,10 @@ export function getOrCreateSession(
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
     // Entries supplied with the row are new to it: clear a copied input only
     // when the transcript already proves it duplicated.
-    const agentStateJson = agentState === null || agentState === undefined
+    const compactedAgentState = agentState === null || agentState === undefined
         ? null
-        : JSON.stringify(compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id)))
+        : compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id))
+    const agentStateJson = compactedAgentState === null ? null : JSON.stringify(compactedAgentState)
 
     prepareCached(db, `
         INSERT INTO sessions (
@@ -428,6 +429,9 @@ export function getOrCreateSession(
     const row = getSession(db, id)
     if (!row) {
         throw new Error('Failed to create session')
+    }
+    if (compactedAgentState !== null && !hasCopiedInputs(compactedAgentState)) {
+        invalidateToolCallInputIndex(db, id)
     }
     return row
 }
@@ -532,9 +536,10 @@ export function adoptPreallocatedSession(
         // preallocation paths create it with null), so every supplied entry
         // is new to the row: clear a copied input only when the transcript
         // already proves it duplicated.
-        const agentStateJson = agentState === null || agentState === undefined
+        const compactedAgentState = agentState === null || agentState === undefined
             ? null
-            : JSON.stringify(compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id)))
+            : compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id))
+        const agentStateJson = compactedAgentState === null ? null : JSON.stringify(compactedAgentState)
         const stubTag = machineSpawnPreallocTag(id)
 
         // CAS on the stub tag — concurrent adopt / metadata release cannot win a race.
@@ -571,6 +576,9 @@ export function adoptPreallocatedSession(
         const updated = getSessionByNamespace(db, id, namespace)
         if (!updated) {
             throw new Error('Failed to adopt preallocated session')
+        }
+        if (compactedAgentState !== null && !hasCopiedInputs(compactedAgentState)) {
+            invalidateToolCallInputIndex(db, id)
         }
         return updated
     })()
@@ -731,6 +739,9 @@ export function updateSessionAgentState(
             touch_updated_at: hasNewAgentStateRequest(safeJsonParse(prior?.agent_state ?? null), normalized) ? 1 : 0
         }
     })
+    if (result.result === 'success' && !hasCopiedInputs(result.value)) {
+        invalidateToolCallInputIndex(db, id)
+    }
     // On a version mismatch the value is the stored row's state as another
     // writer left it: verified compactions are already persisted there, and
     // an uncertain input is still full. Hand it back unchanged so the caller
@@ -1423,9 +1434,9 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
             // bumping makes their next event re-resolve instead of serving a
             // grant for a row that no longer exists.
             bumpSessionDeletionEpoch()
-            // The memoized call-input index would outlive the row: drop it and
-            // age its generation, so a session recreated with the same id,
-            // head and epoch cannot reuse the old map.
+            // The memoized call-input index would outlive the row: drop it so
+            // a session recreated with the same id, head and epoch cannot
+            // reuse the old map.
             evictToolCallInputIndex(db, id)
         }
         return result.changes > 0

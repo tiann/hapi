@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import { Store } from '../store'
+import * as messageFunctions from '../store/messages'
 import type { EventPublisher } from './eventPublisher'
 import { SessionCache } from './sessionCache'
 
@@ -167,6 +168,91 @@ describe('SessionCache answered request inputs', () => {
             delete (store.messages as { getToolCallInputIndex?: unknown }).getToolCallInputIndex
         }
         store.close()
+    })
+
+    it('releases the input index after refreshing an inactive session', () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('index-inactive-refresh', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const callInput = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const copiedInput = { questions: [{ question: 'A different question', options: [{ label: 'B' }] }] }
+        const answered = {
+            tool: 'AskUserQuestion', arguments: callInput,
+            createdAt: 1, completedAt: 2, status: 'approved' as const
+        }
+        const unproven = {
+            tool: 'AskUserQuestion', arguments: copiedInput,
+            createdAt: 1, completedAt: 2, status: 'approved' as const
+        }
+        store.messages.addMessage(stored.id, claudeCall('call-answered', callInput))
+        const db = (store as unknown as { db: RawDb }).db
+        db.run(
+            'UPDATE sessions SET agent_state = ? WHERE id = ?',
+            JSON.stringify({
+                requests: {},
+                completedRequests: { 'call-answered': answered, 'call-unproven': unproven }
+            }),
+            stored.id
+        )
+        const expectedState = {
+            requests: {},
+            completedRequests: {
+                'call-answered': { ...answered, arguments: null },
+                'call-unproven': unproven
+            }
+        }
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+            const first = cache.resolveSessionAccess(stored.id, 'default')
+            expect(first.ok ? first.session.agentState : null).toEqual(expectedState)
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+
+            cache.reloadAll()
+            const second = cache.resolveSessionAccess(stored.id, 'default')
+            expect(second.ok ? second.session.agentState : null).toEqual(expectedState)
+            expect(transcriptReads).toHaveBeenCalledTimes(2)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it.each(['session end', 'inactivity expiry'] as const)('releases the input index on %s and rebuilds it on later access', (transition) => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession(`index-inactive-${transition}`, { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const callInput = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const copiedInput = { questions: [{ question: 'A different question', options: [{ label: 'B' }] }] }
+        const callId = `call-${transition}`
+        store.messages.addMessage(stored.id, claudeCall(callId, callInput))
+        const completed = {
+            tool: 'AskUserQuestion', toolCallId: callId, arguments: copiedInput,
+            createdAt: 1, completedAt: 2, status: 'approved'
+        }
+        const written = store.sessions.updateSessionAgentState(stored.id, {
+            requests: {}, completedRequests: { 'request-1': completed }
+        }, stored.agentStateVersion, 'default')
+        expect(written.result).toBe('success')
+
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const now = Date.now()
+        cache.markSessionActive(stored.id, now)
+        store.messages.getToolCallInputIndex(stored.id)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            if (transition === 'session end') {
+                cache.handleSessionEnd({ sid: stored.id, time: now })
+            } else {
+                expect(cache.expireInactive(now + 30_001)).toEqual([stored.id])
+            }
+            expect(cache.getSession(stored.id)?.active).toBe(false)
+
+            const rebuilt = store.messages.getToolCallInputIndex(stored.id)
+            expect(rebuilt.get(callId)?.input).toEqual(callInput)
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
     })
 
     it('serves every copied input of a legacy agy session that has no matching call', () => {

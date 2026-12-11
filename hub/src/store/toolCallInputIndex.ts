@@ -15,13 +15,9 @@ export type ToolCallInput = {
 
 export type ToolCallInputIndex = Map<string, ToolCallInput>
 
-type CachedIndex = { epoch: number; headSeq: number; generation: number; index: ToolCallInputIndex }
+type CachedIndex = { epoch: number; headSeq: number; index: ToolCallInputIndex }
 
 const indexByDb = new WeakMap<Database, Map<string, CachedIndex>>()
-// One generation per deleted session id, per database: deletion ages it, so
-// an index built for one incarnation of a session id never serves a later
-// one even if the row comes back with the same head and epoch.
-const generationByDb = new WeakMap<Database, Map<string, number>>()
 
 const CALL_ID_FIELDS = ['id', 'callId', 'toolCallId', 'toolUseId', 'tool_use_id'] as const
 
@@ -73,27 +69,25 @@ function messageHasSameToolCallInputs(beforeContent: unknown, afterContent: unkn
  * from rows after its cached head, without decoding the earlier transcript.
  * The message epoch changes for structural changes (rewinds, merges and
  * copies), and an in-place call id, name or input edit explicitly invalidates
- * the cache; either case builds a fresh map. Session deletion also ages the
- * generation so a recreated session id cannot reuse the deleted session's
- * index.
+ * the cache; either case builds a fresh map. Session deletion, completed input
+ * compaction and inactivity release the cached map for a later cold build.
  */
 export function getToolCallInputIndex(db: Database, sessionId: string): ToolCallInputIndex {
     const epoch = getMessageEpoch(db, sessionId)
     const headSeq = getMaxSeq(db, sessionId)
-    const generation = generationByDb.get(db)?.get(sessionId) ?? 0
     let sessions = indexByDb.get(db)
     if (!sessions) {
         sessions = new Map()
         indexByDb.set(db, sessions)
     }
     const cached = sessions.get(sessionId)
-    if (cached && cached.generation === generation && cached.epoch === epoch && cached.headSeq === headSeq) {
+    if (cached && cached.epoch === epoch && cached.headSeq === headSeq) {
         return cached.index
     }
 
     let index: ToolCallInputIndex
     let messages: ReturnType<typeof getAllMessages>
-    if (cached && cached.generation === generation && cached.epoch === epoch && cached.headSeq < headSeq) {
+    if (cached && cached.epoch === epoch && cached.headSeq < headSeq) {
         index = cached.index
         messages = getMessagesAfterSeq(db, sessionId, cached.headSeq)
     } else {
@@ -102,7 +96,7 @@ export function getToolCallInputIndex(db: Database, sessionId: string): ToolCall
     }
     for (const message of messages) addMessageToIndex(index, message.content)
 
-    sessions.set(sessionId, { epoch, headSeq, generation, index })
+    sessions.set(sessionId, { epoch, headSeq, index })
     return index
 }
 
@@ -126,19 +120,10 @@ export function invalidateToolCallInputIndex(db: Database, sessionId: string): v
     indexByDb.get(db)?.delete(sessionId)
 }
 
-/**
- * Drop a deleted session's memoized index and age its generation, so a
- * session recreated with the same id, head and epoch cannot reuse the old
- * map. Called when the session row is deleted.
- */
+/** Drop a deleted session's memoized index so a recreated session with the
+ *  same id, head and epoch cannot reuse the old map. */
 export function evictToolCallInputIndex(db: Database, sessionId: string): void {
     invalidateToolCallInputIndex(db, sessionId)
-    let generations = generationByDb.get(db)
-    if (!generations) {
-        generations = new Map()
-        generationByDb.set(db, generations)
-    }
-    generations.set(sessionId, (generations.get(sessionId) ?? 0) + 1)
 }
 
 /** Whether an answered entry carries an input that transcript verification

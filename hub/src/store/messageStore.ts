@@ -3,7 +3,7 @@ import type { Database } from 'bun:sqlite'
 import { hasConversationMessageContent } from '@hapi/protocol/messages'
 import { decodeMessageContent } from './contentCodec'
 import { prepareCached } from './statementCache'
-import { getToolCallInputIndex, type ToolCallInputIndex } from './toolCallInputIndex'
+import { getToolCallInputIndex, invalidateToolCallInputIndex, type ToolCallInputIndex } from './toolCallInputIndex'
 
 import type { StoredMessage } from './types'
 import {
@@ -143,6 +143,10 @@ export class MessageStore {
 
     getToolCallInputIndex(sessionId: string): ToolCallInputIndex {
         return getToolCallInputIndex(this.db, sessionId)
+    }
+
+    releaseToolCallInputIndex(sessionId: string): void {
+        invalidateToolCallInputIndex(this.db, sessionId)
     }
 
     getInvokedMessages(sessionId: string): StoredMessage[] {

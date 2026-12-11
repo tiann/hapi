@@ -507,12 +507,16 @@ export class SessionCache {
             } else {
                 this.inputCompactionDeferredSessionIds.delete(sessionId)
             }
+            const shouldVerifyCopiedInputs = needsInputVerification && !options.deferInputCompaction
             const parsed = AgentStateSchema.safeParse(compactAnsweredRequestInputs(
                 stored.agentState,
-                needsInputVerification && !options.deferInputCompaction
+                shouldVerifyCopiedInputs
                     ? this.store.messages.getToolCallInputIndex(sessionId)
                     : EMPTY_CALL_INDEX
             ))
+            if (shouldVerifyCopiedInputs && !(existing?.active ?? stored.active)) {
+                this.store.messages.releaseToolCallInputIndex(sessionId)
+            }
             return parsed.success ? parsed.data : null
         })()
 
@@ -1801,6 +1805,7 @@ export class SessionCache {
 
         const wasThinking = session.thinking
         session.active = false
+        this.store.messages.releaseToolCallInputIndex(session.id)
         // The end time comes from the CLI host's clock, keepalives from the
         // hub's; persist, cache and publish the later of the two, so a reloaded
         // cache keeps the stop time clients ordered by.
@@ -1851,6 +1856,7 @@ export class SessionCache {
             if (now - session.activeAt <= timeoutMs) continue
             const wasThinking = session.thinking
             session.active = false
+            this.store.messages.releaseToolCallInputIndex(session.id)
             // Persist the last keepalive, the value the cache and the inactive
             // patch carry, not the sweep time: a reloaded cache must keep the
             // same stop time, or stopped rows reorder after a hub restart.
