@@ -276,9 +276,13 @@ export function createMachinesRoutes(
         ) {
             return c.json({ error: `${effectiveAgent.toUpperCase()} only supports remote mode` }, 400)
         }
+        // DSH supports explicit spawn-time sandbox modes, not runtime mode switching.
+        const spawnPermissionModes = effectiveAgent === 'dsh'
+            ? ['read-only', 'default']
+            : getPermissionModesForFlavor(effectiveAgent)
         if (
             parsed.data.permissionMode !== undefined
-            && !getPermissionModesForFlavor(effectiveAgent).includes(parsed.data.permissionMode)
+            && !spawnPermissionModes.includes(parsed.data.permissionMode)
         ) {
             return c.json({
                 error: `permission mode ${parsed.data.permissionMode} is not supported by ${effectiveAgent}`,
@@ -296,13 +300,16 @@ export function createMachinesRoutes(
         // When the caller supplies an explicit yolo boolean without a native
         // permissionMode, preserve the runner's boolean path — injecting a hub
         // mode would override yolo:false (runner prioritizes permissionMode).
-        // Flavors with an empty launch catalog (pi/dsh) must omit permissionMode.
+        // DSH only forwards an explicitly requested spawn-time mode; keep its
+        // omitted-mode/boolean path rather than injecting a resolved UI default.
         const permissionModeForSpawn =
-            parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
-                ? undefined
-                : getPermissionModesForFlavor(resolved.agent).length === 0
+            resolved.agent === 'dsh'
+                ? parsed.data.permissionMode
+                : parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
                     ? undefined
-                    : resolved.permissionMode
+                    : getPermissionModesForFlavor(resolved.agent).length === 0
+                        ? undefined
+                        : resolved.permissionMode
 
         // Apply hub model only when the caller omitted agent+model (full defaults
         // path). An explicit agent with model omitted means native Default —
