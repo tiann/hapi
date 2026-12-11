@@ -186,6 +186,16 @@ struct SettingsView: View {
                 }
                 .accessibilityAddTraits(isActive ? .isSelected : [])
             }
+            if session.authManager.cloudflareAccess != nil || session.cloudflareSignInRequired {
+                CloudflareSignInButton(
+                    hubOrigin: session.hubUrl,
+                    title: "Renew Cloudflare Access",
+                    allowsManualEntry: true
+                ) { credential in
+                    try await appModel.applyCloudflareSignIn(for: session, credential: credential)
+                    dismiss()
+                }
+            }
             NavigationLink {
                 PasskeysView(session: session)
             } label: {

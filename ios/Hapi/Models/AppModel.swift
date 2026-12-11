@@ -113,8 +113,13 @@ final class AppModel {
     /// live session. Throws ``PairingFailure`` for the confirm sheet's error
     /// states.
     @discardableResult
-    func pair(hubUrl: String, accessToken: String) async throws -> PairedHub {
-        let paired = try await pairingService.pair(rawHubUrl: hubUrl, accessToken: accessToken)
+    func pair(hubUrl: String, accessToken: String, cloudflareAccessToken: String? = nil,
+              cloudflareOAuth: CloudflareAccess? = nil) async throws -> PairedHub {
+        let paired = try await pairingService.pair(
+            rawHubUrl: hubUrl,
+            accessToken: accessToken,
+            cloudflareAccessToken: cloudflareAccessToken, cloudflareOAuth: cloudflareOAuth
+        )
         didPair(paired)
         return paired
     }
@@ -144,6 +149,61 @@ final class AppModel {
         // Android timing: the notification-permission prompt fires only once
         // a hub is actually paired — then this hub registers for push.
         PushCoordinator.shared.hubPaired(paired.hubUrl)
+    }
+
+    /// Saves a new Cloudflare credential once Access accepts it, then
+    /// rebuilds the hub's session with it, as pairing does: open chats close
+    /// and the user picks up where they left off. A hub switch, sign-out, or
+    /// re-pair while the browser was open wins.
+    func applyCloudflareSignIn(for original: HubSession, credential: CloudflareSignInCredential) async throws {
+        let access: CloudflareAccess
+        let applicationToken: String?
+        switch credential {
+        case .applicationToken(let token):
+            guard let tokenAccess = CloudflareAccess(hubURL: original.baseURL, token: token) else {
+                throw CloudflareSignInFailure.verification
+            }
+            access = tokenAccess
+            applicationToken = token
+        case .managedOAuth(let oauthAccess):
+            guard await oauthAccess.latestManagedOAuthGrant(for: original.baseURL) != nil else {
+                throw CloudflareSignInFailure.verification
+            }
+            access = oauthAccess
+            applicationToken = nil
+        }
+        let hub = original.hubUrl
+        guard session === original,
+              let previous = try credentialStore.credentials(forHub: hub) else {
+            throw CloudflareSignInFailure.hubChanged
+        }
+        do {
+            try await access.verify(performer: performer)
+        } catch {
+            throw CloudflareSignInFailure.verification
+        }
+        let grant = await access.latestManagedOAuthGrant(for: original.baseURL)
+        try Task.checkCancellation()
+        guard session === original else { throw CloudflareSignInFailure.hubChanged }
+        // Allow concurrent HAPI JWT refreshes, preserving the newest cache.
+        for _ in 0..<4 {
+            guard let current = try credentialStore.credentials(forHub: hub),
+                  current.credential == previous.credential,
+                  current.cloudflareAccessToken == previous.cloudflareAccessToken,
+                  current.cloudflareOAuth?.id == previous.cloudflareOAuth?.id else {
+                throw CloudflareSignInFailure.hubChanged
+            }
+            var updated = current
+            updated.cloudflareAccessToken = applicationToken
+            updated.cloudflareOAuth = grant
+            if try credentialStore.replace(updated, ifCurrent: current) {
+                // As after pairing. Access may have refused a push registration.
+                activate(hub: hub)
+                PushCoordinator.shared.hubPaired(hub)
+                return
+            }
+        }
+        throw CloudflareSignInFailure.verification
     }
 
     /// Selects another paired hub, rebuilding the session for it.

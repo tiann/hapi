@@ -38,14 +38,25 @@ public struct HubCredentials: Codable, Equatable, Sendable {
     public var hubUrl: String
     /// Secret exchanged by the silent re-auth loop.
     public var credential: HubAuthCredential
+    /// Optional proxy credential for this hub's HTTPS origin.
+    public var cloudflareAccessToken: String?
+    /// OAuth grant for this hub's Cloudflare Access application.
+    public var cloudflareOAuth: CloudflareOAuthGrant?
     /// Last issued JWT, if any.
     public var jwt: String?
     /// When `jwt` was obtained, epoch ms.
     public var jwtObtainedAt: Int?
 
-    public init(hubUrl: String, credential: HubAuthCredential, jwt: String? = nil, jwtObtainedAt: Int? = nil) {
+    public init(
+        hubUrl: String,
+        credential: HubAuthCredential,
+        jwt: String? = nil,
+        jwtObtainedAt: Int? = nil,
+        cloudflareAccessToken: String? = nil
+    ) {
         self.hubUrl = hubUrl
         self.credential = credential
+        self.cloudflareAccessToken = cloudflareAccessToken
         self.jwt = jwt
         self.jwtObtainedAt = jwtObtainedAt
     }
@@ -68,7 +79,7 @@ public struct HubCredentials: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case hubUrl, accessToken, passkeySession, jwt, jwtObtainedAt
+        case hubUrl, accessToken, passkeySession, jwt, jwtObtainedAt, cloudflareAccessToken, cloudflareOAuth
     }
 
     public init(from decoder: any Decoder) throws {
@@ -86,6 +97,8 @@ public struct HubCredentials: Codable, Equatable, Sendable {
         }
         jwt = try container.decodeIfPresent(String.self, forKey: .jwt)
         jwtObtainedAt = try container.decodeIfPresent(Int.self, forKey: .jwtObtainedAt)
+        cloudflareAccessToken = try container.decodeIfPresent(String.self, forKey: .cloudflareAccessToken)
+        cloudflareOAuth = try container.decodeIfPresent(CloudflareOAuthGrant.self, forKey: .cloudflareOAuth)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -97,6 +110,8 @@ public struct HubCredentials: Codable, Equatable, Sendable {
         }
         try container.encodeIfPresent(jwt, forKey: .jwt)
         try container.encodeIfPresent(jwtObtainedAt, forKey: .jwtObtainedAt)
+        try container.encodeIfPresent(cloudflareAccessToken, forKey: .cloudflareAccessToken)
+        try container.encodeIfPresent(cloudflareOAuth, forKey: .cloudflareOAuth)
     }
 }
 
@@ -107,6 +122,10 @@ public protocol CredentialStoring: Sendable {
     func credentials(forHub hubUrl: String) throws -> HubCredentials?
     /// Inserts or replaces the record keyed by `credentials.hubUrl`.
     func store(_ credentials: HubCredentials) throws
+    /// Replaces the record only if it still equals `expected` at the time of
+    /// the write. A concurrent re-pair or sign-out takes precedence.
+    @discardableResult
+    func replace(_ credentials: HubCredentials, ifCurrent expected: HubCredentials) throws -> Bool
     /// Removes the record; deleting a non-existent record is not an error.
     func deleteCredentials(forHub hubUrl: String) throws
 }
@@ -131,9 +150,13 @@ public struct KeychainError: Error, Equatable, Sendable {
 /// Items use `kSecAttrAccessibleAfterFirstUnlock` so a background refresh
 /// after reboot (pre-unlock) fails gracefully instead of silently losing
 /// credentials, and the data-protection keychain so behavior matches across
-/// iOS and macOS (CI).
+/// iOS and macOS (CI). Records containing Cloudflare credentials use the
+/// device-only variant to keep those credentials off restored devices.
 public struct KeychainCredentialStore: CredentialStoring {
     public static let service = "run.hapi.companion"
+    // All instances in the app share the same keychain items. Serialize
+    // writes so a conditional replace cannot race pairing or sign-out.
+    private static let writeLock = NSLock()
 
     public init() {}
 
@@ -157,9 +180,26 @@ public struct KeychainCredentialStore: CredentialStoring {
     }
 
     public func store(_ credentials: HubCredentials) throws {
+        try Self.writeLock.withLock { try upsert(credentials) }
+    }
+
+    @discardableResult
+    public func replace(_ credentials: HubCredentials, ifCurrent expected: HubCredentials) throws -> Bool {
+        try Self.writeLock.withLock {
+            guard try self.credentials(forHub: credentials.hubUrl) == expected else { return false }
+            try upsert(credentials)
+            return true
+        }
+    }
+
+    private func upsert(_ credentials: HubCredentials) throws {
         let data = try JSONEncoder().encode(credentials)
         let query = Self.baseQuery(account: credentials.hubUrl)
-        let update: [String: Any] = [kSecValueData as String: data]
+        let deviceOnly = credentials.cloudflareAccessToken != nil || credentials.cloudflareOAuth != nil
+        var update: [String: Any] = [kSecValueData as String: data]
+        if deviceOnly {
+            update[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
         let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if updateStatus == errSecSuccess { return }
         guard updateStatus == errSecItemNotFound else {
@@ -167,7 +207,9 @@ public struct KeychainCredentialStore: CredentialStoring {
         }
         var add = query
         add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        add[kSecAttrAccessible as String] = deviceOnly
+            ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            : kSecAttrAccessibleAfterFirstUnlock
         let addStatus = SecItemAdd(add as CFDictionary, nil)
         guard addStatus == errSecSuccess else {
             throw KeychainError(status: addStatus)
@@ -175,9 +217,11 @@ public struct KeychainCredentialStore: CredentialStoring {
     }
 
     public func deleteCredentials(forHub hubUrl: String) throws {
-        let status = SecItemDelete(Self.baseQuery(account: hubUrl) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainError(status: status)
+        try Self.writeLock.withLock {
+            let status = SecItemDelete(Self.baseQuery(account: hubUrl) as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw KeychainError(status: status)
+            }
         }
     }
 
@@ -209,6 +253,15 @@ public final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendab
         lock.lock()
         defer { lock.unlock() }
         records[credentials.hubUrl] = credentials
+    }
+
+    @discardableResult
+    public func replace(_ credentials: HubCredentials, ifCurrent expected: HubCredentials) throws -> Bool {
+        lock.withLock {
+            guard records[credentials.hubUrl] == expected else { return false }
+            records[credentials.hubUrl] = credentials
+            return true
+        }
     }
 
     public func deleteCredentials(forHub hubUrl: String) throws {

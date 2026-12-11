@@ -21,6 +21,7 @@ final class HubSession {
     let hubUrl: String
     let baseURL: URL
     let authManager: AuthManager
+    private let makeSSEClient: (SSEClientConfiguration) -> SSEClient
     let api: APIClient
 
     /// Session list + detail cache, snapshot-backed per hub.
@@ -42,6 +43,7 @@ final class HubSession {
 
     /// Global SSE connection state, for the UI's connection dot.
     private(set) var connectionState: SSEConnectionState = .idle
+    private(set) var cloudflareSignInRequired = false
     /// Verdict of the latest SSE handshake (`ok` = replay covered the gap).
     private(set) var lastResumeVerdict: ResumeVerdict?
     /// From the latest handshake; needed for `POST /api/visibility` (M3b).
@@ -101,9 +103,13 @@ final class HubSession {
     init?(
         hubUrl: String,
         credentialStore: any CredentialStoring,
-        performer: any HTTPPerforming = URLSessionHTTPPerformer.shared
+        performer: any HTTPPerforming = URLSessionHTTPPerformer.shared,
+        makeSSEClient: @escaping (SSEClientConfiguration) -> SSEClient = {
+            SSEClient(configuration: $0, pathObserver: NWPathObserver())
+        }
     ) {
         guard let baseURL = URL(string: hubUrl) else { return nil }
+        self.makeSSEClient = makeSSEClient
         self.hubUrl = hubUrl
         self.baseURL = baseURL
         let authManager = AuthManager(
@@ -147,6 +153,7 @@ final class HubSession {
             try await api.setVisibility(subscriptionId: subscriptionId, visibility: visibility)
         })
         self.router = SyncEventRouter(sessions: sessionStore, machines: machineStore)
+        api.onCloudflareSignInRequired = { [weak self] in self?.requestCloudflareSignIn() }
         sessionStore.onSessionRemoved = { [weak self] sessionId in
             guard let self else { return }
             self.shellTerminalIds.removeValue(forKey: sessionId)
@@ -200,6 +207,9 @@ final class HubSession {
                     key: "session:\(sessionId)",
                     subscriptionId: subscriptionId
                 )
+            },
+            onCloudflareSignInRequired: { [weak self] in
+                self?.requestCloudflareSignIn()
             }
         )
     }
@@ -273,6 +283,9 @@ final class HubSession {
     /// suspended one (which distrusts sockets silent for 45 s or more).
     func enterForeground() {
         guard !isShutDown, !reportedAuthFailure else { return }
+        if let expiresAt = authManager.cloudflareAccess?.expiresAt, expiresAt <= Date() {
+            cloudflareSignInRequired = true
+        }
         if let sse {
             Task { await sse.resume() }
         } else {
@@ -350,6 +363,24 @@ final class HubSession {
 
     // MARK: - Global SSE
 
+    /// A Cloudflare application token cannot be renewed: ask for sign-in
+    /// when it expires. Managed OAuth grants renew silently instead.
+    func watchCloudflareExpiry() async {
+        guard let expiry = authManager.cloudflareAccess?.expiresAt else { return }
+        let remaining = expiry.timeIntervalSinceNow
+        if remaining > 0 {
+            do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+        }
+        guard !Task.isCancelled else { return }
+        requestCloudflareSignIn()
+    }
+
+    /// Shows the Reconnect banner. Signing in again rebuilds this session.
+    func requestCloudflareSignIn() {
+        guard !isShutDown else { return }
+        cloudflareSignInRequired = true
+    }
+
     private func startGlobalSSE() {
         let auth = authManager
         let api = self.api
@@ -367,6 +398,12 @@ final class HubSession {
                         session?.handleTerminalAuthFailure()
                     }
                     return nil
+                } catch CloudflareAccessError.signInRequired {
+                    let session = self
+                    Task { @MainActor in
+                        session?.requestCloudflareSignIn()
+                    }
+                    return nil
                 } catch {
                     // Transient (offline, hub restarting): the SSE loop backs
                     // off and asks again.
@@ -376,9 +413,10 @@ final class HubSession {
             scope: .global,
             foregroundLivenessProbe: { subscriptionId in
                 await Self.probeForegroundLiveness(api: api, subscriptionId: subscriptionId)
-            }
+            },
+            cloudflareAccess: auth.cloudflareAccess
         )
-        let client = SSEClient(configuration: configuration, pathObserver: NWPathObserver())
+        let client = makeSSEClient(configuration)
         sse = client
         consumeTask = Task { [weak self] in
             let stream = await client.start()
@@ -391,6 +429,8 @@ final class HubSession {
 
     private func handle(_ event: SSEClientEvent) {
         switch event {
+        case .cloudflareSignInRequired:
+            requestCloudflareSignIn()
         case .stateChanged(let state):
             connectionState = state
         case .handshake(let resume, let subscriptionId):

@@ -238,6 +238,159 @@ final class SessionSplitPresentationTests: XCTestCase {
         XCTAssertNil(firstHub.openChatSessionId)
     }
 
+    func testSigningInToCloudflareAgainRebuildsTheHubSession() async throws {
+        let suite = "cloudflare-root-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = HubRegistry(defaults: defaults)
+        let credentials = InMemoryCredentialStore()
+        let hub = "https://127.0.0.1:1"
+        let original = "header.payload.original"
+        let renewed = "header.payload.renewed"
+        registry.register(hub)
+        try credentials.store(HubCredentials(hubUrl: hub, credential: .accessToken("hapi-token"),
+                                             jwt: SplitTestHTTP.hubJWT, cloudflareAccessToken: original))
+        let http = SplitTestHTTP(firstListResponse: { 302 })
+        let model = AppModel(registry: registry, credentialStore: credentials, performer: http)
+        let firstHub = try XCTUnwrap(model.session)
+        let (window, _) = try makeWindow(RootView().environment(model), width: 390, height: 844, compact: true)
+        defer { window.isHidden = true; model.session?.shutdown() }
+        try await settle { firstHub.cloudflareSignInRequired }
+        let initialTokens = await http.sessionListTokens
+        XCTAssertTrue(initialTokens.contains(original))
+        XCTAssertFalse(initialTokens.contains(renewed))
+
+        try await model.applyCloudflareSignIn(for: firstHub, credential: .applicationToken(renewed))
+
+        // Like pairing again, the hub's session starts over with the new credential.
+        try await settle { model.session.map { $0 !== firstHub } == true }
+        let renewedHub = try XCTUnwrap(model.session)
+        XCTAssertEqual(renewedHub.hubUrl, hub)
+        XCTAssertFalse(renewedHub.cloudflareSignInRequired)
+        let stored = try XCTUnwrap(credentials.credentials(forHub: hub))
+        XCTAssertEqual(stored.credential, .accessToken("hapi-token"))
+        XCTAssertEqual(stored.jwt, SplitTestHTTP.hubJWT)
+        XCTAssertEqual(stored.cloudflareAccessToken, renewed)
+        try await settle { await http.sessionListTokens.last == renewed && renewedHub.sessionStore.sessions.count == 2 }
+        // Access was checked without the HAPI token before the credential was saved.
+        let probes = await http.sessionListRequests.filter { $0.value(forHTTPHeaderField: "Authorization") == nil }
+        XCTAssertEqual(probes.map { $0.value(forHTTPHeaderField: "CF-Access-Token") }, [renewed])
+
+        // Re-pairing the same URL also replaces the visible hub session.
+        let repairedToken = "header.payload.repaired"
+        try await model.pair(hubUrl: hub, accessToken: "other-hapi-token", cloudflareAccessToken: repairedToken)
+        try await settle { await http.sessionListTokens.last == repairedToken }
+        let repairedHub = try XCTUnwrap(model.session)
+        XCTAssertFalse(repairedHub === renewedHub)
+        XCTAssertEqual(repairedHub.sessionStore.sessions.count, 2)
+    }
+
+    func testLiveRESTSignInRedirectShowsReconnectWithoutAnSSEFailure() async throws {
+        try await assertLiveRESTSignInShowsReconnect(status: 302)
+    }
+
+    func testLiveRESTAccessBlockShowsReconnectBeforeTokenExpiry() async throws {
+        try await assertLiveRESTSignInShowsReconnect(status: 403)
+    }
+
+    private func assertLiveRESTSignInShowsReconnect(status: Int) async throws {
+        let expiry = Int(Date().timeIntervalSince1970) + 3600
+        let payload = Data(#"{"exp":\#(expiry)}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let accessToken = "e30.\(payload).signature"
+        let credentials = HubCredentials(hubUrl: "https://127.0.0.1:9", credential: .accessToken("hapi-token"),
+                                         jwt: SplitTestHTTP.hubJWT, cloudflareAccessToken: accessToken)
+        let http = SplitTestHTTP(firstListResponse: { status })
+        let (model, _, hub) = try makeCloudflarePairing(credentials, performer: http)
+        defer { model.session?.shutdown() }
+        let expiryDate = try XCTUnwrap(hub.authManager.cloudflareAccess?.expiresAt)
+        XCTAssertGreaterThan(expiryDate, Date())
+        XCTAssertFalse(hub.cloudflareSignInRequired)
+        do {
+            try await hub.sessionStore.refresh()
+            XCTFail("Expected the gateway to require sign-in")
+        } catch CloudflareAccessError.signInRequired {
+            XCTAssertTrue(hub.cloudflareSignInRequired)
+        }
+        let tokens = await http.sessionListTokens
+        XCTAssertEqual(tokens, [accessToken])
+
+        try await model.applyCloudflareSignIn(for: hub, credential: .applicationToken("header.payload.renewed"))
+        try await settle { model.session.map { $0 !== hub } == true }
+        let renewed = try XCTUnwrap(model.session)
+        XCTAssertFalse(renewed.cloudflareSignInRequired)
+        try await renewed.sessionStore.refresh()
+    }
+
+    func testACredentialThatAccessRefusesKeepsThePairing() async throws {
+        let rejected = "header.payload.rejected"
+        let previous = HubCredentials(hubUrl: "https://127.0.0.1:7",
+                                      credential: .passkeySession("existing-pairing"), jwt: SplitTestHTTP.hubJWT,
+                                      cloudflareAccessToken: "header.payload.original")
+        let http = SplitTestHTTP(blockedAccessToken: rejected)
+        let (model, store, original) = try makeCloudflarePairing(previous, performer: http)
+        defer { model.session?.shutdown() }
+
+        let flow = CloudflareBrowserFlow()
+        let checked = expectation(description: "The pasted token was checked against the paired hub")
+        flow.submitManualToken(" \n\(rejected) \n") { credential in
+            defer { checked.fulfill() }
+            try await model.applyCloudflareSignIn(for: original, credential: credential)
+        }
+        await fulfillment(of: [checked], timeout: 2)
+
+        XCTAssertEqual(flow.error, CloudflareSignInFailure.verification.localizedDescription)
+        XCTAssertTrue(model.session === original)
+        XCTAssertEqual(try store.credentials(forHub: previous.hubUrl), previous)
+        let requests = await http.sessionListRequests
+        XCTAssertEqual(requests.count, 1)
+        let exchanges = await http.authExchanges
+        XCTAssertTrue(exchanges.isEmpty)
+        let probe = try XCTUnwrap(requests.first)
+        XCTAssertEqual(probe.url?.path, "/api/sessions")
+        XCTAssertEqual(probe.value(forHTTPHeaderField: "CF-Access-Token"), rejected)
+        XCTAssertNil(probe.value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testARevokedHAPITokenAfterCloudflareSignInOffersPairingAgain() async throws {
+        // No cached HAPI token: the rebuilt session exchanges the stored one.
+        let previous = HubCredentials(hubUrl: "https://127.0.0.1:39", credential: .accessToken("rotated-away"),
+                                      cloudflareAccessToken: "header.payload.expired")
+        let http = SplitTestHTTP(rejectsHAPICredential: true)
+        let (model, store, original) = try makeCloudflarePairing(previous, performer: http)
+        defer { model.session?.shutdown() }
+        original.requestCloudflareSignIn()
+
+        try await model.applyCloudflareSignIn(for: original, credential: .applicationToken("header.payload.renewed"))
+        try await settle { model.session.map { $0 !== original } == true }
+        model.session?.enterForeground()
+
+        // Access accepts the new token and the hub rejects the HAPI token,
+        // which ends the pairing the way it does without Cloudflare.
+        try await settle { model.session == nil }
+        XCTAssertEqual(model.authFailureNotice, previous.hubUrl)
+        XCTAssertNil(try store.credentials(forHub: previous.hubUrl))
+        let exchanges = await http.authExchanges
+        XCTAssertEqual(exchanges.map { $0.value(forHTTPHeaderField: "CF-Access-Token") }, ["header.payload.renewed"])
+    }
+
+    private func makeCloudflarePairing(
+        _ credentials: HubCredentials,
+        performer: SplitTestHTTP
+    ) throws -> (AppModel, InMemoryCredentialStore, HubSession) {
+        let suite = "cloudflare-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let registry = HubRegistry(defaults: defaults)
+        registry.register(credentials.hubUrl)
+        let store = InMemoryCredentialStore()
+        try store.store(credentials)
+        let model = AppModel(registry: registry, credentialStore: store, performer: performer)
+        return (model, store, try XCTUnwrap(model.session))
+    }
+
     func testRealChatResizePreservesTranscriptDraftAttachmentsAndSingleSurface() async throws {
         try await requireSplitDevice()
         let credentials = InMemoryCredentialStore()
@@ -380,10 +533,10 @@ final class SessionSplitPresentationTests: XCTestCase {
         host.view.layoutIfNeeded()
     }
 
-    private func settle(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+    private func settle(_ condition: @MainActor () async -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         for _ in 0..<150 {
             try await Task.sleep(for: .milliseconds(20))
-            if condition() {
+            if await condition() {
                 try await Task.sleep(for: .milliseconds(350))
                 return
             }
@@ -430,40 +583,99 @@ final class SessionSplitPresentationTests: XCTestCase {
 }
 
 private actor SplitTestHTTP: HTTPPerforming {
+    static let hubJWT = "e30.\(Data(#"{"uid":1,"exp":4102444800,"ns":"test"}"#.utf8).base64EncodedString()).test"
     private(set) var messageRequests = 0
+    private(set) var requests: [URLRequest] = []
+    private var authenticatedListRequests = 0
+    private let firstListResponse: (@Sendable () async -> Int)?
+    private let blockedAccessToken: String?
+    private let rejectsHAPICredential: Bool
+
+    var sessionListRequests: [URLRequest] {
+        requests.filter { $0.url?.lastPathComponent == "sessions" }
+    }
+
+    var authExchanges: [URLRequest] {
+        requests.filter { $0.url?.lastPathComponent == "auth" }
+    }
+
+    /// Cloudflare tokens of the list requests the hub session made.
+    var sessionListTokens: [String] {
+        sessionListRequests.filter { $0.cachePolicy == .useProtocolCachePolicy }
+            .compactMap { $0.value(forHTTPHeaderField: "CF-Access-Token") }
+    }
+
+    init(blockedAccessToken: String? = nil, rejectsHAPICredential: Bool = false,
+         firstListResponse: (@Sendable () async -> Int)? = nil) {
+        self.blockedAccessToken = blockedAccessToken
+        self.rejectsHAPICredential = rejectsHAPICredential
+        self.firstListResponse = firstListResponse
+    }
 
     func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = try XCTUnwrap(request.url)
+        requests.append(request)
+        let accessToken = request.value(forHTTPHeaderField: "CF-Access-Token")
         var status = 200
         let data: Data
-        switch url.lastPathComponent {
-        case "messages":
-            messageRequests += 1
-            let rows = (1...80).map { index in
-                DecryptedMessage(id: "message-\(index)", seq: index,
-                    content: ["role": "agent", "content": ["type": "codex", "data": [
-                        "type": "message", "message": .string("布局检查 \(index) · iPad workspace\n\n" + String(repeating: "Keep the conversation readable while resizing the window. ", count: 3))
-                    ]]], createdAt: index * 1000, invokedAt: index * 1000)
+        if let blockedAccessToken, accessToken == blockedAccessToken {
+            // Access refuses the credential before the request reaches the hub.
+            status = 403
+            data = Data("<html>Access denied</html>".utf8)
+        } else {
+            switch url.lastPathComponent {
+            case "health":
+                data = Data(#"{"status":"ok","protocolVersion":1}"#.utf8)
+            case "auth" where rejectsHAPICredential:
+                // The operator rotated the HAPI access token.
+                status = 401
+                data = Data(#"{"error":"Invalid access token"}"#.utf8)
+            case "auth":
+                data = Data(#"{"token":"\#(Self.hubJWT)","user":{"id":1}}"#.utf8)
+            case "messages":
+                messageRequests += 1
+                let rows = (1...80).map { index in
+                    DecryptedMessage(id: "message-\(index)", seq: index,
+                        content: ["role": "agent", "content": ["type": "codex", "data": [
+                            "type": "message", "message": .string("布局检查 \(index) · iPad workspace\n\n" + String(repeating: "Keep the conversation readable while resizing the window. ", count: 3))
+                        ]]], createdAt: index * 1000, invokedAt: index * 1000)
+                }
+                data = try JSONEncoder().encode(MessagesResponse(messages: rows, page: MessagesPage(
+                    direction: .latest, limit: 200, epoch: 1, reset: false,
+                    nextBeforeSeq: 1, nextBeforeAt: 1000, snapshotHeadSeq: 80, snapshotHeadAt: 80000, hasMore: false
+                )))
+            case "a", "b":
+                data = try JSONEncoder().encode(["session": sample(url.lastPathComponent)])
+            case "sessions" where request.value(forHTTPHeaderField: "Authorization") == nil:
+                // HAPI rejects a request without its token (`hub/src/web/middleware/auth.ts`).
+                status = 401
+                data = Data(#"{"error":"Missing authorization token"}"#.utf8)
+            case "sessions":
+                authenticatedListRequests += 1
+                if authenticatedListRequests == 1, let firstListResponse {
+                    status = await firstListResponse()
+                    data = status == 403 ? Data("<html>Access denied</html>".utf8) : Data()
+                } else {
+                    data = try JSONEncoder().encode(["sessions": ["a", "b"].map { SummaryPatching.toSessionSummary(sample($0)) }])
+                }
+            case "machines":
+                data = Data(#"{"machines":[]}"#.utf8)
+            case "upload":
+                data = Data(#"{"success":true,"path":"/tmp/layout.txt"}"#.utf8)
+            case "delete":
+                data = Data(#"{"success":true}"#.utf8)
+            default:
+                status = 404
+                data = Data(#"{"error":"unused test endpoint"}"#.utf8)
             }
-            data = try JSONEncoder().encode(MessagesResponse(messages: rows, page: MessagesPage(
-                direction: .latest, limit: 200, epoch: 1, reset: false,
-                nextBeforeSeq: 1, nextBeforeAt: 1000, snapshotHeadSeq: 80, snapshotHeadAt: 80000, hasMore: false
-            )))
-        case "a", "b":
-            data = try JSONEncoder().encode(["session": sample(url.lastPathComponent)])
-        case "sessions":
-            data = try JSONEncoder().encode(["sessions": ["a", "b"].map { SummaryPatching.toSessionSummary(sample($0)) }])
-        case "machines":
-            data = Data(#"{"machines":[]}"#.utf8)
-        case "upload":
-            data = Data(#"{"success":true,"path":"/tmp/layout.txt"}"#.utf8)
-        case "delete":
-            data = Data(#"{"success":true}"#.utf8)
-        default:
-            status = 404
-            data = Data(#"{"error":"unused test endpoint"}"#.utf8)
         }
-        return (data, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+        var headers: [String: String]?
+        if status == 302 {
+            headers = ["Location": "https://example.cloudflareaccess.com/cdn-cgi/access/login/test"]
+        } else if status == 403 {
+            headers = ["CF-Ray": "test"]
+        }
+        return (data, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)))
     }
 
     private func sample(_ id: String) -> Session {

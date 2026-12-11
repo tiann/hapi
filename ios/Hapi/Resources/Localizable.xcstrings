@@ -47,6 +47,489 @@
         }
       }
     },
+    "Cloudflare couldn’t register this app. Ask your hub administrator to allow %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare でこのアプリを登録できませんでした。ハブの管理者にリダイレクト URI %@ の許可を依頼してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare не удалось зарегистрировать это приложение. Попросите администратора хаба разрешить URI перенаправления %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare 无法注册此应用。请让 Hub 管理员允许重定向 URI %@。"
+          }
+        }
+      }
+    },
+    "Couldn’t save the Cloudflare credentials. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare の認証情報を保存できませんでした。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось сохранить учётные данные Cloudflare. Попробуйте ещё раз."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存 Cloudflare 凭据。请重试。"
+          }
+        }
+      }
+    },
+    "Cloudflare Access application token" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access アプリケーショントークン"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Токен приложения Cloudflare Access"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access 应用令牌"
+          }
+        }
+      }
+    },
+    "Cloudflare Access" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access"
+          }
+        }
+      }
+    },
+    "Cloudflare Access sign-in required" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access へのサインインが必要です"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Требуется вход в Cloudflare Access"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要登录 Cloudflare Access"
+          }
+        }
+      }
+    },
+    "Using Cloudflare Tunnel to give your HAPI hub a public URL? You can add Cloudflare Access to require sign-in before anyone can reach HAPI through that URL. For added protection, you can require multi-factor authentication (MFA)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Tunnel で HAPI ハブの URL を公開していますか？Cloudflare Access を追加すると、その URL から HAPI にアクセスする前にサインインを求められます。保護を強化するには、多要素認証（MFA）も必須にできます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используете Cloudflare Tunnel, чтобы открыть публичный доступ к хабу HAPI? Cloudflare Access может требовать вход перед доступом к HAPI по этому адресу. Для дополнительной защиты можно потребовать многофакторную аутентификацию (MFA)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在通过 Cloudflare Tunnel 为 HAPI Hub 提供公开 URL？你可以添加 Cloudflare Access，要求用户先登录，再通过该地址访问 HAPI。为加强保护，你还可以要求使用多因素身份验证（MFA）。"
+          }
+        }
+      }
+    },
+    "Learn how to set up Cloudflare Access" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access の設定方法"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Как настроить Cloudflare Access"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "了解如何设置 Cloudflare Access"
+          }
+        }
+      }
+    },
+    "Enter an HTTPS hub address and its HAPI access token above." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上にハブの HTTPS アドレスと HAPI アクセストークンを入力してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите выше HTTPS-адрес хаба и его токен доступа HAPI."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在上方输入 Hub 的 HTTPS 地址及其 HAPI 访问令牌。"
+          }
+        }
+      }
+    },
+    "In Enter Manually, expand Cloudflare Access and tap Sign in with Cloudflare." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「手動で入力」で「Cloudflare Access」を開き、「Cloudflare でサインイン」をタップしてください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На экране «Ввести вручную» раскройте раздел Cloudflare Access и нажмите «Войти через Cloudflare»."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「手动输入」中展开 Cloudflare Access，然后轻点「通过 Cloudflare 登录」。"
+          }
+        }
+      }
+    },
+    "Use an HTTPS hub address and tap Sign in with Cloudflare to get a fresh credential." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ハブの HTTPS アドレスを使用し、「Cloudflare でサインイン」をタップして新しい認証情報を取得してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Укажите HTTPS-адрес хаба и нажмите «Войти через Cloudflare», чтобы получить новые учётные данные."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用 Hub 的 HTTPS 地址，然后轻点「通过 Cloudflare 登录」以获取新的凭据。"
+          }
+        }
+      }
+    },
+    "Couldn't open Cloudflare sign-in. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare のサインイン画面を開けませんでした。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось открыть страницу входа Cloudflare. Повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法打开 Cloudflare 登录页面。请重试。"
+          }
+        }
+      }
+    },
+    "The hub changed during sign-in. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サインイン中にハブが変更されました。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Во время входа хаб изменился. Повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录期间 Hub 已更改。请重试。"
+          }
+        }
+      }
+    },
+    "Couldn't reconnect to the hub with Cloudflare. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare 経由でハブに再接続できませんでした。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось повторно подключиться к хабу через Cloudflare. Повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法通过 Cloudflare 重新连接 Hub。请重试。"
+          }
+        }
+      }
+    },
+    "Sign in with Cloudflare" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare でサインイン"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Войти через Cloudflare"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 Cloudflare 登录"
+          }
+        }
+      }
+    },
+    "Finishing sign-in…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サインインを完了しています…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Завершение входа…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在完成登录…"
+          }
+        }
+      }
+    },
+    "Couldn't verify Cloudflare Access for this hub. Check the hub URL and try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このハブの Cloudflare Access を確認できませんでした。ハブの URL を確認してもう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось проверить Cloudflare Access для этого хаба. Проверьте URL хаба и повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法验证此 Hub 的 Cloudflare Access。请检查 Hub URL 后重试。"
+          }
+        }
+      }
+    },
+    "Cloudflare sign-in timed out. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare のサインインがタイムアウトしました。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Время ожидания входа в Cloudflare истекло. Повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare 登录超时。请重试。"
+          }
+        }
+      }
+    },
+    "Couldn't complete Cloudflare sign-in. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare のサインインを完了できませんでした。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось завершить вход в Cloudflare. Повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法完成 Cloudflare 登录。请重试。"
+          }
+        }
+      }
+    },
+    "Cloudflare sign-in didn’t reach HAPI. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare のサインイン結果を HAPI が受け取れませんでした。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HAPI не получил результат входа через Cloudflare. Повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HAPI 未收到 Cloudflare 登录结果。请重试。"
+          }
+        }
+      }
+    },
+    "Reconnect with Cloudflare" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare 経由で再接続"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключиться снова через Cloudflare"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 Cloudflare 重新连接"
+          }
+        }
+      }
+    },
+    "Renew Cloudflare Access" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access を更新"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновить сеанс Cloudflare Access"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新 Cloudflare Access 会话"
+          }
+        }
+      }
+    },
     "Continue" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -250,6 +733,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用此通行密钥登录的设备将退出该 Hub。通行密钥本身会保留在你的密码管理器中，直到你在那里删除它。"
+          }
+        }
+      }
+    },
+    "In Enter Manually, expand Cloudflare Access and enter a current application token for this hub." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「手動で入力」で「Cloudflare Access」を開き、このハブの有効なアプリケーショントークンを入力してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На экране «Ввести вручную» раскройте раздел Cloudflare Access и введите действующий токен приложения для этого хаба."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「手动输入」中展开 Cloudflare Access，然后输入此 Hub 的有效应用令牌。"
+          }
+        }
+      }
+    },
+    "Invalid Cloudflare Access token" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access トークンが無効です"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Недействительный токен Cloudflare Access"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Access 令牌无效"
           }
         }
       }
@@ -7151,6 +7680,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "手动输入"
+          }
+        }
+      }
+    },
+    "Enter token manually" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "トークンを手動で入力"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ввести токен вручную"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手动输入令牌"
           }
         }
       }
