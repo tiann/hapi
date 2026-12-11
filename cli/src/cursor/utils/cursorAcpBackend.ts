@@ -1,6 +1,9 @@
 import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
+import { realpathSync } from 'node:fs';
 import { cursorSpawnModelId } from '@hapi/protocol';
+import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes';
+import type { WorktreeMetadata } from '@hapi/protocol/types';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 
@@ -21,12 +24,21 @@ export type CursorAcpBackendOptions = {
     autoReview?: boolean;
     /**
      * Cursor-native worktree. `true` / `''` → `--worktree` (agent picks a name).
-     * Non-empty string → `--worktree <name>`.
+     * A safe name → `--worktree <name>`; an unsafe one is dropped, as if no name was given.
      */
     worktree?: boolean | string;
     /** Extra workspace roots (`--add-dir`, repeatable). */
     addDirs?: readonly string[];
 };
+
+export const isSafeCursorWorktreeName = (name: string): boolean => SAFE_WORKTREE_NAME.test(name);
+
+/** `--worktree [name]` argv, shared by the ACP and local launchers. An unsafe name is never handed to Cursor; it picks its own. */
+export function cursorWorktreeArgs(worktree: boolean | string | undefined): string[] {
+    if (worktree === undefined || worktree === false) return [];
+    const name = typeof worktree === 'string' ? worktree.trim() : '';
+    return SAFE_WORKTREE_NAME.test(name) ? ['--worktree', name] : ['--worktree'];
+}
 
 /** Build `agent … acp` argv (global flags before the `acp` subcommand). */
 export function buildCursorAcpArgs(opts: Omit<CursorAcpBackendOptions, 'cwd'>): string[] {
@@ -36,15 +48,7 @@ export function buildCursorAcpArgs(opts: Omit<CursorAcpBackendOptions, 'cwd'>): 
         args.push('--auto-review');
     }
 
-    if (opts.worktree !== undefined && opts.worktree !== false) {
-        args.push('--worktree');
-        if (typeof opts.worktree === 'string') {
-            const name = opts.worktree.trim();
-            if (name) {
-                args.push(name);
-            }
-        }
-    }
+    args.push(...cursorWorktreeArgs(opts.worktree));
 
     for (const dir of opts.addDirs ?? []) {
         const trimmed = dir.trim();
@@ -71,7 +75,18 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
     if (!name) {
         throw new Error('Cursor worktree name is required to resolve path');
     }
-    return join(homedir(), '.cursor', 'worktrees', basename(repoPath), name);
+    // Cursor uses its real cwd, so a symlinked checkout maps to the target's name.
+    let repo = repoPath;
+    try { repo = realpathSync(repoPath); } catch {}
+    return join(homedir(), '.cursor', 'worktrees', basename(repo), name);
+}
+
+/** Worktree metadata for a named Cursor-native worktree (null when none). */
+export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean | string | undefined): WorktreeMetadata | null {
+    const name = typeof worktree === 'string' ? worktree.trim() : '';
+    // Only a name buildCursorAcpArgs passes to Cursor creates this path.
+    if (!SAFE_WORKTREE_NAME.test(name)) return null;
+    return { basePath: repoPath, branch: name, name, worktreePath: resolveCursorNativeWorktreePath(repoPath, name), createdAt: Date.now() };
 }
 
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {

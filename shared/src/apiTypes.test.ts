@@ -6,6 +6,7 @@ import {
     ListCodexSessionsRpcResponseSchema,
     ListPiSessionsRpcResponseSchema,
     MessagesQuerySchema,
+    SAFE_WORKTREE_NAME,
     SendMessageRequestSchema,
     UpdateHubSettingsRequestSchema
 } from './apiTypes'
@@ -145,6 +146,13 @@ describe('SendMessageRequestSchema deliveryMode', () => {
             expect(parsed.error.issues.some((issue) => issue.path[0] === 'deliveryMode')).toBe(true)
             expect(parsed.error.issues.some((issue) => issue.message.includes('cannot use steer'))).toBe(true)
         }
+    })
+})
+
+describe('SAFE_WORKTREE_NAME', () => {
+    it('accepts plain names and rejects a leading separator, trailing dot and path parts', () => {
+        for (const ok of ['a', 'release-1', 'v1.2_x', 'a'.repeat(100)]) expect(SAFE_WORKTREE_NAME.test(ok)).toBe(true)
+        for (const bad of ['', '_x', '-x', 'feature.', '../x', 'a b', 'a/b', 'a'.repeat(101)]) expect(SAFE_WORKTREE_NAME.test(bad)).toBe(false)
     })
 })
 
