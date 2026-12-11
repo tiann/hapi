@@ -1,0 +1,83 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { z } from 'zod';
+import { getSystemBootId } from '@/utils/process';
+
+// Linux detached sessions retain their SID across leader exit/reparenting.
+// Keep generation anchors, never use an unverified historical PGID to signal.
+export const DetachedScopeSchema = z.object({
+    pid: z.number().int().positive(),
+    bootId: z.string().uuid(),
+    members: z.record(z.string(), z.string()),
+});
+export type DetachedScope = z.infer<typeof DetachedScopeSchema>;
+type Member = { pid: number; sid: number; marker: string; zombie: boolean };
+
+function readMember(pid: number): Member | null {
+    try {
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+        if (!/^\d+$/.test(fields[19] ?? '') || !Number.isSafeInteger(Number(fields[3]))) {
+            throw new Error('Invalid process stat');
+        }
+        return { pid, sid: Number(fields[3]), marker: fields[19], zombie: fields[0] === 'Z' || fields[0] === 'X' };
+    } catch (error) {
+        if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
+        throw error;
+    }
+}
+
+export function captureDetachedScope(pid: number): DetachedScope | null {
+    if (process.platform !== 'linux') return null;
+    try {
+        const bootId = getSystemBootId();
+        const leader = readMember(pid);
+        if (!bootId || !leader || leader.sid !== pid) return null;
+        return { pid, bootId, members: { [pid]: leader.marker } };
+    } catch { return null; }
+}
+
+/** Updates anchors while at least one previously verified generation survives. */
+function membersOf(scope: DetachedScope): Member[] | null {
+    if (scope.bootId !== getSystemBootId()) return null;
+    try {
+        const members = readdirSync('/proc').filter(name => /^\d+$/.test(name))
+            .map(name => readMember(Number(name))).filter((member): member is Member => member?.sid === scope.pid);
+        const live = members.filter(member => !member.zombie);
+        if (live.length === 0) return [];
+        if (!members.some(member => scope.members[member.pid] === member.marker)) return null;
+        scope.members = Object.fromEntries(members.map(member => [member.pid, member.marker]));
+        return live;
+    } catch { return null; }
+}
+
+export function refreshDetachedScope(scope: DetachedScope): 'empty' | 'owned' | 'unknown' {
+    const members = membersOf(scope);
+    return members === null ? 'unknown' : members.length === 0 ? 'empty' : 'owned';
+}
+
+/** Bounded per-PID signals with a generation recheck, including after reparenting. */
+export async function stopDetachedScope(scope: DetachedScope): Promise<boolean> {
+    const started = Date.now();
+    const deadline = started + 5_000;
+    const signalled = new Set<string>();
+    while (true) {
+        const members = membersOf(scope);
+        if (members === null) return false;
+        if (!members.length) return true;
+        if (Date.now() >= deadline) return false;
+        for (const member of members) {
+            try {
+                const current = readMember(member.pid);
+                if (!current || current.marker !== member.marker || current.sid !== scope.pid) continue;
+                const signal = Date.now() - started < 2_500 ? 'SIGTERM' : 'SIGKILL';
+                const key = `${member.pid}:${member.marker}:${signal}`;
+                if (signalled.has(key)) continue;
+                process.kill(member.pid, signal);
+                signalled.add(key);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+            }
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+}

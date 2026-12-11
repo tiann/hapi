@@ -140,7 +140,7 @@ export async function runDsh(opts: {
         session,
         logTag: 'dsh',
         stopKeepAlive: () => sessionRef.current?.stopKeepAlive(),
-        onBeforeClose: () => launcherRef.current?.kill()
+        onBeforeClose: () => launcherRef.current?.close()
     })
     lifecycle.registerProcessHandlers()
     registerKillSessionHandler(session.rpcHandlerManager, lifecycle, session)

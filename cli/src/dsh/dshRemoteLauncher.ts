@@ -103,8 +103,40 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         super(process.env.DEBUG ? session.logPath : undefined)
     }
 
-    async launch(): Promise<RemoteLauncherExitReason> {
-        return this.start({ onExit: () => this.handleExitFromUi() })
+    private launchPromise: Promise<RemoteLauncherExitReason> | null = null
+    private closePromise: Promise<void> | null = null
+    private readonly disconnects = new WeakMap<ReturnType<typeof createDshBackend>, Promise<void>>()
+
+    launch(): Promise<RemoteLauncherExitReason> {
+        if (this.shouldExit) return Promise.resolve('exit')
+        return this.launchPromise ??= this.start({ onExit: () => this.handleExitFromUi() })
+    }
+
+    /** Terminal lifecycle close; kill()/Abort remain reusable turn cancellation. */
+    close(): Promise<void> {
+        return this.closePromise ??= this.requestExit('exit', async () => {
+            this.abortGeneration += 1
+            this.terminalAbortCount += 1
+            this.abortController.abort()
+            this.session.queue.reset()
+            // Break initialize/prompt waits through their transport owner. Do
+            // not wait for a cancel RPC on the very transport being closed.
+            await this.disconnectBackend()
+        }).finally(async () => {
+            // This is only the launcher, never runDsh's lifecycle finally.
+            // A pending bridge build must settle and release its server too.
+            await this.launchPromise
+        })
+    }
+
+    private disconnectBackend(backend = this.backend): Promise<void> {
+        if (!backend) return Promise.resolve()
+        let closing = this.disconnects.get(backend)
+        if (!closing) {
+            closing = backend.disconnect({ waitForTransport: true })
+            this.disconnects.set(backend, closing)
+        }
+        return closing
     }
 
     async kill(): Promise<void> {
@@ -122,6 +154,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async runMainLoop(): Promise<void> {
+        if (this.shouldExit) return
         // Seed a pending placeholder BEFORE the awaited bridge build: the
         // handler below is registered immediately, and a picker query that
         // lands while the bridge HTTP server is still being built must park
@@ -171,8 +204,14 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         })
         this.happyServer = happyServer
         this.acpMcpServers = toAcpMcpServers(mcpServers)
-
-        await this.establishBackend({ respawn: false })
+        if (this.shouldExit) return
+        try {
+            await this.establishBackend({ respawn: false })
+        } catch (error) {
+            if (this.shouldExit) return
+            throw error
+        }
+        if (this.shouldExit) return
 
         this.setupAbortHandlers(this.session.client.rpcHandlerManager, {
             onAbort: () => this.handleAbort(),
@@ -653,6 +692,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * keeps the captured default and re-applies the LIVE user preference.
      */
     private async establishBackend(opts: { respawn: boolean }): Promise<void> {
+        this.assertOpen()
         const backend = createDshBackend(process.env, { permissionMode: this.opts.permissionMode })
         this.backend = backend
         this.acpSessionId = null
@@ -676,6 +716,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         let acpSessionId: string
         try {
             await backend.initialize()
+            this.assertOpen()
             const resumeSessionId = this.session.sessionId
             if (resumeSessionId && backend.supportsSessionResume()) {
                 try {
@@ -690,6 +731,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     })
                     this.messageBuffer.addMessage('DSH session resumed', 'status')
                 } catch (error) {
+                    this.assertOpen()
                     // The on-disk dsh session may be gone (cleaned ~/.dsh, version
                     // migration): start fresh instead of stranding the HAPI session.
                     const message = error instanceof Error ? error.message : String(error)
@@ -706,6 +748,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     mcpServers: this.acpMcpServers
                 })
             }
+            this.assertOpen()
             this.acpSessionId = acpSessionId
             // The (re)established session is live: an implicit session end
             // flagged on a previous session does not apply to this one.
@@ -719,6 +762,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             // idempotent metadata merge.
             this.session.onSessionFound(acpSessionId)
             const flushed = await this.session.client.flushMetadata()
+            this.assertOpen()
             if (!flushed) {
                 logger.warn(`[dsh-acp] dshSessionId metadata write did not ACK within the flush window (acpSessionId=${acpSessionId})`)
             }
@@ -766,6 +810,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         if (this.currentBackendModel) {
             this.messageBuffer.addMessage(`[MODEL:${this.currentBackendModel}]`, 'system')
         }
+        this.assertOpen()
         readiness.resolve(acpSessionId)
 
         this.permissionHandler = new AcpPermissionHandler(
@@ -869,7 +914,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 logger.debug('[dsh-acp] permission cancelAll during reconnect failed', error)
             }
             try {
-                await deadBackend?.disconnect()
+                await this.disconnectBackend(deadBackend)
             } catch (error) {
                 logger.debug('[dsh-acp] disconnect of dead backend failed', error)
             }
@@ -891,7 +936,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 pending.reject(error)
             }
             try {
-                await partial?.disconnect()
+                await this.disconnectBackend(partial)
             } catch (disconnectError) {
                 logger.debug('[dsh-acp] disconnect of partial backend failed', disconnectError)
             }
@@ -902,15 +947,26 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
-        this.clearAbortHandlers(this.session.client.rpcHandlerManager)
-        await this.permissionHandler?.cancelAll('Session ended')
-        this.permissionHandler = null
-        await this.backend?.disconnect()
-        this.backend = null
-        if (this.happyServer) {
-            this.happyServer.stop()
-            this.happyServer = null
+        if (this.modelsReadiness && !this.modelsReadiness.settled) {
+            this.modelsReadiness.reject(new Error('DSH session ended'))
         }
+        this.clearAbortHandlers(this.session.client.rpcHandlerManager)
+        try {
+            await this.permissionHandler?.cancelAll('Session ended')
+        } finally {
+            this.permissionHandler = null
+            try {
+                await this.disconnectBackend()
+            } finally {
+                this.backend = null
+                this.happyServer?.stop()
+                this.happyServer = null
+            }
+        }
+    }
+
+    private assertOpen(): void {
+        if (this.shouldExit) throw new Error('DSH launcher is closing')
     }
 
     private handleAgentMessage(message: AgentMessage): void {
