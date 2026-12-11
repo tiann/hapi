@@ -5,15 +5,18 @@ import {
     parseDisplayLinksToolInput,
     stripDisplayLinkHrefPadding,
 } from '@hapi/protocol'
-import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import {
     DISPLAY_LINKS_TOKEN_HEADER,
+    displayLinksCredentialAccessible,
     ensureDisplayLinksToken,
     readDisplayLinksToken,
 } from '@/claude/utils/displayLinksAuth'
 import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
 import { configuration } from '@/configuration'
+import { readSettings } from '@/persistence'
+import { initializeApiUrl } from '@/ui/apiUrlInit'
+import { initializeExtraHeaders } from '@/ui/extraHeadersInit'
 import { initializeToken } from '@/ui/tokenInit'
 import type { CommandDefinition } from './types'
 
@@ -67,7 +70,7 @@ function isLoopbackHostname(hostname: string): boolean {
 /**
  * Publishing posts the session display-links token. Metadata can name any URL;
  * only literal loopback HTTP(S) bases are allowed. Hub and paint fetches must
- * not follow redirects off-box — use {@link hubFetch} / paint `redirect:'error'`.
+ * not follow redirects off-box — use {@link displayLinksHubFetch} / paint `redirect:'error'`.
  */
 export function assertDisplayLinksPaintBase(paintBase: string): URL {
     let parsed: URL
@@ -438,16 +441,79 @@ export function displayLinksSessionRequestHeaders(jwt: string): Record<string, s
  * re-send the CLI access token body on cross-origin 307/308; JWT GETs would
  * accept attacker-chosen session JSON after a redirect. Same as the helper.
  */
-function hubFetch(url: string, init: RequestInit = {}): Promise<Response> {
+export function displayLinksHubFetch(url: string, init: RequestInit = {}): Promise<Response> {
     return fetch(url, { ...init, redirect: 'error' })
 }
 
-async function authHeaders(hubBase: string): Promise<Record<string, string>> {
-    const accessToken = getAuthToken()
-    const authRes = await hubFetch(`${hubBase}/api/auth`, {
+export type DisplayLinksCredentialState = {
+    accessible: boolean
+    token: string | null
+    absent: boolean
+}
+
+export type DisplayLinksHubContext = {
+    hubBase: string
+    cliToken: string
+    jwt: string
+    headers: Record<string, string>
+}
+
+export type DisplayLinksPublishContext = DisplayLinksHubContext & {
+    owningSessionId: string | null
+    session: Record<string, unknown> | null
+    candidates: string[]
+    credential: DisplayLinksCredentialState
+}
+
+function credentialStateFor(sessionId: string | null): DisplayLinksCredentialState {
+    if (!sessionId) {
+        return { accessible: false, token: null, absent: true }
+    }
+    const accessible = displayLinksCredentialAccessible(sessionId)
+    let token: string | null = null
+    try {
+        token = readDisplayLinksToken(sessionId)
+    } catch {
+        token = null
+    }
+    return { accessible, token, absent: !token }
+}
+
+function candidatesFor(session: Record<string, unknown> | null): string[] {
+    const metadata = session?.metadata && typeof session.metadata === 'object'
+        ? session.metadata as Record<string, unknown>
+        : null
+    return listDisplayLinksPaintBases(metadata)
+}
+
+/**
+ * Resolve hub base, token, and session headers the way publishing does.
+ * Interactive mode may prompt for a missing token. Diagnostic mode stays
+ * non-interactive and treats an empty CLI_API_TOKEN as absent.
+ */
+export async function resolveDisplayLinksHubContext(interactive: boolean): Promise<DisplayLinksHubContext> {
+    assertNonBlankHapiApiUrlOverride()
+    if (interactive) {
+        await initializeToken()
+    } else {
+        await initializeApiUrl()
+        await initializeExtraHeaders()
+        if (!configuration.cliApiToken) {
+            const settings = await readSettings()
+            if (settings.cliApiToken) {
+                configuration._setCliApiToken(settings.cliApiToken)
+            }
+        }
+    }
+    const cliToken = configuration.cliApiToken || ''
+    if (!cliToken) {
+        throw new Error('CLI_API_TOKEN missing')
+    }
+    const hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
+    const authRes = await displayLinksHubFetch(`${hubBase}/api/auth`, {
         method: 'POST',
         headers: displayLinksAuthRequestHeaders(),
-        body: JSON.stringify({ accessToken }),
+        body: JSON.stringify({ accessToken: cliToken }),
     })
     if (!authRes.ok) {
         throw new Error(`auth failed (${authRes.status})`)
@@ -456,7 +522,45 @@ async function authHeaders(hubBase: string): Promise<Record<string, string>> {
     if (!body.token) {
         throw new Error('auth failed (missing JWT)')
     }
-    return displayLinksSessionRequestHeaders(body.token)
+    return {
+        hubBase,
+        cliToken,
+        jwt: body.token,
+        headers: displayLinksSessionRequestHeaders(body.token),
+    }
+}
+
+/**
+ * Fully resolved publish context shared by `hapi display-links` and doctor.
+ * Doctor derives none of the hub, session, candidate, or credential inputs.
+ */
+export async function resolveDisplayLinksPublishContext(options: {
+    interactive: boolean
+    sessionArg?: string | null
+    requireSession?: boolean
+}): Promise<DisplayLinksPublishContext> {
+    const hub = await resolveDisplayLinksHubContext(options.interactive)
+    let session: Record<string, unknown> | null = null
+    let owningSessionId = resolveDisplayLinksOwningSessionId().trim() || null
+    try {
+        session = await resolveSession(hub.hubBase, options.sessionArg ?? null, hub.headers)
+        if (typeof session.id === 'string' && session.id) {
+            owningSessionId = session.id
+        }
+    } catch (error) {
+        if (options.requireSession) {
+            throw error
+        }
+        session = null
+    }
+    const credentialId = typeof session?.id === 'string' ? session.id : owningSessionId
+    return {
+        ...hub,
+        owningSessionId,
+        session,
+        candidates: candidatesFor(session),
+        credential: credentialStateFor(session ? credentialId : owningSessionId),
+    }
 }
 
 async function fetchSessionDetail(
@@ -464,7 +568,7 @@ async function fetchSessionDetail(
     sessionId: string,
     headers: Record<string, string>,
 ): Promise<Record<string, unknown> | null> {
-    const res = await hubFetch(`${hubBase}/api/sessions/${encodeURIComponent(sessionId)}`, { headers })
+    const res = await displayLinksHubFetch(`${hubBase}/api/sessions/${encodeURIComponent(sessionId)}`, { headers })
     if (!res.ok) return null
     const body = await res.json() as { session?: Record<string, unknown> } & Record<string, unknown>
     return body.session ?? body
@@ -509,7 +613,7 @@ async function resolveSession(
         return session
     }
 
-    const listRes = await hubFetch(`${hubBase}/api/sessions?limit=500`, { headers })
+    const listRes = await displayLinksHubFetch(`${hubBase}/api/sessions?limit=500`, { headers })
     const listBody = await listRes.json() as { sessions?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>
     const sessions = Array.isArray(listBody) ? listBody : (listBody.sessions ?? [])
     const matches = sessions.filter((candidate) => sessionMatchesPrefix(candidate, sessionArg))
@@ -537,16 +641,18 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     })
 
     assertLocalDisplayLinksTarget(parsed.sessionArg)
-    assertNonBlankHapiApiUrlOverride()
-
-    await initializeToken()
-    // Normalize once (trim + strip trailing /) and reuse for auth + session GETs —
-    // do not re-read configuration.apiUrl for later hubFetch (trailing space/slash
-    // would diverge from the validated auth base). initializeApiUrl fall-through
-    // stays unhardened (core follow-up); this only gates display-links paths.
-    const hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
-    const headers = await authHeaders(hubBase)
-    const initialSession = await resolveSession(hubBase, parsed.sessionArg, headers)
+    // Normalize once (trim + strip trailing /) and reuse for auth + session GETs.
+    // initializeApiUrl fall-through stays unhardened (core follow-up); this only
+    // gates display-links paths.
+    const context = await resolveDisplayLinksPublishContext({
+        interactive: true,
+        sessionArg: parsed.sessionArg,
+        requireSession: true,
+    })
+    const initialSession = context.session
+    if (!initialSession) {
+        throw new Error('resolved session is missing id')
+    }
     const owningId = typeof initialSession.id === 'string' ? initialSession.id : null
     if (!owningId) {
         throw new Error('resolved session is missing id')
@@ -555,8 +661,8 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     // metadata is pending, or when the probe rejects a closed / unrelated port.
     const { paintBase, session } = await resolveDisplayLinksPaintBaseWithRetry({
         session: initialSession,
-        hubBase,
-        headers,
+        hubBase: context.hubBase,
+        headers: context.headers,
         probe: (base) => probeDisplayLinksPaintBase(base, owningId),
     })
     const paintOrigin = assertDisplayLinksPaintBase(paintBase)

@@ -5,17 +5,17 @@
 import chalk from 'chalk'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { configuration } from '@/configuration'
-import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
-import { readSettings } from '@/persistence'
 import { isBunCompiled, projectPath } from '@/projectPath'
 import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
-import { assertValidDisplayLinksHubUrl, buildDisplayLinksToolName } from '@hapi/protocol'
-import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
-import { displayLinksCredentialAccessible, readDisplayLinksToken } from '@/claude/utils/displayLinksAuth'
-import { assertNonBlankHapiApiUrlOverride, listDisplayLinksPaintBases, probeDisplayLinksCredentialAccepted, probeDisplayLinksPaintBase } from '@/commands/displayLinks'
-import { initializeApiUrl } from '@/ui/apiUrlInit'
-import { initializeExtraHeaders } from '@/ui/extraHeadersInit'
+import { buildDisplayLinksToolName } from '@hapi/protocol'
+import {
+    displayLinksHubFetch,
+    probeDisplayLinksCredentialAccepted,
+    probeDisplayLinksPaintBase,
+    resolveDisplayLinksPublishContext,
+    type DisplayLinksCredentialState,
+    type DisplayLinksPublishContext,
+} from '@/commands/displayLinks'
 
 /**
  * Conditions under which doctor may report display-links publishable from the
@@ -58,11 +58,14 @@ function emptyPublishConditions(): Record<DisplayLinksPublishCondition, boolean>
 }
 
 export async function evaluateDisplayLinksPublishReadiness(
-    bridges: Array<{ id: string, hapiDisplayLinksUrl?: string | null, hapiMcpUrl?: string | null }>,
-    owningSessionId: string | null = resolveDisplayLinksOwningSessionId(),
+    context: {
+        owningSessionId: string | null
+        candidates: string[]
+        credential: DisplayLinksCredentialState
+    },
 ): Promise<DisplayLinksPublishReadiness> {
     const conditions = emptyPublishConditions()
-    const owningId = owningSessionId?.trim() || null
+    const owningId = context.owningSessionId?.trim() || null
     const unreadiness = (
         credentialAbsent = false,
         credentialRejected = false,
@@ -78,13 +81,8 @@ export async function evaluateDisplayLinksPublishReadiness(
         return { ...unreadiness(), owningSessionId: null }
     }
 
-    const owning = bridges.find((bridge) => bridge.id === owningId)
-    // Same candidate list and order the shell publisher uses, so doctor cannot
-    // disagree with listDisplayLinksPaintBases about where this session can publish.
-    const candidates = listDisplayLinksPaintBases({
-        hapiDisplayLinksUrl: owning?.hapiDisplayLinksUrl,
-        hapiMcpUrl: owning?.hapiMcpUrl,
-    })
+    // Consume the candidate list resolved with the publish context.
+    const candidates = context.candidates
     conditions.listenerAdvertised = candidates.length > 0
     if (candidates.length === 0) {
         return unreadiness()
@@ -105,17 +103,12 @@ export async function evaluateDisplayLinksPublishReadiness(
         return unreadiness()
     }
 
-    conditions.credentialAccessible = displayLinksCredentialAccessible(owningId)
+    conditions.credentialAccessible = context.credential.accessible
     if (!conditions.credentialAccessible) {
         return unreadiness()
     }
 
-    let token: string | null = null
-    try {
-        token = readDisplayLinksToken(owningId)
-    } catch {
-        token = null
-    }
+    const token = context.credential.token
     if (!token) {
         return unreadiness(true, false)
     }
@@ -195,24 +188,6 @@ export function shellSingleQuote(value: string): string {
     return `'${value.replaceAll("'", "'\"'\"'")}'`
 }
 
-async function hubJwt(hubBase: string): Promise<string | null> {
-    const settings = await readSettings()
-    const token = process.env.CLI_API_TOKEN ?? settings.cliApiToken
-    if (!token) {
-        return null
-    }
-    const res = await fetch(`${hubBase}/api/auth`, {
-        method: 'POST',
-        headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ accessToken: token }),
-    })
-    if (!res.ok) {
-        return null
-    }
-    const body = (await res.json()) as { token?: string }
-    return body.token ?? null
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' ? value as Record<string, unknown> : null
 }
@@ -233,37 +208,33 @@ export function formatInlineMediaCommand(
     return `cd ${q(scriptDir)} && bun scripts/tooling/hapi-display-image.mjs ${q(sessionPrefix)} ${q(samplePath)} "title"`
 }
 
-async function fetchOwningDisplayLinksBridge(
-    jwt: string,
-    hubBase: string,
-    owningSessionId: string,
-): Promise<{ id: string, hapiDisplayLinksUrl: string | null, hapiMcpUrl: string | null } | null> {
-    const detailRes = await fetch(
-        `${hubBase}/api/sessions/${encodeURIComponent(owningSessionId)}`,
-        { headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }) },
-    )
-    if (!detailRes.ok) {
+function bridgeFromSession(
+    session: Record<string, unknown> | null,
+    fallbackId: string | null,
+): { id: string, hapiDisplayLinksUrl: string | null, hapiMcpUrl: string | null } | null {
+    if (!session) {
         return null
     }
-    const detailBody = (await detailRes.json()) as { session?: unknown }
-    const detailRow = asRecord(detailBody.session) ?? asRecord(detailBody)
-    const detailMeta = asRecord(detailRow?.metadata)
-    const id = typeof detailRow?.id === 'string' ? detailRow.id : owningSessionId
+    const metadata = asRecord(session.metadata)
+    const id = typeof session.id === 'string' ? session.id : fallbackId
+    if (!id) {
+        return null
+    }
     return {
         id,
-        hapiMcpUrl: detailMeta && typeof detailMeta.hapiMcpUrl === 'string' ? detailMeta.hapiMcpUrl : null,
-        hapiDisplayLinksUrl: detailMeta && typeof detailMeta.hapiDisplayLinksUrl === 'string'
-            ? detailMeta.hapiDisplayLinksUrl
+        hapiMcpUrl: metadata && typeof metadata.hapiMcpUrl === 'string' ? metadata.hapiMcpUrl : null,
+        hapiDisplayLinksUrl: metadata && typeof metadata.hapiDisplayLinksUrl === 'string'
+            ? metadata.hapiDisplayLinksUrl
             : null,
     }
 }
 
 export async function collectInlineMediaSessionBridges(
-    jwt: string,
+    headers: Record<string, string>,
     hubBase: string,
 ): Promise<InlineMediaSessionBridge[]> {
-    const listRes = await fetch(`${hubBase}/api/sessions?limit=200`, {
-        headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }),
+    const listRes = await displayLinksHubFetch(`${hubBase}/api/sessions?limit=200`, {
+        headers,
     })
     if (!listRes.ok) {
         throw new Error(`sessions list failed: ${listRes.status}`)
@@ -279,9 +250,9 @@ export async function collectInlineMediaSessionBridges(
         const listMeta = asRecord(summary.metadata)
         const listMcp = listMeta && typeof listMeta.hapiMcpUrl === 'string' ? listMeta.hapiMcpUrl : null
 
-        const detailRes = await fetch(
+        const detailRes = await displayLinksHubFetch(
             `${hubBase}/api/sessions/${encodeURIComponent(summary.id)}`,
-            { headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }) }
+            { headers },
         )
         if (!detailRes.ok) continue
         const detailBody = (await detailRes.json()) as { session?: unknown }
@@ -355,21 +326,19 @@ export async function runDoctorInlineMedia(): Promise<number> {
         })
     }
 
-    let jwt: string | null = null
-    let hubBase = ''
+    let context: DisplayLinksPublishContext | null = null
     try {
-        // Same precedence as `hapi display-links`: refuse a blank hub override,
-        // then load the saved hub URL and extra headers without prompting.
-        assertNonBlankHapiApiUrlOverride()
-        await initializeApiUrl()
-        await initializeExtraHeaders()
-        // Resolve once and reuse for auth plus session probes. A configured
-        // trailing slash must not turn session GETs into `//api/sessions`.
-        hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
-        jwt = await hubJwt(hubBase)
+        // Same resolved publish context the shell publisher uses. Doctor does
+        // not re-derive hub base, token, headers, session, or candidates.
+        context = await resolveDisplayLinksPublishContext({
+            interactive: false,
+            requireSession: false,
+        })
     } catch {
-        jwt = null
+        context = null
     }
+    const jwt = context?.jwt ?? null
+    const hubBase = context?.hubBase ?? ''
     checks.push({
         ok: jwt !== null,
         label: 'Hub auth',
@@ -383,22 +352,22 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(`${mark} ${check.label}: ${chalk.gray(check.detail)}`)
     }
 
-    if (!jwt) {
+    if (!jwt || !context) {
         console.log(chalk.red('\nCannot probe sessions without hub auth.\n'))
         return 1
     }
 
     let bridges: InlineMediaSessionBridge[] = []
     try {
-        bridges = await collectInlineMediaSessionBridges(jwt, hubBase)
+        bridges = await collectInlineMediaSessionBridges(context.headers, hubBase)
     } catch (error) {
+        // Overview is display only. A list failure must not decide readiness.
         const msg = error instanceof Error ? error.message : String(error)
-        console.log(chalk.red(`\n✗ Session probe failed: ${msg}\n`))
-        return 1
+        console.log(chalk.yellow(`\n⚠ Session overview unavailable: ${msg}\n`))
+        bridges = []
     }
 
     const withBridge = bridges.filter((b) => b.hapiMcpUrl)
-    const withDisplayLinks = bridges.filter((b) => b.hapiDisplayLinksUrl)
     const listOmitsMcp = bridges.some((b) => b.hapiMcpUrl && !b.listShowsMcpUrl)
     // The repo shell fallback needs an actual checkout: helper script present and its MCP SDK resolvable.
     const shellFallbackScriptPath = helperScriptExists && sdkOk ? helperScriptPath : null
@@ -467,22 +436,11 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
 
     // Advertised metadata is not current-terminal availability. Doctor reports
-    // publishable only when every enumerated condition holds. Look up the
-    // owning session by id, matching `hapi display-links`, so a capped overview
-    // cannot hide a live listener.
-    const owningId = resolveDisplayLinksOwningSessionId().trim() || null
-    let owningBridges: Array<{ id: string, hapiDisplayLinksUrl?: string | null, hapiMcpUrl?: string | null }> = []
-    if (owningId) {
-        try {
-            const owning = await fetchOwningDisplayLinksBridge(jwt, hubBase, owningId)
-            if (owning) {
-                owningBridges = [owning]
-            }
-        } catch {
-            owningBridges = []
-        }
-    }
-    const readiness = await evaluateDisplayLinksPublishReadiness(owningBridges, owningId)
+    // publishable only when every enumerated condition holds. The owning
+    // session comes from the shared publish context, not the capped overview.
+    const owningId = context.owningSessionId
+    const owningBridge = bridgeFromSession(context.session, owningId)
+    const readiness = await evaluateDisplayLinksPublishReadiness(context)
     const shellUsableHere = readiness.publishable
     const listenerReachable = readiness.conditions.listenerReachable
     console.log(chalk.bold('\nDisplay-links publish readiness'))
@@ -501,14 +459,13 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(chalk.yellow('  Display-links listener is reachable, but it does not accept this terminal credential.'))
     }
 
-    // Core health: hub auth plus a live MCP bridge, a confirmed shell listener, or
-    // a session id when no dedicated listener is the only advertised path.
+    // Core health uses the owning session from the shared publish context.
+    // The capped overview is display only and does not decide the exit status.
     // Repo shell helper is optional. Shell publishing is independent of MCP media.
-    const dedicatedOnly = withBridge.length === 0 && withDisplayLinks.length > 0
-    const ok = jwt !== null && (
-        withBridge.length > 0
-        || shellUsableHere
-        || (Boolean(envSessionId) && !dedicatedOnly)
+    const dedicatedOnly = !owningBridge?.hapiMcpUrl && Boolean(owningBridge?.hapiDisplayLinksUrl)
+    const ok = jwt !== null && !readiness.credentialRejected && (
+        shellUsableHere
+        || Boolean(owningBridge?.hapiMcpUrl)
     )
 
     if (ok) {
@@ -518,7 +475,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
 
     if (dedicatedOnly) {
         console.log(chalk.yellow('\n⚠ Dedicated display-links listener is advertised — run hapi display-links inside the target wrapped session.\n'))
-    } else if (withBridge.length === 0 && withDisplayLinks.length === 0 && !envSessionId) {
+    } else if (!owningBridge?.hapiMcpUrl && !owningBridge?.hapiDisplayLinksUrl && !envSessionId) {
         console.log(chalk.yellow('\n⚠ No active session with hapiMcpUrl or hapiDisplayLinksUrl — start or resume a remote session first.\n'))
     } else {
         console.log(chalk.red('\n✗ Inline media checks failed — fix items marked ✗ above.\n'))

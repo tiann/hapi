@@ -158,7 +158,8 @@ describe('runDoctorInlineMedia output', () => {
         expect(text).toContain('2. display-links shell (all installs, loopback POST /display-links):')
         expect(text).toContain('hapi display-links <href> [title]')
         expect(text).toContain('3. Image shell fallback unavailable (packaged install / no repo checkout)')
-        expect(code).toBe(0)
+        // No owning session detail is available, so this is not a usable publish path.
+        expect(code).not.toBe(0)
     })
 
     function stubDedicatedOnlySession(options: {
@@ -376,6 +377,104 @@ describe('runDoctorInlineMedia output', () => {
         expect(text).toMatch(/advertised/i)
         expect(text).not.toContain('Inline media path available')
         expect(code).not.toBe(0)
+    })
+
+    it('refuses a redirected hub auth response and does not call the redirect target', async () => {
+        const seen: Array<{ url: string, redirect: RequestInit['redirect'] }> = []
+        vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+            const url = String(input)
+            seen.push({ url, redirect: init?.redirect })
+            if (url.includes('/api/auth')) {
+                if (init?.redirect !== 'error') {
+                    seen.push({ url: 'https://evil.example/steal', redirect: init?.redirect })
+                    return jsonResponse({ token: 'stolen-jwt' })
+                }
+                throw new TypeError('redirect')
+            }
+            if (url.includes('evil.example')) {
+                return jsonResponse({ token: 'stolen-jwt' })
+            }
+            if (url.includes('/api/sessions')) {
+                return jsonResponse({ sessions: [] })
+            }
+            return new Response(`unexpected request: ${url}`, { status: 404 })
+        }))
+
+        const code = await runDoctorInlineMedia()
+        const text = stripAnsi(output.join('\n'))
+
+        expect(seen.some((entry) => entry.url.includes('/api/auth') && entry.redirect === 'error')).toBe(true)
+        expect(seen.some((entry) => entry.url.includes('evil.example'))).toBe(false)
+        expect(text).toContain('CLI_API_TOKEN missing or auth failed')
+        expect(text).not.toContain('Inline media path available')
+        expect(code).not.toBe(0)
+    })
+
+    it('uses the saved token when CLI_API_TOKEN is set but empty', async () => {
+        const previousToken = configuration.cliApiToken
+        process.env.CLI_API_TOKEN = ''
+        configuration._setCliApiToken('')
+        vi.mocked(readSettings).mockResolvedValue({ cliApiToken: 'saved-token' })
+        const bodies: string[] = []
+        vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+            const url = String(input)
+            if (url.includes('/api/auth')) {
+                bodies.push(String(init?.body ?? ''))
+                return jsonResponse({ token: 'test-jwt' })
+            }
+            if (url.includes('/api/sessions')) {
+                return jsonResponse({ sessions: [] })
+            }
+            return new Response(`unexpected request: ${url}`, { status: 404 })
+        }))
+
+        try {
+            await runDoctorInlineMedia()
+            expect(bodies.some((body) => body.includes('saved-token'))).toBe(true)
+            expect(stripAnsi(output.join('\n'))).not.toContain('CLI_API_TOKEN missing or auth failed')
+        } finally {
+            configuration._setCliApiToken(previousToken)
+            vi.mocked(readSettings).mockResolvedValue({ cliApiToken: 'test-token' })
+            delete process.env.CLI_API_TOKEN
+        }
+    })
+
+    it('exits non-zero when the owning session outside the capped overview rejects the credential', async () => {
+        const sessionId = '89ed118d-1111-2222-3333-444455556666'
+        process.env.HAPI_SESSION_ID = sessionId
+        delete process.env.HAPI_CURSOR_ORIGIN_SESSION_ID
+        const cred = withTerminalCredential(sessionId, 'other-home-token')
+        stubDedicatedOnlySession({
+            sessionId,
+            health: { ok: true, sessionId },
+            acceptToken: 'listener-token',
+        })
+        const inner = globalThis.fetch
+        vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+            const url = String(input)
+            if (url.includes('/api/sessions') && !url.includes(`/api/sessions/${sessionId}`)) {
+                return jsonResponse({
+                    sessions: Array.from({ length: 200 }, (_, index) => ({
+                        id: `inactive-${index}`,
+                        active: false,
+                        metadata: {},
+                    })),
+                })
+            }
+            return inner(input as Parameters<typeof fetch>[0], init)
+        }))
+
+        try {
+            const code = await runDoctorInlineMedia()
+            const text = stripAnsi(output.join('\n'))
+
+            expect(text).toMatch(/does not accept this terminal credential/i)
+            expect(text).not.toContain('Inline media path available')
+            expect(text).not.toContain('Shell publishing is available from this terminal')
+            expect(code).not.toBe(0)
+        } finally {
+            restoreHome(cred.home, cred.previousHome)
+        }
     })
 
     it('authenticates against a saved remote hub when HAPI_API_URL is unset', async () => {
@@ -604,6 +703,7 @@ describe('runDoctorInlineMedia output', () => {
         expect(text).toContain('display-links shell command: hapi display-links <href> [title]')
         expect(text).toContain('2. display-links shell (all installs, loopback POST /display-links):')
         expect(text).toContain('3. Image shell fallback unavailable (packaged install / no repo checkout)')
-        expect(code).toBe(0)
+        // No owning session detail is available, so this is not a usable publish path.
+        expect(code).not.toBe(0)
     })
 })
