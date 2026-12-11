@@ -136,6 +136,8 @@ WebRemoteControl(relay-V2)            runner 守护(spawn-happy-session RPC)
 
 ### 6.1 Resume Backfill:标题一致 + 最近 5 条 + 直播订阅(2026-12-11 晚)
 
+> **修订(同晚 G-Alignment 批次)**:回填从"最近 5 条 text"升级为 **parts 级全史分块发射**(backfillConverter:text/reasoning/tool-call(+result)/compact_boundary)+ **mirror pull loop**(稳定检测 finalized 才发射——记录流式增建,cursor 推进即永丢)+ **projectPath git 探针**(folder 标签 = 真实项目)+ **effort options 链接线**。活体三连修与终态详见 `ZCODE_DESKTOP_ALIGNMENT.md` §4.1。
+
 **探针判决**:`session/resume` 响应自带 `{session.title, titleSource, messages}`——messages 是**全历史**(活体 1887 条:visible 1478 / synthetic+hidden 409;record 形状 `{info, parts}`,parts 类型 step-start/reasoning/text/tool/step-finish/timeline/compaction)。
 
 **实现**(backend + launcher,+7 测试 → 125 passed | 2 skipped,tsc 0):

@@ -37,6 +37,7 @@ import type {
     ZCodeSubagentsResult,
     ZCodeUsageResult,
 } from '../types'
+import { isUserVisibleRecord } from '../backfillConverter'
 
 /** HAPI permission mode → ZCode native mode (`session/setMode`). */
 const MODE_MAP: Record<string, string> = {
@@ -94,7 +95,7 @@ export class ZCodeSdkBackend implements AgentBackend {
      * records `{info, parts}` with `synthetic`/`visibility`/`semantics.uiVisibility`
      * flags distinguishing runtime injections from user-visible messages.
      */
-    private resumeSnapshot: { title?: string; messages: ZCodeMessageRecord[] } | null = null
+    private resumeSnapshot: { title?: string; messages: ZCodeMessageRecord[]; eventSeq?: number } | null = null
     /**
      * Hub localId → ZCode messageId boundary index (fork-at-message support).
      * Built by `noteBoundarySend` + `syncTurnBoundaries`: each send notes its
@@ -108,6 +109,7 @@ export class ZCodeSdkBackend implements AgentBackend {
         | ((kind: 'queued' | 'drained', payload: ZCodeSteerQueuedPayload | ZCodeSteerDrainedPayload) => void)
         | null = null
     private titleHandler: ((title: string, source?: string) => void) | null = null
+    private turnStartedHandler: ((promptMessageId: string) => void) | null = null
 
     constructor(options: ZCodeSdkBackendOptions) {
         this.options = options
@@ -195,6 +197,16 @@ export class ZCodeSdkBackend implements AgentBackend {
                 }
                 if (envelopeType === 'session.titleUpdated') {
                     this.handleTitleEvent(payload)
+                    return
+                }
+                if (envelopeType === 'turn.started') {
+                    // The turn's prompt messageId — the mirror pull loop marks
+                    // own-turn messages with it (assistant dedupe via
+                    // parentMessageId).
+                    const promptMessageId = (payload as { messageId?: unknown }).messageId
+                    if (typeof promptMessageId === 'string' && promptMessageId) {
+                        this.turnStartedHandler?.(promptMessageId)
+                    }
                     return
                 }
                 // Kindless title family (title + previousTitle present).
@@ -326,6 +338,7 @@ export class ZCodeSdkBackend implements AgentBackend {
         this.resumeSnapshot = {
             title: typeof res.session?.title === 'string' && res.session.title.trim() ? res.session.title : undefined,
             messages: Array.isArray(res.messages) ? (res.messages as ZCodeMessageRecord[]) : [],
+            eventSeq: typeof res.runtime?.eventSeq === 'number' ? res.runtime.eventSeq : undefined,
         }
         // `settings` carries the same shape as a `state.updated` patch
         // (mode.current / model.available+current / thoughtLevel) — seed the
@@ -340,6 +353,11 @@ export class ZCodeSdkBackend implements AgentBackend {
     /** Native session title carried by the last resume response, if any. */
     getResumeTitle(): string | undefined {
         return this.resumeSnapshot?.title
+    }
+
+    /** Runtime event sequence at resume time (mirror events cursor seed). */
+    getResumeEventSeq(): number | undefined {
+        return this.resumeSnapshot?.eventSeq
     }
 
     /**
@@ -372,6 +390,38 @@ export class ZCodeSdkBackend implements AgentBackend {
             })
         }
         return out.slice(-Math.max(1, count))
+    }
+
+    /**
+     * User-visible records from the resume snapshot — the backfill/pull
+     * converter input. `count` omitted = the FULL history (the resume
+     * response carries everything; probe-verified 2118+ records).
+     */
+    getResumeRecords(count?: number): ZCodeMessageRecord[] {
+        const snap = this.resumeSnapshot
+        if (!snap) return []
+        const visible = snap.messages.filter(isUserVisibleRecord)
+        return count === undefined ? visible : visible.slice(-Math.max(1, count))
+    }
+
+    /** Incremental message pull for the mirror loop (forward-only cursor). */
+    async pullMessages(sessionId: string, afterMessageId: string | undefined, limit = 100): Promise<ZCodeMessageRecord[]> {
+        const res = await this.transport.request<ZCodeMessagesResult>('session/messages', {
+            sessionId,
+            limit,
+            ...(afterMessageId ? { afterMessageId } : {}),
+        })
+        return res.messages ?? []
+    }
+
+    /** Incremental event pull (checkpoints/title/resumed) for the mirror loop. */
+    async pullEvents(sessionId: string, afterSeq: number | undefined, limit = 100): Promise<Array<Record<string, unknown>>> {
+        const res = await this.transport.request<{ events?: Array<Record<string, unknown>> }>('session/events', {
+            sessionId,
+            limit,
+            ...(afterSeq !== undefined ? { afterSeq } : {}),
+        })
+        return res.events ?? []
     }
 
     async prompt(
@@ -584,6 +634,14 @@ export class ZCodeSdkBackend implements AgentBackend {
      */
     onTitle(handler: ((title: string, source?: string) => void) | null): void {
         this.titleHandler = handler
+    }
+
+    /**
+     * Register a callback for `turn.started` envelopes (the turn's prompt
+     * messageId). The mirror pull loop uses it to mark own-turn messages.
+     */
+    onTurnStarted(handler: ((promptMessageId: string) => void) | null): void {
+        this.turnStartedHandler = handler
     }
 
     private handleTitleEvent(payload: Record<string, unknown>): void {

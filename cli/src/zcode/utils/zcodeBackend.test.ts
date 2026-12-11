@@ -920,4 +920,45 @@ describe('ZCodeSdkBackend — resume backfill (title + recent messages)', () => 
         expect(backend.getThoughtLevelConfigOption('sess_x')?.currentValue).toBe('enabled')
         expect(backend.getThoughtLevelConfigOption('sess_x')?.options).toEqual([{ value: 'enabled', name: 'enabled' }])
     })
+
+    it('exposes the full visible history, mirror pulls, and the event cursor', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        fakeTransport.request.mockResolvedValue({
+            session: { sessionId: 'sess_x', title: 'T' },
+            runtime: { eventSeq: 42 },
+            messages: [
+                { info: { messageId: 'm1', role: 'user', semantics: { origin: 'real_user' } }, parts: [{ type: 'text', text: 'one' }] },
+                { info: { messageId: 'm2', role: 'user', synthetic: true, visibility: 'model-only' }, parts: [{ type: 'text', text: 'noise' }] },
+                { info: { messageId: 'm3', role: 'assistant', parentMessageId: 'm1' }, parts: [{ type: 'text', text: 'three' }] },
+                { info: { messageId: 'm4', role: 'user' }, parts: [{ type: 'text', text: 'four' }] },
+            ],
+        })
+        await backend.loadSession({ cwd: '/work', sessionId: 'sess_x', mcpServers: [] })
+
+        expect(backend.getResumeEventSeq()).toBe(42)
+        expect(backend.getResumeRecords().map(r => r.info?.messageId)).toEqual(['m1', 'm3', 'm4'])
+        expect(backend.getResumeRecords(2).map(r => r.info?.messageId)).toEqual(['m3', 'm4'])
+
+        fakeTransport.request.mockResolvedValue({ messages: [{ info: { messageId: 'm5', role: 'user' }, parts: [] }] })
+        expect(await backend.pullMessages('sess_x', 'm4', 50)).toHaveLength(1)
+        const msgCall = fakeTransport.request.mock.calls.find(c => c[0] === 'session/messages')
+        expect(msgCall?.[1]).toEqual({ sessionId: 'sess_x', limit: 50, afterMessageId: 'm4' })
+
+        fakeTransport.request.mockResolvedValue({ events: [{ seq: 43, payload: { type: 'session.titleUpdated', title: 'New' } }] })
+        expect(await backend.pullEvents('sess_x', 42, 50)).toHaveLength(1)
+        const evtCall = fakeTransport.request.mock.calls.find(c => c[0] === 'session/events')
+        expect(evtCall?.[1]).toEqual({ sessionId: 'sess_x', limit: 50, afterSeq: 42 })
+    })
+
+    it('fires onTurnStarted from the turn.started envelope', async () => {
+        const backend = makeBackend()
+        await backend.initialize()
+        const seen: string[] = []
+        backend.onTurnStarted((id) => seen.push(id))
+
+        eventHandler()({ method: 'session/event', params: { payload: { type: 'turn.started', messageId: 'pm1', inputId: 'li1' } } })
+
+        expect(seen).toEqual(['pm1'])
+    })
 })

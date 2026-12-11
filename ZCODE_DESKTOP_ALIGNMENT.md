@@ -143,11 +143,26 @@ session/{create,resume,list,read,messages,events,subscribe,send,stop,usage,subag
 
 ---
 
+## 4.1 实施实录:P1-P4 落地 + 活体三连修(2026-12-11 21:0x-21:3x)
+
+**落地**:backfillConverter.ts(nativeRecordToWire:parts 级转换,text/reasoning/tool-call(+result)/compact_boundary,可见性过滤,inputOrigin/parentMessageId 透传)+ backend(getResumeRecords 全量/pullMessages/pullEvents/getResumeEventSeq/onTurnStarted)+ launcher(emitBackfill 分块 50/25ms + mirror loop 3s/1.5s + 退役守卫 + probeProjectPath + projectPath/backfillCursor 单次元数据写)+ web(projectPath 标签偏好 + effort options 链×2)+ hub(zcode-models 路由,gateway/SyncEngine)。**测试 138 passed | 2 skipped(+9),tsc cli/web 0,web build 76 定向绿**。
+
+**活体三连修**(每修一个都探针定罪):
+1. **cursor wedge**:tick 里 `convert-null → continue` 在 cursor 推进**之前**——synthetic reminder(每轮注入,convert null)卡死窗口。修:cursor 对所有记录推进。
+2. **流式增建记录**(核心发现):`afterMessageId` 是**含锚点**语义;记录**创建即入列、parts 随模型流式增建**(probe 实证:2s 大的记录只有 step 骨架,text 后到)——推进过的 null 记录**永不回头**,旁白永久丢失。修:**稳定检测**——parts hash 连续两 tick 不变 = finalized 才发射+推 cursor;变化中下一 tick 重拉。
+3. **元数据竞态**:backfillCursor 与 projectPath 两次 updateMetadata 互相覆盖(client 元数据状态非同步)→ 合并为单次写。
+
+**镜像退役守卫**:首个自发 turn 结束后 push fan-out 激活(bd4fe4b0 先例)→ pull 停(防双发);自发 turn 期间 turn.started envelope 喂 ownPromptMessageIds(parent 去重)+ user 消息只镜像 inputOrigin==='desktop'(手机侧发送已有 hub 行)。
+
+**P5 走查发现**(REST 级):files 路由活着但需 **`bun run tools:unpack`**(rg/difft 二进制,缺则 ENOENT——与 cli 测试 12 个 ripgrep 失败同源,已解包);terminal = socket RPC(非 REST);paths/exists 路由在(client.ts:1344);**subagents 面板免费搭车**(isSubagentToolName lowercase 匹配 'Agent'——backfill 的 tool-call 消息直接点亮历史子代理);readReplyLanguage = 壳 IPC 非 wire(session/readReplyLanguage "Method not found")。
+
+**活体终态**:d5cb6f02 上线即 msgs=6252(全史回填)+ projectPath=…/hapi + backfillCursor + model=qwen4-v100 + summary=Hapi GitHub项目;tick 日志 pulled/emitted/cursor 全程可见(调试行保留)。
+
 ## 5. 决策点
 
 | # | 决策 | 选项 | 推荐 |
 |---|---|---|---|
-| D1 | 回填窗口 | 全量 2118+ / 窗口 N=400 + load-older | **窗口**(SSE/渲染有界) |
+| D1 | 回填窗口 | 全量 2118+ / 窗口 N=400 + load-older | ~~窗口~~ → **全量+分块**(实施修订:resume 快照本就全量,分块 50/25ms 发射;load-older 留作渲染压力 follow-up) |
 | D2 | 镜像传输 | pull 环 / first-send activation / hybrid | **pull 环**(无副作用 + events 红利) |
 | D3 | 项目标签 | git-root 下探 / 工作区名 / 用户覆写 | **git-root 探针 + 覆写位** |
 | D4 | P5 走查深度 | 全走查 / 仅 files+terminal+创建 | 全走查(一次手机验收覆盖) |

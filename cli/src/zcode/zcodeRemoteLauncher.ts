@@ -1,4 +1,6 @@
 import React from 'react';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { logger } from '@/ui/logger';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
@@ -13,16 +15,22 @@ import {
 } from '@/modules/common/remote/RemoteLauncherBase';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
 import type { ZcodeSession } from './session';
-import type { PermissionMode, ZCodeGoalTarget } from './types';
-import { createZcodeBackend, extractGoalTarget } from './utils/zcodeBackend';
+import type { PermissionMode, ZCodeGoalTarget, ZCodeMessageRecord } from './types';
+import { createZcodeBackend, extractGoalTarget, type ZCodeSdkBackend } from './utils/zcodeBackend';
 import { ZcodePermissionHandler } from './utils/permissionHandler';
 import { resolveZcodeLaunch } from './utils/config';
 import { zcodeBatchModeHash } from './utils/modeHash';
+import { convertRecordToWire, convertRecordsToWire, type BackfillMessage } from './backfillConverter';
 
 const GOAL_ACTIONS = new Set(['show', 'set', 'replace', 'clear', 'pause', 'resume']);
 
-/** Recent native messages backfilled into the hub transcript on resume. */
-const RECENT_BACKFILL_COUNT = 5;
+/** Chunked full-history backfill: records per emit burst + pause between. */
+const BACKFILL_CHUNK_SIZE = 50;
+const BACKFILL_CHUNK_DELAY_MS = 25;
+
+/** Mirror pull loop cadence (idle / while a turn is active). */
+const MIRROR_TICK_IDLE_MS = 3000;
+const MIRROR_TICK_ACTIVE_MS = 1500;
 
 /**
  * ZCode native mode → HAPI permission mode (inverse of the backend MODE_MAP:
@@ -36,6 +44,26 @@ const NATIVE_TO_PERMISSION_MODE: Record<string, PermissionMode> = {
     guarded: 'autoReview',
     auto: 'default',
 };
+
+/**
+ * Display-only project folder: when `cwd` is not itself a git repo, probe
+ * one level down for git repos and adopt a UNIQUE match (ZCode draft
+ * workspaces wrap the project — `draft-<uuid>/hapi`; a broad home dir with
+ * several repos stays unpinned). Never changes cwd semantics.
+ */
+export function probeProjectPath(cwd: string): string | null {
+    try {
+        if (existsSync(join(cwd, '.git'))) return null;
+        const gitChildren: string[] = [];
+        for (const entry of readdirSync(cwd, { withFileTypes: true })) {
+            if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+            if (existsSync(join(cwd, entry.name, '.git'))) gitChildren.push(entry.name);
+        }
+        return gitChildren.length === 1 ? join(cwd, gitChildren[0]) : null;
+    } catch {
+        return null;
+    }
+}
 
 /**
  * `/goal` chat command (mirrors the ZCode TUI's goal slash): bare `/goal`
@@ -91,6 +119,19 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     private lastGoalEmitJson: string | null = null;
     /** Last applied native title, for dedupe. */
     private lastTitle: string | null = null;
+    /** Native messageIds already emitted to the hub (backfill + mirror). */
+    private readonly emittedMessageIds = new Set<string>();
+    /** Own-turn prompt messageIds (turn.started envelope) — mirror dedupe. */
+    private readonly ownPromptMessageIds = new Set<string>();
+    /** Mirror pull-loop cursors and timer. */
+    private mirrorTimer: ReturnType<typeof setTimeout> | null = null;
+    private mirrorCursorMessageId: string | undefined;
+    private mirrorCursorSeq: number | undefined;
+    private mirrorBusy = false;
+    /** messageId → last-seen parts hash; finalized when unchanged across pulls. */
+    private readonly mirrorPending = new Map<string, string>();
+    /** Own turns completed — the mirror loop retires once push fan-out activates. */
+    private ownTurnsCompleted = 0;
 
     constructor(session: ZcodeSession, opts: { model?: string }) {
         super(process.env.DEBUG ? session.logPath : undefined);
@@ -204,22 +245,23 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         this.zcodeSessionId = zcodeSessionId;
         session.onSessionFound(zcodeSessionId);
 
-        // Resume backfill: mirror the native title and the most recent
-        // user-visible messages into the hub transcript, so a resumed
-        // (e.g. desktop-attached) session starts with context instead of
-        // an empty room. No-op on the fresh-session path (no snapshot).
+        // Resume backfill: mirror the native title + the FULL user-visible
+        // history (parts-level: text/reasoning/tool-call/compaction) into the
+        // hub transcript, so a resumed (e.g. desktop-attached) session starts
+        // with desktop parity instead of an empty room.
         this.applyNativeTitle(backend.getResumeTitle() ?? '');
-        for (const message of backend.getRecentMessages(RECENT_BACKFILL_COUNT)) {
-            if (message.role === 'user') {
-                session.client.sendUserMessage(message.text, undefined, `backfill-${message.messageId}`);
-            } else {
-                session.client.sendAgentMessage({ type: 'message', message: message.text });
-            }
-        }
+        // Own-turn marker feed: turn.started envelopes carry the prompt
+        // messageId; the mirror pull loop dedupes own assistant messages with it.
+        backend.onTurnStarted((promptMessageId) => { this.ownPromptMessageIds.add(promptMessageId); });
+        // Project folder display: label the phone's directory folder with the
+        // real project (git-root probe), not the draft workspace uuid.
+        const projectPath = probeProjectPath(session.path);
+        let backfillLastMessageId: string | undefined;
         if (isResume) {
-            // Live mirroring without waiting for a first send: subscribe now
-            // so turns started on another surface (the desktop window) flow
-            // to the hub from attach time.
+            backfillLastMessageId = await this.emitBackfill(session, backend);
+            // Live push subscription (fan-out works for processes that run
+            // turns; the pull loop below mirrors FOREIGN-surface turns, which
+            // never reach a subscribe-only process — probe-verified).
             try {
                 await backend.subscribeToSession(zcodeSessionId);
             } catch (error) {
@@ -238,6 +280,20 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
             }
             if (thought?.currentValue) session.setEffort(thought.currentValue);
             session.pushKeepAlive();
+            // Mirror pull loop: foreign-surface turns (the desktop window)
+            // never fan out to a subscribe-only process — pull messages and
+            // events incrementally instead.
+            this.startMirrorLoop(session, backend, zcodeSessionId);
+        }
+
+        // ONE metadata write for both keys (see emitBackfill — the client
+        // metadata state is not synchronous across separate writes).
+        if (projectPath || backfillLastMessageId) {
+            session.client.updateMetadata((metadata) => ({
+                ...metadata,
+                ...(projectPath ? { projectPath } : {}),
+                ...(backfillLastMessageId ? { backfillCursor: backfillLastMessageId } : {}),
+            }));
         }
 
         // Phone-driven model/permission/effort changes: hub persists the RPC
@@ -414,6 +470,11 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 await backend.syncTurnBoundaries(zcodeSessionId).catch((error) => {
                     logger.debug('[zcode-remote] boundary sync failed', error);
                 });
+                // First own turn settled: this process is now a runtime
+                // participant, so push fan-out covers BOTH surfaces (probe
+                // precedent: bd4fe4b0 mirrored desktop turns after running
+                // one). Pull mirroring would double-emit — retire it.
+                this.ownTurnsCompleted++;
                 await this.recordTurnUsage(zcodeSessionId);
                 await this.recordSubagentDigest(zcodeSessionId);
                 await this.recordGoalState(zcodeSessionId);
@@ -428,6 +489,7 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.stopMirrorLoop();
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         try {
             try {
@@ -447,6 +509,156 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 this.happyServer.stop();
                 this.happyServer = null;
             }
+        }
+    }
+
+    /**
+     * Full-history backfill: converts every user-visible resume-snapshot
+     * record into wire messages and emits them in chunks. The hub-metadata
+     * `backfillCursor` makes re-attaches (handoff bounce, restart) idempotent
+     * — messages up to the cursor were already persisted by a previous
+     * launcher instance of the same hub session.
+     */
+    private async emitBackfill(session: ZcodeSession, backend: ZCodeSdkBackend): Promise<string | undefined> {
+        const messages = convertRecordsToWire(backend.getResumeRecords());
+        let start = 0;
+        const cursor = (session.client.getMetadata() as { backfillCursor?: unknown } | null)?.backfillCursor;
+        if (typeof cursor === 'string' && cursor) {
+            const idx = messages.findIndex(m => m.messageId === cursor);
+            if (idx >= 0) start = idx + 1;
+        }
+        for (let i = start; i < messages.length; i += BACKFILL_CHUNK_SIZE) {
+            for (const m of messages.slice(i, i + BACKFILL_CHUNK_SIZE)) {
+                this.emitWireMessage(session, m);
+                this.emittedMessageIds.add(m.messageId);
+            }
+            if (i + BACKFILL_CHUNK_SIZE < messages.length) {
+                await new Promise(resolve => setTimeout(resolve, BACKFILL_CHUNK_DELAY_MS));
+            }
+        }
+        const last = messages[messages.length - 1];
+        this.mirrorCursorMessageId = last?.messageId ?? this.mirrorCursorMessageId;
+        this.mirrorCursorSeq = backend.getResumeEventSeq() ?? this.mirrorCursorSeq;
+        // The cursor write is merged into the caller's single updateMetadata
+        // (projectPath + backfillCursor) — separate writes race the client's
+        // metadata state and clobber each other.
+        return last?.messageId;
+    }
+
+    /** Emit one converted native record to the hub (backfill + mirror share it). */
+    private emitWireMessage(session: ZcodeSession, m: BackfillMessage): void {
+        if (m.role === 'user') {
+            const first = m.messages[0];
+            if (first?.type === 'message') {
+                session.client.sendUserMessage(first.message, undefined, `backfill-${m.messageId}`);
+            }
+            return;
+        }
+        for (const wire of m.messages) {
+            switch (wire.type) {
+                case 'message':
+                    session.client.sendAgentMessage({ type: 'message', message: wire.message });
+                    break;
+                case 'reasoning':
+                    session.client.sendAgentMessage({ type: 'reasoning', message: wire.message, id: wire.id });
+                    break;
+                case 'tool-call':
+                    session.client.sendAgentMessage({
+                        type: 'tool-call',
+                        name: wire.name,
+                        callId: wire.callId,
+                        input: wire.input,
+                        ...(wire.status !== undefined ? { status: wire.status } : {}),
+                        ...(wire.nativeTitle !== undefined ? { nativeTitle: wire.nativeTitle } : {}),
+                    });
+                    break;
+                case 'tool-call-result':
+                    session.client.sendAgentMessage({ type: 'tool-call-result', callId: wire.callId, output: wire.output, is_error: wire.is_error });
+                    break;
+                case 'system':
+                    session.client.sendAgentMessage({ type: 'system', subtype: wire.subtype, compactMetadata: wire.compactMetadata });
+                    break;
+            }
+        }
+    }
+
+    /**
+     * Mirror pull loop for FOREIGN-surface turns: a subscribe-only process
+     * never receives push fan-out (probe-verified 2026-12-11), so pull
+     * messages (afterMessageId cursor) and events (afterSeq cursor)
+     * incrementally. User messages mirror only from desktop origin; assistant
+     * messages parented to an own prompt are skipped (push emitted them).
+     */
+    private startMirrorLoop(session: ZcodeSession, backend: ZCodeSdkBackend, sessionId: string): void {
+        this.stopMirrorLoop();
+        const tick = (): void => {
+            this.mirrorTimer = null;
+            if (this.shouldExit || this.shutdownRequested || this.mirrorBusy) return;
+            // Bootstrap-only mirror: after the first own turn, push fan-out
+            // takes over and pulling the same content would double-emit.
+            if (this.ownTurnsCompleted > 0) return;
+            this.mirrorBusy = true;
+            const run = async (): Promise<void> => {
+                try {
+                    const records = await backend.pullMessages(sessionId, this.mirrorCursorMessageId, 100);
+                    let emitted = 0;
+                    for (const record of records) {
+                        const recordId = typeof record.info?.messageId === 'string' ? record.info.messageId : undefined;
+                        if (!recordId) continue;
+                        // Records are created incrementally while the model
+                        // streams (probe-verified: a 2s-old record carried only
+                        // the step skeleton — emitting it lost its text forever).
+                        // A record is FINALIZED once its parts hash is identical
+                        // across two consecutive pulls; the cursor only advances
+                        // on finalized records, so streaming ones are re-checked.
+                        const hash = JSON.stringify(record.parts ?? []);
+                        if (this.mirrorPending.get(recordId) !== hash) {
+                            this.mirrorPending.set(recordId, hash);
+                            continue;
+                        }
+                        this.mirrorPending.delete(recordId);
+                        this.mirrorCursorMessageId = recordId;
+                        const m = convertRecordToWire(record as ZCodeMessageRecord);
+                        if (!m?.messageId) continue; // reminders/injections: advance, emit nothing
+                        if (this.emittedMessageIds.has(m.messageId)) continue;
+                        if (m.role === 'user' && m.inputOrigin !== 'desktop') continue;
+                        if (m.role === 'assistant' && m.parentMessageId && this.ownPromptMessageIds.has(m.parentMessageId)) continue;
+                        this.emitWireMessage(session, m);
+                        this.emittedMessageIds.add(m.messageId);
+                        emitted++;
+                    }
+                    const events = await backend.pullEvents(sessionId, this.mirrorCursorSeq, 100);
+                    for (const e of events) {
+                        const seq = typeof e.seq === 'number' ? e.seq : undefined;
+                        if (seq !== undefined) this.mirrorCursorSeq = Math.max(this.mirrorCursorSeq ?? 0, seq);
+                        const payload = e.payload as { type?: unknown; title?: unknown } | undefined;
+                        if (payload?.type === 'session.titleUpdated' && typeof payload.title === 'string') {
+                            this.applyNativeTitle(payload.title);
+                        }
+                    }
+                    logger.debug(`[zcode-remote] mirror tick: pulled=${records.length} emitted=${emitted} events=${events.length} cursor=${(this.mirrorCursorMessageId ?? '-').slice(0, 20)}`);
+                } catch (error) {
+                    if (!this.shouldExit) logger.debug('[zcode-remote] mirror pull failed', error);
+                } finally {
+                    this.mirrorBusy = false;
+                }
+            };
+            void run().then(() => {
+                if (this.shouldExit || this.shutdownRequested) return;
+                const delay = backend.isTurnActive() ? MIRROR_TICK_ACTIVE_MS : MIRROR_TICK_IDLE_MS;
+                this.mirrorTimer = setTimeout(tick, delay);
+                this.mirrorTimer.unref?.();
+            });
+        };
+        // First tick is a quick catch-up after the backfill burst.
+        this.mirrorTimer = setTimeout(tick, 500);
+        this.mirrorTimer.unref?.();
+    }
+
+    private stopMirrorLoop(): void {
+        if (this.mirrorTimer) {
+            clearTimeout(this.mirrorTimer);
+            this.mirrorTimer = null;
         }
     }
 

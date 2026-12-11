@@ -2711,6 +2711,11 @@ function SessionChatInner(props: SessionChatProps) {
                                 ? copilotEffortOptions
                                 : agentFlavor === 'kimi'
                                 ? kimiEffortOptions
+                                // ZCode effort = native thoughtLevel options from the
+                                // session model list; empty list must win over the
+                                // Claude fallback (same poisoning guard as models).
+                                : agentFlavor === 'zcode'
+                                ? zcodeModelsState.effortOptions
                                 : claudeEffortOptions
                         }
                         active={props.session.active}
@@ -2834,6 +2839,10 @@ function SessionChatInner(props: SessionChatProps) {
                                     : undefined)
                                 : agentFlavor === 'kimi'
                                 ? (props.session.active && !controlledByUser && kimiEffortOptions.length > 0
+                                    ? handleEffortChange
+                                    : undefined)
+                                : agentFlavor === 'zcode'
+                                ? (props.session.active && !controlledByUser && zcodeModelsState.effortOptions.length > 0
                                     ? handleEffortChange
                                     : undefined)
                                 : agentFlavor === 'claude'

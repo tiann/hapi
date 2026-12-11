@@ -30,7 +30,12 @@ const harness = vi.hoisted(() => ({
     goalTarget: null as Record<string, unknown> | null,
     titleHandler: null as ((title: string, source?: string) => void) | null,
     resumeTitle: null as string | null,
-    backfillMessages: [] as Array<{ messageId: string; role: 'user' | 'assistant'; text: string }>,
+    backfillRecords: [] as unknown[],
+    pullMessagesResult: [] as unknown[][],
+    pullEventsResult: [] as Array<Array<Record<string, unknown>>>,
+    pullMessageCalls: [] as Array<{ afterMessageId?: string; limit: number }>,
+    pullEventsCalls: [] as Array<{ afterSeq?: number; limit: number }>,
+    turnStartedHandler: null as ((promptMessageId: string) => void) | null,
     subscribeCalls: [] as string[],
     modelsMeta: null as { availableModels: Array<{ modelId: string; name?: string }>; currentModelId: string | null } | null,
     nativeMode: null as string | null,
@@ -67,13 +72,25 @@ function makeBackend() {
         async newSession(): Promise<string> {
             // Mirrors the real backend: a fresh session clears the resume snapshot.
             harness.resumeTitle = null
-            harness.backfillMessages = []
+            harness.backfillRecords = []
             return 'sess_1'
         },
         async loadSession(): Promise<string> { return 'sess_1' },
         getResumeTitle(): string | undefined { return harness.resumeTitle ?? undefined },
-        getRecentMessages(count = 5): Array<{ messageId: string; role: 'user' | 'assistant'; text: string }> {
-            return harness.backfillMessages.slice(-count)
+        getResumeEventSeq(): number | undefined { return undefined },
+        getResumeRecords(count?: number): unknown[] {
+            return count === undefined ? harness.backfillRecords : harness.backfillRecords.slice(-count)
+        },
+        async pullMessages(_sessionId: string, afterMessageId: string | undefined, limit = 100): Promise<unknown[]> {
+            harness.pullMessageCalls.push({ afterMessageId, limit })
+            return harness.pullMessagesResult.shift() ?? []
+        },
+        async pullEvents(_sessionId: string, afterSeq: number | undefined, limit = 100): Promise<Array<Record<string, unknown>>> {
+            harness.pullEventsCalls.push({ afterSeq, limit })
+            return harness.pullEventsResult.shift() ?? []
+        },
+        onTurnStarted(handler: ((promptMessageId: string) => void) | null): void {
+            harness.turnStartedHandler = handler
         },
         async subscribeToSession(sessionId: string): Promise<void> {
             harness.subscribeCalls.push(sessionId)
@@ -175,7 +192,7 @@ function makeBackend() {
     }
 }
 
-import { zcodeRemoteLauncher, parseGoalCommand } from './zcodeRemoteLauncher'
+import { zcodeRemoteLauncher, parseGoalCommand, probeProjectPath } from './zcodeRemoteLauncher'
 import { ZcodeSession } from './session'
 
 type Handler = (payload?: unknown) => unknown
@@ -249,6 +266,8 @@ async function startTurn(sessionId: string | null = null) {
     harness.subscribeCalls = []
     harness.configCalls = []
     harness.modelCalls = []
+    harness.pullMessageCalls = []
+    harness.pullEventsCalls = []
 
     queue.push('Run the probe', DEFAULT_MODE, 'first')
     const launched = zcodeRemoteLauncher(session as any, {})
@@ -667,29 +686,36 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
         }
     })
 
-    it('backfills the native title and recent messages on resume', async () => {
+    const textRecord = (messageId: string, role: 'user' | 'assistant', text: string, extra: Record<string, unknown> = {}): unknown => ({
+        info: { messageId, role, ...extra },
+        parts: [{ type: 'text', text }],
+    })
+
+    it('backfills the native title and the full history on resume', async () => {
         harness.resumeTitle = 'Hapi GitHub项目'
-        harness.backfillMessages = [
-            { messageId: 'm1', role: 'user', text: 'first prompt' },
-            { messageId: 'm2', role: 'assistant', text: 'first reply' },
+        harness.backfillRecords = [
+            textRecord('m1', 'user', 'first prompt'),
+            textRecord('m2', 'assistant', 'first reply'),
         ]
         const { client, stop } = await startTurn('sess_native')
         try {
             expect((client.getMetadata().summary as { text?: string } | undefined)?.text).toBe('Hapi GitHub项目')
             expect(client.sendUserMessage).toHaveBeenCalledWith('first prompt', undefined, 'backfill-m1')
             expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'first reply' })
+            // The cursor persists for idempotent re-attach (handoff bounce).
+            expect((client.getMetadata() as { backfillCursor?: string }).backfillCursor).toBe('m2')
             // Live mirroring from attach time — no first send needed.
             expect(harness.subscribeCalls).toEqual(['sess_1'])
         } finally {
             await stop()
             harness.resumeTitle = null
-            harness.backfillMessages = []
+            harness.backfillRecords = []
         }
     })
 
     it('does not backfill on the fresh-session path', async () => {
         harness.resumeTitle = 'Stale Title'
-        harness.backfillMessages = [{ messageId: 'm9', role: 'user', text: 'stale' }]
+        harness.backfillRecords = [textRecord('m9', 'user', 'stale')]
         const { client, stop } = await startTurn()
         try {
             // newSession clears the snapshot (real-backend semantics) → no title, no messages.
@@ -699,7 +725,7 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
         } finally {
             await stop()
             harness.resumeTitle = null
-            harness.backfillMessages = []
+            harness.backfillRecords = []
         }
     })
 
@@ -759,6 +785,90 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
             harness.modelsMeta = null
             harness.nativeMode = null
             harness.thought = null
+        }
+    })
+
+    it('mirrors foreign-surface turns through the pull loop', async () => {
+        const desktopUser = {
+            info: { messageId: 'du1', role: 'user', metadata: { inputIntent: { inputOrigin: 'desktop' } } },
+            parts: [{ type: 'text', text: 'typed on desktop' }],
+        }
+        const cliUser = {
+            info: { messageId: 'cu1', role: 'user', metadata: { inputIntent: { inputOrigin: 'cli' } } },
+            parts: [{ type: 'text', text: 'typed on phone' }],
+        }
+        const foreignAsst = {
+            info: { messageId: 'fa1', role: 'assistant', parentMessageId: 'du1' },
+            parts: [{ type: 'text', text: 'desktop reply' }],
+        }
+        // Trailing synthetic reminder (converts to null) — once FINALIZED its
+        // id must still advance the cursor, or the window wedges forever.
+        const syntheticRec = {
+            info: { messageId: 's0', role: 'user', synthetic: true, visibility: 'model-only' },
+            parts: [{ type: 'text', text: 'todo reminder noise' }],
+        }
+        // Stability model: a record finalizes only when its parts hash repeats
+        // across two consecutive pulls — so the same batch is served twice.
+        harness.pullMessagesResult = [[desktopUser, cliUser, foreignAsst, syntheticRec], [desktopUser, cliUser, foreignAsst, syntheticRec], []]
+        const { client, stop } = await startTurn('sess_native')
+        try {
+            await vi.waitFor(() => expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'desktop reply' }), { timeout: 8000 })
+            expect(client.sendUserMessage).toHaveBeenCalledWith('typed on desktop', undefined, 'backfill-du1')
+            // A phone-originated prompt already has a hub row — not mirrored.
+            expect(client.sendUserMessage).not.toHaveBeenCalledWith('typed on phone', undefined, 'backfill-cu1')
+            // Tick 3 pulls after the finalized cursor (s0 = last batch record).
+            await vi.waitFor(() => expect(harness.pullMessageCalls.length).toBeGreaterThanOrEqual(3), { timeout: 8000 })
+            expect(harness.pullMessageCalls[2].afterMessageId).toBe('s0')
+        } finally {
+            await stop()
+            harness.pullMessagesResult = []
+        }
+    })
+
+    it('skips own-turn assistant messages during mirroring', async () => {
+        const ownAsst = {
+            info: { messageId: 'oa1', role: 'assistant', parentMessageId: 'own-prompt' },
+            parts: [{ type: 'text', text: 'own reply' }],
+        }
+        // Stability model: ownAsst finalizes on its SECOND consecutive pull —
+        // serve it twice so tick 3 observes the stable record and skips it.
+        harness.pullMessagesResult = [[], [ownAsst], [ownAsst]]
+        const { client, stop } = await startTurn('sess_native')
+        try {
+            // Tick 1 comes up empty; register the own prompt the way the
+            // turn.started envelope would.
+            await vi.waitFor(() => expect(harness.pullMessageCalls.length).toBe(1), { timeout: 8000 })
+            harness.turnStartedHandler?.('own-prompt')
+            await vi.waitFor(() => expect(harness.pullMessageCalls.length).toBeGreaterThanOrEqual(3), { timeout: 8000 })
+            await new Promise((resolve) => setTimeout(resolve, 100))
+            expect(client.sendAgentMessage).not.toHaveBeenCalledWith({ type: 'message', message: 'own reply' })
+        } finally {
+            await stop()
+            harness.pullMessagesResult = []
+            harness.turnStartedHandler = null
+        }
+    })
+})
+
+describe('probeProjectPath (git-root display probe)', () => {
+    it('adopts a unique git child, skips git cwd, ambiguous sets, and misses', async () => {
+        const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs')
+        const { tmpdir } = await import('node:os')
+        const { join } = await import('node:path')
+        const root = mkdtempSync(join(tmpdir(), 'zcode-probe-'))
+        try {
+            // Single git child → the child (draft workspace wrapping hapi/).
+            mkdirSync(join(root, 'hapi', '.git'), { recursive: true })
+            expect(probeProjectPath(root)).toBe(join(root, 'hapi'))
+            // cwd itself is a git repo → null (path already labels the project).
+            expect(probeProjectPath(join(root, 'hapi'))).toBeNull()
+            // A second git child → ambiguous → null.
+            mkdirSync(join(root, 'other', '.git'), { recursive: true })
+            expect(probeProjectPath(root)).toBeNull()
+            // Missing directory → null (best effort).
+            expect(probeProjectPath(join(root, 'nope'))).toBeNull()
+        } finally {
+            rmSync(root, { recursive: true, force: true })
         }
     })
 })

@@ -11,6 +11,7 @@ export function useZcodeModelsForSession(args: {
     availableModels: ZcodeModelSummary[]
     currentModelId: string | null
     currentMode: string | null
+    effortOptions: Array<{ value: string; label: string }>
     isLoading: boolean
     error: string | null
 } {
@@ -32,6 +33,10 @@ export function useZcodeModelsForSession(args: {
         availableModels: query.data?.availableModels ?? [],
         currentModelId: query.data?.currentModelId ?? null,
         currentMode: query.data?.currentMode ?? null,
+        effortOptions: (query.data?.thoughtLevel?.options ?? []).map((o) => ({
+            value: o.value,
+            label: o.label ?? o.value,
+        })),
         isLoading: query.isLoading,
         error: query.data?.success === false
             ? (query.data.error ?? 'Failed to load ZCode models')
