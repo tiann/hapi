@@ -1,5 +1,6 @@
 import type { Processor } from 'unified'
 import { repairMarkdownTables } from './remark-repair-tables'
+import { getSourceSpan } from './markdown-source-spans'
 
 interface MarkdownNode {
     type: string
@@ -415,17 +416,28 @@ function splitTextNode(node: MarkdownNode, placeholders: PlaceholderMap): Markdo
 
     const children: MarkdownNode[] = []
     let cursor = 0
+    const sourceSpan = getSourceSpan(node)
+    let sourceCursor = sourceSpan?.start
     let found = false
     while (true) {
         const next = findNextPlaceholder(value, cursor, placeholders)
         if (!next) break
         found = true
-        if (next.start > cursor) children.push({ type: 'text', value: value.slice(cursor, next.start) })
+        if (next.start > cursor) children.push({
+            type: 'text',
+            value: value.slice(cursor, next.start),
+            ...(sourceCursor === undefined ? {} : { data: { sourceSpan: { start: sourceCursor, end: next.entry.start } } }),
+        })
         children.push(createMathNode(next.entry.kind, next.entry.value))
         cursor = next.end
+        sourceCursor = next.entry.end
     }
     if (!found) return [node]
-    if (cursor < value.length) children.push({ type: 'text', value: value.slice(cursor) })
+    if (cursor < value.length) children.push({
+        type: 'text',
+        value: value.slice(cursor),
+        ...(sourceCursor === undefined || sourceSpan === undefined ? {} : { data: { sourceSpan: { start: sourceCursor, end: sourceSpan.end } } }),
+    })
     return children
 }
 
@@ -516,6 +528,7 @@ export default function remarkLatexBracketMath(this: Processor) {
 
         const reparsedTree = processor.parse(prepared.source) as MarkdownNode
         transformContainer(reparsedTree, prepared.placeholders)
+        file.value = prepared.source
         Object.assign(tree, reparsedTree)
     }
 }

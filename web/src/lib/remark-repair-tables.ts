@@ -153,6 +153,7 @@ export default function remarkRepairTables(this: Processor) {
         // Re-parse with the repaired source so remark-gfm produces table nodes
         // processor.parse() runs only the parse phase, not transformers
         const newTree = processor.parse(repaired) as Root
+        file.value = repaired
         Object.assign(tree, newTree)
     }
 }

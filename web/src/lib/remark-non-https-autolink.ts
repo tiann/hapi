@@ -14,6 +14,8 @@
  * without touching this file.
  */
 
+import { decodeSourceSpan, getSourceSpan, type SourceSpan } from './markdown-source-spans'
+
 // Matches a non-http(s) URI of the form `scheme://...` where:
 //   - scheme is one or more ASCII letters (a-z), digits, +, -, or .
 //   - scheme is NOT "http" or "https" (those are GFM's domain)
@@ -70,6 +72,8 @@ interface MdastNode {
     url?: string
     value?: string
     lang?: string
+    position?: { start: { offset?: number }; end: { offset?: number } }
+    data?: { sourceSpan?: SourceSpan }
     children?: MdastNode[]
 }
 
@@ -82,7 +86,7 @@ interface MdastNode {
  *   - `link` / `linkReference` nodes — their children are not re-processed
  *     (existing links are left as-is).
  */
-function visitAndLinkify(node: MdastNode): void {
+function visitAndLinkify(node: MdastNode, source: string): void {
     if (!node.children) return
 
     const newChildren: MdastNode[] = []
@@ -100,13 +104,13 @@ function visitAndLinkify(node: MdastNode): void {
         }
 
         if (child.type === 'text' && typeof child.value === 'string') {
-            const segments = linkifyText(child.value)
+            const segments = linkifyText(child.value, source, getSourceSpan(child))
             newChildren.push(...segments)
             continue
         }
 
         // Recurse into other container nodes (e.g. paragraph, blockquote, list items).
-        visitAndLinkify(child)
+        visitAndLinkify(child, source)
         newChildren.push(child)
     }
 
@@ -117,15 +121,19 @@ function visitAndLinkify(node: MdastNode): void {
  * Split a raw text string around any `scheme://...` matches and return a
  * mixed array of text nodes and link nodes.
  */
-function linkifyText(text: string): MdastNode[] {
+function linkifyText(text: string, source: string, span?: SourceSpan): MdastNode[] {
+    const matches = [...text.matchAll(new RegExp(NON_HTTPS_URI_RE))]
+    if (matches.length === 0) return [{ type: 'text', value: text }]
+
     const result: MdastNode[] = []
     let lastIndex = 0
+    const decoded = span && decodeSourceSpan(source, span)
+    // Container prefixes can occur between text lines in the raw span. Match
+    // complete URIs in both streams; each raw match has exact token offsets.
+    const sourceMatches = decoded && [...decoded.value.matchAll(new RegExp(NON_HTTPS_URI_RE))]
+    let matchIndex = 0
 
-    // Reset the regex state (global flag carries state across calls).
-    NON_HTTPS_URI_RE.lastIndex = 0
-
-    let match: RegExpExecArray | null
-    while ((match = NON_HTTPS_URI_RE.exec(text)) !== null) {
+    for (const match of matches) {
         const rawUri = match[0]
         const matchStart = match.index
 
@@ -138,10 +146,16 @@ function linkifyText(text: string): MdastNode[] {
             result.push({ type: 'text', value: text.slice(lastIndex, matchStart) })
         }
 
+        const sourceMatch = sourceMatches?.[matchIndex++]
+        const sourceSpan = decoded && sourceMatch?.[0] === rawUri
+            ? decoded.sourceSpan(sourceMatch.index, sourceMatch.index + stripped.length)
+            : undefined
+
         // The link node.
         result.push({
             type: 'link',
             url: stripped,
+            ...(sourceSpan ? { data: { sourceSpan } } : {}),
             children: [{ type: 'text', value: stripped }],
         })
 
@@ -158,16 +172,11 @@ function linkifyText(text: string): MdastNode[] {
         result.push({ type: 'text', value: text.slice(lastIndex) })
     }
 
-    // If no matches were found, return the original text node unchanged.
-    if (result.length === 0) {
-        result.push({ type: 'text', value: text })
-    }
-
     return result
 }
 
 export default function remarkNonHttpsAutolink() {
-    return (tree: MdastNode) => {
-        visitAndLinkify(tree)
+    return (tree: MdastNode, file?: { value?: unknown }) => {
+        visitAndLinkify(tree, String(file?.value ?? ''))
     }
 }

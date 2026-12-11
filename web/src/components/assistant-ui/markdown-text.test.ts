@@ -42,6 +42,233 @@ describe('MARKDOWN_PLUGINS integration', () => {
     })
 })
 
+describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
+    it.each([
+        [
+            '预览：**http://192.168.20.187:58783/**（2026-11-29 前有效）',
+            '<p>预览：<strong><a href="http://192.168.20.187:58783/">http://192.168.20.187:58783/</a></strong>（2026-11-29 前有效）</p>',
+        ],
+        [
+            '预览 **http://a.b/x**，后续',
+            '<p>预览 <strong><a href="http://a.b/x">http://a.b/x</a></strong>，后续</p>',
+        ],
+        [
+            '见 http://a.b/x（说明）',
+            '<p>见 <a href="http://a.b/x">http://a.b/x</a>（说明）</p>',
+        ],
+    ])('leaves punctuation and following prose outside the URL: %s', (markdown, expectedHtml) => {
+        expect(render(markdown)).toBe(expectedHtml)
+    })
+
+    it('preserves balanced fullwidth brackets inside continuing paths', () => {
+        const url = 'https://example.com/資料（改訂版）/索引'
+        expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
+    })
+
+    it('preserves balanced brackets before another query parameter', () => {
+        const url = 'editor://open?file=資料（改訂版）&lang=ja'
+        expect(render(`${url}，`)).toBe(
+            `<p><a href="${encodeURI(url).replace('&', '&#x26;')}">${url.replace('&', '&#x26;')}</a>，</p>`
+        )
+    })
+
+    it.each(['Note（第2版）', 'Note（第（2）版）'])(
+        'preserves balanced brackets in a terminal query value: %s', (filename) => {
+            const url = `editor://open?file=${filename}`
+            const link = `<a href="${encodeURI(url)}">${url}</a>`
+            expect(render(url)).toBe(`<p>${link}</p>`)
+            expect(render(`${url}，`)).toBe(`<p>${link}，</p>`)
+        }
+    )
+
+    it.each([
+        ['**', 'strong'], ['__', 'strong'], ['*', 'em'], ['_', 'em'], ['~~', 'del'],
+    ])('preserves balanced query brackets before closing %s markers', (delimiter, tag) => {
+        for (const url of ['https://example.com/search?q=Note（第2版）', 'editor://open?file=Note（第2版）']) {
+            expect(render(`${delimiter}${url}${delimiter}，`)).toBe(
+                `<p><${tag}><a href="${encodeURI(url)}">${url}</a></${tag}>，</p>`
+            )
+        }
+    })
+
+    it.each(['）', '】'])('preserves a closing %s before sentence punctuation', (bracket) => {
+        const url = `https://example.com/路径${bracket}`
+        expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
+    })
+
+    it('keeps a closing bracket outside a repaired emphasis wrapper', () => {
+        const url = 'https://example.com/路径'
+        expect(render(`**${url}**），后续`)).toBe(
+            `<p><strong><a href="${encodeURI(url)}">${url}</a></strong>），后续</p>`
+        )
+    })
+
+    it.each(['~', '~~'])('preserves unwrapped trailing %s in URL paths', (tildes) => {
+        const url = `https://example.com/files/config${tildes}`
+        expect(render(`${url}，`)).toBe(`<p><a href="${url}">${url}</a>，</p>`)
+    })
+
+    it('repairs matching strikethrough around a URL', () => {
+        const url = 'https://example.com/files/config'
+        expect(render(`~~${url}~~，后续`)).toBe(
+            `<p><del><a href="${url}">${url}</a></del>，后续</p>`
+        )
+    })
+
+    it.each(['。', '．', '｡'])('preserves %s between hostname labels', (separator) => {
+        const url = `https://example${separator}com/docs`
+        expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
+        expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
+    })
+
+    it.each(['。', '．', '｡'])('preserves hostname separator %s after a combining mark', (separator) => {
+        const url = `https://cafe\u0301${separator}com/docs`
+        expect(render(`${url}，`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，</p>`)
+    })
+
+    it.each([
+        'https://example.com/資料（改訂版）.pdf',
+        'https://example.com/資料（改訂版）-final.pdf',
+        'https://example.com/資料（改訂版）_v2.pdf',
+        'https://example.com/releases/build（arm64）-v2',
+        'https://example.com/releases/build（arm64）_v2',
+        'https://example.com/files/設計－改訂.pdf',
+    ])('preserves filename punctuation in the complete destination: %s', (url) => {
+        expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
+        expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
+    })
+
+    it.each([
+        'https://example.com/reports/summary_',
+        'http://example.com/reports/summary_',
+        'editor://open?file=Summary_',
+    ])('preserves a URL underscore before closing bold markers: %s', (url) => {
+        expect(render(`**${url}**，后续`)).toBe(
+            `<p><strong><a href="${url}">${url}</a></strong>，后续</p>`
+        )
+        expect(render(`**${url}**.，后续`)).toBe(
+            `<p><strong><a href="${url}">${url}</a></strong>.，后续</p>`
+        )
+    })
+
+    it('repairs emphasis after a table separator has been padded', () => {
+        const markdown = '| A | B |\n| --- |\n| one | two |\n\n预览 **https://example.com/preview**，后续'
+        expect(render(markdown)).toContain(
+            '<p>预览 <strong><a href="https://example.com/preview">https://example.com/preview</a></strong>，后续</p>'
+        )
+    })
+
+    it.each(['https://example.com/preview', 'editor://open?file=Note'])(
+        'repairs emphasis after display math with an empty line: %s', (url) => {
+            const markdown = ['\\[', 'a', '', '+ b', '\\]', '', `预览 **${url}**，后续`].join('\n')
+            const html = render(markdown)
+            expect(html).toContain('class="katex-display"')
+            expect(html).toContain(`<p>预览 <strong><a href="${url}">${url}</a></strong>，后续</p>`)
+        }
+    )
+
+    it('keeps escaped delimiters literal after display math with an empty line', () => {
+        const markdown = ['\\[', 'a', '', '+ b', '\\]', '', String.raw`\*\*editor://open?file=Note**，后续`].join('\n')
+        expect(render(markdown)).toContain(
+            '<p>**<a href="editor://open?file=Note**">editor://open?file=Note**</a>，后续</p>'
+        )
+    })
+
+    it.each(['https://example.com/notes', 'http://example.com/notes'])(
+        'keeps intraword underscores literal around %s', (url) => {
+            expect(render(`file__${url}__，`)).toBe(
+                `<p>file__<a href="${url}__">${url}__</a>，</p>`
+            )
+        }
+    )
+
+    it('preserves trailing underscores in custom protocol destinations', () => {
+        expect(render('editor://open?file=Notes_，')).toBe(
+            '<p><a href="editor://open?file=Notes_">editor://open?file=Notes_</a>，</p>'
+        )
+    })
+
+    it('keeps escaped opening delimiters literal', () => {
+        expect(render(String.raw`\*\*editor://open?file=Note**，后续`)).toBe(
+            '<p>**<a href="editor://open?file=Note**">editor://open?file=Note**</a>，后续</p>'
+        )
+    })
+
+    it.each([
+        String.raw`**editor://open?file=Note\*\*，`,
+        '**editor://open?file=Note&#42;&#42;，',
+    ])('keeps decoded closing markers literal: %s', (markdown) => {
+        expect(render(markdown)).toBe(
+            '<p>**<a href="editor://open?file=Note**">editor://open?file=Note**</a>，</p>'
+        )
+    })
+
+    it('repairs unescaped custom protocol emphasis', () => {
+        expect(render('**editor://open?file=Note**，后续')).toBe(
+            '<p><strong><a href="editor://open?file=Note">editor://open?file=Note</a></strong>，后续</p>'
+        )
+    })
+
+    it('repairs custom protocol emphasis when Markdown decodes an entity in the URI', () => {
+        expect(render('**editor://open?vault=V&amp;file=Note**，后续')).toBe(
+            '<p><strong><a href="editor://open?vault=V&#x26;file=Note">editor://open?vault=V&#x26;file=Note</a></strong>，后续</p>'
+        )
+    })
+
+    it('repairs emphasis when a GFM label retains a raw entity', () => {
+        expect(render('**https://example.com/search?q=R&amp;D**，')).toBe(
+            '<p><strong><a href="https://example.com/search?q=R&#x26;amp;D">https://example.com/search?q=R&#x26;amp;D</a></strong>，</p>'
+        )
+    })
+
+    it('keeps escaped delimiters literal when a custom URI contains an entity', () => {
+        expect(render(String.raw`\*\*editor://open?vault=V&amp;file=Note**，后续`)).toBe(
+            '<p>**<a href="editor://open?vault=V&#x26;file=Note**">editor://open?vault=V&#x26;file=Note**</a>，后续</p>'
+        )
+    })
+
+    it('locates successive custom URIs with entities and escaped delimiters', () => {
+        const markdown = String.raw`**editor://open?vault=V&amp;file=One**， \*\*editor://open?vault=V&amp;file=Two**，`
+        expect(render(markdown)).toBe(
+            '<p><strong><a href="editor://open?vault=V&#x26;file=One">editor://open?vault=V&#x26;file=One</a></strong>， **<a href="editor://open?vault=V&#x26;file=Two**">editor://open?vault=V&#x26;file=Two**</a>，</p>'
+        )
+    })
+
+    it('locates the next URI after a repeated scheme and multiple entities', () => {
+        const markdown = '**editor://open?label=AT&amp;T&amp;R&amp;D&amp;QA&amp;next=editor://copy**， **editor://open?file=Two**，'
+        expect(render(markdown)).toBe(
+            '<p><strong><a href="editor://open?label=AT&#x26;T&#x26;R&#x26;D&#x26;QA&#x26;next=editor://copy">editor://open?label=AT&#x26;T&#x26;R&#x26;D&#x26;QA&#x26;next=editor://copy</a></strong>， <strong><a href="editor://open?file=Two">editor://open?file=Two</a></strong>，</p>'
+        )
+    })
+
+    it.each(['', 'AT&amp;T '])('repairs URI emphasis after inline math with prefix %s', (prefix) => {
+        const html = render(String.raw`${prefix}\(x\) **editor://open?file=Note**，后续`)
+        expect(html).toContain('class="katex"')
+        expect(html).toContain(' <strong><a href="editor://open?file=Note">editor://open?file=Note</a></strong>，后续</p>')
+    })
+
+    it.each([
+        String.raw`\(x\) \*\*editor://open?file=Note**，`,
+        String.raw`\(x\) **editor://open?file=Note\*\*，`,
+    ])('keeps escaped URI markers literal after inline math: %s', (markdown) => {
+        expect(render(markdown)).toContain(
+            ' **<a href="editor://open?file=Note**">editor://open?file=Note**</a>，</p>'
+        )
+    })
+
+    it('leaves explicit links unchanged even when their label matches the URL', () => {
+        expect(render('[http://a.b/x（说明）](http://a.b/x（说明）)')).toBe(
+            '<p><a href="http://a.b/x%EF%BC%88%E8%AF%B4%E6%98%8E%EF%BC%89">http://a.b/x（说明）</a></p>'
+        )
+    })
+
+    it('keeps CJK letters in bare URL paths linked', () => {
+        expect(render('https://zh.wikipedia.org/wiki/中文')).toBe(
+            '<p><a href="https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87">https://zh.wikipedia.org/wiki/中文</a></p>'
+        )
+    })
+})
+
 describe('MARKDOWN_PLUGINS — CJK emphasis flanking', () => {
     // CommonMark fails to close `**` when the closing delimiter run's inner
     // neighbor is punctuation and its outer neighbor is a CJK letter
@@ -104,7 +331,7 @@ function render(markdown: string, plugins: PluggableList = MARKDOWN_PLUGINS): st
         .use(plugins)
         .use(remarkRehype)
         .use(MARKDOWN_REHYPE_PLUGINS)
-    const tree = processor.runSync(processor.parse(markdown))
+    const tree = processor.runSync(processor.parse(markdown), markdown)
     return toHtml(tree as never)
 }
 
