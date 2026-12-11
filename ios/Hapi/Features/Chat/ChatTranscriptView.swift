@@ -67,6 +67,7 @@ enum TranscriptRow: Identifiable, Equatable {
             case .agentEvent: return "event"
             case .cliOutput: return "cli"
             case .generatedImage: return "media"
+            case .displayLinks: return "display-links"
             case .codexReview: return "review"
             case .toolCall: return "tool"
             }

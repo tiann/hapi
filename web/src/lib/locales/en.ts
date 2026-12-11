@@ -1702,4 +1702,5 @@ export default {
   'nativeAppPromo.alreadyInstalled': 'Already installed? Pair it',
   'settings.about.nativeApp.title': 'Native apps',
   'settings.about.nativeApp.description': 'HAPI is fully open source, and the web app stays free and fully functional. The paid iOS and Android apps support its development.',
+  'displayLinks.heading.links': 'Links',
 } as const

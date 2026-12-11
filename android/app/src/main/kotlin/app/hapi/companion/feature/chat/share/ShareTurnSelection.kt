@@ -1,10 +1,12 @@
 package app.hapi.companion.feature.chat.share
 
+import app.hapi.companion.feature.chat.formatDisplayLinksText
 import app.hapi.companion.feature.chat.stableId
 import app.hapi.protocol.chat.AgentTextBlock
 import app.hapi.protocol.chat.CliOutputBlock
 import app.hapi.protocol.chat.CodexReview
 import app.hapi.protocol.chat.CodexReviewBlock
+import app.hapi.protocol.chat.DisplayLinksBlock
 import app.hapi.protocol.chat.GeneratedImageBlock
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
@@ -47,7 +49,7 @@ object ShareTurnSelection {
      */
     fun canAnchorShareTurn(block: VisibleChatBlock): Boolean = when (block) {
         is UserTextBlock, is CliOutputBlock, is AgentTextBlock,
-        is GeneratedImageBlock, is CodexReviewBlock,
+        is GeneratedImageBlock, is DisplayLinksBlock, is CodexReviewBlock,
         -> true
 
         else -> false
@@ -98,6 +100,7 @@ object ShareTurnSelection {
 
         is AgentTextBlock -> textSegment("assistant", block.text.trim())
         is CodexReviewBlock -> textSegment("assistant", codexReviewText(block.review))
+        is DisplayLinksBlock -> textSegment("assistant", formatDisplayLinksText(block.urls))
         is GeneratedImageBlock -> {
             val name = block.fileName.trim()
             if (name.isEmpty()) null

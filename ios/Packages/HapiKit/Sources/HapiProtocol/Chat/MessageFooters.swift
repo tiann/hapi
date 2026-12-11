@@ -89,8 +89,23 @@ private func copyablePart(_ block: VisibleChatBlock) -> String? {
     case .agentText(let value): return nonEmpty(value.text)
     case .cliOutput(let value): return nonEmpty(value.text)
     case .codexReview(let value): return nonEmpty(formatCodexReviewText(value.review))
+    case .displayLinks(let value):
+        let text = formatDisplayLinksText(value.urls)
+        return text.isEmpty ? nil : text
     default: return nil
     }
+}
+
+/// Link cards enter copy/share text as title (when present) plus full href.
+public func formatDisplayLinksText(_ urls: [DisplayLinkItem]) -> String {
+    urls.compactMap { item in
+        guard !item.href.isEmpty else { return nil }
+        let href = item.href
+        if let title = nonEmpty(item.title ?? "") {
+            return "\(title)\n\(href)"
+        }
+        return href
+    }.joined(separator: "\n\n")
 }
 
 /// Port of web `formatCodexReviewText` (assistant-runtime.ts), the review

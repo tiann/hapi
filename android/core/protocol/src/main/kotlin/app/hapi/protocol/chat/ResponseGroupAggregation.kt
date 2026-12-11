@@ -294,6 +294,11 @@ fun messageMetadataForBlock(
             MessageMetadataInput(block.durationMs, block.usage, block.model)
         }
         is ToolCallBlock -> MessageMetadataInput(block.durationMs, block.usage, block.model)
+        is DisplayLinksBlock -> if (block.roundSummary != null) {
+            MessageMetadataInput(roundSummary = block.roundSummary)
+        } else {
+            null
+        }
         else -> null
     }
     val aggregate = aggregates[block.idValue()] ?: return base

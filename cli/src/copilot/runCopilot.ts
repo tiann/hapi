@@ -17,6 +17,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import { resolveCopilotRuntimeConfig } from './utils/config';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { resolveCopilotSlashCommand } from './utils/slashCommands';
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
 
 export async function applyCopilotSlashAgentMode(
     currentAgentMode: import('@hapi/protocol').CopilotAgentMode,
@@ -90,6 +91,9 @@ export async function runCopilot(opts: {
         ?? (startedBy === 'runner' ? 'remote' : 'local');
 
     setControlledByUser(session, startingMode);
+
+    // Session-scoped shell endpoint (survives local↔remote handoffs). MCP stays on HappyServer.
+    const displayLinksLoopback = await startDisplayLinksLoopback(session);
 
     const messageQueue = new MessageQueue2<CopilotMode>((mode) => hashObject({
         permissionMode: mode.permissionMode,
@@ -367,6 +371,7 @@ export async function runCopilot(opts: {
         lifecycle.markCrash(error);
         logger.debug('[copilot] Loop error:', error);
     } finally {
+        displayLinksLoopback?.stop();
         const localFailure = sessionWrapperRef.current?.localLaunchFailure;
         if (localFailure?.exitReason === 'exit') {
             lifecycle.setExitCode(1);

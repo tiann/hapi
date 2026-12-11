@@ -73,9 +73,43 @@ fun rememberChatLinkHandler(
     }
 }
 
-private fun Context.openUrl(url: String) {
+/**
+ * Lowercase http(s) scheme for ACTION_VIEW. Intent-filter matching is
+ * case-sensitive; publisher/card may keep uppercase HTTPS:// in stored href.
+ */
+internal fun normalizeHttpSchemeForIntent(url: String): String {
+    // ASCII padding only. Unicode whitespace such as U+2003 stays part of the
+    // destination; String.trim() would drop it and open a different resource.
+    val trimmed = url.replace(Regex("^[\\t\\n\\u000B\\u000C\\r ]+"), "")
+        .replace(Regex("[\\t\\n\\u000B\\u000C\\r ]+$"), "")
+    val match = Regex("^(https?):", RegexOption.IGNORE_CASE).find(trimmed) ?: return trimmed
+    return match.groupValues[1].lowercase() + ":" + trimmed.substring(match.range.last + 1)
+}
+
+/** Percent-encode spaces and Unicode whitespace so ACTION_VIEW keeps the stored destination. */
+internal fun encodeDisplayLinkHrefForIntent(href: String): String {
+    val out = StringBuilder(href.length)
+    var index = 0
+    while (index < href.length) {
+        val codePoint = href.codePointAt(index)
+        val chars = Character.charCount(codePoint)
+        val piece = href.substring(index, index + chars)
+        if (codePoint == ' '.code || (codePoint > 0x7F && piece[0].isWhitespace())) {
+            for (byte in piece.toByteArray(Charsets.UTF_8)) {
+                out.append('%')
+                out.append("%02X".format(byte.toInt() and 0xFF))
+            }
+        } else {
+            out.append(piece)
+        }
+        index += chars
+    }
+    return out.toString()
+}
+
+internal fun Context.openUrl(url: String) {
     try {
-        startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+        startActivity(Intent(Intent.ACTION_VIEW, normalizeHttpSchemeForIntent(url).toUri()))
     } catch (_: ActivityNotFoundException) {
         Toast.makeText(this, getString(R.string.chat_link_no_app), Toast.LENGTH_SHORT).show()
     }
