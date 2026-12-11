@@ -265,38 +265,35 @@ session.agentState = {
 
 `agentState` updates arrive as a versioned SSE patch — apply it under the version gate described in [sse.md](./sse.md#versioned-patch-algorithm). Render pending `requests` as approval cards interleaved with the chat (the web reducer keys them to the matching `tool_use` when one exists); on resolution the entry moves to `completedRequests`, whose `status`/`answers` back-fill the tool card's permission state. Decide via `POST /api/sessions/:id/permissions/:requestId/approve` (`{mode?, allowTools?, decision?, answers?}`) or `…/deny` (`{decision?}`) — see [rest.md](./rest.md). Session-list badges come precomputed on `SessionSummary.pendingRequestsCount` / `pendingRequests` (≤ 5 entries).
 
-The hub compacts answered entries on write, and rows written before
-compaction when serving them, keyed by the session's flavor (stored
-metadata). Only the entries that are new to `completedRequests` are
-compacted: for an entry the stored row already has, the row keeps only
-the stored `arguments` — the incoming entry decides the other fields, a
-resumed CLI resends the answers it was served — so a session reopened
-under another flavor keeps the inputs already stored for its answers, a
-question dismissed and stored `canceled` can still be resolved with
-answers, and a client that resends an answered entry with its `arguments`
-does not bring them back. The `arguments` of a new entry
-survive unless the session's flavor
-is one whose writer is verified against the transcript: Claude correlates
-every permission request with its transcript tool_use by deep-equal input,
-and the Codex projection synthesizes the call row from the same item the
-approval came from, which is where clients get what they render for those
-cards (the command, the patch diff); the approval-only fields the copy held
-(message, cwd, grantRoot) are not rendered from it. Flavor `claude` clears the
-Claude tools (`AskUserQuestion`, `ExitPlanMode`/`exit_plan_mode`, `Bash`,
-`Edit`, `Write`, `Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`, `TodoWrite`,
-`MultiEdit`, `NotebookEdit`, `Task`, `Skill`, `SlashCommand`,
-`ListMcpResources`, `ReadMcpResource`) and `mcp__`-prefixed tools; flavor
-`codex` clears `CodexBash`, `CodexPatch` and `mcp__`-prefixed tools. Every
-other flavor, and a session whose flavor is missing or unknown, keeps every
-`arguments`: ACP-family agents (Cursor, agy, dsh, kimi, OpenCode, Grok,
-Copilot) can omit the input from the tool call and its terminal update while
-the permission or extension request carried it, so a completed Cursor plan
-card still renders its plan text even when the call row carries null input,
-and agy extension-form questions without a toolCallId have no transcript row
-at all. Codex async questions (`request_user_input`) keep their `arguments`
-in every flavor: they can stay open across turns, so their call message can
-sit beyond every page and lookback. Pending `requests` always keep their
-`arguments`.
+The hub compacts an answered entry only when the session's transcript proves
+the input is duplicated: the call whose id matches `entry.toolCallId ?? requestId`
+exists and carries an input deep-equal to the copied `arguments`. The decision
+is per entry, never keyed by the session's flavor — a session can be reopened
+under another flavor while its old answers stay in the row. `arguments` then
+becomes `null` (the key stays because the shared schema requires it). The
+matching call must carry a non-null, equal input: ACP writers such as Cursor
+can put the plan text only in the permission request and emit a `tool-call`
+with `input: null`, and Codex approvals can carry fields (`message`, `cwd`,
+`grantRoot`) the rendered call does not, so those copies stay. A call absent
+from the transcript when the entry is verified (not yet persisted, imported)
+also keeps the copy, because the state may be the only place the card's text
+lives. Verification is one-way: once an entry has been compacted, a later
+rewind that removes its call is not restored. Clients build an answered
+request's card from its call message, or from its result row when the call is
+outside the loaded page; after compaction such a result-only card has no input
+to show. Codex async questions (`request_user_input`) always keep their
+`arguments`: they can stay open across turns, so their call can sit beyond
+every page and lookback.
+
+For an entry the stored row already has, the incoming entry decides the
+status, decision, answers and every other field, but the stored `arguments`
+win — so a dismissed `canceled` question can still be resolved with answers,
+and a resend cannot bring a cleared input back. The one exception is a stored
+input that the transcript now proves duplicated: the first successful
+versioned write persists the compact form, so the row, the acknowledgement
+and the SSE patch all carry it. A version-mismatch acknowledgement returns the
+stored row unchanged; cache reads serve verified compact inputs without
+writing them back. Pending `requests` always keep their `arguments`.
 
 `resolved` means native completion is known, but the winning answer/decision
 is not. Render it neutrally; never infer approval or fill answers from an
