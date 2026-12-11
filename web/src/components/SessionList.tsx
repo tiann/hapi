@@ -3615,14 +3615,24 @@ export function SessionList(props: {
     }, [isFiltering])
     useEffect(() => {
         if (!isFiltering) return
-        // Another filter may already have collapsed these sections. Blocked
-        // only changing in either direction changes which rows match the
-        // rest of the active filters — turning it on has to reveal rows that
-        // now qualify, and turning it off (with e.g. Working only still on)
-        // can newly include rows that were never in the narrower view.
-        setFilterBlockedSectionCollapsed(false)
+        // Any menu filter change can widen or reshape the match set while
+        // another filter keeps the list narrowed. A temporary fold from the
+        // previous set must not keep newly matching rows hidden. Search
+        // inputs have their own reset below; this covers the combined menu
+        // and the machine scope that AND-composes with it.
+        setFilterRunningSectionCollapsed(false)
         setFilterPinnedSectionCollapsed(false)
-    }, [showBlockedOnly, isFiltering])
+        setFilterBlockedSectionCollapsed(false)
+    }, [
+        isFiltering,
+        listView.unreadOnly,
+        listView.status,
+        showScratchlistOnly,
+        showActiveOnly,
+        showWorkingOnly,
+        showBlockedOnly,
+        activeMachineFilter,
+    ])
     useEffect(() => {
         // A fold made under another filter must not hide the new search matches.
         // `isSearchFiltering` alone is not enough: a text query starting (or

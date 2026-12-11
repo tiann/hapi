@@ -419,6 +419,50 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(document.querySelector('[data-session-id="pin-beta"]')).toBeTruthy()
     })
 
+    it('reopens Pinned when Unread only is cleared while Working only stays on (#1996)', () => {
+        const readState = (readRevision: number) => ({ readRevision, manualUnread: false, version: 0 })
+        renderList([
+            makeSession({
+                id: 'unread-pin',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned: true,
+                updatedAt: 500,
+                contentRevision: 1,
+                readState: readState(0),
+                metadata: { path: '/home/ubuntu', name: 'Unread working pin', flavor: 'claude' }
+            }),
+            makeSession({
+                id: 'seen-pin',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned: true,
+                updatedAt: 500,
+                contentRevision: 1,
+                readState: readState(1),
+                metadata: { path: '/home/ubuntu', name: 'Seen working pin', flavor: 'claude' }
+            })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="unread-pin"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="seen-pin"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        // Clearing the narrower lens brings the read working pin back.
+        // Working only keeps the list filtered, so the temporary fold must
+        // not keep that newly included row hidden.
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="seen-pin"]')).toBeTruthy()
+    })
+
     it('collapses Pinned immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
         renderList([
             blocked('stuck-pin', { globalPinned: true }),
