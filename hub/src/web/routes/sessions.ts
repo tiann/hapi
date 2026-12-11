@@ -39,6 +39,7 @@ import {
     UpdateSessionSummaryRequestSchema,
     supportsModelChange,
     supportsEffort,
+    SetSessionBlockedAckRequestSchema,
     usesEffortWithModelChange,
     usesModelReasoningEffort,
     toSessionSummary,
@@ -62,6 +63,7 @@ import {
     serializeContentSearchSessionIds
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
+import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -274,7 +276,7 @@ export function createSessionsRoutes(
             }
         })
 
-        return c.json({ sessions, serverTime: Date.now() })
+        return c.json({ sessions, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
     })
 
     app.get('/sessions/scratchlist-status', (c) => {
@@ -1789,6 +1791,41 @@ export function createSessionsRoutes(
 
         engine.setSessionPinMode(sessionResult.sessionId, parsed.data.mode)
         return c.json({ ok: true })
+    })
+
+    // #1717: manual unblock. Reason is required by the schema — a dismissal
+    // with no rationale is exactly what this endpoint exists to prevent.
+    app.put('/sessions/:id/blocked-ack', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) return sessionResult
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = SetSessionBlockedAckRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: reason is required' }, 400)
+        }
+
+        let ack: ReturnType<typeof engine.acknowledgeSessionBlocked>
+        try {
+            ack = engine.acknowledgeSessionBlocked(
+                sessionResult.sessionId,
+                parsed.data.reason,
+                parsed.data.observedAt,
+                parsed.data.observedKey
+            )
+        } catch (error) {
+            if (error instanceof BlockedAckMissingKeyError) {
+                return c.json({ error: error.message }, 400)
+            }
+            throw error
+        }
+        if (!ack) {
+            return c.json({ error: 'Failed to acknowledge' }, 500)
+        }
+        return c.json({ ok: true, blockedAck: ack })
     })
 
     app.delete('/sessions/:id', async (c) => {
