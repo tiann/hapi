@@ -587,6 +587,8 @@ export async function claudeRemote(opts: {
     let nextMessageFetch: Promise<void> | null = null;
     let nextMessageFetchSeq = 0;
     let streamMessageSeq = 0;
+    let turnStreamEventCount = 0;
+    let totalStreamEventCount = 0;
     let resultSeq = 0;
     let correlatesResults: boolean | null = null;
     let promptResultsHaveUuid = false;
@@ -822,11 +824,19 @@ export async function claudeRemote(opts: {
                 message = next.value;
             }
             streamMessageSeq += 1;
-            logger.debug(
-                `${debugPrefix} stream message #${streamMessageSeq} type=${message.type} ` +
-                `subtype=${'subtype' in message ? String((message as any).subtype) : 'n/a'}`
-            );
-            logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
+            const messageSubtype = 'subtype' in message ? String((message as any).subtype) : undefined;
+            const isHighFreqStreamDelta = message.type === 'stream_event' || messageSubtype === 'thinking_tokens';
+            if (isHighFreqStreamDelta) {
+                turnStreamEventCount += 1;
+                totalStreamEventCount += 1;
+            }
+            if (!isHighFreqStreamDelta || process.env.HAPI_LOG_STREAM_DELTAS === '1') {
+                logger.debug(
+                    `${debugPrefix} stream message #${streamMessageSeq} type=${message.type} ` +
+                    `subtype=${messageSubtype ?? 'n/a'}`
+                );
+                logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
+            }
 
             const isSessionControl = message.type === 'result' || (message.type === 'system'
                 && (message.subtype === 'init' || message.subtype === 'status' || message.subtype === 'compact_boundary'));
@@ -1055,6 +1065,10 @@ export async function claudeRemote(opts: {
                     clearFollowUp = undefined;
                 }
                 resultSeq += 1;
+                if (turnStreamEventCount > 0) {
+                    logger.debug(`${debugPrefix} turn summary result=#${resultSeq} streamEventCount=${turnStreamEventCount}`);
+                    turnStreamEventCount = 0;
+                }
                 if (correlatesResults === null && (typeof message.user_message_uuid === 'string' || typeof message.local_command === 'string')) {
                     correlatesResults = true;
                 }
@@ -1221,9 +1235,13 @@ export async function claudeRemote(opts: {
             await Promise.allSettled([compactCompletion]);
         }
         opts.signal?.removeEventListener('abort', abortCompactCompletion);
+        if (turnStreamEventCount > 0) {
+            logger.debug(`${debugPrefix} turn summary streamEventCount=${turnStreamEventCount}`);
+            turnStreamEventCount = 0;
+        }
         logger.debug(
             `${debugPrefix} finally ` +
-            `(streamMessages=${streamMessageSeq}, results=${resultSeq}, nextFetches=${nextMessageFetchSeq}, inputEnded=${inputEnded})`
+            `(streamMessages=${streamMessageSeq}, streamEventCount=${totalStreamEventCount}, results=${resultSeq}, nextFetches=${nextMessageFetchSeq}, inputEnded=${inputEnded})`
         );
         opts.setPermissionModeListener?.(null);
         opts.setEffortApplier?.(null);

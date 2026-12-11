@@ -11,7 +11,6 @@ import {
     type QueryOptions,
     type QueryPrompt,
     type SDKMessage,
-    type ControlResponseHandler,
     type SDKControlRequest,
     type ControlRequest,
     type SetPermissionModeRequest,
@@ -34,17 +33,72 @@ import type { PermissionModeOf, Flavors } from '@hapi/protocol/types'
 import { appendMcpConfigArg } from '../utils/mcpConfig'
 
 const DEFAULT_PROMPT_FAILURE_CLEANUP_TIMEOUT_MS = 3_000
+export const STDERR_TAIL_BUFFER_BYTES = 8 * 1024
+export const DEFAULT_CONTROL_REQUEST_TIMEOUT_MS = 15_000
+export const INTERRUPT_CONTROL_REQUEST_TIMEOUT_MS = 8_000
+
+interface PendingControlResponse {
+    resolve: (response: SDKControlResponse['response']) => void
+    reject: (error: Error) => void
+    timer: ReturnType<typeof setTimeout>
+}
+
+/**
+ * Bounded 8 KiB ring-tail buffer for child stderr so stderr is always drained
+ * (preventing 64 KiB POSIX pipe write deadlocks) while keeping recent failure diagnostics.
+ */
+export class StderrTailBuffer {
+    private chunks: Buffer[] = []
+    private totalBytes = 0
+
+    constructor(private readonly maxBytes: number = STDERR_TAIL_BUFFER_BYTES) {}
+
+    append(chunk: Buffer | string): void {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')
+        if (buf.byteLength === 0) return
+        if (buf.byteLength >= this.maxBytes) {
+            this.chunks = [buf.subarray(buf.byteLength - this.maxBytes)]
+            this.totalBytes = this.maxBytes
+            return
+        }
+        this.chunks.push(buf)
+        this.totalBytes += buf.byteLength
+        while (this.totalBytes > this.maxBytes && this.chunks.length > 0) {
+            const excess = this.totalBytes - this.maxBytes
+            const head = this.chunks[0]!
+            if (head.byteLength <= excess) {
+                this.chunks.shift()
+                this.totalBytes -= head.byteLength
+            } else {
+                this.chunks[0] = head.subarray(excess)
+                this.totalBytes -= excess
+            }
+        }
+    }
+
+    get byteLength(): number {
+        return this.totalBytes
+    }
+
+    toString(): string {
+        if (this.chunks.length === 0) return ''
+        return Buffer.concat(this.chunks, this.totalBytes).toString('utf8')
+    }
+}
 
 /**
  * Query class manages Claude Code process interaction
  */
 export class Query implements AsyncIterableIterator<SDKMessage> {
-    private pendingControlResponses = new Map<string, ControlResponseHandler>()
+    private pendingControlResponses = new Map<string, PendingControlResponse>()
     private cancelControllers = new Map<string, AbortController>()
     private sdkMessages: AsyncIterableIterator<SDKMessage>
-    private inputStream = new Stream<SDKMessage>()
+    private inputStream: Stream<SDKMessage>
     private canCallTool?: CanCallToolCallback
     private promptFailure: Error | null = null
+    private streamClosed = false
+    private backpressurePromise: Promise<void> | null = null
+    private backpressureResume: (() => void) | null = null
 
     constructor(
         private childStdin: Writable | null,
@@ -53,14 +107,45 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
         canCallTool?: CanCallToolCallback
     ) {
         this.canCallTool = canCallTool
+        this.inputStream = new Stream<SDKMessage>({
+            onPause: () => {
+                this.childStdout.pause()
+                if (!this.backpressurePromise) {
+                    this.backpressurePromise = new Promise<void>((resolve) => {
+                        this.backpressureResume = resolve
+                    })
+                }
+            },
+            onResume: () => {
+                this.childStdout.resume()
+                this.releaseBackpressure()
+            }
+        })
         this.readMessages()
         this.sdkMessages = this.readSdkMessages()
+    }
+
+    private releaseBackpressure(): void {
+        const resolve = this.backpressureResume
+        this.backpressureResume = null
+        this.backpressurePromise = null
+        resolve?.()
+    }
+
+    private rejectAllPendingControlResponses(error: Error): void {
+        for (const [requestId, pending] of this.pendingControlResponses.entries()) {
+            this.pendingControlResponses.delete(requestId)
+            clearTimeout(pending.timer)
+            pending.reject(error)
+        }
     }
 
     /**
      * Set an error on the stream
      */
     setError(error: Error): void {
+        this.rejectAllPendingControlResponses(error)
+        this.releaseBackpressure()
         this.inputStream.error(error)
     }
 
@@ -69,7 +154,8 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
             return false
         }
         this.promptFailure = error
-        this.cleanupControllers()
+        this.releaseBackpressure()
+        this.cleanupControllers(error)
         return true
     }
 
@@ -108,6 +194,7 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
     private async readMessages(): Promise<void> {
         const rl = createInterface({ input: this.childStdout })
         let hadError = false
+        let readError: Error | null = null
 
         try {
             for await (const line of rl) {
@@ -125,9 +212,15 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
 
                         if (message.type === 'control_response') {
                             const controlResponse = message as SDKControlResponse
-                            const handler = this.pendingControlResponses.get(controlResponse.response.request_id)
-                            if (handler) {
-                                handler(controlResponse.response)
+                            const pending = this.pendingControlResponses.get(controlResponse.response.request_id)
+                            if (pending) {
+                                this.pendingControlResponses.delete(controlResponse.response.request_id)
+                                clearTimeout(pending.timer)
+                                if (controlResponse.response.subtype === 'success') {
+                                    pending.resolve(controlResponse.response)
+                                } else {
+                                    pending.reject(new Error(controlResponse.response.error))
+                                }
                             }
                             continue
                         } else if (message.type === 'control_request') {
@@ -139,7 +232,10 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
                         }
 
                         this.inputStream.enqueue(message)
-                    } catch (e) {
+                        if (this.backpressurePromise) {
+                            await this.backpressurePromise
+                        }
+                    } catch {
                         logger.debug(line)
                     }
                 }
@@ -147,14 +243,17 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
             await this.processExitPromise
         } catch (error) {
             hadError = true
-            this.inputStream.error(error as Error)
+            readError = error instanceof Error ? error : new Error(String(error))
+            this.inputStream.error(readError)
         } finally {
+            this.streamClosed = true
+            this.releaseBackpressure()
             // Only call done() on clean exit - calling done() after error()
             // would mask the error since Stream.next() checks isDone before hasError
             if (!hadError && !this.inputStream.hasTerminalError) {
                 this.inputStream.done()
             }
-            this.cleanupControllers()
+            this.cleanupControllers(readError ?? this.promptFailure ?? new Error('Claude Code query closed before control response arrived'))
             rl.close()
         }
     }
@@ -178,7 +277,7 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
 
         await this.request({
             subtype: 'interrupt'
-        }, this.childStdin)
+        }, this.childStdin, INTERRUPT_CONTROL_REQUEST_TIMEOUT_MS)
     }
 
     /**
@@ -256,9 +355,18 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
     }
 
     /**
-     * Send control request to Claude process
+     * Send control request to Claude process with bounded timeout so a silent
+     * or exited child can never hang control RPCs indefinitely.
      */
-    private request(request: ControlRequest, childStdin: Writable): Promise<SDKControlResponse['response']> {
+    private request(
+        request: ControlRequest,
+        childStdin: Writable,
+        timeoutMs: number = DEFAULT_CONTROL_REQUEST_TIMEOUT_MS
+    ): Promise<SDKControlResponse['response']> {
+        if (this.streamClosed || this.promptFailure || this.inputStream.hasTerminalError) {
+            return Promise.reject(this.promptFailure ?? new Error('Claude Code query stream is closed'))
+        }
+
         const requestId = Math.random().toString(36).substring(2, 15)
         const sdkRequest: SDKControlRequest = {
             request_id: requestId,
@@ -267,16 +375,26 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
         }
 
         return new Promise((resolve, reject) => {
-            this.pendingControlResponses.set(requestId, (response) => {
+            const timer = setTimeout(() => {
+                const pending = this.pendingControlResponses.get(requestId)
+                if (!pending) return
                 this.pendingControlResponses.delete(requestId)
-                if (response.subtype === 'success') {
-                    resolve(response)
-                } else {
-                    reject(new Error(response.error))
-                }
-            })
+                pending.reject(new Error(`Control request '${request.subtype}' timed out after ${timeoutMs}ms`))
+            }, timeoutMs)
+            timer.unref?.()
 
-            childStdin.write(JSON.stringify(sdkRequest) + '\n')
+            this.pendingControlResponses.set(requestId, { resolve, reject, timer })
+
+            try {
+                childStdin.write(JSON.stringify(sdkRequest) + '\n')
+            } catch (writeError) {
+                const pending = this.pendingControlResponses.get(requestId)
+                if (pending) {
+                    this.pendingControlResponses.delete(requestId)
+                    clearTimeout(pending.timer)
+                    pending.reject(writeError instanceof Error ? writeError : new Error(String(writeError)))
+                }
+            }
         })
     }
 
@@ -355,13 +473,17 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
     }
 
     /**
-     * Cleanup method to abort all pending control requests
+     * Cleanup method to abort all pending control requests and reject any
+     * outstanding control response waiters.
      */
-    private cleanupControllers(): void {
+    private cleanupControllers(reason?: Error): void {
         for (const [requestId, controller] of this.cancelControllers.entries()) {
             controller.abort()
             this.cancelControllers.delete(requestId)
         }
+        this.rejectAllPendingControlResponses(
+            reason ?? new Error('Claude Code query closed before control response arrived')
+        )
     }
 }
 
@@ -495,12 +617,15 @@ export function query(config: {
         childStdin = child.stdin
     }
 
-    // Handle stderr in debug mode
-    if (process.env.DEBUG) {
-        child.stderr.on('data', (data) => {
+    // Always drain stderr regardless of DEBUG so the 64 KiB POSIX pipe can never
+    // fill and deadlock Claude Code; retain an 8 KiB rolling tail for crash diagnostics.
+    const stderrTail = new StderrTailBuffer(STDERR_TAIL_BUFFER_BYTES)
+    child.stderr.on('data', (data: Buffer | string) => {
+        stderrTail.append(data)
+        if (process.env.DEBUG) {
             console.error('Claude Code stderr:', data.toString())
-        })
-    }
+        }
+    })
 
     // Setup cleanup
     let cleanupPromise: Promise<void> | null = null
@@ -555,7 +680,15 @@ export function query(config: {
             query.setError(err)
             rejectExit(err)
         } else if (code !== 0) {
-            const err = new Error(`Claude Code process exited with code ${code}`)
+            const tail = stderrTail.toString().trim()
+            if (tail) {
+                logger.debug(`[claude/sdk/query] Claude Code exited with code ${code}; stderr tail:\n${tail}`)
+            }
+            const err = new Error(
+                tail
+                    ? `Claude Code process exited with code ${code}\nstderr tail: ${tail}`
+                    : `Claude Code process exited with code ${code}`
+            )
             query.setError(err)
             rejectExit(err)
         } else {
