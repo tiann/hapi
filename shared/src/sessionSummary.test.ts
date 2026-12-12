@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import { getFlavorForNativeIdField, getNativeIdFields } from './flavors'
 import type { Session } from './schemas'
 import {
     PENDING_REQUEST_SUMMARY_CAP,
@@ -93,16 +94,17 @@ describe('toSessionSummary', () => {
         expect(toSessionSummary(makeSession()).globalPinned).toBe(false)
     })
 
-    it('uses grokSessionId as the native resume token', () => {
+    it.each([...getNativeIdFields()])('uses %s as the resume token of its flavor', (field) => {
         const summary = toSessionSummary(makeSession({
             metadata: {
                 path: '/proj',
                 host: 'local',
-                flavor: 'grok',
-                grokSessionId: 'grok-session-1'
+                flavor: getFlavorForNativeIdField(field),
+                [field]: `${field}-1`
             }
         }))
-        expect(summary.metadata?.agentSessionId).toBe('grok-session-1')
+
+        expect(summary.metadata?.agentSessionId).toBe(`${field}-1`)
     })
 
     it('uses the native id matching the current flavor instead of a stale id', () => {
@@ -119,20 +121,6 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBe('cursor-session-1')
     })
 
-    it('uses the DSH native session id as the resume token', () => {
-        const summary = toSessionSummary(makeSession({
-            metadata: {
-                path: '/proj',
-                host: 'local',
-                flavor: 'dsh',
-                codexSessionId: 'stale-codex-id',
-                dshSessionId: 'dsh-session-1'
-            }
-        }))
-
-        expect(summary.metadata?.agentSessionId).toBe('dsh-session-1')
-    })
-
     it('does not fall back to a stale cross-agent id for a known flavor', () => {
         const summary = toSessionSummary(makeSession({
             metadata: {
@@ -146,17 +134,22 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBeUndefined()
     })
 
-    it('includes piSessionId as the native resume token', () => {
-        const summary = toSessionSummary(makeSession({
-            metadata: {
-                path: '/proj',
-                host: 'local',
-                flavor: 'pi',
-                piSessionId: 'pi-session-1'
-            }
-        }))
+    it('carries the hub dedup identity resolved from full metadata, apart from the shown id', () => {
+        const summaryOf = (metadata: Partial<NonNullable<Session['metadata']>>) =>
+            toSessionSummary(makeSession({ metadata: { path: '/proj', host: 'local', machineId: 'm1', ...metadata } })).metadata
 
-        expect(summary.metadata?.agentSessionId).toBe('pi-session-1')
+        expect(summaryOf({ flavor: 'codex', codexSessionId: 'cx-1' })?.nativeIdDedup)
+            .toEqual({ field: 'codexSessionId', value: 'cx-1', machineId: 'm1', bindingId: null })
+        // A row without a flavor shows the Antigravity id but deduplicates by Cursor.
+        const mixed = summaryOf({ cursorSessionId: 'cu-1', agySessionId: 'agy-1' })
+        expect(mixed?.agentSessionId).toBe('agy-1')
+        expect(mixed?.nativeIdDedup).toEqual({ field: 'cursorSessionId', value: 'cu-1', machineId: 'm1', bindingId: null })
+        // Kimi and DSH ids are shown and resumed but carry no client dedup identity.
+        for (const metadata of [{ kimiSessionId: 'k-1' }, { dshSessionId: 'd-1' }, { flavor: 'kimi', kimiSessionId: 'k-1' }, { flavor: 'dsh', dshSessionId: 'd-1' }]) {
+            const summary = summaryOf(metadata)
+            expect(summary?.agentSessionId).toBeDefined()
+            expect(summary?.nativeIdDedup).toBeUndefined()
+        }
     })
 
     it.each([

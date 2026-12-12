@@ -9,6 +9,9 @@ import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.SessionListOrder
 import app.hapi.protocol.wire.SessionListSort
 import app.hapi.protocol.wire.MachineMetadata
+import app.hapi.protocol.wire.NativeIdDedup
+import app.hapi.protocol.wire.NativeIdDedupIdentity
+import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 import app.hapi.protocol.wire.SummaryText
@@ -130,6 +133,23 @@ private class FakeMachineStore : MachineListStore {
     override fun applyMachineEvent(event: SyncEvent.MachineUpdated) {}
 }
 
+/**
+ * The identity the hub resolves for a row holding [nativeId] in its flavor's
+ * field. Rows built without a machine share one for dedup only, so views of
+ * one conversation still collapse; machine filters read the summary's own
+ * [SessionSummaryMetadata.machineId].
+ */
+private fun hubIdentity(flavor: String, machineId: String?, nativeId: String?): NativeIdDedupIdentity? {
+    if (nativeId == null) return null
+    val base = SessionMetadata(path = "/repo/app", host = "h", flavor = flavor, machineId = machineId ?: "dedup-machine")
+    val full = when (flavor) {
+        "codex" -> base.copy(codexSessionId = nativeId)
+        "kimi" -> base.copy(kimiSessionId = nativeId)
+        else -> base.copy(claudeSessionId = nativeId)
+    }
+    return NativeIdDedup.resolve(full)
+}
+
 private fun summary(
     id: String,
     updatedAt: Long = 0,
@@ -159,6 +179,7 @@ private fun summary(
         flavor = flavor,
         worktree = worktree,
         agentSessionId = agentSessionId,
+        nativeIdDedup = hubIdentity(flavor, machineId, agentSessionId),
     ),
     metadataVersion = 0,
     agentStateVersion = 0,

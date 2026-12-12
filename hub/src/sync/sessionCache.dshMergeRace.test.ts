@@ -31,6 +31,10 @@ describe('DSH merge attachment-I/O race', () => {
         const target = cache.getOrCreateSession('dsh-io-target', confirmedMetadata('m1', 'd1'), null, 'default')
         const source = cache.getOrCreateSession('dsh-io-source', confirmedMetadata('m1', 'd1'), null, 'default')
         cache.markSessionActive(target.id, 100)
+        store.messages.addMessage(source.id, {
+            role: 'user',
+            content: { type: 'text', text: 'source transcript' }
+        } as never)
 
         const created = store.scratchlist.create(source.id, 'note with attachment', {
             entryId: 'att-note',
@@ -82,6 +86,13 @@ describe('DSH merge attachment-I/O race', () => {
         expect(cache.getSession(source.id)).toBeDefined()
         expect(cache.getSession(source.id)?.metadata?.dshConfirmedNativeId).toBeUndefined()
         expect(cache.getSession(target.id)).toBeDefined()
+        // The aborted merge leaves the source's transcript and scratchlist where they were.
+        expect(store.messages.getMessages(source.id, 10).some((message) =>
+            JSON.stringify(message).includes('source transcript'))).toBe(true)
+        expect(store.messages.getMessages(target.id, 10).some((message) =>
+            JSON.stringify(message).includes('source transcript'))).toBe(false)
+        expect(store.scratchlist.list(source.id).map((entry) => entry.entryId)).toEqual(['att-note'])
+        expect(store.scratchlist.list(target.id)).toEqual([])
     })
 })
 
