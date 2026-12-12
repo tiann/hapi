@@ -712,9 +712,9 @@ function createHapiMcpServer(
         description: SESSION_JOB_TOOL_DESCRIPTION,
         title: 'Session-Attached Job',
         inputSchema: sessionJobInputSchema,
-    }, async (args: SessionJobToolArgs) => {
+    }, async (args: SessionJobToolArgs, extra?: { signal?: AbortSignal }) => {
         logger.debug('[hapiMCP] session_job:', args.action, args.jobKey);
-        const result = await handleSessionJobTool(args, client.sessionId);
+        const result = await handleSessionJobTool(args, client.sessionId, extra?.signal);
         return {
             content: [{ type: 'text' as const, text: result.text }],
             isError: result.isError,

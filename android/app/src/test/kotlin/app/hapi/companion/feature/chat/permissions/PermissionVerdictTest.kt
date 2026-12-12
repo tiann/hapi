@@ -22,6 +22,8 @@ class PermissionVerdictTest {
         )
         assertTrue(tool.isHapiBridgeDecision)
         assertFalse(tool.copy(id = "native").isHapiBridgeDecision)
+        val aborted = approval.copy(status = "denied", decision = "abort")
+        assertEquals(PermissionVerdictLabel.ABORTED, classify(aborted, tool.name, flavor = null).label)
     }
 
     private fun permission(

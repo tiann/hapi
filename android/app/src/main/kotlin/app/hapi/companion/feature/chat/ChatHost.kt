@@ -387,8 +387,11 @@ private fun ToolReader(
                                 Text(stringResource(R.string.chat_view_current_file), modifier = Modifier.padding(start = 6.dp))
                             }
                         }
-                        ToolCallBody(tool, basePath)
                         val permission = tool.permission
+                        if (tool.isHapiBridgeDecision && permission != null) {
+                            PermissionStateRow(permission, tool, interactions?.flavor)
+                        }
+                        ToolCallBody(tool, basePath)
                         if (process && !inspected.stale && permission?.status == "pending" && interactions != null) {
                             PendingPermissionFooter(tool, permission.id, interactions.flavor,
                                 interactions.permissionOverrides[permission.id], interactions.resolvePermission)

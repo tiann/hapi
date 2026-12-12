@@ -18,6 +18,41 @@ function message(seq: number, data: unknown) {
 }
 
 describe('Antigravity bridge approval history', () => {
+    it.each(['pending', 'missing'] as const)('renders the decision when the permission state is %s', (state) => {
+        const callId = 'hapi-mcp-early'
+        const tool = 'mcp__hapi__link_pr'
+        const input = { number: 2849, repo: 'tiann/hapi' }
+        const verdict = message(1, { type: 'tool-call-result', callId, output: { tool, approval: 'approved' }, is_error: false })
+        const { blocks } = reduceChatBlocks([verdict], state === 'pending'
+            ? { requests: { [callId]: { tool, arguments: input, createdAt: 100 } } }
+            : null)
+        expect(blocks).toHaveLength(1)
+        const block = blocks[0]
+        if (block?.kind !== 'tool-call') throw new Error('Missing bridge decision')
+        expect(block.tool).toMatchObject({
+            name: tool, input: state === 'pending' ? input : null,
+            permission: { id: callId, status: 'approved', decision: 'approved' }
+        })
+        expect(block.tool.result).toBeUndefined()
+        const { container } = render(<I18nProvider>
+            <ToolCard api={{} as ApiClient} sessionId="session-1" metadata={{ flavor: 'agy' } as SessionMetadataSummary}
+                terminalToolDisplayMode="compact" disabled={false} onDone={() => {}} block={block} />
+        </I18nProvider>)
+        expect(screen.getByText('Approved')).toBeVisible()
+        expect(screen.queryByRole('button', { name: 'Allow' })).not.toBeInTheDocument()
+        expect(container.querySelector('.text-emerald-600')).toBeNull()
+    })
+
+    it.each([
+        ['native', 'mcp__hapi__link_pr', 'approved'],
+        ['hapi-mcp-unrelated', 'Bash', 'approved'],
+        ['hapi-mcp-unknown', 'mcp__hapi__link_pr', 'unknown']
+    ])('preserves ordinary output for %s', (callId, tool, approval) => {
+        const output = { tool, approval }
+        const { blocks } = reduceChatBlocks([message(1, { type: 'tool-call-result', callId, output })], null)
+        expect(blocks).toMatchObject([{ tool: { result: output, permission: undefined } }])
+    })
+
     it('shows an approval separately from a failed link_pr execution', () => {
         const requestId = 'hapi-mcp-approval'
         const tool = 'mcp__hapi__link_pr'

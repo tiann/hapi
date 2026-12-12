@@ -70,7 +70,8 @@ object PermissionVerdicts {
             return PermissionVerdict(PermissionVerdictLabel.CANCELED, permission.reason)
         }
 
-        if (isCodexSession(flavor, toolName) || isAgyBridge(flavor, permission.id)) {
+        val bridgeHistory = flavor == null && permission.id.startsWith("hapi-mcp-") && toolName.startsWith("mcp__hapi__")
+        if (isCodexSession(flavor, toolName) || isAgyBridge(flavor, permission.id) || bridgeHistory) {
             if (permission.status == "approved" && permission.decision == "approved_for_session") {
                 return PermissionVerdict(PermissionVerdictLabel.APPROVED_FOR_SESSION)
             }

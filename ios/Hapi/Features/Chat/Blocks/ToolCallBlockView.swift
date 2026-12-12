@@ -184,6 +184,13 @@ struct PermissionStateRow: View {
     let permission: ToolPermission
     var horizontalInset: CGFloat = 12
 
+    var approvalText: String {
+        let verdict = permission.decision == .approvedForSession
+            ? String(localized: "✓ Approved for this session")
+            : String(localized: "✓ Approved")
+        return verdict + (permission.mode.map { " · \($0)" } ?? "")
+    }
+
     var denialText: String {
         let verdict = permission.decision == .abort ? String(localized: "✕ Aborted") : String(localized: "✕ Denied")
         return verdict + (permission.reason.map { " · \($0)" } ?? "")
@@ -195,7 +202,7 @@ struct PermissionStateRow: View {
             case .pending:
                 PermissionPendingStatus()
             case .approved:
-                PermissionLine(text: String(localized: "✓ Approved") + (permission.mode.map { " · \($0)" } ?? ""))
+                PermissionLine(text: approvalText)
             case .denied:
                 PermissionLine(text: denialText, isError: true)
             case .resolved:

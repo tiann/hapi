@@ -33,7 +33,7 @@ struct ToolCallBody: View {
             } else {
                 SectionLabel(text: String(localized: "Input"))
                 ToolInputSection(tool: tool, basePath: basePath)
-                ToolResultSection(tool: tool)
+                if !tool.isHapiBridgeDecision { ToolResultSection(tool: tool) }
             }
             if tool.input != nil || tool.result != nil || answers != nil {
                 DisclosureGroup("Source", isExpanded: $sourceExpanded) {

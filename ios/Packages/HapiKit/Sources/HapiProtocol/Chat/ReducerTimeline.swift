@@ -1029,7 +1029,9 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                         continue
                     }
 
-                    let permissionEntry = context.permissionsById[toolResult.toolUseId]
+                    let current = context.permissionsById[toolResult.toolUseId]
+                    let bridgeDecision = bridgeDecisionEntry(toolResult, current: current)
+                    let permissionEntry = bridgeDecision ?? current
                     let permissionFromResult: ToolPermission? = toolResult.permissions.map { perms in
                         ToolPermission(
                             id: toolResult.toolUseId,
@@ -1072,7 +1074,7 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                     ))
 
                     if var block = box.block.asToolCall {
-                        block.tool.result = toolResult.content
+                        block.tool.result = bridgeDecision == nil ? toolResult.content : nil
                         block.tool.completedAt = msg.createdAt
                         block.tool.execCompletedAt = msg.agentTimestamp
                         block.tool.state = toolResult.isError ? .error : .completed

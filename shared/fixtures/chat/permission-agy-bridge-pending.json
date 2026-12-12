@@ -1,0 +1,91 @@
+{
+    "description": "A bridge verdict arrives while permission state is pending. It records a decision without tool output.",
+    "expected": {
+        "blocks": [
+            {
+                "createdAt": 1755000001000,
+                "id": "hapi-mcp-123",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "hapi-mcp-123",
+                    "input": {
+                        "number": 2849,
+                        "repo": "tiann/hapi"
+                    },
+                    "name": "mcp__hapi__link_pr",
+                    "permission": {
+                        "decision": "approved_for_session",
+                        "status": "approved"
+                    },
+                    "state": "completed"
+                }
+            }
+        ],
+        "hasReadyEvent": false,
+        "latestUsage": null,
+        "visibleBlocks": [
+            {
+                "createdAt": 1755000001000,
+                "id": "hapi-mcp-123",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "hapi-mcp-123",
+                    "input": {
+                        "number": 2849,
+                        "repo": "tiann/hapi"
+                    },
+                    "name": "mcp__hapi__link_pr",
+                    "permission": {
+                        "decision": "approved_for_session",
+                        "status": "approved"
+                    },
+                    "state": "completed"
+                }
+            }
+        ]
+    },
+    "fixtureVersion": 1,
+    "input": {
+        "agentState": {
+            "requests": {
+                "hapi-mcp-123": {
+                    "arguments": {
+                        "number": 2849,
+                        "repo": "tiann/hapi"
+                    },
+                    "createdAt": 1755000000000,
+                    "tool": "mcp__hapi__link_pr"
+                }
+            }
+        },
+        "messages": [
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "callId": "hapi-mcp-123",
+                            "is_error": false,
+                            "output": {
+                                "approval": "approved_for_session",
+                                "tool": "mcp__hapi__link_pr"
+                            },
+                            "type": "tool-call-result"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000001000,
+                "id": "bridge-decision",
+                "localId": null,
+                "seq": 1
+            }
+        ],
+        "options": {
+            "hasMoreMessages": false
+        }
+    },
+    "name": "permission-agy-bridge-pending"
+}

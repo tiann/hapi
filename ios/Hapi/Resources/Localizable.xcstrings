@@ -2394,6 +2394,29 @@
         }
       }
     },
+    "✓ Approved for this session" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "✓ このセッションで承認済み"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "✓ Одобрено для этого сеанса"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "✓ 已在本会话中批准"
+          }
+        }
+      }
+    },
     "✕ Aborted" : {
       "extractionState" : "manual",
       "localizations" : {

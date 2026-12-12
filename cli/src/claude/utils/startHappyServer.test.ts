@@ -12,6 +12,7 @@ import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
 import * as peerMessages from '@/modules/pingPeer/pingPeer'
 import * as peerSpawn from '@/modules/spawnPeer/spawnPeer'
+import * as sessionJobs from '@/modules/sessionJob/sessionJob'
 import * as generatedImages from '@/modules/common/generatedImages'
 import {
     applyHubAgentTitlePolicy,
@@ -1582,6 +1583,46 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
             expect(sendAgentMessage).not.toHaveBeenCalled()
         }
     )
+
+    it.each([
+        ['update', 'authentication'],
+        ['clear', 'session lookup'],
+        ['update', 'refresh'],
+        ['clear', 'refresh']
+    ] as const)('stops a session_job %s during %s before the next mutation', async (action, stage) => {
+        const turn = new AbortController()
+        const mutation = vi.fn(async () => ({ status: 401 }))
+        const http = {
+            post: vi.fn(async () => {
+                if (stage === 'authentication' || (stage === 'refresh' && mutation.mock.calls.length)) turn.abort()
+                return { status: 200, data: { token: 'test' } }
+            }),
+            get: vi.fn(async () => {
+                if (stage === 'session lookup') turn.abort()
+                return { status: 200, data: { sessions: [{ id: 'agy-job' }] } }
+            }),
+            patch: mutation,
+            delete: mutation
+        }
+        const options = { http: http as never, accessToken: 'test', apiUrl: 'http://hub.test' }
+        const { updateSessionJob, clearSessionJob } = sessionJobs
+        vi.spyOn(sessionJobs, 'updateSessionJob').mockImplementation(args => updateSessionJob({ ...args, ...options }))
+        vi.spyOn(sessionJobs, 'clearSessionJob').mockImplementation(args => clearSessionJob({ ...args, ...options }))
+        const server = await startHappyServer({
+            sessionId: 'agy-job', updateMetadata: vi.fn()
+        } as unknown as ApiSessionClient, {
+            enableLinkPr: false,
+            authorizeToolCall: () => ({ approved: true }),
+            getToolCallSignal: () => turn.signal
+        })
+        stopServer = server.stop
+        client = new Client({ name: 'job-stop', version: '1' })
+        await client.connect(authenticatedTransport(server))
+        const result = await client.callTool({ name: 'session_job', arguments: { action, jobKey: 'build' } })
+        expect(turn.signal.aborted).toBe(true)
+        expect(mutation).toHaveBeenCalledTimes(stage === 'refresh' ? 1 : 0)
+        expect(result).toMatchObject({ isError: true, content: [{ text: 'Turn aborted' }] })
+    })
 
     it('does not publish a PR link after cancellation during the awareness check', async () => {
         let authorized = false

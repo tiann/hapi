@@ -24,7 +24,7 @@ function isToolAllowedForSession(toolName: string, toolInput: unknown, allowedTo
 }
 
 function isAgyBridge(permission: ToolPermission, flavor?: string | null): boolean {
-    return flavor === 'agy' && permission.id.startsWith('hapi-mcp-')
+    return permission.id.startsWith('hapi-mcp-') && (flavor === 'agy' || (flavor == null && permission.status !== 'pending'))
 }
 
 export function formatPermissionSummary(permission: ToolPermission, toolName: string, toolInput: unknown, decision: boolean, t: (key: string) => string): string {

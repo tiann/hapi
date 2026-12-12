@@ -32,6 +32,7 @@ import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.chat.getInputString
 import app.hapi.protocol.chat.getInputStringAny
+import app.hapi.protocol.chat.isHapiBridgeDecision
 import app.hapi.protocol.git.DiffFile
 import app.hapi.protocol.git.UnifiedDiffParser
 import app.hapi.protocol.wire.HapiJson
@@ -73,7 +74,7 @@ internal fun ToolCallBody(tool: ChatToolCall, basePath: String?, modifier: Modif
         } else {
             SectionLabel(stringResource(R.string.settings_usage_input))
             ToolInputSection(tool, basePath)
-            ToolResultSection(tool)
+            if (!tool.isHapiBridgeDecision) ToolResultSection(tool)
         }
         var sourceExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
         if (tool.input != null || tool.result != null || answers != null) {

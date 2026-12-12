@@ -349,7 +349,7 @@ private fun StatusChip(text: String, tint: Color, @DrawableRes icon: Int? = null
  * allowedTools (`Bash(command)` qualifier) inference.
  */
 @Composable
-private fun PermissionStateRow(permission: ToolPermission, tool: ChatToolCall, flavor: String?) {
+internal fun PermissionStateRow(permission: ToolPermission, tool: ChatToolCall, flavor: String?) {
     if (permission.status == "pending") {
         PermissionLine(
             text = stringResource(R.string.chat_tool_awaiting_approval_badge),

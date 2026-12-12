@@ -190,7 +190,8 @@ final class PermissionActionPresentationTests: XCTestCase {
     }
 
     func testBridgeDecisionIsSeparateFromNativeExecution() {
-        let approval = ToolPermission(id: "hapi-mcp-123", status: .approved, decision: .approved)
+        let approval = ToolPermission(id: "hapi-mcp-123", status: .approved, decision: .approvedForSession)
+        XCTAssertEqual(PermissionStateRow(permission: approval).approvalText, String(localized: "✓ Approved for this session"))
         var tool = ChatToolCall(id: approval.id, name: "mcp__hapi__link_pr", state: .completed, createdAt: 1, permission: approval)
         XCTAssertTrue(tool.isHapiBridgeDecision)
         tool.id = "native"
