@@ -327,3 +327,42 @@ P1-P4 让内容跑通;§8 让壳长得像桌面。
 | 测试 | `zcodeRemoteLauncher.steer.test.ts` | getUsage mock 补 breakdown + 「records usage」断言 token_count 发射 32/32 |
 
 **部署**:`systemctl --user restart hapi-hub.service`(usageService)+ `echo kill > /tmp/p6probe/cmd-resume.txt`(runner 退出)→ 重拉 `node ~/.local/bin/zcode-attach.mjs`(新 recordTurnUsage)。双双重启缺一不可(新 runner 发累积 + 新 hub diff 累积,错开过计)。
+
+### 9.2 C14 fork/rewind 边界 UI
+
+**gap**:zcode launcher **不发** `conversationHistoryPoints` + `capabilities.conversationHistory` → web 线程用户消息**无 fork/rewind 按钮**(UserMessage `hasNativePoint` + history 能力旗标双缺)。而 fork@message/rewind **RPC handler 全在**(ForkConversation:897 / PreviewForkBoundary:933 / RewindConversation:951「requires a message boundary」)——gap 纯在 web UI 旗标,非 RPC。
+
+**修法**(claude recordHistoryPoint 类比):
+1. **capabilities**:launch metadata write(303,改**无条件**)+ `capabilities.conversationHistory = {forkCurrent:true, forkAtMessage:true, rewindToMessage:true}`。
+2. **points**:own-turn dispatch(475,noteBoundarySend 后)+ `conversationHistoryPoints[localId]=true`(batch localIds)。
+
+**localId 覆盖**:own turns(手机→hub→queue batch localId)有点;桌面面 turns(mirror emitWireMessage → sendUserMessage **无 localId**,原生位置保真)无点标记——follow-up(localId 会把 invoked_at 推迟到 consumed ack,位置权衡)。
+
+**web 消费**(已存在,零改动):UserMessage.tsx:106 `hasNativePoint` → fork/rewind 按钮;`resolveAssistantForkPoints`(conversationHistoryPoints)→ 线程 fork 标记;`isConversationHistoryBlocked`(conversationHistoryDiverged || claudeRewind——zcode 皆无 → 不阻)。conversationHistoryEntryIds web 仅声明未消费 → 不需发。
+
+**测试**:steer.test C14(capabilities + points['first'])33/33。
+
+### 9.3 部署坑实录(2026-12-12 10:2x-10:4x)
+
+- **runner 每次 launch 新建 hub session**:773e2ca5 → f54e3440 → d7909301 → 2f5de6d0(同 zcode sess_18054d6e,旧 session 转 inactive 僵尸)。PWA 停在旧 session URL 会看 stale 镜像。
+- **restart 竞态**:`echo kill` 重拉后首个 runner(2456916)app-server 启动 62ms 即 Cleanup 死(疑旧 app-server 孤儿冲突);再拉(2502684)即愈。
+- **own vs 桌面 turn 判定**:runner 日志 `[MessageQueue2] push() → Collected batch` = own turn(经队列);桌面 turn 只 mirror(pulled>0 emitted>0)。本对话「继续」= 桌面 turn(queue 无 push)→ recordTurnUsage 不触发;探针消息(hub API POST /api/sessions/:id/messages → 队列)= own turn。
+- **sqlite content 探针坑**:长消息(≥256 字符)zstd BLOB 以 **Uint8Array** 返回(`Buffer.isBuffer`=false → 解压从未触发 → census 假空);结构 `j.content.data.type`(sendAgentMessage 包 `{role,content:{type:'codex',data}}`),非 `j.content.content.data`。
+
+### 9.4 C9/C14 E2E 终验 + follow-up(2026-12-12 10:5x)
+
+**C9 E2E**(探针 turn 2f5de6d0 → recordTurnUsage,临时诊断 log 取证后删):
+- `getUsage(sess_18054d6e) => {totalTokens:23892533, inputTokens:20693843, outputTokens:3198690, reasoningTokens:2290014, cacheCreationTokens:0, cacheReadTokens:2714337, modelRequestCount:2163}` —— **完整 breakdown**(推翻了"getUsage 只回 totalTokens"的疑虑)。
+- token_count 消息落库(seq 8527;info.total 累积 + last=total 首事件)。**summary**:byAgent `zcode`=23892533 / byModel `qwen4-v100`=23892533 / daily 2026-12-12=23892533 / sessions=1 / **total=in+out=getUsage.totalTokens** ✓。
+- **usageSchema includes-cache**(commit 8a07def):发射 payload 带 `usageSchema:'hapi.usage.v1'` + `inputTokenSemantics:'includes-cache'`——ZCode 是 cache-INCLUSIVE Anthropic 形状(totalTokens===input+output,cacheRead 是 input 子集非另加),hub normalizeInputTokens 读声明语义 → summary 与桌面对齐不双计 cacheRead。
+
+**C14 E2E**(探针 own turn → dispatch 记点):
+- 2f5de6d0 metadata:`capabilities.conversationHistory={forkCurrent,forkAtMessage,rewindToMessage:true}` + `conversationHistoryPoints={ac60371b…:true}`(探针 queue batch localId)✓。web 消费已存在(UserMessage:106 hasNativePoint→fork/rewind 按钮),**零 web 改动**。
+
+**探针 turn 时长**:10:40:20 发 → 10:57:05 完(~17min;我桌面 turn 并行占同 session,交织生成慢)。own vs 桌面 turn 判:runner 日志 `[MessageQueue2] push()→Collected batch`=own;桌面 turn 只 mirror。
+
+**follow-up**:
+- 上下文条 `ctx 20.7M` = token_count context_tokens=last.inputTokens(累积输入,非上下文窗)→ 发射应补 contextTokens(取 context-info 事件)。
+- 桌面面 turn fork 点:mirror user 消息无 localId(位置保真)→ 无点;需 hub addMessage localId+createdAt 折衷或 web 侧 messageId 匹配。
+- **session 增殖**:runner 每次 launch 新建 hub session(773e2ca5→f54e3440→d7909301→2f5de6d0),旧转 inactive 僵尸;PWA 停旧 URL 看 stale 镜像。
+- 探针发送:PWA composer 合成 .click()/Enter 不一定触发 React handler → hub API `POST /api/sessions/:id/messages` {text}(requireActive)可靠。

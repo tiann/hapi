@@ -1169,8 +1169,6 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         if (!backend || !sessionId) return;
         try {
             const usage = await backend.getUsage(sessionId);
-            // shortcut: temp C9 diagnostic — settle the real session/usage shape, drop after verify
-            logger.info(`[zcode-remote] getUsage(${sessionId.slice(0, 16)}) => ${JSON.stringify(usage)}`);
             if (typeof usage.totalTokens === 'number' && usage.totalTokens > 0) {
                 this.messageBuffer.addMessage(
                     `[USAGE] ${usage.totalTokens} tokens total · ${usage.modelRequestCount ?? 0} model request(s)`,
