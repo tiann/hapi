@@ -360,6 +360,24 @@ describe('SessionReceiptService: what settles a receipt', () => {
         expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
     })
 
+    it('keeps the worker reply when a peer cancellation notice follows it', async () => {
+        const harness = makeHarness()
+        session(harness, 'home')
+        session(harness, 'worker')
+        harness.service.register('worker', request())
+        childTakes(harness, 'worker', 'task-1', ['The worker reply.'])
+        harness.store.messages.addMessage('worker', {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', source: 'hapi-peer-status', message: 'Check [the peer](/sessions/peer-2).' } }
+        }, undefined, null, 502)
+        beat(harness, 'worker', true)
+        beat(harness, 'worker', false)
+        await settle()
+        expect(harness.sent).toHaveLength(1)
+        expect(harness.sent[0].text).toContain('The worker reply.')
+        expect(harness.sent[0].text).not.toContain('peer-2')
+    })
+
     it('reads a Claude-shaped reply and stops at a later prompt the worker took on its own', async () => {
         const h = makeHarness()
         session(h, 'home')

@@ -25,7 +25,7 @@ import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
 import { isNameOnceTitleLockEnforced } from "@/modules/common/agentTitlePolicy";
 import { resolveSkill } from "@/modules/common/skills";
-import { SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
+import { PEER_STATUS_MESSAGE_SOURCE, SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -283,7 +283,7 @@ function createHapiMcpServer(
             } finally {
                 onSettled?.();
                 if (signal.aborted && cancellationNotice) {
-                    client.sendAgentMessage({ type: 'message', message: cancellationNotice });
+                    client.sendAgentMessage({ type: 'message', source: PEER_STATUS_MESSAGE_SOURCE, message: cancellationNotice });
                 }
             }
         };
@@ -753,10 +753,12 @@ function createHapiMcpServer(
             inputSchema: pingPeerInputSchema,
         }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }, extra?: PeerToolContext) => {
             logger.debug('[hapiMCP] ping_peer:', args.sessionIdPrefix);
-            const recordAcceptance = ({ sessionId, localId }: { sessionId: string; localId: string }) => {
-                extra?.setCancellationNotice?.(
-                    `The hub accepted message \`${localId}\` for [the peer](/sessions/${encodeURIComponent(sessionId)}). Check the peer chat before retrying.`
-                );
+            const recordSubmission = ({ sessionId, localId, acceptance }: NonNullable<PingPeerError['submission']>) => {
+                const peer = `[the peer](/sessions/${encodeURIComponent(sessionId)})`;
+                const status = acceptance === 'confirmed'
+                    ? `The hub accepted message \`${localId}\` for ${peer}.`
+                    : `Hub acceptance is unknown for message \`${localId}\` to ${peer}.`;
+                extra?.setCancellationNotice?.(`${status} Check the peer chat before retrying.`);
             };
             try {
                 const result = await pingPeer({
@@ -766,7 +768,7 @@ function createHapiMcpServer(
                     wake: args.wake === true,
                     signal: extra?.signal,
                 });
-                recordAcceptance(result);
+                recordSubmission({ ...result, acceptance: 'confirmed' });
                 const replyNote = await settleReply(args, result, extra?.signal);
                 return {
                     content: [
@@ -780,7 +782,7 @@ function createHapiMcpServer(
                     isError: false,
                 };
             } catch (error) {
-                if (error instanceof PingPeerError && error.accepted) recordAcceptance(error.accepted);
+                if (error instanceof PingPeerError && error.submission) recordSubmission(error.submission);
                 const message = error instanceof PingPeerError
                     ? error.message
                     : error instanceof Error

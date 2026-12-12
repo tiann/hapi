@@ -865,7 +865,7 @@ describe('pingPeer delivery modes', () => {
                     /Message accepted \(localId=ping-peer-.+\), but steer was not confirmed: .*Do not resend automatically/
                 )
                 await expect(submission).rejects.toMatchObject({
-                    accepted: { sessionId, localId: (http.post.mock.calls[1]![1] as { localId: string }).localId }
+                    submission: { acceptance: 'confirmed', sessionId, localId: (http.post.mock.calls[1]![1] as { localId: string }).localId }
                 })
             } else {
                 expect((await pingPeer({ ...options, deliveryMode })).delivery).toBe('accepted')

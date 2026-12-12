@@ -4,6 +4,8 @@ import { gfm } from 'micromark-extension-gfm'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from './modes'
 import { isObject } from './utils'
 
+export const PEER_STATUS_MESSAGE_SOURCE = 'hapi-peer-status' as const
+
 type RoleWrappedRecord = {
     role: string
     content: unknown
@@ -234,7 +236,7 @@ export function extractAssistantPlainText(content: unknown): string | null {
 
     if (content.type === 'codex') {
         const data = isObject(content.data) ? content.data : null
-        if (!data || data.type !== 'message') return null
+        if (!data || data.type !== 'message' || data.source === PEER_STATUS_MESSAGE_SOURCE) return null
         return typeof data.message === 'string' && data.message.length > 0
             ? data.message
             : null

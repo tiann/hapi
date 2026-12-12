@@ -8,6 +8,7 @@ type Poll = {
     thinking: boolean
     invoked: boolean
     reply?: string
+    peerStatus?: string
     /** Output of the turn a steered task joined, before the task was picked up. */
     earlier?: string
     replyAfterTask?: boolean
@@ -39,6 +40,10 @@ function hub(options: { polls?: Poll[]; scheduled?: string; canceled?: boolean; 
                 const after: any[] = []
                 if (c.earlier) before.push({ id: 'u0', localId: 'task-0', invoked: true, content: text('user', 'earlier task') }, { id: 'r0', content: text('agent', c.earlier) })
                 if (c.reply) (c.invoked || c.replyAfterTask ? after : before).push({ id: 'r', content: text('agent', c.reply) })
+                if (c.peerStatus) after.push({
+                    id: 'peer-status',
+                    content: { role: 'agent', content: { type: 'codex', data: { type: 'message', source: 'hapi-peer-status', message: c.peerStatus } } }
+                })
                 if (c.batched) after.unshift({ id: 'u1', localId: 'task-1b', batched: true, content: text('user', 'and this') })
                 if (c.later) after.push({ id: 'u2', localId: 'task-2', invoked: true, content: text('user', 'next task') }, { id: 'r2', content: text('agent', c.later) })
                 if (c.ready) after.push({ id: 'e', content: { role: 'agent', content: { type: 'event', data: { type: 'ready' } } } })
@@ -77,6 +82,11 @@ async function forwarded(polls: Poll[], scheduled?: string, canceled?: boolean, 
 
 describe('forwardPeerReply', () => {
     const done = (reply?: string): Poll => ({ thinking: false, invoked: true, reply, ready: true })
+
+    it.each(['The answer.', undefined])('does not forward a cancellation notice as the reply after %s', async (reply) => {
+        const poll = { ...done(reply), peerStatus: 'Check [the peer](/sessions/peer-2) before retrying.' }
+        expect(await forwarded([poll, poll])).toEqual(await forwarded([done(reply), done(reply)]))
+    })
 
     it.each([
         ['asks the Hub to apply its follow-up default', false, ['default']],

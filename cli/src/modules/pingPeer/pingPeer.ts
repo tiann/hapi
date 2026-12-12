@@ -40,13 +40,13 @@ export type PingPeerErrorCode =
 
 export class PingPeerError extends Error {
     readonly code: PingPeerErrorCode
-    readonly accepted?: Pick<PingPeerResult, 'sessionId' | 'localId'>
+    readonly submission?: Pick<PingPeerResult, 'sessionId' | 'localId'> & { acceptance: 'confirmed' | 'unknown' }
 
-    constructor(code: PingPeerErrorCode, message: string, accepted?: PingPeerError['accepted']) {
+    constructor(code: PingPeerErrorCode, message: string, submission?: PingPeerError['submission']) {
         super(message)
         this.name = 'PingPeerError'
         this.code = code
-        this.accepted = accepted
+        this.submission = submission
     }
 }
 
@@ -430,11 +430,12 @@ async function waitForPiReady(
     )
 }
 
-function unconfirmedSendError(localId: string, detail: string): PingPeerError {
+function unconfirmedSendError(sessionId: string, localId: string, detail: string): PingPeerError {
     return new PingPeerError(
         'send_failed',
         `Send not confirmed (localId=${localId}): ${detail}. ` +
-        'The message may have been accepted; inspect the target before retrying. Do not resend automatically.'
+        'The message may have been accepted; inspect the target before retrying. Do not resend automatically.',
+        { sessionId, localId, acceptance: 'unknown' }
     )
 }
 
@@ -464,7 +465,7 @@ async function sendMessage(
     ).catch((error: unknown) => {
         // A transport error (timeout, reset) cannot rule out hub acceptance, in any mode.
         const detail = error instanceof Error ? error.message : String(error)
-        throw unconfirmedSendError(localId, detail)
+        throw unconfirmedSendError(sessionId, localId, detail)
     })
     if (response.status >= 200 && response.status < 300 && response.data?.ok === true) {
         // HTTP success means hub-accepted, not proof the row is still queued:
@@ -511,7 +512,7 @@ async function sendMessage(
                 'send_failed',
                 `Message accepted (localId=${localId}), but steer was not confirmed: ${detail}. ` +
                 'It may remain queued or already be consumed; inspect the target before retrying. Do not resend automatically.',
-                { sessionId, localId }
+                { sessionId, localId, acceptance: 'confirmed' }
             )
         }
     }
@@ -521,7 +522,7 @@ async function sendMessage(
             ? response.data.code
             : `HTTP ${response.status}`
     if (deliveryMode === 'steer') {
-        throw unconfirmedSendError(localId, detail)
+        throw unconfirmedSendError(sessionId, localId, detail)
     }
     throw new PingPeerError('send_failed', `send failed: ${detail}`)
 }
