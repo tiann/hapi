@@ -545,6 +545,17 @@ class MentionsTest {
     }
 
     @Test
+    fun `Hermes mentions keep copied native sessions searchable by machine`() {
+        val pool = listOf("one", "two").map { machine ->
+            makeSession(id = machine, metadata = SessionSummaryMetadata(
+                path = "/work", name = "Peer $machine", machineId = machine, flavor = "hermes", agentSessionId = "shared",
+            ))
+        }
+        assertEquals(listOf("two"), Mentions.matchSessionsForMention(pool, "Peer two").map { it.id })
+        assertEquals(2, Mentions.matchSessionsForMention(pool, "Peer").size)
+    }
+
+    @Test
     fun `matchSessionsForMention keeps stable order for equal scores`() {
         val pool = listOf(
             makeSession(id = "first", updatedAt = 42, metadata = SessionSummaryMetadata(path = "/w/x", name = "alpha twin")),

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { ApiClient, ApiSessionClient } from '@/lib'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { AgentSessionBase } from '@/agent/sessionBase'
@@ -34,7 +35,8 @@ export class HermesSession extends AgentSessionBase<HermesMode> {
             sessionIdLabel: 'Hermes ACP',
             applySessionIdToMetadata: (metadata, sessionId) => ({
                 ...metadata,
-                hermesSessionId: sessionId
+                hermesSessionId: sessionId,
+                hermesModelsRevision: randomUUID()
             })
         })
         this.startedBy = opts.startedBy

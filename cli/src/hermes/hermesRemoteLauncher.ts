@@ -541,6 +541,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     if (isAcpIndeterminateError(error) || !backend.isTransportAlive()) {
                         this.backend = null
                         this.acpSessionId = null
+                        await this.permissionHandler?.cancelAll('Hermes disconnected')
                         this.permissionHandler = null
                         await backend.disconnect({ waitForTransport: true }).catch(() => {})
                     }

@@ -458,6 +458,31 @@ describe('HermesRemoteLauncher', () => {
         await runPromise
     })
 
+    it('clears outstanding approvals when the child exits with no follow-up queued', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        try {
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+            const backend = backendMockState.instances[0]
+            backend.prompt.mockImplementationOnce(async (_id, _content, _update, options) => {
+                options?.timing?.onSent?.()
+                backend.emitPermissionRequest({
+                    id: 'pending', sessionId: 'hermes-new-1', toolCallId: 'edit', title: 'Edit file',
+                    kind: 'edit', rawInput: {}, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }]
+                })
+                backend.markDead()
+                throw new Error('child exited')
+            })
+            session.queue.push('edit', { permissionMode: 'default' })
+            await vi.waitFor(() => expect(backend.disconnect).toHaveBeenCalledOnce())
+            expect(session.getAgentState().requests).toEqual({})
+            expect(session.getAgentState().completedRequests).toHaveProperty('pending')
+        } finally {
+            await session.kill()
+            await running
+        }
+    })
+
     it('auto-approves with allow_once in yolo mode so switching back never leaves standing grants', async () => {
         const session = createFakeSession({ permissionMode: 'yolo' })
         const launcher = new HermesRemoteLauncher(session as unknown as HermesSession)

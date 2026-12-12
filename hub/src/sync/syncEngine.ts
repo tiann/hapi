@@ -7143,8 +7143,9 @@ export class SyncEngine {
     }
 
     async listHermesModelsForSession(sessionId: string): Promise<RpcListHermesModelsResponse> {
+        const revision = this.getSession(sessionId)?.metadata?.hermesModelsRevision
         return await this.modelListCache.get(
-            `${sessionId}|hermes-models`,
+            `${sessionId}|hermes-models|${revision ?? ''}`,
             () => this.rpcGateway.listHermesModelsForSession(sessionId),
             SyncEngine.modelListCacheable
         ) as RpcListHermesModelsResponse
