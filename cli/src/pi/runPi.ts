@@ -475,10 +475,10 @@ export async function runPi(opts: {
         guard.resolve();
     };
 
-    const markPromptBoundarySettled = (): void => {
+    const markPromptBoundarySettled = (turnEnded = true): void => {
         // The turn ended even if a Stop owns the boundary; whichever way the
         // Stop finishes, its final pump posts the ready.
-        turnEndPending = true;
+        if (turnEnded) turnEndPending = true;
         if (activeAbortGuard) {
             activeAbortGuard.settled = true;
             maybeResolveAbortGuard();
@@ -689,7 +689,9 @@ export async function runPi(opts: {
                 activeAbortGuard.lifecycleMissingObserved = true;
                 return false;
             }
-            markPromptBoundarySettled();
+            // Only a guess that the prompt was command-only: slow preflight can
+            // still start the agent, whose own settlement then posts ready.
+            markPromptBoundarySettled(false);
             return true;
         },
     });

@@ -703,6 +703,34 @@ describe('Pi abort queue boundary', () => {
         await running;
     });
 
+    it('waits for a late agent_start instead of posting ready on the lifecycle-missing guess', async () => {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
+        await completeHistoryInitialization();
+        const answerEntries = entriesAnswerer();
+
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: unknown, localId: string) => void;
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'slow preflight' } }, 'slow-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'slow preflight' })));
+        const prompt = harness.sent.find((item) => (item as { type?: string }).type === 'prompt') as { id: string };
+        harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: true });
+        // Past the 1s lifecycle grace and its history read: the FIFO is released.
+        await new Promise((resolve) => setTimeout(resolve, 1_100));
+        await answerEntries();
+        await vi.waitFor(() => expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(['slow-id'], { clearQueuedThinkingGrace: true }));
+        expect(readyCount()).toBe(0);
+
+        harness.onEvent!({ type: 'agent_start' });
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        await answerEntries();
+        await vi.waitFor(() => expect(readyCount()).toBe(1));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
     it('does not post ready for a Stop with nothing running', async () => {
         const running = runPi({ workingDirectory: '/work' });
         await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
