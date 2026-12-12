@@ -494,8 +494,11 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   The chat history records your decision separately from the tool's result.
   An approved tool can still fail or be stopped before it finishes.
   If **Stop** interrupts `spawn_peer` after the hub creates a session, the
-  parent chat shows a link to that session and the delivery status of its
-  first message. If startup times out or the creation response is lost,
+  parent chat links to the session and shows the first message ID when
+  available. It distinguishes an unsent message, unknown hub acceptance,
+  confirmed acceptance, and a match in the transcript. A transcript match
+  alone does not mean the agent has processed the message.
+  If startup times out or the creation response is lost,
   HAPI warns that a peer may already exist. Check the session list before retrying.
   If **Stop** interrupts a `ping_peer` submission, the parent chat shows the
   message ID, a link to the peer, and whether the hub confirmed acceptance.

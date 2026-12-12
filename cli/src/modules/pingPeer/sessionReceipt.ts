@@ -98,8 +98,9 @@ export async function registerSessionReceipt(childSessionId: string, options: Re
     options.signal?.throwIfAborted()
     let jwt: string
     try {
-        jwt = await exchangeJwt(apiUrl, resolveAccessToken(options.accessToken), http)
+        jwt = await exchangeJwt(apiUrl, resolveAccessToken(options.accessToken), http, options.signal)
     } catch (error) {
+        options.signal?.throwIfAborted()
         throw new SessionReceiptError('auth_failed', error instanceof Error ? error.message : String(error))
     }
     let status = 0

@@ -147,6 +147,7 @@ export type ListPeerSessionsOptions = {
     apiUrl?: string
     accessToken?: string
     http?: AxiosInstance
+    signal?: AbortSignal
     limit?: number
     /** Hub sort before limit truncation. Peer discovery defaults to newest updatedAt. */
     order?: 'updatedAt'
@@ -250,6 +251,26 @@ export function authHeaders(jwt: string): Record<string, string> {
     })
 }
 
+export async function getPeerResource(
+    url: string,
+    jwt: string,
+    http: AxiosInstance,
+    options: { timeout: number; signal?: AbortSignal; params?: Record<string, number | string> }
+) {
+    const { signal } = options
+    signal?.throwIfAborted()
+    const response = await http.get(url, {
+        ...options,
+        headers: authHeaders(jwt),
+        validateStatus: () => true
+    }).catch((error: unknown) => {
+        signal?.throwIfAborted()
+        throw error
+    })
+    signal?.throwIfAborted()
+    return response
+}
+
 export function resolveSessionByPrefix(
     sessions: PingPeerSessionSummary[],
     prefix: string
@@ -284,7 +305,6 @@ async function listSessions(
     http: AxiosInstance,
     options: { limit?: number; order?: 'updatedAt'; activeOnly?: boolean; signal?: AbortSignal } = {}
 ): Promise<PingPeerSessionSummary[]> {
-    options.signal?.throwIfAborted()
     const params: Record<string, string | number> = {}
     if (options.limit !== undefined) {
         params.limit = options.limit
@@ -295,17 +315,11 @@ async function listSessions(
     if (options.activeOnly) {
         params.active = 'true'
     }
-    const response = await http.get(
-        `${apiUrl}/api/sessions`,
-        {
-            signal: options.signal,
-            headers: authHeaders(jwt),
-            // Omit params when unbounded so ping/inspect keep full-namespace resolution.
-            ...(Object.keys(params).length > 0 ? { params } : {}),
-            timeout: 15_000,
-            validateStatus: () => true
-        }
-    )
+    const response = await getPeerResource(`${apiUrl}/api/sessions`, jwt, http, {
+        signal: options.signal,
+        ...(Object.keys(params).length > 0 ? { params } : {}),
+        timeout: 15_000
+    })
     if (response.status < 200 || response.status >= 300) {
         const detail = typeof response.data?.error === 'string'
             ? response.data.error
@@ -334,20 +348,10 @@ async function getSession(
     http: AxiosInstance,
     signal?: AbortSignal
 ): Promise<PingPeerSessionSummary> {
-    signal?.throwIfAborted()
-    const response = await http.get(
-        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
-        {
-            signal,
-            headers: authHeaders(jwt),
-            timeout: 10_000,
-            validateStatus: () => true
-        }
-    ).catch((error: unknown) => {
-        signal?.throwIfAborted()
-        throw error
+    const response = await getPeerResource(`${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`, jwt, http, {
+        signal,
+        timeout: 10_000
     })
-    signal?.throwIfAborted()
     if (response.status < 200 || response.status >= 300 || !response.data?.session) {
         const detail = typeof response.data?.error === 'string'
             ? response.data.error
@@ -526,15 +530,12 @@ async function sendMessage(
 async function fetchMachineLabels(
     apiUrl: string,
     jwt: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    signal?: AbortSignal
 ): Promise<Map<string, string>> {
     const labels = new Map<string, string>()
     try {
-        const response = await http.get(`${apiUrl}/api/machines`, {
-            headers: authHeaders(jwt),
-            timeout: 10_000,
-            validateStatus: () => true
-        })
+        const response = await getPeerResource(`${apiUrl}/api/machines`, jwt, http, { signal, timeout: 10_000 })
         if (response.status < 200 || response.status >= 300) {
             return labels
         }
@@ -552,6 +553,7 @@ async function fetchMachineLabels(
             }
         }
     } catch {
+        signal?.throwIfAborted()
         // Unlabeled rows still carry the machine id prefix.
     }
     return labels
@@ -569,14 +571,16 @@ export async function listPeerSessions(
     const apiUrl = resolveApiUrl(options.apiUrl)
     const accessToken = resolveAccessToken(options.accessToken)
     const http = options.http ?? axios
-    const jwt = await exchangeJwt(apiUrl, accessToken, http)
+    const { signal } = options
+    const jwt = await exchangeJwt(apiUrl, accessToken, http, signal)
     const [sessions, machineLabels] = await Promise.all([
         listSessions(apiUrl, jwt, http, {
+            signal,
             limit: options.limit ?? 200,
             order: options.order ?? 'updatedAt',
             activeOnly: !options.includeInactive
         }),
-        fetchMachineLabels(apiUrl, jwt, http)
+        fetchMachineLabels(apiUrl, jwt, http, signal)
     ])
     return sessions.map((session) => ({
         ...session,
@@ -854,6 +858,7 @@ export function exitCodeForPingPeerError(error: PingPeerError): number {
 
 export type InspectPeerOptions = {
     sessionIdPrefix: string
+    signal?: AbortSignal
     /** Recent message page size (default 30, clamped 1..100). */
     messageLimit?: number
     apiUrl?: string
@@ -944,16 +949,16 @@ async function fetchSessionMessages(
     sessionId: string,
     limit: number,
     http: AxiosInstance,
-    watch = false,
-    after?: { at: number; seq: number }
+    { watch = false, after, signal }: { watch?: boolean; after?: { at: number; seq: number }; signal?: AbortSignal }
 ): Promise<{ messages: InspectPeerMessage[]; next: { at: number; seq: number } | null }> {
-    const response = await http.get(
+    const response = await getPeerResource(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
+        jwt,
+        http,
         {
-            headers: authHeaders(jwt),
+            signal,
             params: after ? { limit, afterAt: after.at, afterSeq: after.seq } : { limit },
-            timeout: 20_000,
-            validateStatus: () => true
+            timeout: 20_000
         }
     )
     if (response.status < 200 || response.status >= 300) {
@@ -1008,14 +1013,15 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
     const accessToken = resolveAccessToken(options.accessToken)
     const http = options.http ?? axios
 
-    const jwt = await exchangeJwt(apiUrl, accessToken, http)
-    const sessions = await listSessions(apiUrl, jwt, http)
+    const { signal } = options
+    const jwt = await exchangeJwt(apiUrl, accessToken, http, signal)
+    const sessions = await listSessions(apiUrl, jwt, http, { signal })
     const matched = resolveSessionByPrefix(sessions, prefix)
-    const live = await getSession(apiUrl, jwt, matched.id, http)
+    const live = await getSession(apiUrl, jwt, matched.id, http, signal)
     const meta = live.metadata ?? matched.metadata ?? null
     const [{ messages }, machineLabels] = await Promise.all([
-        fetchSessionMessages(apiUrl, jwt, matched.id, messageLimit, http),
-        fetchMachineLabels(apiUrl, jwt, http)
+        fetchSessionMessages(apiUrl, jwt, matched.id, messageLimit, http, { signal }),
+        fetchMachineLabels(apiUrl, jwt, http, signal)
     ])
 
     return {
@@ -1191,7 +1197,7 @@ async function fetchRowsAfter(
 ): Promise<InspectPeerMessage[]> {
     const rows: InspectPeerMessage[] = []
     for (let cursor: typeof after | null = after; cursor;) {
-        const page = await fetchSessionMessages(apiUrl, jwt, sessionId, ROWS_PAGE, http, true, cursor)
+        const page = await fetchSessionMessages(apiUrl, jwt, sessionId, ROWS_PAGE, http, { watch: true, after: cursor })
         rows.push(...page.messages)
         cursor = page.next
     }
@@ -1242,7 +1248,7 @@ export async function forwardPeerReply(options: ForwardPeerReplyOptions): Promis
             // Anchor once on the task row, then page forward from it. Queued rows are always on the latest
             // page; a consumed row sits at its invokedAt.
             if (!anchor) {
-                const { messages: latest } = await fetchSessionMessages(apiUrl, jwt, options.peerSessionId, 50, http, true)
+                const { messages: latest } = await fetchSessionMessages(apiUrl, jwt, options.peerSessionId, 50, http, { watch: true })
                 const row = latest.find((m) => m.localId === options.taskLocalId)
                 if (row?.createdAt != null) anchor = cursorBefore(row.createdAt)
             }

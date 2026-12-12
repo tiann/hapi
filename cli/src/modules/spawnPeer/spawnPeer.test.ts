@@ -125,6 +125,31 @@ describe('resolveSpawnPeerDirectory', () => {
 })
 
 describe('spawn cancellation', () => {
+    it.each(['auth', 'machines', 'hub-settings'])('interrupts the preflight %s request before spawning', async (stage) => {
+        const controller = new AbortController()
+        const interrupt = (config: { signal?: AbortSignal }) => {
+            controller.abort(new Error('turn stopped'))
+            if (config.signal?.aborted) throw new Error('HTTP request cancelled')
+            throw new Error('missing request signal')
+        }
+        const post = vi.fn(async (url: string, _body: unknown, config: { signal?: AbortSignal }) => {
+            if (!url.endsWith('/auth')) throw new Error(`unexpected POST ${url}`)
+            if (stage === 'auth') return interrupt(config)
+            return { status: 200, data: { token: 'jwt' } }
+        })
+        const get = vi.fn(async (_url: string, config: { signal?: AbortSignal }) => interrupt(config))
+        await expect(spawnPeer({
+            directory: '/tmp/project', message: 'work', machine: 'remote',
+            machineId: stage === 'machines' ? undefined : MACHINE_ID, localMachineId: 'other',
+            accessToken: 'tok', apiUrl: 'http://hub.test', http: { get, post } as never, signal: controller.signal
+        })).rejects.toThrow('turn stopped')
+        expect(post).toHaveBeenCalledOnce()
+        expect(post.mock.calls[0]![2].signal).toBe(controller.signal)
+        if (stage !== 'auth') {
+            expect(get).toHaveBeenCalledWith(`http://hub.test/api/${stage}`, expect.objectContaining({ signal: controller.signal }))
+        }
+    })
+
     it('keeps the child and reports an unsent remit when Stop interrupts the readiness GET', async () => {
         const controller = new AbortController()
         const post = vi.fn(async (url: string) => {
@@ -1073,7 +1098,11 @@ it('resolves relative directory against cwd (MCP session working directory)', as
             http: http as never
         })
 
-        expect(result).toEqual({ sessionId: SESSION_ID, name: SESSION_ID.slice(0, 8), flavor: 'claude' })
+        const attempted = http.post.mock.calls.find(([url]) => url.endsWith('/messages'))![1] as { localId: string }
+        expect(result).toEqual({
+            sessionId: SESSION_ID, name: SESSION_ID.slice(0, 8), flavor: 'claude', unconfirmedLocalId: attempted.localId
+        })
+        expect(result.localId).toBeUndefined()
     })
 
     it('does not report a requested name when rename failed and ping-peer threw', async () => {

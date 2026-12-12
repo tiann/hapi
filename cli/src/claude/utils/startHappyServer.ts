@@ -819,7 +819,8 @@ function createHapiMcpServer(
             replyVia?: PeerReplyVia
         }, extra?: PeerToolContext) => {
             logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
-            let child: SpawnPeerError['child'] | { sessionId: string; remit: 'delivered' };
+            let child: SpawnPeerError['child'];
+            let transcriptMatched = false;
             try {
                 const metadata = client.getMetadata()
                 const summaryMeta = toSessionSummaryMetadata(metadata)
@@ -846,7 +847,10 @@ function createHapiMcpServer(
                     requireParent: true,
                     signal: extra?.signal,
                 });
-                child = { sessionId: result.sessionId, remit: 'delivered' };
+                transcriptMatched = true;
+                child = result.localId
+                    ? { sessionId: result.sessionId, remit: 'accepted', localId: result.localId }
+                    : { sessionId: result.sessionId, remit: 'unconfirmed', localId: result.unconfirmedLocalId };
                 return {
                     content: [
                         {
@@ -879,11 +883,20 @@ function createHapiMcpServer(
                         'A peer may have been created. The first message was not sent. Check your session list before retrying.'
                     );
                 } else if (extra?.setCancellationNotice && child) {
-                    const status = {
-                        'not-sent': 'The first message was not sent.',
-                        unconfirmed: 'Delivery of the first message is unconfirmed.',
-                        delivered: 'The first message was delivered.'
-                    }[child.remit];
+                    let status: string;
+                    if (child.remit === 'not-sent') {
+                        status = 'The first message was not sent.';
+                    } else if (child.remit === 'accepted') {
+                        status = `The hub accepted the first message \`${child.localId}\`.`;
+                    } else {
+                        const id = child.localId ? ` \`${child.localId}\`` : '';
+                        status = `Hub acceptance is unknown for the first message${id}.`;
+                    }
+                    if (transcriptMatched) {
+                        status += ' Matching text was found in the transcript.';
+                    } else if (child.remit === 'accepted') {
+                        status += ' Its presence in the transcript is unverified.';
+                    }
                     extra.setCancellationNotice(
                         `Spawn stopped after creating [a peer](/sessions/${encodeURIComponent(child.sessionId)}). ${status} Inspect the peer before retrying.`
                     );
@@ -895,12 +908,13 @@ function createHapiMcpServer(
             description: INSPECT_PEER_TOOL_DESCRIPTION,
             title: 'Inspect Peer Session',
             inputSchema: inspectPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; messageLimit?: number }) => {
+        }, async (args: { sessionIdPrefix: string; messageLimit?: number }, extra?: PeerToolContext) => {
             logger.debug('[hapiMCP] inspect_peer:', args.sessionIdPrefix);
             try {
                 const result = await inspectPeer({
                     sessionIdPrefix: args.sessionIdPrefix,
                     messageLimit: args.messageLimit,
+                    signal: extra?.signal,
                 });
                 return {
                     content: [
@@ -934,7 +948,7 @@ function createHapiMcpServer(
             description: LIST_PEERS_TOOL_DESCRIPTION,
             title: 'List Peer Sessions',
             inputSchema: listPeersInputSchema,
-        }, async (args: { limit?: number; includeInactive?: boolean }) => {
+        }, async (args: { limit?: number; includeInactive?: boolean }, extra?: PeerToolContext) => {
             logger.debug('[hapiMCP] list_peers');
             try {
                 const limit = args.limit ?? 30;
@@ -942,6 +956,7 @@ function createHapiMcpServer(
                 const sessions = await listPeerSessions({
                     limit: peerListFetchLimit(limit, { excludeCaller: true }),
                     includeInactive,
+                    signal: extra?.signal,
                 });
                 const peerCount = sessions.filter((session) => session.id !== client.sessionId).length;
                 return {

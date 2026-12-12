@@ -346,7 +346,7 @@ describe('startHappyServer skill_lookup', () => {
                 name: 'inspect_peer',
                 arguments: { sessionIdPrefix: 'peer-id', messageLimit: 12 },
             }) as ToolResult
-            expect(inspect).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', messageLimit: 12 })
+            expect(inspect).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', messageLimit: 12, signal: expect.any(AbortSignal) })
             expect(format).toHaveBeenCalledOnce()
             expect(result.isError).toBe(false)
             expect(result.content?.[0]?.text).toBe('INSPECT REPORT')
@@ -361,7 +361,7 @@ describe('startHappyServer skill_lookup', () => {
         try {
             const mcp = await connect(false)
             await mcp.callTool({ name: 'list_peers', arguments: {} })
-            expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ includeInactive: false }))
+            expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ includeInactive: false, signal: expect.any(AbortSignal) }))
             await mcp.callTool({ name: 'list_peers', arguments: { includeInactive: true } })
             expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ includeInactive: true }))
         } finally {
@@ -1548,18 +1548,22 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
 
     it.each([
         ['spawn', 'created', 'was not sent'],
-        ['messages', 'created', 'is unconfirmed'],
+        ['messages', 'accepted', 'hub accepted the first message'],
+        ['messages', 'gateway timeout', 'acceptance is unknown'],
+        ['messages', 'rejected', 'was not sent'],
+        ['verification', 'accepted', 'hub accepted the first message'],
+        ['verification', 'lost acknowledgement', 'acceptance is unknown'],
         ['spawn', 'lost response', 'may have been created'],
         ['spawn', 'missing ID', 'may have been created'],
         ['spawn', 'runner timeout', 'may have been created'],
         ['spawn', 'runner upgrade needed', null],
         ['spawn', 'defaults unavailable', null],
         ['spawn', 'refused', null]
-    ] as const)('handles Stop during the %s POST with a %s outcome', async (stage, outcome, expected) => {
+    ] as const)('handles Stop during %s with a %s outcome', async (stage, outcome, expected) => {
         const childId = 'cccccccc-1111-1111-1111-111111111111'
         let release!: () => void
         const gate = new Promise<void>((resolve) => { release = resolve })
-        const post = vi.fn(async (url: string) => {
+        const post = vi.fn(async (url: string, body: { localId?: string; text?: string }) => {
             if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
             if (url.endsWith(`/${stage}`)) await gate
             if (url.endsWith('/spawn')) {
@@ -1571,10 +1575,25 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
                 if (outcome === 'refused') return { status: 200, data: { type: 'error', message: 'Refused', childStarted: false } }
                 return { status: 200, data: { type: 'success', sessionId: childId } }
             }
-            if (url.endsWith('/messages')) return { status: 200, data: { ok: true } }
+            if (url.endsWith('/messages') && body.localId) {
+                if (outcome === 'lost acknowledgement') throw new Error('lost acknowledgement')
+                if (outcome === 'gateway timeout') return { status: 504, data: {} }
+                if (outcome === 'rejected') return { status: 409, data: { error: 'inactive' } }
+                return { status: 200, data: { ok: true } }
+            }
             throw new Error(`unexpected POST ${url}`)
         })
-        const get = vi.fn(async () => ({ status: 200, data: { session: { id: childId, active: true, metadata: {} } } }))
+        const get = vi.fn(async (url: string) => {
+            if (url.endsWith('/messages')) {
+                await gate
+                if (outcome === 'lost acknowledgement') {
+                    const text = post.mock.calls.find(([target]) => target.endsWith('/messages'))![1].text
+                    return { status: 200, data: { messages: [{ content: { role: 'user', content: { text } } }] } }
+                }
+                return { status: 200, data: { messages: [] } }
+            }
+            return { status: 200, data: { session: { id: childId, active: true, metadata: {} } } }
+        })
         const spawn = peerSpawn.spawnPeer
         vi.spyOn(peerSpawn, 'spawnPeer').mockImplementation((options) => spawn({
             ...options, machineId: 'remote', localMachineId: 'local', hubPeerSpawnDefaults: null,
@@ -1596,7 +1615,9 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         await client.connect(authenticatedTransport(server))
         const call = client.callTool({ name: 'spawn_peer', arguments: { directory: '/repo', message: 'work' } }).catch(() => undefined)
         try {
-            await vi.waitFor(() => expect(post.mock.calls.some(([url]) => url.endsWith(`/${stage}`))).toBe(true))
+            await vi.waitFor(() => expect(stage === 'verification'
+                ? get.mock.calls.some(([url]) => url.endsWith('/messages'))
+                : post.mock.calls.some(([url]) => url.endsWith(`/${stage}`))).toBe(true))
             server.stop()
             stopServer = null
         } finally {
@@ -1616,8 +1637,15 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         const notice = sendAgentMessage.mock.calls[0]![0]
         expect(notice).toMatchObject({ type: 'message', source: 'hapi-peer-status' })
         expect(notice.message).toContain(expected)
-        if (outcome === 'created') expect(notice.message).toContain(`](/sessions/${childId})`)
-        else {
+        if (stage !== 'spawn' || outcome === 'created') {
+            expect(notice.message).toContain(`](/sessions/${childId})`)
+            if (stage !== 'spawn' && outcome !== 'rejected') {
+                const message = post.mock.calls.find(([url]) => url.endsWith('/messages'))![1]
+                expect(notice.message).toContain(message.localId)
+                expect(notice.message).not.toContain('was delivered')
+                if (outcome === 'accepted' || outcome === 'lost acknowledgement') expect(notice.message).toContain('transcript')
+            }
+        } else {
             expect(notice.message).not.toContain('/sessions/')
             expect(notice.message).toContain('before retrying')
         }
@@ -1859,7 +1887,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         expect(sessionClient.sendAgentMessage).toHaveBeenCalledWith({
             type: 'message', source: 'hapi-peer-status',
             message: expect.stringMatching(tool === 'spawn_peer'
-                ? /\/sessions\/peer-id\).*was delivered/
+                ? /\/sessions\/peer-id\).*msg-id.*transcript/
                 : /accepted.*msg-id.*\/sessions\/peer-id\)/i)
         })
     })

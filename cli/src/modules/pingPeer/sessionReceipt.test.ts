@@ -39,6 +39,24 @@ describe('registerSessionReceipt', () => {
         expect(http.post).toHaveBeenCalledOnce()
     })
 
+    it('interrupts stalled authentication and preserves the reason without posting a receipt', async () => {
+        const controller = new AbortController()
+        const post = vi.fn((_url: string, _body: unknown, config: { signal?: AbortSignal }) =>
+            new Promise<never>((_resolve, reject) => {
+                config.signal?.addEventListener('abort', () => reject(new Error('request cancelled')), { once: true })
+            }))
+        const settled = vi.fn()
+        const pending = registerSessionReceipt('child-1', {
+            ...options, http: { post } as never, signal: controller.signal
+        }).catch(settled)
+        expect(post).toHaveBeenCalledOnce()
+        controller.abort(new Error('user stopped the turn'))
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce(), { timeout: 500 })
+        await pending
+        expect(settled.mock.calls[0]![0]).toBe(controller.signal.reason)
+        expect(post).toHaveBeenCalledOnce()
+    })
+
     it('posts a turn_end receipt for the delivered message into the session the reply goes to', async () => {
         const http = createHttpMock((url, body) => {
             if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }

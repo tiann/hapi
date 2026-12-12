@@ -1102,6 +1102,33 @@ describe('formatPeerSessionsList', () => {
     })
 })
 
+describe('peer lookup cancellation', () => {
+    it.each([
+        ['list', 'sessions'],
+        ['list', 'machines'],
+        ['inspect', 'sessions'],
+        ['inspect', 'peer-id'],
+        ['inspect', 'messages'],
+        ['inspect', 'machines']
+    ])('interrupts %s during the %s request', async (tool, stage) => {
+        const controller = new AbortController()
+        const session = { id: 'peer-id', active: true }
+        const post = vi.fn(async () => ({ status: 200, data: { token: 'jwt' } }))
+        const get = vi.fn(async (url: string, config: { signal?: AbortSignal }) => {
+            if (url.endsWith(`/${stage}`)) {
+                controller.abort(new Error('turn stopped'))
+                if (config.signal?.aborted) throw new Error('HTTP request cancelled')
+            }
+            return { status: 200, data: { sessions: [session], session, messages: [], machines: [] } }
+        })
+        const options = { apiUrl: 'http://hub.test', accessToken: 'tok', http: { post, get } as never, signal: controller.signal }
+        const pending = tool === 'list' ? listPeerSessions(options) : inspectPeer({ ...options, sessionIdPrefix: session.id })
+        await expect(pending).rejects.toThrow('turn stopped')
+        expect(get.mock.calls.find(([url]) => url.endsWith(`/${stage}`))?.[1].signal).toBe(controller.signal)
+        expect(post).toHaveBeenCalledOnce()
+    })
+})
+
 describe('listPeerSessions auth failures', () => {
     it('hints at auth login and hub URL when JWT exchange fails', async () => {
         const { listPeerSessions, PingPeerError } = await import('./pingPeer')
