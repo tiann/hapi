@@ -1424,9 +1424,11 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
             sendClaudeSessionMessage: vi.fn()
         } as unknown as ApiSessionClient
 
+        const settled = vi.fn()
         const server = await startHappyServer(sessionClient, {
             enableLinkPr: true,
-            authorizeToolCall: async (toolName) => {
+            authorizeToolCall: async (toolName, _args, { onSettled }) => {
+                onSettled?.(() => settled(toolName))
                 const outcome = decisions.get(toolName)
                 if (outcome instanceof Error) throw outcome
                 return outcome ?? { approved: true }
@@ -1460,6 +1462,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         }) as ToolResult
         expect(allowed.isError).toBe(false)
         expect(inspectSpy).toHaveBeenCalledOnce()
+        expect(settled.mock.calls).toEqual([['inspect_peer'], ['link_pr'], ['inspect_peer']])
     })
 
     it('aborts the authorizer signal when the server stops while approval is pending', async () => {

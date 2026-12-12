@@ -184,6 +184,11 @@ struct PermissionStateRow: View {
     let permission: ToolPermission
     var horizontalInset: CGFloat = 12
 
+    var denialText: String {
+        let verdict = permission.decision == .abort ? String(localized: "✕ Aborted") : String(localized: "✕ Denied")
+        return verdict + (permission.reason.map { " · \($0)" } ?? "")
+    }
+
     var body: some View {
         Group {
             switch permission.status {
@@ -192,10 +197,7 @@ struct PermissionStateRow: View {
             case .approved:
                 PermissionLine(text: String(localized: "✓ Approved") + (permission.mode.map { " · \($0)" } ?? ""))
             case .denied:
-                PermissionLine(
-                    text: String(localized: "✕ Denied") + (permission.reason.map { " · \($0)" } ?? ""),
-                    isError: true
-                )
+                PermissionLine(text: denialText, isError: true)
             case .resolved:
                 PermissionLine(text: String(localized: "Resolved in Codex"))
             case .canceled:

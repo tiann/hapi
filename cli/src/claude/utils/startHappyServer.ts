@@ -112,7 +112,11 @@ export type HapiMcpToolApprovalResult =
 export type HapiMcpToolAuthorizer = (
     toolName: HapiMcpToolName,
     args: Record<string, unknown>,
-    context: { signal?: AbortSignal }
+    context: {
+        signal?: AbortSignal;
+        cancel?: () => void;
+        onSettled?: (cleanup: () => void) => void;
+    }
 ) => Promise<HapiMcpToolApprovalResult> | HapiMcpToolApprovalResult;
 
 type StartHappyServerOptions = {
@@ -203,13 +207,13 @@ type LinkPrMode = boolean | 'dynamic'
 
 function linkAbortSignals(
     ...signals: Array<AbortSignal | undefined>
-): { signal: AbortSignal; cleanup: () => void } {
+): { controller: AbortController; cleanup: () => void } {
     const controller = new AbortController();
     const active = signals.filter((signal): signal is AbortSignal => signal !== undefined);
     for (const signal of active) {
         if (signal.aborted) {
             controller.abort(signal.reason);
-            return { signal: controller.signal, cleanup: () => {} };
+            return { controller, cleanup: () => {} };
         }
     }
     const listeners = active.map((signal) => {
@@ -218,7 +222,7 @@ function linkAbortSignals(
         return () => signal.removeEventListener('abort', onAbort);
     });
     return {
-        signal: controller.signal,
+        controller,
         cleanup: () => {
             for (const remove of listeners) {
                 remove();
@@ -253,21 +257,27 @@ function createHapiMcpServer(
             return toolHandler;
         }
         return async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
-            const linked = linkAbortSignals(
+            const { controller, cleanup } = linkAbortSignals(
                 serverAbortSignal,
                 extra?.signal,
                 requestAbortStorage?.getStore()
             );
+            const { signal } = controller;
+            let onSettled: (() => void) | undefined;
             try {
                 try {
-                    if (linked.signal.aborted) {
+                    if (signal.aborted) {
                         return {
                             content: [{ type: 'text' as const, text: `Request cancelled before executing ${name}` }],
                             isError: true,
                         };
                     }
-                    const decision = await authorizeToolCall(name, args ?? {}, { signal: linked.signal });
-                    if (linked.signal.aborted) {
+                    const decision = await authorizeToolCall(name, args ?? {}, {
+                        signal,
+                        cancel: () => controller.abort(),
+                        onSettled: (callback) => { onSettled = callback; }
+                    });
+                    if (signal.aborted) {
                         return {
                             content: [{
                                 type: 'text' as const,
@@ -292,9 +302,10 @@ function createHapiMcpServer(
                         isError: true,
                     };
                 }
-                return await toolHandler(args, { ...extra, signal: linked.signal });
+                return await toolHandler(args, { ...extra, signal });
             } finally {
-                linked.cleanup();
+                cleanup();
+                onSettled?.();
             }
         };
     };

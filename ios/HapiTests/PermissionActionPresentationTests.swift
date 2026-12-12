@@ -182,6 +182,13 @@ final class PermissionActionPresentationTests: XCTestCase {
         XCTAssertFalse(PermissionActionOptions(flavor: "claude", toolName: tool, requestId: "hapi-mcp-123").canAbortBridge)
     }
 
+    func testBridgeVerdictDistinguishesAbortFromDeny() {
+        let aborted = ToolPermission(id: "hapi-mcp-123", status: .denied, reason: "Stopped", decision: .abort)
+        let denied = ToolPermission(id: "hapi-mcp-456", status: .denied, decision: .denied)
+        XCTAssertEqual(PermissionStateRow(permission: aborted).denialText, String(localized: "✕ Aborted") + " · Stopped")
+        XCTAssertEqual(PermissionStateRow(permission: denied).denialText, String(localized: "✕ Denied"))
+    }
+
     func testApprovalActionsHave44PointOuterTargetsAndNeverShiftWhenDisabled() {
         for theme in [HapiTheme.light, .dark, .oled] {
             for locale in ["en", "zh-Hans"] {
