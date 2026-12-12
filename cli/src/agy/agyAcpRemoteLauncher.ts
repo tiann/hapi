@@ -404,7 +404,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly reactivePollMs: number;
     private readonly reactiveTimings: AgyReactiveTimingConfig;
     private happyServer: HapiMcpBridge['server'] | null = null;
-    private bridgeState: { calls: Map<() => void, AgyTurn | null> } | null = null;
+    private bridgeState: { calls: Map<object, AgyTurn | null>; requests: AbortController } | null = null;
     private stoppedBackendRetirement: Promise<boolean> | null = null;
     private exposedHapiMcpTools: readonly HapiMcpToolName[] = getDefaultAgyHapiMcpTools();
     private acpMcpServers: McpServerStdio[] = [];
@@ -676,19 +676,19 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private async startMcpBridge(titleSync: AcpSessionTitleController): Promise<void> {
         const session = this.session;
-        const bridge = { calls: new Map<() => void, AgyTurn | null>() };
+        const bridge = { calls: new Map<object, AgyTurn | null>(), requests: new AbortController() };
         this.bridgeState = bridge;
         const { server: happyServer, mcpServers } = await this.buildMcpBridge(session.client, {
             onChangeTitle: () => titleSync.markManualTitle(),
             workingDirectory: session.path,
             skillLookup: { workingDirectory: session.path, flavor: 'agy' },
+            getToolCallSignal: () => bridge.requests.signal,
             authorizeToolCall: async (toolName, args, context) => {
                 if (bridge !== this.bridgeState) return { approved: false, reason: 'Antigravity bridge stopped' };
                 const owner = this.bridgeApprovalOwner();
-                const { cancel, onSettled } = context;
-                if (cancel && onSettled) {
-                    bridge.calls.set(cancel, owner);
-                    onSettled(() => bridge.calls.delete(cancel));
+                if (context.onSettled) {
+                    bridge.calls.set(context, owner);
+                    context.onSettled(() => bridge.calls.delete(context));
                 }
                 const result = await this.authorizeHapiMcpTool(toolName, args, context, owner);
                 return bridge === this.bridgeState || !result.approved
@@ -1049,7 +1049,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             {
                 signal: context.signal,
                 owner: owner ?? undefined,
-                onAbort: () => dispatch === this.lastUserDispatch ? this.cancelPromptForBridgeAbort(owner) : undefined
+                onAbort: () => !context.signal?.aborted && dispatch === this.lastUserDispatch
+                    ? this.cancelPromptForBridgeAbort(owner) : undefined
             }
         );
 
@@ -1882,7 +1883,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 else steer.hold();
             }
             turn.answerMain();
-            if (this.turn === turn) this.turn = null;
+            if (this.turn === turn) {
+                this.turn = null;
+                if (this.bridgeState?.requests.signal.aborted) this.bridgeState.requests = new AbortController();
+            }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
             this.turnPermissionMode = undefined;
             // agy's usage adds up every model call of a request, so it is not a
@@ -2728,12 +2732,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (this.stoppedBackendRetirement) return;
         const turn = this.turn;
         const wakeupAbort = this.reactiveWakeupAbort;
-        const calls = this.bridgeState?.calls;
+        const bridge = this.bridgeState;
         const hadPendingBridge = this.permissionHandler?.hasPendingBridgeApprovals() === true;
         // A foreground turn that has not yet dispatched to ACP (`sentAt === null`)
         // can still have an earlier autonomous wakeup running underneath it.
         const autonomousStop = opts.fromAutonomousBridgeAbort === true || turn?.internalWakeup === true
-            || Array.from(calls?.values() ?? []).some((owner) => !owner || owner !== turn)
+            || Array.from(bridge?.calls.values() ?? []).some((owner) => !owner || owner !== turn)
             || (!this.bridgeApprovalOwner() && (Boolean(wakeupAbort) || hadPendingBridge))
             || (turn?.sentAt === null && this.lastUserDispatch !== null);
         if (wakeupAbort) {
@@ -2766,7 +2770,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             await permissions?.cancelAll('User aborted');
         };
         if (!autonomousStop) {
-            for (const cancel of calls?.keys() ?? []) cancel();
+            if (bridge) {
+                bridge.requests.abort();
+                bridge.calls.clear();
+                if (!turn) bridge.requests = new AbortController();
+            }
             return cancelPrompt();
         }
         this.backendLost = true;
@@ -2883,7 +2891,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * paths call it and only the first one owns the server.
      */
     private stopMcpBridge(): void {
+        const bridge = this.bridgeState;
         this.bridgeState = null;
+        bridge?.requests.abort();
         const server = this.happyServer;
         if (!server) return;
         this.happyServer = null;

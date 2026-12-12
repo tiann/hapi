@@ -67,6 +67,7 @@ export interface HapiMcpBridgeOptions {
     enabledTools?: readonly HapiMcpToolName[];
     /** Optional server-side authorization gate evaluated before executing a tool call. */
     authorizeToolCall?: HapiMcpToolAuthorizer;
+    getToolCallSignal?: () => AbortSignal;
 }
 
 /**
@@ -102,6 +103,7 @@ export async function buildHapiMcpBridge(
         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
         skillLookup: options.skillLookup,
         ...(options.enabledTools ? { enabledTools: options.enabledTools } : {}),
+        ...(options.getToolCallSignal ? { getToolCallSignal: options.getToolCallSignal } : {}),
         ...(options.authorizeToolCall ? { authorizeToolCall: options.authorizeToolCall } : {})
     });
     // Stamp the hub row id so orphanReap can find MCP helpers after the agent

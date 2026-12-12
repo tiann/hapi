@@ -3,11 +3,47 @@ import { describe, expect, it } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { reduceChatBlocks } from '@/chat/reducer'
+import { buildVisibleChatBlocks } from '@/chat/toolGroups'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { SessionMetadataSummary } from '@/types/api'
 import { ToolCard } from './ToolCard'
 
+function message(seq: number, data: unknown) {
+    const normalized = normalizeDecryptedMessage({
+        id: `message-${seq}`, localId: null, seq, createdAt: 100 + seq,
+        content: { role: 'agent', content: { type: 'codex', data } }
+    })
+    if (!normalized) throw new Error('Missing tool message')
+    return normalized
+}
+
 describe('Antigravity bridge approval history', () => {
+    it('shows an approval separately from a failed link_pr execution', () => {
+        const requestId = 'hapi-mcp-approval'
+        const tool = 'mcp__hapi__link_pr'
+        const input = { url: 'https://github.com/tiann/hapi/pull/2849' }
+        const { blocks } = reduceChatBlocks([
+            message(1, { type: 'tool-call-result', callId: requestId, output: { tool, approval: 'approved' }, is_error: false }),
+            message(2, { type: 'tool-call', name: tool, callId: 'native', input }),
+            message(3, { type: 'tool-call-result', callId: 'native', output: 'Link failed', is_error: true })
+        ], {
+            completedRequests: {
+                [requestId]: { tool, arguments: input, status: 'approved', decision: 'approved', completedAt: 101 }
+            }
+        })
+        const { container } = render(<I18nProvider>
+            {blocks.map(block => block.kind === 'tool-call' && (
+                <ToolCard key={block.id} api={{} as ApiClient} sessionId="session-1" metadata={{ flavor: 'agy' } as SessionMetadataSummary}
+                    terminalToolDisplayMode="compact" disabled={false} onDone={() => {}} block={block} />
+            ))}
+        </I18nProvider>)
+        expect(screen.getByText('Approved')).toBeVisible()
+        expect(container.querySelector('.text-emerald-600')).toBeNull()
+        expect(container.querySelector('[data-hapi-source-message-id="tool-call:native"] .text-red-600')).toBeVisible()
+        expect(buildVisibleChatBlocks(blocks, { hasMoreMessages: false }).map(block => block.kind))
+            .toEqual(['tool-call', 'tool-call'])
+    })
+
     it.each([
         ['denied', 'Rejected'],
         ['abort', 'Aborted'],
@@ -18,20 +54,10 @@ describe('Antigravity bridge approval history', () => {
         const approved = decision === 'approved_for_session'
         const pending = reduceChatBlocks([], { requests: { [requestId]: request } })
         expect(pending.blocks).toMatchObject([{ id: requestId, tool: { permission: { status: 'pending' } } }])
-        const result = normalizeDecryptedMessage({
-            id: 'verdict', localId: null, seq: 1, createdAt: 200,
-            content: {
-                role: 'agent',
-                content: {
-                    type: 'codex',
-                    data: {
-                        type: 'tool-call-result', callId: requestId, output: { tool: request.tool, approval: decision },
-                        is_error: !approved
-                    }
-                }
-            }
+        const result = message(1, {
+            type: 'tool-call-result', callId: requestId, output: { tool: request.tool, approval: decision },
+            is_error: !approved
         })
-        if (!result) throw new Error('Missing bridge result')
         const { blocks } = reduceChatBlocks([result], {
             completedRequests: {
                 [requestId]: { ...request, decision, status: approved ? 'approved' : 'denied', completedAt: 200 }

@@ -68,7 +68,7 @@ struct ToolCallBlockView: View {
     private func headerRow(_ presentation: ToolCardPresentation) -> some View {
         ToolSummaryRow(
             presentation: presentation, state: block.tool.state,
-            showsStatus: block.tool.state != .pending || block.tool.permission?.status != .pending
+            showsStatus: !block.tool.isHapiBridgeDecision && (block.tool.state != .pending || block.tool.permission?.status != .pending)
         ) { openTool?(block) }
             .accessibilityHint(opensToolProcess(block)
                 ? String(localized: "View agent process") : String(localized: "View tool details"))

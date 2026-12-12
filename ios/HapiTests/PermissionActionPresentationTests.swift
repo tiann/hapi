@@ -189,6 +189,14 @@ final class PermissionActionPresentationTests: XCTestCase {
         XCTAssertEqual(PermissionStateRow(permission: denied).denialText, String(localized: "✕ Denied"))
     }
 
+    func testBridgeDecisionIsSeparateFromNativeExecution() {
+        let approval = ToolPermission(id: "hapi-mcp-123", status: .approved, decision: .approved)
+        var tool = ChatToolCall(id: approval.id, name: "mcp__hapi__link_pr", state: .completed, createdAt: 1, permission: approval)
+        XCTAssertTrue(tool.isHapiBridgeDecision)
+        tool.id = "native"
+        XCTAssertFalse(tool.isHapiBridgeDecision)
+    }
+
     func testApprovalActionsHave44PointOuterTargetsAndNeverShiftWhenDisabled() {
         for theme in [HapiTheme.light, .dark, .oled] {
             for locale in ["en", "zh-Hans"] {

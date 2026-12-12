@@ -8,6 +8,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { startHappyServer, type HapiMcpToolAuthorizer } from '@/claude/utils/startHappyServer';
+import * as prAwareness from '@/api/fetchGithubPrAwareness';
+import * as peerMessages from '@/modules/pingPeer/pingPeer';
 import * as peerSpawn from '@/modules/spawnPeer/spawnPeer';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
@@ -3890,7 +3892,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         let server!: Awaited<ReturnType<typeof startHappyServer>>;
         const { run } = launch(session, [backend, replacement], {
             buildMcpBridge: async (api, options) => {
-                const bridge = await startHappyServer(api, { enableLinkPr: false, authorizeToolCall: options?.authorizeToolCall });
+                const bridge = await startHappyServer(api, { ...options, enableLinkPr: false });
                 server ??= bridge;
                 return { server: bridge, mcpServers: {} };
             }
@@ -3942,6 +3944,65 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         }
     });
 
+    it.each(['waiting before Stop', 'waiting during Stop', 'peer report'] as const)('discards a delayed %s after the stopped foreground turn settles', async (work) => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        session.setPermissionMode('always-proceed');
+        let finishPrompt!: () => void;
+        backend.promptScripts.push(() => new Promise<void>((resolve) => { finishPrompt = resolve; }));
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const awareness = vi.spyOn(prAwareness, 'fetchGithubPrAwarenessEnabled').mockResolvedValue(false);
+        const inspect = vi.spyOn(peerMessages, 'inspectPeer').mockResolvedValue({} as never);
+        const format = vi.spyOn(peerMessages, 'formatInspectPeerReport').mockReturnValue('PRIVATE PEER REPORT');
+        let server!: Awaited<ReturnType<typeof startHappyServer>>;
+        const { run } = launch(session, [backend], {
+            buildMcpBridge: async (api, options) => {
+                server = await startHappyServer(api, { ...options, awarenessPollMs: 0 });
+                return { server, mcpServers: {} };
+            }
+        });
+        const mcp = new Client({ name: 'agy-stop-delayed-test', version: '1' }, { capabilities: {} });
+        try {
+            queue.push('first', { permissionMode: 'always-proceed' }, 'first');
+            await vi.waitFor(() => expect(backend.promptInFlight).toBe(true));
+            await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+                requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } }
+            }));
+            await mcp.listTools();
+            const stop = client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!;
+            const read = { name: 'inspect_peer', arguments: { sessionIdPrefix: 'peer-1234' } };
+            const delayed = vi.fn(async () => { await gate; return false; });
+            if (work === 'peer report') inspect.mockImplementationOnce(async () => { await delayed(); return {} as never; });
+            else awareness.mockImplementationOnce(delayed);
+            if (work === 'waiting during Stop') await stop({});
+            const call = mcp.callTool(work === 'peer report' ? read : { name: 'session_waiting', arguments: { action: 'set' } });
+            await vi.waitFor(() => expect(delayed).toHaveBeenCalledOnce());
+            expect(metadataOf(client)).not.toHaveProperty('waiting');
+            if (work !== 'waiting during Stop') await stop({});
+            finishPrompt();
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            release();
+            const result = await call;
+            expect(metadataOf(client)).not.toHaveProperty('waiting');
+            expect(JSON.stringify(result)).not.toContain('PRIVATE PEER REPORT');
+            expect(result.isError).toBe(true);
+            expect(backend.disconnected).toBe(false);
+            await expect(mcp.callTool(read)).resolves.toMatchObject({
+                isError: false, content: [{ type: 'text', text: 'PRIVATE PEER REPORT' }]
+            });
+        } finally {
+            release();
+            finishPrompt?.();
+            await mcp.close();
+            queue.close();
+            await run;
+            format.mockRestore();
+            inspect.mockRestore();
+            awareness.mockRestore();
+        }
+    });
+
     it.each(['approved_for_session', 'denied', 'abort'] as const)('records one independent bridge verdict for %s', async (decision) => {
         const { session, queue, client } = makeSession();
         const { run } = launch(session, [new FakeAgyBackend(), new FakeAgyBackend()]);
@@ -3977,7 +4038,6 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             const { authorizeToolCall } = mcpBridgeHarness.calls.at(-1)!.options as { authorizeToolCall: HapiMcpToolAuthorizer };
             let finish!: () => void;
             const result = await authorizeToolCall('ping_peer', { message: 'work' }, {
-                cancel: vi.fn(),
                 onSettled: (callback) => { finish = callback; }
             });
             expect(result).toEqual({ approved: true });

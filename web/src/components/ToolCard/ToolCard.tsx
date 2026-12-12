@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { CodeBlock } from '@/components/CodeBlock'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { PermissionFooter, permissionFooterContent } from '@/components/ToolCard/PermissionFooter'
+import { formatPermissionSummary, PermissionFooter, permissionFooterContent } from '@/components/ToolCard/PermissionFooter'
 import { CodexPlanFooter } from '@/components/ToolCard/CodexPlanFooter'
 import { AskUserQuestionFooter } from '@/components/ToolCard/AskUserQuestionFooter'
 import { RequestUserInputFooter } from '@/components/ToolCard/RequestUserInputFooter'
@@ -19,7 +19,7 @@ import { getToolResultViewComponent } from '@/components/ToolCard/views/_results
 import { formatTaskChildLabel, TaskStateIcon } from '@/components/ToolCard/helpers'
 import { toolDurationMs } from '@/components/ToolCard/toolDuration'
 import { formatDuration, formatMessageTimestampTitle } from '@/chat/presentation'
-import { getToolGroupActionKind, isTerminalToolBlock } from '@/chat/toolGroups'
+import { getToolGroupActionKind, isHapiBridgeDecision, isTerminalToolBlock } from '@/chat/toolGroups'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
@@ -413,6 +413,7 @@ export function ToolDetailDialogContent(props: {
     const FullToolView = getToolFullViewComponent(toolName)
     const ResultToolView = getToolResultViewComponent(toolName, props.block)
     const permission = props.block.tool.permission
+    const bridgeDecision = isHapiBridgeDecision(props.block.tool)
     const isAskUserQuestion = isAskUserQuestionToolName(toolName)
     const isRequestUserInput = isRequestUserInputToolName(toolName)
     const isQuestionTool = isAskUserQuestion || isRequestUserInput
@@ -421,7 +422,9 @@ export function ToolDetailDialogContent(props: {
         && Object.keys(permission.answers).length > 0
     return (
         <div className="mt-3 flex max-h-[75vh] flex-col gap-4 overflow-auto">
-            <ToolTimingDetails block={props.block} />
+            {bridgeDecision && permission
+                ? <div>{formatPermissionSummary(permission, toolName, props.block.tool.input, true, t)}</div>
+                : <ToolTimingDetails block={props.block} />}
             <div>
                 <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">
                     {isQuestionToolWithAnswers ? t('tool.questionsAnswers') : t('tool.input')}
@@ -433,7 +436,7 @@ export function ToolDetailDialogContent(props: {
                 )}
             </div>
             <TraceSection block={props.block} metadata={props.metadata} />
-            {!isQuestionToolWithAnswers ? (
+            {!isQuestionToolWithAnswers && !bridgeDecision ? (
                 <div>
                     <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">{t('tool.result')}</div>
                     <ResultToolView block={props.block} metadata={props.metadata} surface="dialog" />
@@ -467,7 +470,8 @@ function ToolCardInner(props: ToolCardProps) {
     ])
 
     const toolName = props.block.tool.name
-    const toolTitle = presentation.title
+    const bridgeDecision = isHapiBridgeDecision(props.block.tool)
+    const toolTitle = bridgeDecision ? `${t('toast.permission.title')} · ${presentation.title}` : presentation.title
     const subtitle = presentation.subtitle ?? props.block.tool.description
     const taskSummary = renderTaskSummary(props.block, props.metadata, t)
     const subagentModel = isSubagentToolName(toolName)
@@ -476,7 +480,7 @@ function ToolCardInner(props: ToolCardProps) {
     const isCodexAgentCard = toolName === 'CodexAgent'
     const isTerminalTool = isTerminalToolBlock(props.block)
     const useCompactTerminalCard = shouldUseCompactTerminalToolCard(toolName, props.terminalToolDisplayMode, isTerminalTool)
-    const showInline = shouldShowInlineToolCardBody(toolName, presentation.minimal, props.terminalToolDisplayMode, isTerminalTool)
+    const showInline = !bridgeDecision && shouldShowInlineToolCardBody(toolName, presentation.minimal, props.terminalToolDisplayMode, isTerminalTool)
     const CompactToolView = showInline ? getToolViewComponent(toolName, props.block.tool) : null
     const compactViewOwnsInteractions = toolName === 'CodexDiff'
     const ResultToolView = getToolResultViewComponent(toolName, props.block)
@@ -538,7 +542,7 @@ function ToolCardInner(props: ToolCardProps) {
                 'flex shrink-0 items-center gap-2 self-center text-[var(--app-hint)]',
                 subtitle ? '-translate-y-0.5' : null
             )}>
-                <ToolCardTimingSummary tool={props.block.tool} />
+                {!bridgeDecision && <ToolCardTimingSummary tool={props.block.tool} />}
                 {subagentModel ? (
                     <span
                         className="inline-block max-w-28 truncate rounded-full bg-[var(--app-subtle-bg)] px-1.5 py-px font-mono text-[10px] leading-tight text-[var(--app-hint)] sm:max-w-40"
@@ -547,9 +551,9 @@ function ToolCardInner(props: ToolCardProps) {
                         {subagentModel}
                     </span>
                 ) : null}
-                <span className={stateColor}>
+                {!bridgeDecision && <span className={stateColor}>
                     <ToolStatusIcon state={props.block.tool.state} />
-                </span>
+                </span>}
                 <span className="text-[var(--app-hint)]">
                     <DetailsIcon />
                 </span>

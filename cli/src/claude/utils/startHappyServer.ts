@@ -114,7 +114,6 @@ export type HapiMcpToolAuthorizer = (
     args: Record<string, unknown>,
     context: {
         signal?: AbortSignal;
-        cancel?: () => void;
         onSettled?: (cleanup: () => void) => void;
     }
 ) => Promise<HapiMcpToolApprovalResult> | HapiMcpToolApprovalResult;
@@ -161,6 +160,7 @@ type StartHappyServerOptions = {
      * may invoke MCP tools without sending an ACP permission request first.
      */
     authorizeToolCall?: HapiMcpToolAuthorizer;
+    getToolCallSignal?: () => AbortSignal;
 };
 
 /**
@@ -205,31 +205,7 @@ export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
 
 type LinkPrMode = boolean | 'dynamic'
 
-function linkAbortSignals(
-    ...signals: Array<AbortSignal | undefined>
-): { controller: AbortController; cleanup: () => void } {
-    const controller = new AbortController();
-    const active = signals.filter((signal): signal is AbortSignal => signal !== undefined);
-    for (const signal of active) {
-        if (signal.aborted) {
-            controller.abort(signal.reason);
-            return { controller, cleanup: () => {} };
-        }
-    }
-    const listeners = active.map((signal) => {
-        const onAbort = () => controller.abort(signal.reason);
-        signal.addEventListener('abort', onAbort, { once: true });
-        return () => signal.removeEventListener('abort', onAbort);
-    });
-    return {
-        controller,
-        cleanup: () => {
-            for (const remove of listeners) {
-                remove();
-            }
-        }
-    };
-}
+type McpRequestSignals = { disconnect: AbortSignal; turn?: AbortSignal };
 
 function createHapiMcpServer(
     client: ApiSessionClient,
@@ -247,7 +223,7 @@ function createHapiMcpServer(
     onChangeTitle?: StartHappyServerOptions['onChangeTitle'],
     authorizeToolCall?: HapiMcpToolAuthorizer,
     serverAbortSignal?: AbortSignal,
-    requestAbortStorage?: AsyncLocalStorage<AbortSignal>
+    requestAbortStorage?: AsyncLocalStorage<McpRequestSignals>
 ): {
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
@@ -257,37 +233,25 @@ function createHapiMcpServer(
             return toolHandler;
         }
         return async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
-            const { controller, cleanup } = linkAbortSignals(
-                serverAbortSignal,
-                extra?.signal,
-                requestAbortStorage?.getStore()
-            );
-            const { signal } = controller;
+            const request = requestAbortStorage?.getStore();
+            const signal = AbortSignal.any([serverAbortSignal, extra?.signal, request?.disconnect, request?.turn]
+                .filter((source): source is AbortSignal => source !== undefined));
+            const cancelled = (reason?: string) => ({
+                content: [{
+                    type: 'text' as const,
+                    text: reason?.trim() || (request?.turn?.aborted ? 'Turn aborted' : `Request cancelled for ${name}`)
+                }],
+                isError: true
+            });
             let onSettled: (() => void) | undefined;
             try {
                 try {
-                    if (signal.aborted) {
-                        return {
-                            content: [{ type: 'text' as const, text: `Request cancelled before executing ${name}` }],
-                            isError: true,
-                        };
-                    }
+                    if (signal.aborted) return cancelled();
                     const decision = await authorizeToolCall(name, args ?? {}, {
                         signal,
-                        cancel: () => controller.abort(),
                         onSettled: (callback) => { onSettled = callback; }
                     });
-                    if (signal.aborted) {
-                        return {
-                            content: [{
-                                type: 'text' as const,
-                                text: decision.approved
-                                    ? `Request cancelled before executing ${name}`
-                                    : (decision.reason?.trim() || `Request cancelled before executing ${name}`),
-                            }],
-                            isError: true,
-                        };
-                    }
+                    if (signal.aborted) return cancelled(decision.approved ? undefined : decision.reason);
                     if (!decision.approved) {
                         return {
                             content: [{ type: 'text' as const, text: decision.reason?.trim() || `Permission denied for ${name}` }],
@@ -302,9 +266,12 @@ function createHapiMcpServer(
                         isError: true,
                     };
                 }
-                return await toolHandler(args, { ...extra, signal });
+                const result = await toolHandler(args, { ...extra, signal });
+                return signal.aborted ? cancelled() : result;
+            } catch (error) {
+                if (signal.aborted) return cancelled();
+                throw error;
             } finally {
-                cleanup();
                 onSettled?.();
             }
         };
@@ -1065,7 +1032,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
     const serverAbortController = new AbortController();
-    const requestAbortStorage = new AsyncLocalStorage<AbortSignal>();
+    const requestAbortStorage = new AsyncLocalStorage<McpRequestSignals>();
 
     const syncLinkPrVisibility = async (): Promise<void> => {
         if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
@@ -1122,6 +1089,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             }
         }
         const httpAbortController = new AbortController();
+        const signals = { disconnect: httpAbortController.signal, turn: options.getToolCallSignal?.() };
         const onResponseClose = () => {
             if (!res.writableEnded) {
                 httpAbortController.abort(new Error('HTTP client disconnected'));
@@ -1147,7 +1115,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
                 return;
             }
 
-            await requestAbortStorage.run(httpAbortController.signal, async () => {
+            await requestAbortStorage.run(signals, async () => {
                 await transport.handleRequest(req, res);
             });
         } catch (error) {

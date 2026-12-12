@@ -27,7 +27,7 @@ function isAgyBridge(permission: ToolPermission, flavor?: string | null): boolea
     return flavor === 'agy' && permission.id.startsWith('hapi-mcp-')
 }
 
-function formatPermissionSummary(permission: ToolPermission, toolName: string, toolInput: unknown, decision: boolean, t: (key: string) => string): string {
+export function formatPermissionSummary(permission: ToolPermission, toolName: string, toolInput: unknown, decision: boolean, t: (key: string) => string): string {
     if (toolName === 'CursorAskQuestion' && permission.status === 'denied' && permission.reason === 'Skipped') return t('tool.questionSkipped')
     if (permission.status === 'resolved') return t('tool.resolved')
     if (permission.status === 'pending') return t('tool.waitingForApproval')

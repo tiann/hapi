@@ -1,6 +1,9 @@
 package app.hapi.companion.feature.chat.permissions
 
+import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.chat.ToolPermission
+import app.hapi.protocol.chat.ToolState
+import app.hapi.protocol.chat.isHapiBridgeDecision
 import app.hapi.protocol.wire.HapiJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,6 +13,17 @@ import kotlin.test.assertTrue
 
 /** [PermissionVerdicts] vs `web PermissionFooter.tsx formatPermissionSummary`. */
 class PermissionVerdictTest {
+    @Test
+    fun separatesBridgeDecisionsFromNativeExecution() {
+        val approval = permission("approved", decision = "approved").copy(id = "hapi-mcp-123")
+        val tool = ChatToolCall(
+            id = approval.id, name = "mcp__hapi__link_pr", state = ToolState.COMPLETED,
+            input = null, description = null, createdAt = 1L, permission = approval,
+        )
+        assertTrue(tool.isHapiBridgeDecision)
+        assertFalse(tool.copy(id = "native").isHapiBridgeDecision)
+    }
+
     private fun permission(
         status: String,
         reason: String? = null,

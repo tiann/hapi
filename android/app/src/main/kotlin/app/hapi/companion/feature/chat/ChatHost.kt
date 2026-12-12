@@ -376,7 +376,7 @@ private fun ToolReader(
                 item("notice") { InspectionNotice(inspected.stale) }
                 item("body") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ToolInspectorHeader(presentation, tool.name, tool.state, path?.let { displayToolPath(it, basePath) })
+                        ToolInspectorHeader(presentation, tool.name, tool.state.takeUnless { tool.isHapiBridgeDecision }, path?.let { displayToolPath(it, basePath) })
                         if (path != null && name in setOf("Edit", "MultiEdit", "Write", "NotebookEdit")) {
                             OutlinedButton(
                                 onClick = { openFile(path, null) },
@@ -410,7 +410,7 @@ private fun ToolReader(
  * raw tool name beneath, a labelled status, and a selectable workspace path.
  */
 @Composable
-private fun ToolInspectorHeader(presentation: ToolCardPresentation, rawName: String, state: String, path: String?) {
+private fun ToolInspectorHeader(presentation: ToolCardPresentation, rawName: String, state: String?, path: String?) {
     val secondary = MaterialTheme.hapi.textSecondary
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.Top) {
@@ -427,7 +427,7 @@ private fun ToolInspectorHeader(presentation: ToolCardPresentation, rawName: Str
                 }
             }
         }
-        Row(
+        if (state != null) Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.padding(start = 30.dp),

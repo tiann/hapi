@@ -193,8 +193,12 @@ private fun summarizeToolGroup(tools: List<ToolCallBlock>): ToolGroupSummary {
     )
 }
 
+val ChatToolCall.isHapiBridgeDecision: Boolean
+    get() = id.startsWith("hapi-mcp-") && permission?.id == id && permission.status != "pending"
+
 private fun isInteractiveToolBlock(block: ToolCallBlock): Boolean =
     INTERACTIVE_TOOL_NAMES.contains(block.tool.name)
+        || block.tool.isHapiBridgeDecision
         || block.tool.permission?.status == "pending"
         || isAskUserQuestionToolName(block.tool.name)
         || isRequestUserInputToolName(block.tool.name)
