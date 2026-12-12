@@ -9,7 +9,10 @@ const harness = vi.hoisted(() => {
         updateMetadata: vi.fn(),
         getMetadata: vi.fn(() => ({})),
         onUserMessage: vi.fn(),
-        onCancelQueuedMessage: vi.fn()
+        onCancelQueuedMessage: vi.fn(),
+        sendSessionDeath: vi.fn(),
+        flush: vi.fn(async () => true),
+        close: vi.fn(async () => {})
     }
     const lifecycleOptions: { stopKeepAlive?: () => void; onBeforeClose?: () => void | Promise<void> } = {}
     const lifecycle = {
@@ -29,14 +32,15 @@ const harness = vi.hoisted(() => {
         bootstrapExistingSession: vi.fn(),
         bootstrapSession: vi.fn(),
         setControlledByUser: vi.fn(),
-        createRunnerLifecycle: vi.fn((options: typeof lifecycleOptions) => {
+        createRunnerLifecycle: vi.fn((options: typeof lifecycleOptions): ReturnType<typeof import('@/agent/runnerLifecycle').createRunnerLifecycle> => {
             lifecycleOptions.stopKeepAlive = options.stopKeepAlive
             lifecycleOptions.onBeforeClose = options.onBeforeClose
-            return lifecycle
+            return lifecycle as unknown as ReturnType<typeof import('@/agent/runnerLifecycle').createRunnerLifecycle>
         }),
         registerKillSessionHandler: vi.fn(),
         registerSessionConfigRpc: vi.fn(),
         launcherLaunch: vi.fn(async () => {}),
+        launcherClose: vi.fn(async () => {}),
         launcherConstructor: vi.fn()
     }
 })
@@ -72,6 +76,10 @@ vi.mock('./dshRemoteLauncher', () => ({
         }
 
         async kill(): Promise<void> {}
+
+        async close(): Promise<void> {
+            await harness.launcherClose()
+        }
     }
 }))
 
@@ -88,10 +96,14 @@ describe('runDsh', () => {
         harness.createRunnerLifecycle.mockClear()
         harness.registerKillSessionHandler.mockClear()
         harness.registerSessionConfigRpc.mockClear()
-        harness.launcherLaunch.mockClear()
+        harness.launcherLaunch.mockReset().mockResolvedValue(undefined)
+        harness.launcherClose.mockReset().mockResolvedValue(undefined)
         harness.launcherConstructor.mockClear()
         harness.session.updateMetadata.mockClear()
         harness.session.getMetadata.mockReturnValue({})
+        harness.session.sendSessionDeath.mockClear()
+        harness.session.flush.mockClear()
+        harness.session.close.mockClear()
         harness.bootstrapExistingSession.mockResolvedValue({
             api: {},
             session: harness.session,
@@ -107,6 +119,57 @@ describe('runDsh', () => {
             sessionInfo: { id: 'hapi-session-fresh', metadata: {} },
             machineId: 'm1'
         })
+    })
+
+    async function useRealLifecycle() {
+        const { createRunnerLifecycle } = await vi.importActual<typeof import('@/agent/runnerLifecycle')>('@/agent/runnerLifecycle')
+        let lifecycle!: ReturnType<typeof createRunnerLifecycle>
+        harness.createRunnerLifecycle.mockImplementationOnce(options => {
+            lifecycle = createRunnerLifecycle({ ...options, session: harness.session as never, logTag: 'dsh' })
+            return lifecycle
+        })
+        return () => lifecycle
+    }
+
+    it('emits terminated when lifecycle archive ends the launcher', async () => {
+        const getLifecycle = await useRealLifecycle()
+        let finishLaunch!: () => void
+        harness.launcherLaunch.mockImplementationOnce(() => new Promise<void>(resolve => { finishLaunch = resolve }))
+        harness.launcherClose.mockImplementationOnce(async () => { finishLaunch() })
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+        try {
+            const running = runDsh({ workingDirectory: '/tmp/project' })
+            await vi.waitFor(() => expect(harness.launcherLaunch).toHaveBeenCalled())
+            getLifecycle().setArchiveReason('User terminated')
+            await getLifecycle().cleanup()
+            await running
+            expect(harness.session.sendSessionDeath).toHaveBeenCalledExactlyOnceWith('terminated')
+            expect(harness.session.close).toHaveBeenCalledTimes(1)
+        } finally { exit.mockRestore() }
+    })
+
+    it('finalizes a rejected launch with an error', async () => {
+        await useRealLifecycle()
+        harness.launcherLaunch.mockRejectedValueOnce(new Error('initialization failed'))
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+        try {
+            await runDsh({ workingDirectory: '/tmp/project' })
+            expect(harness.launcherClose).toHaveBeenCalledTimes(1)
+            expect(harness.session.sendSessionDeath).toHaveBeenCalledExactlyOnceWith('error')
+            expect(harness.session.close).toHaveBeenCalledTimes(1)
+            const update = harness.session.updateMetadata.mock.calls.at(-1)![0] as (metadata: object) => object
+            expect(update({})).toMatchObject({ lifecycleState: 'archived', archiveReason: 'Session crashed' })
+            expect(exit).toHaveBeenCalledExactlyOnceWith(1)
+        } finally { exit.mockRestore() }
+    })
+
+    it('emits completed for a natural launcher exit', async () => {
+        await useRealLifecycle()
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+        try {
+            await runDsh({ workingDirectory: '/tmp/project' })
+            expect(harness.session.sendSessionDeath).toHaveBeenCalledExactlyOnceWith('completed')
+        } finally { exit.mockRestore() }
     })
 
     function liveDshSession(): { onSessionFound: (id: string) => void } {

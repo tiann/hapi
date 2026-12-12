@@ -263,6 +263,15 @@ function createSessionWithMode(mode?: DshMode) {
 }
 
 describe('DshRemoteLauncher', () => {
+    it('lets lifecycle close finish after startup has already failed', async () => {
+        const failure = new Error('initialization failed');
+        harness.initializeErrorQueue = [failure];
+        const launcher = new DshRemoteLauncher(createSession() as never);
+        await expect(launcher.launch()).rejects.toBe(failure);
+        await expect(launcher.close()).resolves.toBeUndefined();
+        expect(harness.backend!.disconnect).toHaveBeenCalledTimes(1);
+    });
+
     it('closes during bridge startup without allocating a backend and waits for bridge teardown', async () => {
         const { buildHapiMcpBridge } = await import('@/codex/utils/buildHapiMcpBridge')
         let release!: () => void

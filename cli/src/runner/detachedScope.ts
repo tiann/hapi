@@ -7,6 +7,7 @@ import { getSystemBootId } from '@/utils/process';
 export const DetachedScopeSchema = z.object({
     pid: z.number().int().positive(),
     bootId: z.string().uuid(),
+    scopeId: z.string().uuid().optional(),
     members: z.record(z.string(), z.string()),
 });
 export type DetachedScope = z.infer<typeof DetachedScopeSchema>;
@@ -26,25 +27,37 @@ function readMember(pid: number): Member | null {
     }
 }
 
-export function captureDetachedScope(pid: number): DetachedScope | null {
+export function captureDetachedScope(pid: number, scopeId?: string): DetachedScope | null {
     if (process.platform !== 'linux') return null;
     try {
         const bootId = getSystemBootId();
         const leader = readMember(pid);
         if (!bootId || !leader || leader.sid !== pid) return null;
-        return { pid, bootId, members: { [pid]: leader.marker } };
+        return { pid, bootId, scopeId, members: { [pid]: leader.marker } };
     } catch { return null; }
 }
 
-/** Updates anchors while at least one previously verified generation survives. */
+/** An inherited identity covers descendants born between membership samples. */
+function hasScopeIdentity(member: Member, scope: DetachedScope): boolean {
+    if (!scope.scopeId) return false;
+    try {
+        return readFileSync(`/proc/${member.pid}/environ`, 'utf8').split('\0')
+            .includes(`HAPI_RUNNER_DSH_SCOPE_ID=${scope.scopeId}`);
+    } catch { return false; }
+}
+
+/** Updates anchors while a verified generation or inherited identity survives. */
 function membersOf(scope: DetachedScope): Member[] | null {
-    if (scope.bootId !== getSystemBootId()) return null;
+    const bootId = getSystemBootId();
+    if (!bootId) return null;
+    if (scope.bootId !== bootId) return [];
     try {
         const members = readdirSync('/proc').filter(name => /^\d+$/.test(name))
             .map(name => readMember(Number(name))).filter((member): member is Member => member?.sid === scope.pid);
         const live = members.filter(member => !member.zombie);
         if (live.length === 0) return [];
-        if (!members.some(member => scope.members[member.pid] === member.marker)) return null;
+        if (!members.some(member => scope.members[member.pid] === member.marker
+            || hasScopeIdentity(member, scope))) return null;
         scope.members = Object.fromEntries(members.map(member => [member.pid, member.marker]));
         return live;
     } catch { return null; }

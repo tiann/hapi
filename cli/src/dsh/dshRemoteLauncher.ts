@@ -125,7 +125,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         }).finally(async () => {
             // This is only the launcher, never runDsh's lifecycle finally.
             // A pending bridge build must settle and release its server too.
-            await this.launchPromise
+            await this.launchPromise?.catch(() => {})
         })
     }
 

@@ -1,5 +1,6 @@
 import fs from 'fs/promises';
 import type { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'os';
 
@@ -333,8 +334,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const scopeFile = `${configuration.runnerStateFile}.detached-scopes.json`;
     const scopeRecordSchema = z.object({
       pid: z.number().int().positive(), sessionIds: z.array(z.string()), scope: DetachedScopeSchema.nullable(),
+      wrapperStartMarker: z.string().optional(),
     });
     let scopeRecordsReadable = true;
+    const nonDshExitSessions = new Set<string>();
     const detachedScopes = (() => {
       try {
         const records = existsSync(scopeFile)
@@ -405,6 +408,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         : verifiedExitTombstones.has(id);
     };
     const invalidateVerifiedExit = (id: string) => {
+      nonDshExitSessions.delete(id);
       if (id.startsWith('PID-')) {
         verifiedPidExitTombstones.delete(id);
       } else if (verifiedExitTombstones.delete(id)) {
@@ -916,6 +920,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           logger.debug('[RUNNER RUN] Child stderr tail', trimmed);
         };
 
+        const detachedScopeId = process.platform === 'linux' && agent === 'dsh' ? randomUUID() : undefined;
         happyProcess = spawnHappyCLI(args, {
           cwd: spawnDirectory,
           detached: true,  // Sessions stay alive when runner stops
@@ -925,7 +930,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             // high-water mark. Placed before process.env so users can override it.
             BUN_JSC_forceRAMSize: String(256 * 1024 * 1024),
             ...process.env,
-            ...extraEnv
+            ...extraEnv,
+            ...(detachedScopeId ? { HAPI_RUNNER_DSH_SCOPE_ID: detachedScopeId } : {})
           }
         });
         happyProcess.once('exit', () => {
@@ -1045,7 +1051,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (process.platform === 'linux' && agent === 'dsh') {
           detachedScopes.set(pid, {
             pid, sessionIds: trackedSession.requestedHappySessionId ? [trackedSession.requestedHappySessionId] : [],
-            scope: captureDetachedScope(pid),
+            scope: captureDetachedScope(pid, detachedScopeId),
+            wrapperStartMarker: getProcessStartMarker(pid) ?? undefined,
           });
           persistDetachedScopes();
         }
@@ -1808,14 +1815,42 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       opts?: { processStartMarker?: string }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
       refreshDetachedScopes();
+      const entries = [...detachedScopes.values()].filter(entry =>
+        entry.sessionIds.includes(sessionId) || sessionId === `PID-${entry.pid}`);
+      // A raw alias identifies no HAPI row. It may signal a retained scope only
+      // when the request also identifies the wrapper generation that created it.
+      if (sessionId.startsWith('PID-') && entries.some(entry =>
+        !opts?.processStartMarker || entry.wrapperStartMarker !== opts.processStartMarker)) {
+        return entries.every(entry => entry.scope && refreshDetachedScope(entry.scope) === 'empty')
+          ? 'already_gone' : 'unknown';
+      }
+      let scopeReadRequired = process.platform === 'linux' && !scopeRecordsReadable;
+      if (scopeReadRequired && !entries.length) {
+        const knownOtherFlavor = nonDshExitSessions.has(sessionId) || [...pidToTrackedSession.values()].some(session => {
+          const metadata = session.sharedSessions?.[sessionId]
+            ?? session.happySessionMetadataFromLocalWebhook;
+          return (session.happySessionId === sessionId || session.requestedHappySessionId === sessionId
+            || Boolean(session.sharedSessions?.[sessionId]) || sessionId === `PID-${session.pid}`)
+            && Boolean(metadata?.flavor && metadata.flavor !== 'dsh');
+        }) || [...persistedResumeProcesses.values()].some(record =>
+          (record.requestedSessionId === sessionId || record.confirmedSessionId === sessionId
+            || sessionId === `PID-${record.pid}`) && Boolean(record.flavor && record.flavor !== 'dsh'));
+        const runtimes = knownOtherFlavor ? [] : await readRuntimes({ strict: true }).catch(() => []);
+        scopeReadRequired = !knownOtherFlavor && !runtimes.some(runtime =>
+          runtime.hub === configuration.apiUrl && runtime.authHash === runtimeAuthHash()
+          && Boolean(runtime.sessions[sessionId]));
+      }
       const intentional = markIntentionalStop(sessionId);
       const terminated = new Set<number>();
       try {
         const result = await attemptStopSession(sessionId, opts, terminated);
         if (result === 'still_alive') return result;
-        if (!scopeRecordsReadable) return 'still_alive';
-        const entries = [...detachedScopes.values()].filter(entry =>
-          entry.sessionIds.includes(sessionId) || sessionId === `PID-${entry.pid}`);
+        if (scopeReadRequired) return 'still_alive';
+        if (!scopeRecordsReadable && !sessionId.startsWith('PID-')
+            && (result === 'stopped' || result === 'already_gone')) {
+          nonDshExitSessions.add(sessionId);
+          rememberVerifiedExit(sessionId);
+        }
         if (!entries.length) return result;
         const runtimes = await readRuntimes({ strict: true }).catch(() => null);
         if (runtimes === null) return 'still_alive';

@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     captureScope: vi.fn(),
     refreshScope: vi.fn(),
     stopScope: vi.fn(),
+    alive: vi.fn<(pid: number) => boolean>(() => true),
 }))
 
 vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawn }))
@@ -53,7 +54,7 @@ vi.mock('@/runner/orphanReap', () => ({
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
-    isProcessAlive: () => true,
+    isProcessAlive: mocks.alive,
     getProcessStartMarker: () => 'generation',
     killProcess: mocks.kill,
     killProcessTreeByPid: mocks.kill,
@@ -64,11 +65,12 @@ import { configuration } from '@/configuration'
 import { startRunner } from './run'
 
 describe('runner stop confirmation after shared Codex tracking loss', () => {
-    let stopSession: Parameters<typeof startRunnerControlServer>[0]['stopSession']
+    let stopSession: (sessionId: string, opts?: { processStartMarker?: string }) => ReturnType<Parameters<typeof startRunnerControlServer>[0]['stopSession']>
     let reportSession: Parameters<typeof startRunnerControlServer>[0]['onHappySessionWebhook']
     let spawnSession: Parameters<typeof startRunnerControlServer>[0]['spawnSession']
     let record: CodexRuntimeRecord
     let home: string
+    let reopenRunner: () => Promise<void>
 
     beforeAll(async () => {
         home = mkdtempSync(join(tmpdir(), 'hapi-stop-confirm-'))
@@ -82,19 +84,22 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         })
         // Stop startup at control-server registration. Exercise its real closure
         // without installing process handlers, taking a lock, or connecting a hub.
-        vi.spyOn(process, 'on').mockReturnValue(process)
-        vi.spyOn(process, 'exit').mockImplementation(() => { throw captured })
-        vi.stubEnv('HAPI_RUNNER_HANDOFF_FROM_PID', '')
-        Object.defineProperty(configuration, 'runnerStateFile', { value: join(home, 'runner.json'), configurable: true })
         writeFileSync(join(home, 'runner.json.verified-exits.json'), JSON.stringify(['exited']))
-        try {
-            await expect(startRunner()).rejects.toBe(captured)
-            expect(stopSession!).toBeTypeOf('function')
-        } finally {
-            Object.defineProperty(configuration, 'runnerStateFile', { value: originalStateFile, configurable: true })
-            vi.restoreAllMocks()
-            vi.unstubAllEnvs()
+        reopenRunner = async () => {
+            vi.spyOn(process, 'on').mockReturnValue(process)
+            vi.spyOn(process, 'exit').mockImplementation(() => { throw captured })
+            vi.stubEnv('HAPI_RUNNER_HANDOFF_FROM_PID', '')
+            Object.defineProperty(configuration, 'runnerStateFile', { value: join(home, 'runner.json'), configurable: true })
+            try {
+                await expect(startRunner()).rejects.toBe(captured)
+                expect(stopSession!).toBeTypeOf('function')
+            } finally {
+                Object.defineProperty(configuration, 'runnerStateFile', { value: originalStateFile, configurable: true })
+                vi.restoreAllMocks()
+                vi.unstubAllEnvs()
+            }
         }
+        await reopenRunner()
     })
 
     afterAll(() => rmSync(home, { recursive: true, force: true }))
@@ -113,6 +118,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.captureScope.mockReturnValue({ pid: 4243, bootId: randomUUID(), members: { '4243': 'start' } })
         mocks.refreshScope.mockReturnValue('owned')
         mocks.stopScope.mockResolvedValue(false)
+        mocks.alive.mockReset().mockReturnValue(true)
     })
 
     it('confirms the last inactive root without tracking or an exit tombstone', async () => {
@@ -163,7 +169,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         expect(mocks.kill).not.toHaveBeenCalled()
     })
 
-    it('captures only a runner detached child, keeps its scope after leader exit, and confirms descendants before archive', async () => {
+    it.skipIf(process.platform !== 'linux')('captures only a runner detached child, keeps its scope after leader exit, and confirms descendants before archive', async () => {
         record.sessions = {}
         const child = Object.assign(new EventEmitter(), {
             pid: 4243, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
@@ -173,7 +179,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
             return child
         })
         await expect(spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'scope-requested' })).resolves.toMatchObject({ type: 'success' })
-        expect(mocks.captureScope).toHaveBeenCalledExactlyOnceWith(4243)
+        expect(mocks.captureScope).toHaveBeenCalledExactlyOnceWith(4243, expect.any(String))
         child.emit('exit', 0, null)
         await expect(stopSession('scope-requested')).resolves.toBe('still_alive')
         await expect(stopSession('scope-confirmed')).resolves.toBe('still_alive')
@@ -183,8 +189,52 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         await expect(stopSession('scope-requested')).resolves.toBe('already_gone')
     })
 
+    it.skipIf(process.platform !== 'linux').each([undefined, 'old-generation'])('does not signal a stored scope through raw PID marker %s', async marker => {
+        record.sessions = {}
+        const pid = marker ? 4248 : 4246
+        const sessionId = `new-scope-${pid}`
+        const child = Object.assign(new EventEmitter(), {
+            pid, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => reportSession(sessionId, { hostPid: pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: sessionId })
+        mocks.stopScope.mockResolvedValue(true)
+        vi.clearAllMocks()
+        await expect(stopSession(`PID-${pid}`, marker ? { processStartMarker: marker } : undefined)).resolves.toBe('unknown')
+        expect(mocks.stopScope).not.toHaveBeenCalled()
+        expect(mocks.kill).not.toHaveBeenCalled()
+        mocks.alive.mockReturnValue(false)
+        await expect(stopSession(`PID-${pid}`, { processStartMarker: 'generation' })).resolves.toBe('already_gone')
+        expect(mocks.stopScope).toHaveBeenCalled()
+    })
+
     it('does not capture a native scope for an externally started terminal session', () => {
         reportSession('terminal', { hostPid: 4244, startedBy: 'terminal', flavor: 'dsh' } as Parameters<typeof reportSession>[1])
         expect(mocks.captureScope).not.toHaveBeenCalled()
+    })
+
+    it.skipIf(process.platform !== 'linux')('limits an unreadable scope file to possible DSH targets', async () => {
+        writeFileSync(join(home, 'runner.json.detached-scopes.json'), '{')
+        await reopenRunner()
+        await expect(stopSession('target')).resolves.toBe('stopped')
+        record.sessions = {}
+        await expect(stopSession('target')).resolves.toBe('already_gone')
+        await expect(stopSession('exited')).resolves.toBe('still_alive')
+        const child = Object.assign(new EventEmitter(), {
+            pid: 4247, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => reportSession('unreadable-dsh', { hostPid: 4247, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'unreadable-dsh' })
+        child.emit('exit', 0, null)
+        mocks.alive.mockReturnValue(false)
+        mocks.stopScope.mockResolvedValue(true)
+        await expect(stopSession('unreadable-dsh')).resolves.toBe('still_alive')
+        expect(mocks.kill).not.toHaveBeenCalled()
     })
 })
