@@ -52,10 +52,16 @@ type SessionMergeGuard = {
     matchesIdentity: (metadata: NonNullable<Session['metadata']>) => boolean
 }
 
-/** Scratchlist attachment files staged before the rows that own them move. */
-type StagedScratchlistAttachments = {
+type ScratchlistAttachmentEntrySnapshot = {
     entryId: string
     attachments: ScratchlistAttachmentMetadata[]
+}
+
+/** Scratchlist attachment files and the row ownership snapshot used to stage them. */
+type StagedScratchlistAttachments = {
+    moved: ScratchlistAttachmentEntrySnapshot[]
+    donorEntries: ScratchlistAttachmentEntrySnapshot[]
+    collisionEntryIds: string[]
 }
 
 /**
@@ -2913,9 +2919,12 @@ export class SessionCache {
             targetMetadataOverride: { value: NonNullable<Session['metadata']>; version: number } | undefined
             groupSessionIds: string[]
             applyNotifyCacheUpdate: (() => void) | undefined
-        }
+        } | null
         try {
             commit = this.store.runInTransaction(() => {
+                if (!this.stagedScratchlistAttachmentsStillMatch(stagedAttachments, oldSessionId, newSessionId)) {
+                    return null
+                }
                 const movedMessages = this.store.messages.mergeSessionMessages(oldSessionId, newSessionId)
                 // mergeSessions deletes the source. mergeSessionHistory keeps it alive
                 // with the original socket, so its notify chain must stay on that id.
@@ -2951,7 +2960,7 @@ export class SessionCache {
                 // The staged files already live under the target's directory. Move
                 // their rows and attachment paths in the same ownership transaction.
                 if (movedScratchlist.moved > 0) {
-                    for (const staged of stagedAttachments) {
+                    for (const staged of stagedAttachments.moved) {
                         const entry = this.store.scratchlist.get(newSessionId, staged.entryId)
                         if (!entry) continue
                         if (staged.attachments.some((att, i) => att.path !== entry.attachments[i]?.path)) {
@@ -3016,6 +3025,15 @@ export class SessionCache {
                 })
             }
             throw error
+        }
+        if (commit === null) {
+            await this.restoreStagedScratchlistAttachments(
+                stagedAttachments,
+                oldSessionId,
+                newSessionId,
+                namespace
+            )
+            return
         }
 
         const {
@@ -3573,12 +3591,17 @@ export class SessionCache {
         oldSessionId: string,
         newSessionId: string,
         namespace: string
-    ): Promise<StagedScratchlistAttachments[]> {
-        const staged: StagedScratchlistAttachments[] = []
-        const entries = this.store.scratchlist
+    ): Promise<StagedScratchlistAttachments> {
+        const donorEntries = this.store.scratchlist
             .list(oldSessionId)
             .filter((entry) => entry.attachments.length > 0)
-        if (entries.length === 0) return staged
+            .map((entry) => ({ entryId: entry.entryId, attachments: entry.attachments }))
+        const staged: StagedScratchlistAttachments = {
+            moved: [],
+            donorEntries,
+            collisionEntryIds: []
+        }
+        if (donorEntries.length === 0) return staged
         const { getHapiHomeDir, moveScratchlistAttachmentFilesForSession } = await import(
             '../scratchlistAttachments/storage'
         )
@@ -3588,8 +3611,11 @@ export class SessionCache {
         const targetEntryIds = new Set(
             this.store.scratchlist.list(newSessionId).map((entry) => entry.entryId)
         )
+        staged.collisionEntryIds = donorEntries
+            .filter((entry) => targetEntryIds.has(entry.entryId))
+            .map((entry) => entry.entryId)
         try {
-            for (const entry of entries) {
+            for (const entry of donorEntries) {
                 if (targetEntryIds.has(entry.entryId)) continue
                 const attachments = await moveScratchlistAttachmentFilesForSession(
                     hapiHome,
@@ -3598,7 +3624,7 @@ export class SessionCache {
                     newSessionId,
                     entry.attachments,
                 )
-                staged.push({ entryId: entry.entryId, attachments })
+                staged.moved.push({ entryId: entry.entryId, attachments })
             }
             return staged
         } catch (error) {
@@ -3614,20 +3640,51 @@ export class SessionCache {
         }
     }
 
+    /** Check the rows that owned the staged files before transferring any ownership. */
+    private stagedScratchlistAttachmentsStillMatch(
+        staged: StagedScratchlistAttachments,
+        oldSessionId: string,
+        newSessionId: string
+    ): boolean {
+        const plannedEntries = new Map(staged.donorEntries.map((entry) => [entry.entryId, entry.attachments]))
+        const currentEntries = this.store.scratchlist
+            .list(oldSessionId)
+            .filter((entry) => entry.attachments.length > 0)
+        if (currentEntries.length !== plannedEntries.size) return false
+        for (const entry of currentEntries) {
+            const planned = plannedEntries.get(entry.entryId)
+            if (!planned || planned.length !== entry.attachments.length) return false
+            if (entry.attachments.some((attachment, index) =>
+                attachment.id !== planned[index]?.id || attachment.path !== planned[index]?.path
+            )) {
+                return false
+            }
+        }
+
+        const targetEntryIds = new Set(
+            this.store.scratchlist.list(newSessionId).map((entry) => entry.entryId)
+        )
+        const currentCollisionIds = staged.donorEntries
+            .filter((entry) => targetEntryIds.has(entry.entryId))
+            .map((entry) => entry.entryId)
+        return currentCollisionIds.length === staged.collisionEntryIds.length
+            && currentCollisionIds.every((entryId, index) => entryId === staged.collisionEntryIds[index])
+    }
+
     /** Hand the staged attachment files back to the donor an aborted merge left behind. */
     private async restoreStagedScratchlistAttachments(
-        staged: StagedScratchlistAttachments[],
+        staged: StagedScratchlistAttachments,
         oldSessionId: string,
         newSessionId: string,
         namespace: string
     ): Promise<void> {
-        if (staged.length === 0) return
+        if (staged.moved.length === 0) return
         const { getHapiHomeDir, moveScratchlistAttachmentFilesForSession } = await import(
             '../scratchlistAttachments/storage'
         )
         const hapiHome = getHapiHomeDir()
         const failures: unknown[] = []
-        for (const entry of staged) {
+        for (const entry of staged.moved) {
             try {
                 await moveScratchlistAttachmentFilesForSession(
                     hapiHome,

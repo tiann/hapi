@@ -2,8 +2,10 @@ import { describe, expect, it, spyOn } from 'bun:test'
 import { resolveNativeIdDedupIdentity } from '@hapi/protocol'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
+import { RpcRegistry } from '../socket/rpcRegistry'
 import type { EventPublisher } from './eventPublisher'
 import { SessionCache } from './sessionCache'
+import { SyncEngine } from './syncEngine'
 
 function claudeMetadata(claudeSessionId: string, name?: string) {
     return {
@@ -639,6 +641,167 @@ describe('raw native id merge attachment-I/O race', () => {
                 moveSpy.mockRestore()
             }
         } finally {
+            if (prevHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = prevHome
+            rmSync(hapiHome, { recursive: true, force: true })
+        }
+    })
+
+    it('aborts when a donor attachment is replaced during staging and retries with the replacement', async () => {
+        const { mkdtempSync, rmSync } = await import('node:fs')
+        const { join } = await import('node:path')
+        const { tmpdir } = await import('node:os')
+        const hapiHome = mkdtempSync(join(tmpdir(), 'hapi-native-merge-donor-edit-'))
+        const prevHome = process.env.HAPI_HOME
+        process.env.HAPI_HOME = hapiHome
+        const { store, cache } = setup()
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const storage = await import('../scratchlistAttachments/storage')
+        const target = cache.getOrCreateSession('claude-donor-edit-target', claudeMetadata('c1'), null, 'default')
+        const donor = cache.getOrCreateSession('claude-donor-edit-donor', claudeMetadata('c1'), null, 'default')
+        let releaseGate!: () => void
+        const gate = new Promise<void>((resolve) => { releaseGate = resolve })
+        const originalMove = storage.moveScratchlistAttachmentFilesForSession
+        let pauseStaging = true
+        const moveSpy = spyOn(storage, 'moveScratchlistAttachmentFilesForSession')
+            .mockImplementation(async (...args) => {
+                const [, , fromSessionId, toSessionId] = args
+                if (pauseStaging && fromSessionId === donor.id && toSessionId === target.id) {
+                    pauseStaging = false
+                    await gate
+                }
+                return originalMove(...args)
+            })
+        try {
+            cache.markSessionActive(target.id, 100)
+            const first = await storage.writeScratchlistAttachmentFile(
+                hapiHome,
+                'default',
+                donor.id,
+                'first.png',
+                'image/png',
+                Buffer.from('first')
+            )
+            const created = store.scratchlist.create(donor.id, 'note with attachment', {
+                entryId: 'claude-donor-edit-note',
+                attachments: [first]
+            })
+            expect(created.outcome).toBe('created')
+
+            const firstPass = cache.deduplicateByAgentSessionId(donor.id)
+            await waitForAttachmentMove(() => moveSpy.mock.calls.length)
+
+            const uploaded = await engine.uploadScratchlistAttachment(
+                donor.id,
+                'default',
+                'replacement.png',
+                Buffer.from('replacement').toString('base64'),
+                'image/png'
+            )
+            if (!uploaded.success) throw new Error(uploaded.error)
+            const resolved = await engine.resolveScratchlistAttachmentsForSession(
+                donor.id,
+                'default',
+                [uploaded.attachment]
+            )
+            if (!resolved.ok) throw new Error(resolved.error)
+            const updated = engine.updateScratchlistEntry(donor.id, 'claude-donor-edit-note', {
+                attachments: resolved.attachments
+            })
+            expect(updated?.attachments.map((attachment) => attachment.id)).toEqual([uploaded.attachment.id])
+
+            releaseGate()
+            await firstPass
+
+            expect(store.sessions.getSessionByNamespace(donor.id, 'default')).not.toBeNull()
+            expect(store.sessions.getSessionByNamespace(target.id, 'default')).not.toBeNull()
+            expect(store.scratchlist.list(target.id)).toEqual([])
+            const donorEntry = store.scratchlist.get(donor.id, 'claude-donor-edit-note')
+            expect(donorEntry?.attachments.map((attachment) => attachment.id)).toEqual([uploaded.attachment.id])
+            expect((await storage.readScratchlistAttachmentFile(hapiHome, uploaded.attachment.path))?.buffer.toString())
+                .toBe('replacement')
+            expect((await storage.readScratchlistAttachmentFile(hapiHome, first.path))?.buffer.toString())
+                .toBe('first')
+
+            await cache.deduplicateByAgentSessionId(donor.id)
+
+            expect(store.sessions.getSessionByNamespace(donor.id, 'default')).toBeNull()
+            const mergedEntry = store.scratchlist.get(target.id, 'claude-donor-edit-note')
+            expect(mergedEntry?.attachments.map((attachment) => attachment.id)).toEqual([uploaded.attachment.id])
+            expect(mergedEntry?.attachments[0]?.path).toContain(`/${target.id}/`)
+            expect((await storage.readScratchlistAttachmentFile(hapiHome, mergedEntry!.attachments[0]!.path))?.buffer.toString())
+                .toBe('replacement')
+        } finally {
+            releaseGate()
+            moveSpy.mockRestore()
+            engine.stop()
+            store.close()
+            if (prevHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = prevHome
+            rmSync(hapiHome, { recursive: true, force: true })
+        }
+    })
+
+    it('does not abort for an unrelated target entry added during staging', async () => {
+        const { mkdtempSync, rmSync } = await import('node:fs')
+        const { join } = await import('node:path')
+        const { tmpdir } = await import('node:os')
+        const hapiHome = mkdtempSync(join(tmpdir(), 'hapi-native-merge-target-edit-'))
+        const prevHome = process.env.HAPI_HOME
+        process.env.HAPI_HOME = hapiHome
+        const { store, cache } = setup()
+        const storage = await import('../scratchlistAttachments/storage')
+        let releaseGate!: () => void
+        const gate = new Promise<void>((resolve) => { releaseGate = resolve })
+        const originalMove = storage.moveScratchlistAttachmentFilesForSession
+        let pauseStaging = true
+        const target = cache.getOrCreateSession('claude-target-edit-target', claudeMetadata('c1'), null, 'default')
+        const donor = cache.getOrCreateSession('claude-target-edit-donor', claudeMetadata('c1'), null, 'default')
+        const moveSpy = spyOn(storage, 'moveScratchlistAttachmentFilesForSession')
+            .mockImplementation(async (...args) => {
+                const [, , fromSessionId, toSessionId] = args
+                if (pauseStaging && fromSessionId === donor.id && toSessionId === target.id) {
+                    pauseStaging = false
+                    await gate
+                }
+                return originalMove(...args)
+            })
+        try {
+            cache.markSessionActive(target.id, 100)
+            const attachment = await storage.writeScratchlistAttachmentFile(
+                hapiHome,
+                'default',
+                donor.id,
+                'clip.png',
+                'image/png',
+                Buffer.from('img')
+            )
+            store.scratchlist.create(donor.id, 'note with attachment', {
+                entryId: 'claude-target-edit-note',
+                attachments: [attachment]
+            })
+
+            const dedup = cache.deduplicateByAgentSessionId(donor.id)
+            await waitForAttachmentMove(() => moveSpy.mock.calls.length)
+            const unrelated = store.scratchlist.create(target.id, 'unrelated target note', {
+                entryId: 'claude-target-edit-unrelated'
+            })
+            expect(unrelated.outcome).toBe('created')
+            releaseGate()
+            await dedup
+
+            expect(store.sessions.getSessionByNamespace(donor.id, 'default')).toBeNull()
+            expect(store.scratchlist.list(target.id).map((entry) => entry.entryId).sort()).toEqual([
+                'claude-target-edit-note',
+                'claude-target-edit-unrelated'
+            ])
+            const merged = store.scratchlist.get(target.id, 'claude-target-edit-note')
+            expect((await storage.readScratchlistAttachmentFile(hapiHome, merged!.attachments[0]!.path))?.buffer.toString())
+                .toBe('img')
+        } finally {
+            releaseGate()
+            moveSpy.mockRestore()
+            store.close()
             if (prevHome === undefined) delete process.env.HAPI_HOME
             else process.env.HAPI_HOME = prevHome
             rmSync(hapiHome, { recursive: true, force: true })
