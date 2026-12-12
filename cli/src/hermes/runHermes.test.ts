@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol'
+import { IncomingMessageFilter } from '@/api/apiSession'
 import type { UserMessage } from '@/api/types'
 import { bootstrapSession } from '@/agent/sessionFactory'
 import { runHermes } from './runHermes'
@@ -53,6 +54,38 @@ it('keeps commands and uploads separate between ordinary Hermes turns', async ()
     await runHermes()
     expect(turns).toEqual(['first\nsecond', '/version', 'pdf', 'next'])
     expect(consumed.mock.calls).toEqual([[['first', 'second']], [['/version']], [['pdf']], [['next']]])
+})
+
+it('keeps one copy of each queued or in-flight prompt across heartbeat replays', async () => {
+    let enqueue!: (message: UserMessage, localId: string) => void
+    const client = {
+        keepAlive: vi.fn(),
+        emitMessagesConsumed: vi.fn(),
+        rpcHandlerManager: { registerHandler: vi.fn() },
+        onCancelQueuedMessage: vi.fn(),
+        onUserMessage(handler: typeof enqueue) { enqueue = handler }
+    }
+    vi.mocked(bootstrapSession).mockResolvedValue({ session: client, sessionInfo: {} } as never)
+    launch.mockImplementationOnce(async session => {
+        const filter = new IncomingMessageFilter()
+        const ids = Array.from({ length: 257 }, (_, index) => `turn-${index}`)
+        const replay = () => {
+            for (const id of ids) {
+                if (filter.accept({ id })) enqueue({ role: 'user', content: { type: 'text', text: id } }, id)
+            }
+        }
+        replay()
+        replay()
+        const batch = (await session.queue.waitForDeferredBatch())!
+        expect(batch.items).toHaveLength(ids.length)
+        expect(batch.message).toBe(ids.join('\n'))
+        replay()
+        expect(session.queue.cancelByLocalId(ids[0])).toBe('in-flight')
+        session.queue.commitBatch(batch)
+        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(ids)
+        expect(session.queue.size()).toBe(0)
+    })
+    await runHermes()
 })
 
 it('ignores a stale model rollback while still rolling back the current selection', async () => {

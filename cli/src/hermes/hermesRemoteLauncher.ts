@@ -519,11 +519,12 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     const ack = await session.client.setMessageDeliveryState(localIds, state, claimId)
                     if (ack?.ok) return true
                     if (ack?.queuedLocalIds) {
-                        const queued = new Set(ack.queuedLocalIds)
                         session.queue.releaseBatch(batch)
-                        const items = batch.items.filter(item => !item.localId || queued.has(item.localId))
-                        if (canSend()) session.queue.unshiftBatch({ ...batch, items })
-                        else if (!this.shouldExit) session.client.emitMessagesNotDispatched([...queued], 'cancel')
+                        if (canSend()) {
+                            const remaining = new Set(ack.queuedLocalIds)
+                            const items = batch.items.filter(item => !item.localId || remaining.delete(item.localId))
+                            session.queue.unshiftBatch({ ...batch, items })
+                        } else if (!this.shouldExit) session.client.emitMessagesNotDispatched(ack.queuedLocalIds, 'cancel')
                         settled = true
                         return false
                     }

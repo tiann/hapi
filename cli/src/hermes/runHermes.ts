@@ -63,6 +63,7 @@ export async function runHermes(opts: {
     }
 
     session.onUserMessage((message, localId) => {
+        if (localId && queue.hasQueuedOrInFlight(localId)) return
         const { text, attachments } = message.content
         const mode = {
             ...hermesModeForPreference(currentPermissionMode, currentModel),

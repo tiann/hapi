@@ -1,6 +1,6 @@
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types'
-import type { PermissionMode } from '@hapi/protocol/types'
+import type { AgentStateRequest, PermissionMode } from '@hapi/protocol/types'
 import { deriveToolInput, deriveToolName } from '@/agent/utils'
 import { logger } from '@/ui/logger'
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
@@ -33,10 +33,11 @@ function pickOptionId(request: PermissionRequest, preferredKinds: string[]): str
     return request.options[0]?.optionId ?? null
 }
 
-function approvalOptionsFor(request: PermissionRequest): ('approved' | 'approved_for_session')[] {
-    const options: ('approved' | 'approved_for_session')[] = []
+function approvalOptionsFor(request: PermissionRequest) {
+    const options: NonNullable<AgentStateRequest['approvalOptions']> = []
     if (request.options.some(option => option.kind === 'allow_once')) options.push('approved')
     if (request.options.some(option => option.kind === 'allow_always')) options.push('approved_for_session')
+    if (request.options.some(option => option.kind === 'reject_once' || option.kind === 'reject_always')) options.push('denied')
     return options
 }
 
@@ -182,11 +183,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         const request = this.pendingBackendRequests.get(response.id)
         if (!request) return
         const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
-        if ((decision === 'approved' || decision === 'approved_for_session') && !approvalOptionsFor(request).includes(decision)) {
-            throw new Error('The agent did not offer this approval option')
-        }
-        if (decision === 'denied' && !request.options.some(option => option.kind === 'reject_once' || option.kind === 'reject_always')) {
-            throw new Error('The agent did not offer a rejection option')
+        if (decision !== 'abort' && !approvalOptionsFor(request).includes(decision)) {
+            throw new Error('The agent did not offer this permission option')
         }
     }
 

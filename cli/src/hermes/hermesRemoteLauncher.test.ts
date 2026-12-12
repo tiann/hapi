@@ -745,11 +745,12 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
-    it('rebuilds a batch without messages consumed or cancelled while the Hub was offline', async () => {
+    it('rebuilds a batch without replayed copies or messages consumed or cancelled while the Hub was offline', async () => {
         const session = createFakeSession()
         session.client.setMessageDeliveryState.mockResolvedValueOnce(null)
             .mockResolvedValueOnce({ ok: false, queuedLocalIds: ['next'] })
         session.queue.push('stale', { permissionMode: 'default' }, 'old')
+        session.queue.push('fresh', { permissionMode: 'default' }, 'next')
         session.queue.push('fresh', { permissionMode: 'default' }, 'next')
         const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
         try {
@@ -1013,7 +1014,7 @@ describe('HermesRemoteLauncher', () => {
             })
             expect(backend.respondToPermission).not.toHaveBeenCalled()
             expect(session.getAgentState().requests).toHaveProperty('permanent')
-            expect(session.getAgentState().requests).toHaveProperty('permanent.approvalOptions', ['approved_for_session'])
+            expect(session.getAgentState().requests).toHaveProperty('permanent.approvalOptions', ['approved_for_session', 'denied'])
             const respond = session.getRpcHandler(RPC_METHODS.Permission)!
             await expect(respond({ id: 'permanent', approved: true, decision: 'approved' })).rejects.toThrow()
             expect(backend.respondToPermission).not.toHaveBeenCalled()

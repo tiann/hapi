@@ -1,5 +1,5 @@
 import type { AgentState } from "@/api/types";
-import type { PermissionMode } from "@hapi/protocol/types";
+import type { AgentStateRequest, PermissionMode } from "@hapi/protocol/types";
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
 type RpcHandlerManagerLike = {
@@ -229,7 +229,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
         input: unknown,
         handlers: { resolve: (value: TResult) => void; reject: (error: Error) => void },
         toolCallId?: string,
-        approvalOptions?: ('approved' | 'approved_for_session')[]
+        approvalOptions?: AgentStateRequest['approvalOptions']
     ): void {
         this.pendingRequests.set(id, { ...handlers, toolName, input });
         this.onRequestRegistered(id, toolName, input);

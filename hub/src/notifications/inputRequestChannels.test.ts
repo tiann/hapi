@@ -31,11 +31,11 @@ const session: Session = {
 const expected = composeInputRequestNotification(session)!
 
 describe('input-request notification channels', () => {
-    it('opens chat for Hermes approvals that cannot be granted once', () => {
+    it('opens chat unless Hermes offers both one-time approval and rejection', () => {
         const hermes: Session = {
             ...session,
             metadata: { ...session.metadata!, flavor: 'hermes' },
-            agentState: { requests: { approval: { tool: 'Bash', arguments: {}, approvalOptions: ['approved_for_session'] } } }
+            agentState: { requests: { approval: { tool: 'Bash', arguments: {}, approvalOptions: ['approved_for_session', 'denied'] } } }
         }
         const composer = new NativeNotificationComposer()
         const buttons = () => createNotificationKeyboard(hermes, 'https://hapi.example.com').inline_keyboard.flat().map(button => button.text)
@@ -45,6 +45,9 @@ describe('input-request notification channels', () => {
         expect(buttons()).toEqual(['Open Session'])
         expect(formatSessionNotification(hermes)).toContain('review this permission')
         hermes.agentState!.requests!.approval.approvalOptions = ['approved']
+        expect(composer.composePermissionRequest(hermes).type).toBe('input-request')
+        expect(buttons()).toEqual(['Open Session'])
+        hermes.agentState!.requests!.approval.approvalOptions = ['approved', 'denied']
         expect(composer.composePermissionRequest(hermes).type).toBe('permission-request')
         expect(buttons()).toEqual(['Allow', 'Deny', 'Details'])
     })

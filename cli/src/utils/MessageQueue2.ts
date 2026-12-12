@@ -444,6 +444,10 @@ export class MessageQueue2<T> {
         return this.queue.find(item => item.localId === localId) ?? null;
     }
 
+    hasQueuedOrInFlight(localId: string): boolean {
+        return this.inFlightLocalIds.has(localId) || this.peekByLocalId(localId) !== null;
+    }
+
     /**
      * Read-only look at the batch collectBatch() would return next: the head
      * item's mode (an isolated head wins, matching collection). Consumes

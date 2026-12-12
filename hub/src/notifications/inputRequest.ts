@@ -29,7 +29,9 @@ export function isInputRequestTool(tool: string): boolean {
 }
 
 export function requiresChatResponse(request: AgentStateRequest): boolean {
-    return isInputRequestTool(request.tool) || request.approvalOptions?.includes('approved') === false
+    const options = request.approvalOptions
+    return isInputRequestTool(request.tool)
+        || (options !== undefined && (!options.includes('approved') || !options.includes('denied')))
 }
 
 function oneLine(value: unknown): string {
