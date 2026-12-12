@@ -40,11 +40,13 @@ func questionToolDetails(_ tool: ChatToolCall) -> QuestionToolDetails {
         let cursor = isCursorAskQuestionToolName(name)
         let parsed = parseAskUserQuestions(tool.input, cursorDialect: cursor)
         if parsed.isEmpty {
-            // The existing malformed-input answer form submits free text as "0".
-            let values = (answers["0"] ?? []).map(trimQuestionAnswer).filter { !$0.isEmpty }
-            questions = values.isEmpty ? [] : [QuestionDetail(
-                header: nil, question: "", multiple: false, options: [], otherAnswers: values, note: nil
-            )]
+            questions = answers.keys.sorted(by: questionAnswerKeyPrecedes).compactMap { key in
+                let values = (answers[key] ?? []).map(trimQuestionAnswer).filter { !$0.isEmpty }
+                guard !values.isEmpty else { return nil }
+                return QuestionDetail(
+                    header: nil, question: "", multiple: false, options: [], otherAnswers: values, note: nil
+                )
+            }
         } else {
             questions = parsed.enumerated().map { index, question in
                 let values = (answers[question.answerKey(index: index, useStableIds: cursor)] ?? [])
@@ -78,6 +80,17 @@ func questionToolDetails(_ tool: ChatToolCall) -> QuestionToolDetails {
     }
     return QuestionToolDetails(questions: questions,
                                showResult: tool.state == .error || !questions.contains { $0.hasAnswers })
+}
+
+private func questionAnswerKeyPrecedes(_ lhs: String, _ rhs: String) -> Bool {
+    let lhsNumber = Int(lhs)
+    let rhsNumber = Int(rhs)
+    if let lhsNumber = lhsNumber, let rhsNumber = rhsNumber {
+        return lhsNumber == rhsNumber ? lhs < rhs : lhsNumber < rhsNumber
+    }
+    if lhsNumber != nil { return true }
+    if rhsNumber != nil { return false }
+    return lhs < rhs
 }
 
 private func trimQuestionAnswer(_ value: String) -> String {

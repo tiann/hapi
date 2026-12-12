@@ -16,6 +16,7 @@ import {
     rebuildMessageContentSearchForSessions,
     removeMessageContentSearchIndex
 } from './messageContentSearch'
+import { invalidateToolCallInputIndexForEdit } from './toolCallInputIndex'
 
 type DbMessageRow = {
     content_revision: number
@@ -670,7 +671,9 @@ function mergeIntoToolCallRow(db: Database, existing: DbMessageRow, content: unk
     }
     const encoded = encodeMessageContent(mergedContent)
     // Same in-place content swap as the queued-message edit path
-    // (syncNativeQueuedMessage): no new seq, no content_revision bump.
+    // (syncNativeQueuedMessage): no new seq, no content_revision bump. The
+    // index key cannot see a real id/input edit, so invalidate it explicitly.
+    invalidateToolCallInputIndexForEdit(db, existing.session_id, storedContent, mergedContent)
     prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
     const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
     if (!row) throw new Error('Failed to update tool-call message')
@@ -707,7 +710,9 @@ export function upsertToolCallMessage(
         }
         const encoded = encodeMessageContent(mergedContent)
         // Same in-place content swap as the queued-message edit path
-        // (syncNativeQueuedMessage): no new seq, no content_revision bump.
+        // (syncNativeQueuedMessage): no new seq, no content_revision bump. The
+        // index key cannot see a real id/input edit, so invalidate it explicitly.
+        invalidateToolCallInputIndexForEdit(db, sessionId, storedContent, mergedContent)
         prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to update tool-call message')

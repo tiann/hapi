@@ -15,6 +15,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { MessageService } from './messageService'
 import type { EventPublisher } from './eventPublisher'
 import { Store } from '../store'
+import { transcriptCarriesInput } from '../store/toolCallInputIndex'
 import type { Server } from 'socket.io'
 import { SESSION_EXPORT_MESSAGE_LIMIT } from '@hapi/protocol/sessionExport'
 import type { Session, SyncEvent } from '@hapi/protocol/types'
@@ -473,6 +474,35 @@ describe('MessageService message pagination', () => {
         expect(context?.targetMessageId).toBe(target.id)
         expect(context?.messages.map(message => message.id)).toContain(target.id)
     })
+
+    it('resolves a Codex child-trace tool-call anchor to its stored message', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'codex-child-trace-context')
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'before' } }, 'before')
+        // A child thread's blocking question arrives wrapped in an
+        // agent-run-trace event: the call lives in the event's `message`.
+        const target = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'agent-run-trace',
+                    agentId: 'child-thread',
+                    cardId: 'codex-agent:child-thread',
+                    message: { type: 'tool-call', name: 'request_user_input', callId: 'child-question', input: { questions: [{ id: 'choice', question: 'Pick one' }] }, id: 'child-question-event' },
+                    id: 'child-question-event',
+                    scope: { role: 'child', threadId: 'child-thread', parentThreadId: 'root-thread' },
+                    scope_role: 'child'
+                }
+            }
+        }, 'target')
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'after' } }, 'after')
+
+        const context = makeService(store).getMessageContext(session.id, 'tool-call:child-question')
+
+        expect(context?.targetMessageId).toBe(target.id)
+        expect(context?.messages.map(message => message.id)).toContain(target.id)
+    })
     it('includes pending local messages without changing the context pagination cursor', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-context-pending')
@@ -611,6 +641,285 @@ describe('MessageService message pagination', () => {
             snapshotHeadSeq: latest.seq,
             hasMore: false
         })
+    })
+
+    function claudeToolUse(id: string): unknown {
+        return {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions: [] } }] } } }
+        }
+    }
+
+    function claudeToolResult(id: string): unknown {
+        return {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'A' }] } } }
+        }
+    }
+
+    function agentText(text: string): unknown {
+        return { role: 'agent', content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'message', message: text } } }
+    }
+
+    it('extends a page back to the tool call behind a result on its oldest edge', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-paired-call')
+        store.messages.addMessage(session.id, agentText('before'))
+        const call = store.messages.addMessage(session.id, claudeToolUse('call-question'))
+        const between = store.messages.addMessage(session.id, agentText('between'))
+        const result = store.messages.addMessage(session.id, claudeToolResult('call-question'))
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([call.id, between.id, result.id, latest.id])
+        expect(page.page.nextBeforeSeq).toBe(call.seq)
+        expect(page.page.hasMore).toBe(true)
+    })
+
+    it('extends a page to the real tool call when a result output embeds a call-shaped record', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-embedded-call')
+        const call = store.messages.addMessage(session.id, claudeToolUse('call-question'))
+        // The tool's own output carries a record shaped like a tool call: it
+        // is output, not the transcript's call.
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'user',
+                    message: { content: [{ type: 'tool_result', tool_use_id: 'call-question', content: 'A' }] },
+                    toolUseResult: { type: 'tool_use', id: 'call-question', name: 'AskUserQuestion' }
+                }
+            }
+        })
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([call.id, result.id, latest.id])
+        expect(page.page.nextBeforeSeq).toBe(call.seq)
+        expect(page.page.hasMore).toBe(false)
+    })
+
+    it('extends an older page back to the ACP tool call behind a result', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-paired-acp-call')
+        const call = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call', callId: 'acp-call', name: 'shell', input: { command: 'ls' } } }
+        })
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call-result', callId: 'acp-call', output: 'ok' } }
+        })
+        const newer = store.messages.addMessage(session.id, agentText('newer'))
+
+        const older = makeService(store).getMessagesPage(session.id, {
+            limit: 1,
+            before: { at: newer.invokedAt ?? newer.createdAt, seq: newer.seq }
+        })
+
+        expect(older.messages.map((message) => message.id)).toEqual([call.id, result.id])
+        expect(older.page.nextBeforeSeq).toBe(call.seq)
+        expect(older.page.hasMore).toBe(false)
+    })
+
+    it('looks past an inputless snapshot to pair a result with the older input-bearing call', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-inputless-call-snapshot')
+        const input = { command: 'ls' }
+        const call = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call', callId: 'snapshot-call', name: 'shell', input } }
+        })
+        const snapshot = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call', callId: 'snapshot-call', name: 'shell', input: null } }
+        })
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call-result', callId: 'snapshot-call', output: 'ok' } }
+        })
+        const index = store.messages.getToolCallInputIndex(session.id)
+        expect(transcriptCarriesInput(
+            { tool: 'shell', toolCallId: 'snapshot-call', arguments: input },
+            'request-snapshot', index
+        )).toBe(true)
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([call.id, snapshot.id, result.id])
+        expect(page.page.nextBeforeSeq).toBe(call.seq)
+        expect(page.page.hasMore).toBe(false)
+    })
+
+    it('falls back to an inputless-only call across a page boundary', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-inputless-only-call')
+        const call = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call', callId: 'inputless-only-call', name: 'shell' } }
+        })
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call-result', callId: 'inputless-only-call', output: 'ok' } }
+        })
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([call.id, result.id, latest.id])
+        expect(page.page.nextBeforeSeq).toBe(call.seq)
+        expect(page.page.hasMore).toBe(false)
+    })
+
+    it('extends a result page back to a call inside a nested message envelope', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-nested-call-envelope')
+        const call = store.messages.addMessage(session.id, {
+            data: { message: claudeToolUse('nested-call') }
+        })
+        const result = store.messages.addMessage(session.id, claudeToolResult('nested-call'))
+        const newer = store.messages.addMessage(session.id, agentText('newer'))
+
+        const older = makeService(store).getMessagesPage(session.id, {
+            limit: 1,
+            before: { at: newer.invokedAt ?? newer.createdAt, seq: newer.seq }
+        })
+
+        expect(older.messages.map((message) => message.id)).toEqual([call.id, result.id])
+        expect(older.page.nextBeforeSeq).toBe(call.seq)
+        expect(older.page.hasMore).toBe(false)
+    })
+
+    it('extends a nested result back to its direct call', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-nested-result-envelope')
+        const call = store.messages.addMessage(session.id, claudeToolUse('nested-result-call'))
+        const result = store.messages.addMessage(session.id, {
+            data: { message: claudeToolResult('nested-result-call') }
+        })
+        const newer = store.messages.addMessage(session.id, agentText('newer'))
+
+        const older = makeService(store).getMessagesPage(session.id, {
+            limit: 1,
+            before: { at: newer.invokedAt ?? newer.createdAt, seq: newer.seq }
+        })
+
+        expect(older.messages.map((message) => message.id)).toEqual([call.id, result.id])
+        expect(older.page.nextBeforeSeq).toBe(call.seq)
+        expect(older.page.hasMore).toBe(false)
+    })
+
+    it('extends an older page back to the Codex child-trace tool call behind a result', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-paired-child-trace')
+        // A child thread's call and its result arrive wrapped in
+        // agent-run-trace events: the blocks live in the events' `message`.
+        const call = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'agent-run-trace', agentId: 'child', cardId: 'codex-agent:child',
+                    message: { type: 'tool-call', name: 'request_user_input', callId: 'child-call', input: { questions: [] }, id: 'child-call-event' },
+                    id: 'child-call-event',
+                    scope: { role: 'child', threadId: 'child', parentThreadId: 'root' }, scope_role: 'child'
+                }
+            }
+        })
+        const result = store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'agent-run-trace', agentId: 'child', cardId: 'codex-agent:child',
+                    message: { type: 'tool-call-result', callId: 'child-call', output: { status: 'resolved' }, id: 'child-call-result-event' },
+                    id: 'child-call-result-event',
+                    scope: { role: 'child', threadId: 'child', parentThreadId: 'root' }, scope_role: 'child'
+                }
+            }
+        })
+        const newer = store.messages.addMessage(session.id, agentText('newer'))
+
+        const older = makeService(store).getMessagesPage(session.id, {
+            limit: 1,
+            before: { at: newer.invokedAt ?? newer.createdAt, seq: newer.seq }
+        })
+
+        expect(older.messages.map((message) => message.id)).toEqual([call.id, result.id])
+        expect(older.page.nextBeforeSeq).toBe(call.seq)
+        expect(older.page.hasMore).toBe(false)
+    })
+
+    it('extends a search context back to the tool call behind its oldest result', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'context-paired-call')
+        const call = store.messages.addMessage(session.id, claudeToolUse('call-context'))
+        for (let index = 0; index < 19; index += 1) store.messages.addMessage(session.id, agentText(`filler-${index}`))
+        const result = store.messages.addMessage(session.id, claudeToolResult('call-context'))
+        for (let index = 0; index < 19; index += 1) store.messages.addMessage(session.id, agentText(`between-${index}`))
+        const target = store.messages.addMessage(session.id, agentText('target'))
+
+        const context = makeService(store).getMessageContext(session.id, target.id)
+
+        expect(context?.messages[0]?.id).toBe(call.id)
+        expect(context?.messages.map((message) => message.id)).toContain(result.id)
+        expect(context?.page.nextBeforeSeq).toBe(call.seq)
+    })
+
+    it('keeps the page as is when the result has no tool call in reach', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-orphan-result')
+        store.messages.addMessage(session.id, agentText('before'))
+        const result = store.messages.addMessage(session.id, claudeToolResult('call-missing'))
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual([result.id, latest.id])
+        expect(page.page.nextBeforeSeq).toBe(result.seq)
+    })
+
+    it('pairs results the extension pulls in with their calls', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-paired-extension')
+        const callB = store.messages.addMessage(session.id, claudeToolUse('call-b'))
+        const callA = store.messages.addMessage(session.id, claudeToolUse('call-a'))
+        const resultB = store.messages.addMessage(session.id, claudeToolResult('call-b'))
+        const resultA = store.messages.addMessage(session.id, claudeToolResult('call-a'))
+        const first = store.messages.addMessage(session.id, agentText('one'))
+        const second = store.messages.addMessage(session.id, agentText('two'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 3, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual(
+            [callB.id, callA.id, resultB.id, resultA.id, first.id, second.id]
+        )
+        expect(page.page.nextBeforeSeq).toBe(callB.seq)
+        expect(page.page.hasMore).toBe(false)
+    })
+
+    it('does not pull in an older pair outside the needed range', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-extension-bounded')
+        const callW = store.messages.addMessage(session.id, claudeToolUse('call-w'))
+        const resultW = store.messages.addMessage(session.id, claudeToolResult('call-w'))
+        const callA = store.messages.addMessage(session.id, claudeToolUse('call-a'))
+        const resultQ = store.messages.addMessage(session.id, claudeToolResult('call-q'))
+        const resultA = store.messages.addMessage(session.id, claudeToolResult('call-a'))
+        const latest = store.messages.addMessage(session.id, agentText('latest'))
+
+        const page = makeService(store).getMessagesPage(session.id, { limit: 4, before: null })
+
+        expect(page.messages.map((message) => message.id)).toEqual(
+            [callA.id, resultQ.id, resultA.id, latest.id]
+        )
+        expect(page.messages.map((message) => message.id)).not.toContain(callW.id)
+        expect(page.messages.map((message) => message.id)).not.toContain(resultW.id)
+        expect(page.page.nextBeforeSeq).toBe(callA.seq)
     })
 
     it('returns a reset latest page when the structural epoch changed', () => {

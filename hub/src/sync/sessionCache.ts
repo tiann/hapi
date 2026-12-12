@@ -5,6 +5,7 @@ import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchem
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store, StoredMessage, StoredSession } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
+import { compactAnsweredRequestInputs, EMPTY_CALL_INDEX, hasCopiedInputs, isValidCompletedRequest } from '../store/sessions'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
@@ -40,6 +41,13 @@ const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 // HTTP caller as 409 instead of spinning forever.
 const METADATA_RETRY_ATTEMPTS = 5
 type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode'
+type VerifiedAgentStateMemo = {
+    agentStateVersion: number
+    messageEpoch: number
+    maxSeq: number
+    toolCallInputEditGeneration: number
+    agentState: unknown
+}
 type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'
 
 /**
@@ -230,6 +238,8 @@ export class SessionCache {
     private readonly sessions: Map<string, Session> = new Map()
     private readonly lastBroadcastAtBySessionId: Map<string, number> = new Map()
     private readonly todoBackfillAttemptedSessionIds: Set<string> = new Set()
+    private readonly inputCompactionDeferredSessionIds: Set<string> = new Set()
+    private readonly verifiedAgentStateBySessionId: Map<string, VerifiedAgentStateMemo> = new Map()
     private readonly deduplicateInProgress: Set<string> = new Set()
     private readonly deduplicatePending: Map<string, Set<string>> = new Map()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
@@ -327,12 +337,15 @@ export class SessionCache {
         sessionId: string,
         namespace: string
     ): { ok: true; sessionId: string; session: Session } | { ok: false; reason: 'not-found' | 'access-denied' } {
-        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+        let session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (session) {
             if (session.namespace !== namespace) {
                 return { ok: false, reason: 'access-denied' }
             }
-            return { ok: true, sessionId, session }
+            if (this.inputCompactionDeferredSessionIds.has(sessionId)) {
+                session = this.refreshSession(sessionId)
+            }
+            if (session) return { ok: true, sessionId, session }
         }
 
         return { ok: false, reason: 'not-found' }
@@ -445,7 +458,7 @@ export class SessionCache {
         this.refreshSession(sessionId)
     }
 
-    refreshSession(sessionId: string): Session | null {
+    refreshSession(sessionId: string, options: { deferInputCompaction?: boolean } = {}): Session | null {
         let stored = this.store.sessions.getSession(sessionId)
         if (!stored) {
             // Capture the namespace BEFORE the map delete: the event publisher
@@ -455,6 +468,8 @@ export class SessionCache {
             const cached = this.sessions.get(sessionId)
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
+            this.inputCompactionDeferredSessionIds.delete(sessionId)
+            this.verifiedAgentStateBySessionId.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
@@ -489,7 +504,53 @@ export class SessionCache {
         })()
 
         const agentState = (() => {
-            const parsed = AgentStateSchema.safeParse(stored.agentState)
+            // Rows written before the hub compacted answered inputs on update
+            // still carry them. The matching transcript call must carry the
+            // exact input before the served copy is cleared. A read never
+            // writes the compacted state back to the row. Startup list loads
+            // defer this verification; session access refreshes without the
+            // deferral before returning the state.
+            const needsInputVerification = hasCopiedInputs(stored.agentState)
+            if (needsInputVerification && options.deferInputCompaction) {
+                this.inputCompactionDeferredSessionIds.add(sessionId)
+            } else {
+                this.inputCompactionDeferredSessionIds.delete(sessionId)
+            }
+            const shouldVerifyCopiedInputs = needsInputVerification && !options.deferInputCompaction
+            let compactedAgentState: unknown
+            if (shouldVerifyCopiedInputs) {
+                const messageEpoch = this.store.messages.getMessageEpoch(sessionId)
+                const maxSeq = this.store.messages.getMaxSeq(sessionId)
+                const toolCallInputEditGeneration = this.store.messages.getToolCallInputEditGeneration(sessionId)
+                const memo = this.verifiedAgentStateBySessionId.get(sessionId)
+                if (memo
+                    && memo.agentStateVersion === stored.agentStateVersion
+                    && memo.messageEpoch === messageEpoch
+                    && memo.maxSeq === maxSeq
+                    && memo.toolCallInputEditGeneration === toolCallInputEditGeneration
+                ) {
+                    compactedAgentState = memo.agentState
+                } else {
+                    compactedAgentState = compactAnsweredRequestInputs(
+                        stored.agentState,
+                        this.store.messages.getToolCallInputIndex(sessionId)
+                    )
+                    this.verifiedAgentStateBySessionId.set(sessionId, {
+                        agentStateVersion: stored.agentStateVersion,
+                        messageEpoch,
+                        maxSeq,
+                        toolCallInputEditGeneration,
+                        agentState: compactedAgentState
+                    })
+                }
+            } else {
+                this.verifiedAgentStateBySessionId.delete(sessionId)
+                compactedAgentState = compactAnsweredRequestInputs(stored.agentState, EMPTY_CALL_INDEX)
+            }
+            const parsed = AgentStateSchema.safeParse(compactedAgentState)
+            if (!(existing?.active ?? stored.active)) {
+                this.store.messages.releaseToolCallInputIndex(sessionId)
+            }
             return parsed.success ? parsed.data : null
         })()
 
@@ -590,9 +651,10 @@ export class SessionCache {
     }
 
     reloadAll(): void {
+        this.verifiedAgentStateBySessionId.clear()
         const sessions = this.store.sessions.getSessions()
         for (const session of sessions) {
-            this.refreshSession(session.id)
+            this.refreshSession(session.id, { deferInputCompaction: true })
         }
     }
 
@@ -1778,6 +1840,7 @@ export class SessionCache {
 
         const wasThinking = session.thinking
         session.active = false
+        this.store.messages.releaseToolCallInputIndex(session.id)
         // The end time comes from the CLI host's clock, keepalives from the
         // hub's; persist, cache and publish the later of the two, so a reloaded
         // cache keeps the stop time clients ordered by.
@@ -1828,6 +1891,7 @@ export class SessionCache {
             if (now - session.activeAt <= timeoutMs) continue
             const wasThinking = session.thinking
             session.active = false
+            this.store.messages.releaseToolCallInputIndex(session.id)
             // Persist the last keepalive, the value the cache and the inactive
             // patch carry, not the sweep time: a reloaded cache must keep the
             // same stop time, or stopped rows reorder after a hub restart.
@@ -2701,6 +2765,8 @@ export class SessionCache {
         this.sessions.delete(sessionId)
         this.lastBroadcastAtBySessionId.delete(sessionId)
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
+        this.inputCompactionDeferredSessionIds.delete(sessionId)
+        this.verifiedAgentStateBySessionId.delete(sessionId)
         this.pendingThinkingUntilBySessionId.delete(sessionId)
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
@@ -3048,7 +3114,8 @@ export class SessionCache {
                     newSessionId,
                     mergedAgentState,
                     latest.agentStateVersion,
-                    namespace
+                    namespace,
+                    { cacheInputIndex: this.sessions.get(newSessionId)?.active === true }
                 )
                 if (result.result !== 'version-mismatch') break
                 // version-mismatch: retry with fresh snapshot
@@ -3151,6 +3218,7 @@ export class SessionCache {
             }
             this.lastBroadcastAtBySessionId.delete(oldSessionId)
             this.todoBackfillAttemptedSessionIds.delete(oldSessionId)
+            this.verifiedAgentStateBySessionId.delete(oldSessionId)
             // The merged history is the new row's progress too — carry the
             // clock over so a resume-rotated id does not start out stale.
             const oldProgressAt = this.agentProgressAtBySessionId.get(oldSessionId)
@@ -3713,9 +3781,13 @@ export class SessionCache {
         const oldObj = oldState as Record<string, unknown>
         const newObj = newState as Record<string, unknown>
 
-        const completedRequests = {
-            ...((oldObj.completedRequests as Record<string, unknown> | undefined) ?? {}),
-            ...((newObj.completedRequests as Record<string, unknown> | undefined) ?? {})
+        const oldCompleted = (oldObj.completedRequests as Record<string, unknown> | undefined) ?? {}
+        const newCompleted = (newObj.completedRequests as Record<string, unknown> | undefined) ?? {}
+        const completedRequests = { ...oldCompleted, ...newCompleted }
+        for (const [id, oldEntry] of Object.entries(oldCompleted)) {
+            if (Object.hasOwn(newCompleted, id) && isValidCompletedRequest(oldEntry) && !isValidCompletedRequest(newCompleted[id])) {
+                completedRequests[id] = oldEntry
+            }
         }
         // Filter out requests that are already completed to avoid resurrecting them as pending
         const completedIds = new Set(Object.keys(completedRequests))

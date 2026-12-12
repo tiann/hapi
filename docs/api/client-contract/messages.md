@@ -265,6 +265,36 @@ session.agentState = {
 
 `agentState` updates arrive as a versioned SSE patch — apply it under the version gate described in [sse.md](./sse.md#versioned-patch-algorithm). Render pending `requests` as approval cards interleaved with the chat (the web reducer keys them to the matching `tool_use` when one exists); on resolution the entry moves to `completedRequests`, whose `status`/`answers` back-fill the tool card's permission state. Decide via `POST /api/sessions/:id/permissions/:requestId/approve` (`{mode?, allowTools?, decision?, answers?}`) or `…/deny` (`{decision?}`) — see [rest.md](./rest.md). Session-list badges come precomputed on `SessionSummary.pendingRequestsCount` / `pendingRequests` (≤ 5 entries).
 
+The hub compacts an answered entry only when the session's transcript proves
+the input is duplicated: the call whose id matches `entry.toolCallId ?? requestId`
+exists and carries an input deep-equal to the copied `arguments`. The decision
+is per entry, never keyed by the session's flavor — a session can be reopened
+under another flavor while its old answers stay in the row. `arguments` then
+becomes `null` (the key stays because the shared schema requires it). The
+matching call must carry a non-null, equal input: ACP writers such as Cursor
+can put the plan text only in the permission request and emit a `tool-call`
+with `input: null`, and Codex approvals can carry fields (`message`, `cwd`,
+`grantRoot`) the rendered call does not, so those copies stay. A call absent
+from the transcript when the entry is verified (not yet persisted, imported)
+also keeps the copy, because the state may be the only place the card's text
+lives. Verification is one-way: once an entry has been compacted, a later
+rewind that removes its call is not restored. Clients build an answered
+request's card from its call message, or from its result row when the call is
+outside the loaded page; after compaction such a result-only card has no input
+to show. Codex async questions (`request_user_input`) always keep their
+`arguments`: they can stay open across turns, so their call can sit beyond
+every page and lookback.
+
+For an entry the stored row already has, the incoming entry decides the
+status, decision, answers and every other field, but the stored `arguments`
+win — so a dismissed `canceled` question can still be resolved with answers,
+and a resend cannot bring a cleared input back. The one exception is a stored
+input that the transcript now proves duplicated: the first successful
+versioned write persists the compact form, so the row, the acknowledgement
+and the SSE patch all carry it. A version-mismatch acknowledgement returns the
+stored row unchanged; cache reads serve verified compact inputs without
+writing them back. Pending `requests` always keep their `arguments`.
+
 `resolved` means native completion is known, but the winning answer/decision
 is not. Render it neutrally; never infer approval or fill answers from an
 unconfirmed local draft.

@@ -143,6 +143,20 @@ export const permissionCases: FixtureCase[] = [
         } }
     },
     {
+        name: 'permission-local-question-compacted-input',
+        description: 'The hub compacts answered entries: arguments arrive as null while the call message is on the page, so the card renders its questions from the tool_use and its answers from the completion.',
+        messages: [...localQuestionMessages, wireMessage({ id: 'local-result', seq: 3, createdAt: T0 + 5_000, content: {
+            role: 'agent', content: { type: 'output', data: {
+                type: 'user', uuid: 'local-result', parentUuid: 'local-tool-call',
+                toolUseResult: { ...localQuestionInput, answers: { 'Which database?': 'Postgres' } },
+                message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_local_question', content: 'The user answered: "Which database?"="Postgres".' }] }
+            } }
+        } })],
+        agentState: { controlledByUser: true, requests: {}, completedRequests: {
+            'claude-local:reply-1': { ...localRequest, arguments: null, status: 'approved', completedAt: T0 + 4_900, answers: { '0': ['Postgres'] } }
+        } }
+    },
+    {
         name: 'permission-synthesized-pending',
         description: 'A pending agentState request with no matching tool_use in the (older) message window synthesizes a pending tool-call block: state pending, permission.status pending, input from request.arguments.',
         messages: [

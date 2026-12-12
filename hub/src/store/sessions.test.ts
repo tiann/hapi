@@ -1,11 +1,33 @@
 import { describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import { AgentStateSchema } from '@hapi/protocol/schemas'
 import { Store } from './index'
 import { randomUUID } from 'node:crypto'
 import { mergeSessionMetadata, SessionIdentityConflictError } from './sessions'
 
 function makeStore(): Store {
     return new Store(':memory:')
+}
+
+function claudeToolUse(id: string, name: string, input: unknown): unknown {
+    return {
+        role: 'agent',
+        content: {
+            type: 'output',
+            data: { type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } }
+        }
+    }
+}
+
+function acpToolCall(callId: string, name: string, input: unknown): unknown {
+    return {
+        role: 'agent',
+        content: {
+            type: AGENT_MESSAGE_PAYLOAD_TYPE,
+            data: { type: 'tool-call', callId, name, input }
+        }
+    }
 }
 
 function getMetadata(store: Store, id: string): Record<string, unknown> | null {
@@ -1805,6 +1827,474 @@ describe('replaceSessionTodos: watermark ratchet (PR #897 rewind race)', () => {
         expect(after?.todos).toBeNull()
         expect(after?.todosUpdatedAt).toBe(51)
 
+        store.close()
+    })
+})
+
+describe('updateSessionAgentState: transcript-verified input compaction', () => {
+    const asyncQuestion = {
+        questions: [{ id: 'q1', question: 'Which database?', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }],
+        isBlocking: false
+    }
+
+    const expectCompaction = (
+        entries: Record<string, unknown>,
+        expected: Record<string, unknown>,
+        callRows: unknown[] = [],
+        flavor: string | null = null
+    ): void => {
+        const store = makeStore()
+        const metadata: Record<string, unknown> = { path: '/tmp/p', host: 'h' }
+        if (flavor !== null) metadata.flavor = flavor
+        const session = store.sessions.getOrCreateSession(`compaction-${flavor ?? 'none'}`, metadata, null, 'default')
+        for (const row of callRows) store.messages.addMessage(session.id, row)
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: entries
+        }, session.agentStateVersion, 'default')
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: expected
+        })
+        store.close()
+    }
+
+    it('keeps a Codex async request_user_input entry the page cannot reach and clears Bash when its call carries it', () => {
+        // An async question stays open across turns, so its call message can
+        // sit beyond every page and lookback; this copy is then the only
+        // input the clients get.
+        const kept = { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' }
+        const bashInput = { command: 'npm test' }
+        expectCompaction({
+            'call-async': kept,
+            'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' }
+        }, {
+            'call-async': kept,
+            'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+        }, [claudeToolUse('call-bash', 'Bash', bashInput), claudeToolUse('call-async', 'request_user_input', asyncQuestion)], 'claude')
+    })
+
+    it('clears Claude answered entries whose tool_use calls carry the same input', () => {
+        const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
+        const editInput = { file_path: '/a.ts', old_string: 'a', new_string: 'b' }
+        const writeInput = { file_path: '/b.ts', content: 'x' }
+        const planInput = { plan: '## Steps\n1. Ship it' }
+        const bashInput = { command: 'npm test' }
+        expectCompaction({
+            'call-asked': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-edit': { tool: 'Edit', arguments: editInput, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-write': { tool: 'Write', arguments: writeInput, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-plan': { tool: 'ExitPlanMode', arguments: planInput, createdAt: 1, completedAt: 2, status: 'approved' }
+        }, {
+            'call-asked': { tool: 'AskUserQuestion', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-edit': { tool: 'Edit', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-write': { tool: 'Write', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-plan': { tool: 'ExitPlanMode', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+        }, [
+            claudeToolUse('call-asked', 'AskUserQuestion', question),
+            claudeToolUse('call-bash', 'Bash', bashInput),
+            claudeToolUse('call-edit', 'Edit', editInput),
+            claudeToolUse('call-write', 'Write', writeInput),
+            claudeToolUse('call-plan', 'ExitPlanMode', planInput)
+        ], 'claude')
+    })
+
+    it('keeps an agy session form-only AskUserQuestion with no matching call', () => {
+        // agy asks through its extension form; a form without a toolCallId
+        // never produces a transcript row, so the state copy is the only
+        // place the questions live.
+        const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
+        expectCompaction({
+            'call-form': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+        }, {
+            'call-form': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+        }, [], 'agy')
+    })
+
+    it('decides by the transcript, not by the flavor', () => {
+        const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
+        const bashInput = { command: 'npm test' }
+        const entries = {
+            'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-asked': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+        }
+        const verified = {
+            'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+            'call-asked': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+        }
+        const calls = [claudeToolUse('call-bash', 'Bash', bashInput)]
+        expectCompaction(entries, verified, calls, null)
+        expectCompaction(entries, verified, calls, 'mystery')
+        expectCompaction(entries, verified, calls, 'claude')
+        // No call row for the Bash answer: uncertain, so keep it even in a
+        // flavor whose writer usually duplicates the input.
+        expectCompaction(entries, entries, [], 'claude')
+    })
+
+    it('keeps a completed Cursor plan whose transcript call carries no input', () => {
+        const plan = { plan: '## Steps\n1. Inspect\n2. Implement', overview: 'Refactor the module' }
+        const answered = { tool: 'CursorCreatePlan', toolCallId: 'plan-call', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' }
+        const result = {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call-result', callId: 'plan-call', output: 'ok' } }
+        }
+        expectCompaction({ 'plan-req': answered }, { 'plan-req': answered }, [
+            acpToolCall('plan-call', 'create_plan', null), result
+        ], 'cursor')
+    })
+
+    it('keeps an entry whose call carries a different input', () => {
+        const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
+        const answered = { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+        const edited = { questions: [{ id: 'q1', question: 'Pick another', options: [{ label: 'A' }] }] }
+        expectCompaction({ 'call-asked': answered }, { 'call-asked': answered }, [
+            claudeToolUse('call-asked', 'AskUserQuestion', edited)
+        ], 'claude')
+    })
+
+    it('keeps an async question whose name arrives under the functions. wrapper', () => {
+        expectCompaction({
+            'call-async': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' }
+        }, {
+            'call-async': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'approved' }
+        }, [claudeToolUse('call-async', 'request_user_input', asyncQuestion)], 'claude')
+    })
+
+    it('clears a call whose input matches exactly, including Codex and mcp__ tools', () => {
+        const execInput = { message: 'approve', command: ['npm', 'test'], cwd: '/repo' }
+        const execAnswered = { tool: 'CodexBash', arguments: execInput, createdAt: 1, completedAt: 2, status: 'approved' }
+        expectCompaction({ 'call-exec': execAnswered }, {
+            'call-exec': { ...execAnswered, arguments: null }
+        }, [acpToolCall('call-exec', 'CodexBash', execInput)], 'codex')
+
+        // A rendered Codex call omits the approval-only fields. The inputs
+        // are not equal, so the copied input stays.
+        const rendered = { command: ['npm', 'test'], cwd: '/repo' }
+        expectCompaction({ 'call-exec': execAnswered }, { 'call-exec': execAnswered }, [
+            acpToolCall('call-exec', 'CodexBash', rendered)
+        ], 'codex')
+
+        const titleInput = { title: 'x' }
+        const mcpAnswered = { tool: 'mcp__hapi__change_title', arguments: titleInput, createdAt: 1, completedAt: 2, status: 'approved' }
+        expectCompaction({ 'call-mcp': mcpAnswered }, {
+            'call-mcp': { ...mcpAnswered, arguments: null }
+        }, [claudeToolUse('call-mcp', 'mcp__hapi__change_title', titleInput)], 'claude')
+        expectCompaction({ 'call-mcp': mcpAnswered }, { 'call-mcp': mcpAnswered }, [], 'agy')
+    })
+})
+
+describe('updateSessionAgentState: answered inputs the stored row already has', () => {
+    const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
+    const answered = { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+
+    it('keeps an answered input the row already stored when the session flavor changes', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'flavor-rewrite-keeps-input',
+            { path: '/tmp/p', host: 'h', flavor: 'agy' },
+            null,
+            'default'
+        )
+        // agy keeps the copied input of an answered ACP question: its
+        // transcript row can carry no input at all.
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-form': answered }
+        }, session.agentStateVersion, 'default')
+
+        // The session is reopened with another flavor, which rewrites the
+        // stored metadata.
+        const metadataUpdate = store.sessions.updateSessionMetadata(
+            session.id,
+            { flavor: 'claude' },
+            session.metadataVersion,
+            'default'
+        )
+        expect(metadataUpdate.result).toBe('success')
+
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-form': answered }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: { 'call-form': answered }
+        })
+        store.close()
+    })
+
+    it('compacts an entry new to the completed requests in the same write', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'flavor-rewrite-compacts-new',
+            { path: '/tmp/p', host: 'h', flavor: 'agy' },
+            null,
+            'default'
+        )
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-form': answered }
+        }, session.agentStateVersion, 'default')
+        store.sessions.updateSessionMetadata(
+            session.id,
+            { flavor: 'claude' },
+            session.metadataVersion,
+            'default'
+        )
+        const bashInput = { command: 'npm test' }
+        store.messages.addMessage(session.id, claudeToolUse('call-bash', 'Bash', bashInput))
+
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-form': answered,
+                'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-form': answered,
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        store.close()
+    })
+
+    it('keeps an already compacted entry compacted when the CLI resends it with arguments', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'resent-compacted-entry',
+            { path: '/tmp/p', host: 'h', flavor: 'claude' },
+            null,
+            'default'
+        )
+        const bashInput = { command: 'npm test' }
+        store.messages.addMessage(session.id, claudeToolUse('call-bash', 'Bash', bashInput))
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }, session.agentStateVersion, 'default')
+
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        store.close()
+    })
+
+    it('adopts an update to an existing entry from the incoming state, keeping only the stored arguments', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'existing-entry-update',
+            { path: '/tmp/p', host: 'h', flavor: 'codex' },
+            null,
+            'default'
+        )
+        // A dismissed optional Codex question is stored canceled.
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-q': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'canceled', decision: 'abort' } }
+        }, session.agentStateVersion, 'default')
+
+        // The CLI later resolves the same question with answers, resending
+        // its arguments: the update must reach the row, and the stored
+        // arguments (whatever they are) stay.
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-q': { tool: 'request_user_input', arguments: { ...question, isBlocking: true }, createdAt: 1, completedAt: 3, status: 'resolved', answers: { q1: { answers: ['A'] } } }
+            }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-q': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 3, status: 'resolved', answers: { q1: { answers: ['A'] } } }
+            }
+        })
+        store.close()
+    })
+
+    it('keeps compacted stored arguments when an existing entry is updated', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'existing-entry-keeps-compacted',
+            { path: '/tmp/p', host: 'h', flavor: 'claude' },
+            null,
+            'default'
+        )
+        const bashInput = { command: 'npm test' }
+        store.messages.addMessage(session.id, claudeToolUse('call-bash', 'Bash', bashInput))
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 2, status: 'canceled', decision: 'abort' } }
+        }, session.agentStateVersion, 'default')
+
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: bashInput, createdAt: 1, completedAt: 3, status: 'approved', decision: 'approved_for_session' }
+            }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 3, status: 'approved', decision: 'approved_for_session' }
+            }
+        })
+        store.close()
+    })
+
+    it('lets a valid update replace a malformed stored entry', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'malformed-stored-entry',
+            { path: '/tmp/p', host: 'h', flavor: 'claude' },
+            null,
+            'default'
+        )
+        store.messages.addMessage(session.id, claudeToolUse('req', 'AskUserQuestion', question))
+        const db = (store as unknown as { db: Database }).db
+        db.prepare('UPDATE sessions SET agent_state = ? WHERE id = ?').run(
+            JSON.stringify({ requests: {}, completedRequests: { req: null } }),
+            session.id
+        )
+        const valid = {
+            tool: 'AskUserQuestion', arguments: question,
+            createdAt: 1, completedAt: 2, status: 'approved'
+        }
+
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { req: valid }
+        }, session.agentStateVersion, 'default')
+
+        const expected = {
+            requests: {},
+            completedRequests: { req: { ...valid, arguments: null } }
+        }
+        expect(result).toMatchObject({ result: 'success', value: expected })
+        const stored = store.sessions.getSession(session.id)?.agentState
+        expect(stored).toEqual(expected)
+        expect(AgentStateSchema.safeParse(stored).success).toBe(true)
+        store.close()
+    })
+
+    it('keeps the stored entry whole when the incoming entry for an existing key is incomplete', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'incomplete-incoming-entry',
+            { path: '/tmp/p', host: 'h', flavor: 'codex' },
+            null,
+            'default'
+        )
+        const storedEntry = { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'canceled', decision: 'abort' }
+        store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-q': storedEntry }
+        }, session.agentStateVersion, 'default')
+
+        // A lagging or malformed write carries an incomplete entry for the
+        // same key: the stored entry must survive whole, and the served
+        // state must still parse under the shared schema.
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { 'call-q': { arguments: null } }
+        }, version, 'default')
+
+        expect(result.result).toBe('success')
+        const stored = store.sessions.getSession(session.id)?.agentState
+        expect(stored).toEqual({ requests: {}, completedRequests: { 'call-q': storedEntry } })
+        expect(AgentStateSchema.safeParse(stored).success).toBe(true)
+        store.close()
+    })
+})
+
+describe('session creation and adopt: answered inputs supplied as initial agent state', () => {
+    const bashEntry = { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+    const initialState = { requests: {}, completedRequests: { 'call-bash': bashEntry } }
+
+    it('keeps an answered entry supplied at session creation until the transcript proves it duplicated', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'created-keeps-unverified-state',
+            { path: '/tmp/p', host: 'h', flavor: 'claude' },
+            initialState,
+            'default'
+        )
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual(initialState)
+        store.close()
+    })
+
+    it('keeps an answered entry supplied at adopt until the transcript proves it duplicated', () => {
+        const store = makeStore()
+        const allocatedId = randomUUID()
+        store.sessions.getOrCreateSession(
+            `machine-spawn:${allocatedId}`,
+            { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', startedBy: 'runner', startedFromRunner: true },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            allocatedId
+        )
+        const adopted = store.sessions.adoptPreallocatedSession(
+            allocatedId,
+            randomUUID(),
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude', machineId: 'machine-1' },
+            initialState,
+            'default'
+        )
+        expect(adopted.agentState).toEqual(initialState)
+        store.close()
+    })
+
+    it('keeps every answered entry supplied at creation when the flavor is missing or unknown', () => {
+        const store = makeStore()
+        const unknown = store.sessions.getOrCreateSession(
+            'created-keeps-unknown-flavor',
+            { path: '/tmp/p', host: 'h', flavor: 'mystery' },
+            initialState,
+            'default'
+        )
+        expect(store.sessions.getSession(unknown.id)?.agentState).toEqual(initialState)
+        const missing = store.sessions.getOrCreateSession(
+            'created-keeps-missing-flavor',
+            { path: '/tmp/p', host: 'h' },
+            initialState,
+            'default'
+        )
+        expect(store.sessions.getSession(missing.id)?.agentState).toEqual(initialState)
         store.close()
     })
 })

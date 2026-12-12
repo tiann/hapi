@@ -144,6 +144,34 @@ final class QuestionToolPresentationTests: XCTestCase {
         XCTAssertTrue(failed.showResult)
     }
 
+    func testAskMissingInputRendersAllAnswerGroupsInOrder() throws {
+        let details = questionToolDetails(try tool(
+            "AskUserQuestion", input: "null",
+            answers: #"{"1":["Second answer"],"0":["First answer"]}"#
+        ))
+        XCTAssertEqual(details.questions.count, 2)
+        XCTAssertEqual(details.questions.map(\.otherAnswers), [["First answer"], ["Second answer"]])
+        XCTAssertFalse(details.showResult)
+    }
+
+    func testAskMissingInputOrdersNumericKeysBeforeOtherKeys() throws {
+        let details = questionToolDetails(try tool(
+            "AskUserQuestion", input: "null",
+            answers: #"{"beta":["Beta"],"10":["Ten"],"alpha":["Alpha"],"2":["Two"]}"#
+        ))
+        XCTAssertEqual(details.questions.map(\.otherAnswers), [["Two"], ["Ten"], ["Alpha"], ["Beta"]])
+        XCTAssertFalse(details.showResult)
+    }
+
+    func testAskMissingInputWithOnlyBlankAnswersShowsResult() throws {
+        let details = questionToolDetails(try tool(
+            "AskUserQuestion", input: "null",
+            answers: #"{"0":[" ","\n"],"1":[],"2":{"answers":["\t"]}}"#
+        ))
+        XCTAssertTrue(details.questions.isEmpty)
+        XCTAssertTrue(details.showResult)
+    }
+
     func testMalformedInputAndAnswersRetainFallbackAndAsyncStaysOnLegacyPath() throws {
         for input in ["null", "[]", #"{"questions":[null,{},3]}"#] {
             let details = questionToolDetails(try tool("AskUserQuestion", input: input))

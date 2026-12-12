@@ -55,7 +55,9 @@ describe('refreshSession session-removed namespace', () => {
             ,
             messages: {
                 hasConversationContent: () => false,
-                getMessages: () => []
+                getMessages: () => [],
+                getToolCallInputIndex: () => new Map(),
+                releaseToolCallInputIndex: () => {}
             }
         } as unknown as Store
 

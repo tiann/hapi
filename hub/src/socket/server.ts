@@ -42,6 +42,7 @@ export type SocketServerDeps = {
     onSessionAlive?: (payload: { sid: string; time: number; thinking?: boolean; mode?: 'local' | 'remote' }) => void
     onSessionReady?: (payload: { sid: string; time: number }) => void
     onSessionEnd?: (payload: { sid: string; time: number }) => void
+    isSessionActive?: (sessionId: string) => boolean
     onMachineAlive?: (payload: { machineId: string; time: number; health?: unknown }) => void
     onSessionChildExited?: (payload: { machineId: string; sid: string; pid: number; processStartMarker?: string; time: number; namespace: string }) => void
     onBackgroundTasks?: (sessionId: string, tasks: BackgroundTask[]) => void
@@ -133,6 +134,7 @@ export function createSocketServer(deps: SocketServerDeps): {
         onSessionAlive: deps.onSessionAlive,
         onSessionReady: deps.onSessionReady,
         onSessionEnd: deps.onSessionEnd,
+        isSessionActive: deps.isSessionActive,
         onMachineAlive: deps.onMachineAlive,
         onSessionChildExited: deps.onSessionChildExited,
         onWebappEvent: deps.onWebappEvent,

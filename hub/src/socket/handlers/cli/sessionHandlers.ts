@@ -125,6 +125,7 @@ export type SessionHandlersDeps = {
     onSessionAlive?: (payload: SessionAlivePayload) => void
     onSessionReady?: (payload: SessionReadyPayload) => void
     onSessionEnd?: (payload: SessionEndPayload) => void
+    isSessionActive?: (sessionId: string) => boolean
     onWebappEvent?: (event: SyncEvent) => void
     onBackgroundTasks?: (sessionId: string, tasks: BackgroundTask[]) => void
     onSessionActivity?: (sessionId: string, updatedAt: number) => void
@@ -142,7 +143,7 @@ export type SessionHandlersDeps = {
 }
 
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
-    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed, onPromptDelivered, onMaintenanceTurn } = deps
+    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, isSessionActive, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed, onPromptDelivered, onMaintenanceTurn } = deps
 
     socket.on('native-queue-message', data => {
         const parsed = z.object({ sid: z.string(), localId: z.string().min(1), text: z.string().nullable() }).safeParse(data)
@@ -437,7 +438,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             sid,
             agentState,
             expectedVersion,
-            sessionAccess.value.namespace
+            sessionAccess.value.namespace,
+            { cacheInputIndex: isSessionActive?.(sid) === true }
         )
         if (result.result === 'success') {
             reply({ result: 'success', version: result.version, agentState: result.value })
@@ -457,7 +459,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                     t: 'update-session' as const,
                     sid,
                     metadata: null,
-                    agentState: { version: result.version, value: agentState }
+                    agentState: { version: result.version, value: result.value }
                 }
             }
             socket.to(`session:${sid}`).emit('update', update)
@@ -465,7 +467,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 type: 'session-updated',
                 sessionId: sid,
                 data: {
-                    agentState: { version: result.version, value: agentState as AgentState | null },
+                    agentState: { version: result.version, value: result.value as AgentState | null },
                     updatedAt: stored?.updatedAt ?? Date.now()
                 }
             })

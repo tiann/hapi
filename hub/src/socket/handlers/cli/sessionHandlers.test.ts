@@ -714,6 +714,175 @@ describe('cli session handlers', () => {
         expect(data?.updatedAt).toBeGreaterThanOrEqual(session.updatedAt)
     })
 
+    it('stores, acknowledges and broadcasts answered requests with only async-question inputs kept', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('compact-completed', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const socket = new FakeSocket()
+        const webEvents: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            },
+            onWebappEvent: (event) => {
+                webEvents.push(event)
+            }
+        })
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }, { label: 'B' }] }] }
+        // The transcript carries the same inputs, so both copied inputs are
+        // provably duplicated; the async question is always kept.
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [
+                            { type: 'tool_use', id: 'call-answered', name: 'AskUserQuestion', input: question },
+                            { type: 'tool_use', id: 'call-bash', name: 'Bash', input: { command: 'npm test' } }
+                        ]
+                    }
+                }
+            }
+        })
+        const acks: unknown[] = []
+
+        socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion,
+            agentState: {
+                requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, createdAt: 2 } },
+                completedRequests: {
+                    'call-async': { tool: 'request_user_input', arguments: { ...question, isBlocking: false }, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                    'call-answered': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                    'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }
+        }, (response) => acks.push(response))
+
+        const expected = {
+            requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, createdAt: 2 } },
+            completedRequests: {
+                'call-async': { tool: 'request_user_input', arguments: { ...question, isBlocking: false }, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                'call-answered': { tool: 'AskUserQuestion', arguments: null, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                'call-bash': { tool: 'Bash', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual(expected)
+        expect(acks).toEqual([{ result: 'success', version: session.agentStateVersion + 1, agentState: expected }])
+        const cliUpdate = socket.roomEvents.find((entry) => entry.event === 'update')?.data as { body: { agentState: { value: unknown } } }
+        expect(cliUpdate.body.agentState.value).toEqual(expected)
+        const webUpdate = webEvents.find((event) => event.type === 'session-updated')
+        expect((webUpdate?.data as { agentState?: { value: unknown } }).agentState?.value).toEqual(expected)
+    })
+
+    it('hands back the state the row already stored on a version mismatch', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('mismatch-compact', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        // A row written before the hub compacted these inputs on update.
+        ;(store as unknown as { db: { run: (sql: string, ...params: unknown[]) => void } }).db.run(
+            'UPDATE sessions SET agent_state = ? WHERE id = ?',
+            JSON.stringify({
+                completedRequests: {
+                    'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-asked': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }),
+            session.id
+        )
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            },
+            onWebappEvent: () => {}
+        })
+        const acks: unknown[] = []
+
+        socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion + 5,
+            agentState: { completedRequests: {} }
+        }, (response) => acks.push(response))
+
+        // The stored row keeps the entries it already has, so the ack hands
+        // them back unchanged: the shape a successful write would keep.
+        expect(acks).toEqual([{
+            result: 'version-mismatch',
+            version: session.agentStateVersion,
+            agentState: {
+                completedRequests: {
+                    'call-bash': { tool: 'Bash', arguments: { command: 'npm test' }, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-asked': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }
+        }])
+    })
+
+    it('acks and broadcasts an update to an entry the row already stored, keeping the stored arguments', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('existing-entry-ack', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const socket = new FakeSocket()
+        const webEvents: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            },
+            onWebappEvent: (event) => {
+                webEvents.push(event)
+            }
+        })
+        const question = { questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }] }
+        const acks: unknown[] = []
+
+        // First write: the question is dismissed without an answer; the row
+        // stores it canceled.
+        socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion,
+            agentState: {
+                requests: {},
+                completedRequests: {
+                    'call-q': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 2, status: 'canceled', decision: 'abort' }
+                }
+            }
+        }, (response) => acks.push(response))
+
+        // Second write: the CLI resolves the same question with answers and
+        // resends its arguments. The update must reach the ack and the
+        // broadcast; the stored arguments stay.
+        const version = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+        socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: version,
+            agentState: {
+                requests: {},
+                completedRequests: {
+                    'call-q': { tool: 'request_user_input', arguments: { ...question, isBlocking: true }, createdAt: 1, completedAt: 3, status: 'resolved', answers: { q1: { answers: ['A'] } } }
+                }
+            }
+        }, (response) => acks.push(response))
+
+        const expected = {
+            requests: {},
+            completedRequests: {
+                'call-q': { tool: 'request_user_input', arguments: question, createdAt: 1, completedAt: 3, status: 'resolved', answers: { q1: { answers: ['A'] } } }
+            }
+        }
+        expect(acks[1]).toEqual({ result: 'success', version: version + 1, agentState: expected })
+        const cliUpdate = socket.roomEvents.filter((entry) => entry.event === 'update').pop()?.data as { body: { agentState: { value: unknown } } }
+        expect(cliUpdate.body.agentState.value).toEqual(expected)
+        const webUpdate = webEvents.filter((event) => event.type === 'session-updated').pop()
+        expect((webUpdate?.data as { agentState?: { value: unknown } }).agentState?.value).toEqual(expected)
+    })
+
     it('update-metadata broadcasts the merged value, not the pre-merge payload', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession(

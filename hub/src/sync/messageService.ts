@@ -11,7 +11,7 @@ import {
     isRedundantGoalStatusEventContent,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, isSessionReceiptMessageLocalId } from '@hapi/protocol'
+import { isObject, isSessionReceiptMessageLocalId } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -24,6 +24,7 @@ import type { Store, CancelQueuedMessageResult } from '../store'
 import { EventPublisher } from './eventPublisher'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import type { InputTranslationService } from './inputTranslation'
+import { toolCallBlocks } from '../store/toolCallBlocks'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
@@ -54,23 +55,49 @@ function comparePosition(a: MessagePosition, b: MessagePosition): number {
     return a.at !== b.at ? a.at - b.at : a.seq - b.seq
 }
 
-function contentContainsToolCallId(value: unknown, targetId: string, depth = 0): boolean {
-    if (depth > 12) return false
-    if (Array.isArray(value)) {
-        return value.some((entry) => contentContainsToolCallId(entry, targetId, depth + 1))
-    }
-    if (!isObject(value)) return false
+/**
+ * Wire field names carrying a tool call's id on its call block (Claude
+ * `tool_use.id`, ACP `tool-call.callId`) and on its result block (Claude
+ * `tool_result.tool_use_id`, ACP `tool-call-result.callId`). One definition,
+ * so content search and page pairing agree on which calls a row opens.
+ */
+const TOOL_CALL_ID_FIELDS = ['id', 'callId', 'toolCallId', 'toolUseId', 'tool_use_id'] as const
+const TOOL_RESULT_CALL_FIELDS = ['callId', 'tool_use_id', 'toolCallId'] as const
 
-    if (value.type === 'tool-call' || value.type === 'tool_use') {
-        const ids = [value.id, value.callId, value.toolCallId, value.toolUseId, value.tool_use_id]
-        if (ids.some((id) => id === targetId)) return true
-    }
-    if (value.type === AGENT_MESSAGE_PAYLOAD_TYPE && isObject(value.data) && value.data.type === 'tool-call') {
-        const ids = [value.data.id, value.data.callId, value.data.toolCallId]
-        if (ids.some((id) => id === targetId)) return true
-    }
+function contentContainsToolCallId(value: unknown, targetId: string): boolean {
+    return toolCallBlocks(value).some((block) => {
+        if (!isObject(block)) return false
+        if (block.type !== 'tool-call' && block.type !== 'tool_use') return false
+        return TOOL_CALL_ID_FIELDS.some((field) => block[field] === targetId)
+    })
+}
 
-    return Object.values(value).some((entry) => contentContainsToolCallId(entry, targetId, depth + 1))
+type ToolCallLinks = { calls: Set<string>; callsWithInput: Set<string>; results: Set<string> }
+
+/** Collect the tool calls a stored row opens (Claude `tool_use`, ACP
+ *  `tool-call`) and the calls whose results it carries (Claude `tool_result`,
+ *  ACP `tool-call-result`). A matched block is not searched further: tool
+ *  input and output are arbitrary payloads. */
+function collectToolCallLinks(value: unknown, links: ToolCallLinks): void {
+    for (const block of toolCallBlocks(value)) {
+        if (!isObject(block)) continue
+        if (block.type === 'tool-call' || block.type === 'tool_use') {
+            for (const field of TOOL_CALL_ID_FIELDS) {
+                const id = block[field]
+                if (typeof id === 'string' && id.length > 0) {
+                    links.calls.add(id)
+                    if (block.input != null) links.callsWithInput.add(id)
+                }
+            }
+            continue
+        }
+        if (block.type === 'tool-call-result' || block.type === 'tool_result') {
+            for (const field of TOOL_RESULT_CALL_FIELDS) {
+                const id = block[field]
+                if (typeof id === 'string' && id.length > 0) links.results.add(id)
+            }
+        }
+    }
 }
 
 function findMessageByToolCallTarget(
@@ -254,6 +281,83 @@ export class MessageService {
             : { status: 'cancelled', localId }
     }
 
+    /**
+     * Older rows that hold the tool calls behind results on a page's oldest
+     * edge. Clients render a result with its call message's input; when a page
+     * boundary separates the two, the card has no input until the next older
+     * page loads. Looks back at most `lookBack` rows (one more page of the
+     * same size) and returns every row from the oldest call it found, so the
+     * page stays contiguous and its cursor stays an ordinary position.
+     *
+     * Results carried by the rows the extension returns need their calls too,
+     * but only those rows may widen the extension: rows below it never reach
+     * the page, so their results must not pull further calls in. The scan
+     * therefore repeats over the growing slice, within the same fetched
+     * window, until the slice stops growing.
+     */
+    private rowsToPrependForPairedToolCalls(
+        sessionId: string,
+        pageRows: StoredMessageForDelivery[],
+        lookBack: number
+    ): StoredMessageForDelivery[] {
+        const oldest = pageRows[0]
+        if (!oldest) return []
+        const pageLinks: ToolCallLinks = { calls: new Set(), callsWithInput: new Set(), results: new Set() }
+        for (const row of pageRows) collectToolCallLinks(row.content, pageLinks)
+        const missing = new Set([...pageLinks.results].filter((id) => !pageLinks.callsWithInput.has(id)))
+        if (missing.size === 0) return []
+        const earlier = this.store.messages.getMessagesByPosition(sessionId, lookBack, messagePosition(oldest))
+        // Every pass below walks these rows, so collect each row's links once.
+        const rowLinks = earlier.map((row) => {
+            const links: ToolCallLinks = { calls: new Set(), callsWithInput: new Set(), results: new Set() }
+            collectToolCallLinks(row.content, links)
+            return links
+        })
+        const resolveMissingCalls = (needed: Set<string>, start: number): number => {
+            let nextStart = start
+            const newest = start === -1 ? earlier.length - 1 : start - 1
+            for (let index = newest; index >= 0 && needed.size > 0; index -= 1) {
+                for (const id of rowLinks[index]!.callsWithInput) {
+                    if (needed.delete(id) && (nextStart === -1 || index < nextStart)) nextStart = index
+                }
+            }
+            if (needed.size > 0) {
+                // Calls without input still pair with their results when no
+                // input-bearing snapshot exists in the lookback window.
+                for (const id of pageLinks.calls) needed.delete(id)
+                for (let index = earlier.length - 1; index >= 0 && needed.size > 0; index -= 1) {
+                    for (const id of rowLinks[index]!.calls) {
+                        if (needed.delete(id) && (nextStart === -1 || index < nextStart)) nextStart = index
+                    }
+                }
+            }
+            return nextStart
+        }
+        let start = resolveMissingCalls(missing, -1)
+        while (start !== -1) {
+            const resolved = new Set(pageLinks.callsWithInput)
+            for (let index = earlier.length - 1; index >= start; index -= 1) {
+                for (const id of rowLinks[index]!.callsWithInput) resolved.add(id)
+            }
+            let needed: Set<string> | null = null
+            for (let index = earlier.length - 1; index >= start; index -= 1) {
+                for (const id of rowLinks[index]!.results) {
+                    if (!resolved.has(id)) (needed ??= new Set<string>()).add(id)
+                }
+            }
+            if (!needed) break
+            const nextStart = resolveMissingCalls(needed, start)
+            if (nextStart === start) break
+            start = nextStart
+        }
+        return start === -1 ? [] : earlier.slice(start)
+    }
+
+    private olderPageRows(sessionId: string, limit: number, before: MessagePosition | undefined): StoredMessageForDelivery[] {
+        const rows = this.store.messages.getMessagesByPosition(sessionId, limit, before)
+        return [...this.rowsToPrependForPairedToolCalls(sessionId, rows, limit), ...rows]
+    }
+
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {
         const stored = this.store.messages.getMessages(sessionId, limit)
         return toVisibleDecryptedMessages(stored)
@@ -273,7 +377,7 @@ export class MessageService {
         const targetMessageId = target.id
 
         const targetPosition = messagePosition(target)
-        const before = this.store.messages.getMessagesByPosition(
+        const nearestBefore = this.store.messages.getMessagesByPosition(
             sessionId,
             MESSAGE_CONTEXT_BEFORE_LIMIT,
             targetPosition
@@ -285,6 +389,10 @@ export class MessageService {
             targetPosition,
             snapshotHead ?? undefined
         )
+        const before = [
+            ...this.rowsToPrependForPairedToolCalls(sessionId, [...nearestBefore, target, ...after], MESSAGE_CONTEXT_BEFORE_LIMIT),
+            ...nearestBefore
+        ]
         // Keep pending local prompts visible when a cold client opens a
         // historical result. They are intentionally out-of-band: pending
         // rows must not change the bounded context's pagination cursor.
@@ -428,7 +536,7 @@ export class MessageService {
         const direction = requestedBefore ? 'before' as const : 'latest' as const
         const snapshotHead = this.store.messages.getNewestMessagePosition(sessionId)
         let before = requestedBefore ?? undefined
-        let pageRows = this.store.messages.getMessagesByPosition(sessionId, limit, requestedBefore ?? undefined)
+        let pageRows = this.olderPageRows(sessionId, limit, requestedBefore ?? undefined)
 
         // Latest-page request (no cursor): also include uninvoked local user messages
         // out-of-band, so refresh / secondary clients can still see queued rows even
@@ -468,7 +576,7 @@ export class MessageService {
 
         while (messages.length === 0 && hasMore && oldestSeq !== null && oldestPositionAt !== null) {
             before = { at: oldestPositionAt, seq: oldestSeq }
-            pageRows = this.store.messages.getMessagesByPosition(sessionId, limit, before)
+            pageRows = this.olderPageRows(sessionId, limit, before)
             queuedRows = []
 
             byId = new Map<string, typeof pageRows[number]>()

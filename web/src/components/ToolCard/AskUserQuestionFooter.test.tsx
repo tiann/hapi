@@ -227,6 +227,33 @@ describe('AskUserQuestionFooter draft persistence (hapi#1734)', () => {
     })
 })
 
+describe('AskUserQuestionView answers', () => {
+    it('renders every answer in key order when a completed result-only card has no input', () => {
+        const tool = {
+            ...makeTool('question-without-input'),
+            state: 'completed',
+            input: null,
+            result: 'Answers recorded',
+            permission: {
+                id: 'permission-1',
+                status: 'approved',
+                answers: {
+                    '0': ['First answer'],
+                    '1': ['Second answer', 'Third answer']
+                }
+            }
+        } as unknown as ChatToolCall
+
+        render(<AskUserQuestionView block={{ kind: 'tool-call', id: 'q', localId: null, createdAt: 1, children: [], tool }} metadata={null} />)
+
+        expect(screen.getAllByText(/answer$/).map(node => node.textContent)).toEqual([
+            'First answer',
+            'Second answer',
+            'Third answer'
+        ])
+    })
+})
+
 describe('AskUserQuestionFooter header chip dedupe', () => {
     it('drops the header chip for a single question because the card title already shows it', () => {
         renderFooter('session-A', makeHeaderTool([{ header: 'Database', question: 'Which database?' }]))

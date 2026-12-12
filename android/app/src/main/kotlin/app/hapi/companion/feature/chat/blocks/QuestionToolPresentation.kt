@@ -47,11 +47,10 @@ internal fun questionToolDetails(tool: ChatToolCall): QuestionToolDetails {
             val cursor = isCursorAskQuestionToolName(name)
             val parsed = parseAskUserQuestions(tool.input, cursorDialect = cursor)
             if (parsed.isEmpty()) {
-                // The malformed-input answer form submits free text as "0".
-                val values = answers["0"].orEmpty().map(String::trim).filter(String::isNotEmpty)
-                if (values.isEmpty()) emptyList() else listOf(
-                    QuestionDetail(null, "", false, emptyList(), values, null),
-                )
+                answers.keys.sortedWith { left, right -> compareQuestionAnswerKeys(left, right) }.mapNotNull { key ->
+                    val values = answers[key].orEmpty().map(String::trim).filter(String::isNotEmpty)
+                    if (values.isEmpty()) null else QuestionDetail(null, "", false, emptyList(), values, null)
+                }
             } else parsed.mapIndexed { index, question ->
                 val values = answers[question.answerKey(index, useStableIds = cursor)].orEmpty()
                     .map(String::trim).filter(String::isNotEmpty)
@@ -78,6 +77,18 @@ internal fun questionToolDetails(tool: ChatToolCall): QuestionToolDetails {
         else -> emptyList()
     }
     return QuestionToolDetails(questions, showResult = tool.state == "error" || questions.none { it.hasAnswers })
+}
+
+private fun compareQuestionAnswerKeys(left: String, right: String): Int {
+    val leftNumber = left.toIntOrNull()
+    val rightNumber = right.toIntOrNull()
+    return when {
+        leftNumber != null && rightNumber != null ->
+            if (leftNumber == rightNumber) left.compareTo(right) else leftNumber.compareTo(rightNumber)
+        leftNumber != null -> -1
+        rightNumber != null -> 1
+        else -> left.compareTo(right)
+    }
 }
 
 /** Documented flat/nested maps and one outer wrapper; "answers" is also a valid question id. */

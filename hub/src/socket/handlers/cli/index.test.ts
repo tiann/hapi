@@ -1,5 +1,8 @@
-import { describe, expect, it, mock } from 'bun:test'
+import { describe, expect, it, mock, spyOn } from 'bun:test'
 import { Store } from '../../../store'
+import * as messageFunctions from '../../../store/messages'
+import type { EventPublisher } from '../../../sync/eventPublisher'
+import { SessionCache } from '../../../sync/sessionCache'
 import type { CliSocketWithData } from '../../socketTypes'
 import { registerCliHandlers } from './index'
 
@@ -341,6 +344,138 @@ describe('cli handler session-access memo', () => {
             .find((event) => event.type === 'message-received')
         expect(received).toBeDefined()
         store.close()
+    })
+})
+
+describe('tool-call input index lifecycle', () => {
+    it('does not retain an index when update-state arrives after session end', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('index-late-state', null, null, 'default')
+        const input = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: { content: [{ type: 'tool_use', id: 'call-late', name: 'AskUserQuestion', input }] }
+                }
+            }
+        })
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                'request-late': {
+                    tool: 'AskUserQuestion', toolCallId: 'call-late', arguments: input,
+                    createdAt: 1, completedAt: 2, status: 'approved'
+                }
+            }
+        }
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        cache.markSessionActive(session.id)
+        const socket = new FakeCliSocket()
+        socket.data = { namespace: 'default' }
+        registerCliHandlers(socket as unknown as CliSocketWithData, {
+            io: fakeIo,
+            store,
+            rpcRegistry: anyRegistry,
+            terminalRegistry: anyRegistry,
+            isSessionActive: (sessionId) => cache.getSession(sessionId)?.active === true,
+            onSessionEnd: (payload) => cache.handleSessionEnd(payload)
+        })
+        const acknowledgements: unknown[] = []
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            socket.trigger('update-state', {
+                sid: session.id,
+                expectedVersion: session.agentStateVersion,
+                agentState
+            }, (response) => acknowledgements.push(response))
+            expect(acknowledgements[0]).toMatchObject({ result: 'success' })
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+
+            socket.trigger('session-end', { sid: session.id, time: Date.now() })
+            expect(cache.getSession(session.id)?.active).toBe(false)
+            const endedVersion = store.sessions.getSession(session.id)?.agentStateVersion ?? 0
+            socket.trigger('update-state', {
+                sid: session.id,
+                expectedVersion: endedVersion,
+                agentState
+            }, (response) => acknowledgements.push(response))
+
+            expect(acknowledgements[1]).toMatchObject({
+                result: 'success',
+                agentState: { completedRequests: { 'request-late': { arguments: null } } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(2)
+            store.messages.getToolCallInputIndex(session.id)
+            expect(transcriptReads).toHaveBeenCalledTimes(3)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it('builds the index once across successive update-state events in an active session', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('index-live-state', null, null, 'default')
+        const input = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: { content: [{ type: 'tool_use', id: 'call-live', name: 'AskUserQuestion', input }] }
+                }
+            }
+        })
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                'request-live': {
+                    tool: 'AskUserQuestion', toolCallId: 'call-live', arguments: input,
+                    createdAt: 1, completedAt: 2, status: 'approved'
+                }
+            }
+        }
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        cache.markSessionActive(session.id)
+        const socket = new FakeCliSocket()
+        socket.data = { namespace: 'default' }
+        registerCliHandlers(socket as unknown as CliSocketWithData, {
+            io: fakeIo,
+            store,
+            rpcRegistry: anyRegistry,
+            terminalRegistry: anyRegistry,
+            isSessionActive: (sessionId) => cache.getSession(sessionId)?.active === true,
+            onSessionEnd: (payload) => cache.handleSessionEnd(payload)
+        })
+        const acknowledgements: unknown[] = []
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            socket.trigger('update-state', {
+                sid: session.id,
+                expectedVersion: session.agentStateVersion,
+                agentState
+            }, (response) => acknowledgements.push(response))
+            socket.trigger('update-state', {
+                sid: session.id,
+                expectedVersion: session.agentStateVersion + 1,
+                agentState
+            }, (response) => acknowledgements.push(response))
+
+            expect(acknowledgements).toEqual([
+                expect.objectContaining({ result: 'success' }),
+                expect.objectContaining({ result: 'success' })
+            ])
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+            store.messages.getToolCallInputIndex(session.id)
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
     })
 })
 
