@@ -22,6 +22,7 @@ import {
     type RemoteLauncherDisplayContext,
     type RemoteLauncherExitReason
 } from "@/modules/common/remote/RemoteLauncherBase";
+import { reserveQueuedSteer } from "@/modules/common/remote/reserveQueuedSteer";
 
 interface PermissionsField {
     date: number;
@@ -207,21 +208,12 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 if (!active || active.signal.aborted) {
                     return { steered: false, error: 'No active steerable turn' };
                 }
-                const taken = session.queue.takeByLocalId(localId);
-                if (!taken) {
-                    return { steered: false, error: 'Message not in queue' };
-                }
-                if (taken.item.isolate || parseSpecialCommand(taken.item.message).type !== null) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Control commands cannot be steered' };
-                }
-                if (taken.item.modeHash !== active.modeHash) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Queued message mode differs from the active turn' };
-                }
-                if (!session.queue.beginReservationDispatch(taken)) {
-                    return { steered: false, error: 'Steer cancelled' };
-                }
+                const reserved = reserveQueuedSteer(
+                    session.queue, localId, (item) => item.modeHash === active.modeHash,
+                    (message) => parseSpecialCommand(message).type !== null
+                );
+                if ('error' in reserved) return reserved;
+                const { reservation: taken } = reserved;
                 const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
                 if (!dispatchStatePersisted) {
                     session.queue.markReservationIndeterminate(taken);

@@ -13,6 +13,7 @@ import {
     type RemoteLauncherDisplayContext,
     type RemoteLauncherExitReason
 } from '@/modules/common/remote/RemoteLauncherBase';
+import { reserveQueuedSteer } from '@/modules/common/remote/reserveQueuedSteer';
 import { isSessionSummaryContractEnabled } from '@/modules/common/sessionSummaryInstruction';
 import { OpencodeDisplay } from '@/ui/ink/OpencodeDisplay';
 import type { CursorSession } from './session';
@@ -622,20 +623,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     return { steered: false, error: 'No active steerable turn' };
                 }
                 const targetPromptGeneration = backend.getPromptGeneration();
-                const taken = session.queue.takeByLocalId(localId);
-                if (!taken) {
-                    return { steered: false, error: 'Message not in queue' };
-                }
-                const isControlCommand = Boolean(taken.item.isolate)
-                    || isCursorSlashCommand(taken.item.message);
-                if (isControlCommand) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Control commands cannot be steered' };
-                }
-                if (this.activePromptModeHash !== taken.item.modeHash) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Queued message mode differs from the active turn' };
-                }
+                const reserved = reserveQueuedSteer(
+                    session.queue, localId, (item) => this.activePromptModeHash === item.modeHash, isCursorSlashCommand
+                );
+                if ('error' in reserved) return reserved;
+                const { reservation: taken } = reserved;
 
                 // Ack the hub once the soft-steer request is kicked off — not when
                 // the concurrent session/prompt finishes. ACP treats that response as
@@ -643,9 +635,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 // and report a false failure after the inject already started.
                 // Keep the launcher busy until that background prompt settles so we
                 // do not emit ready / start the next backend.prompt() while it runs.
-                if (!session.queue.beginReservationDispatch(taken)) {
-                    return { steered: false, error: 'Steer cancelled' };
-                }
                 const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
                 if (!dispatchStatePersisted) {
                     session.queue.markReservationIndeterminate(taken);
