@@ -65,8 +65,6 @@ vi.mock('@/utils/process', () => ({
     killProcessByChildProcess: killProcessMock
 }));
 
-vi.mock('./utils/kimiWireFingerprint', { spy: true });
-
 vi.mock('./utils/kimiWireScanner', () => ({
     createKimiWireScanner: vi.fn(async () => ({ cleanup: async () => {} })),
     convertKimiWireEvent: () => null
@@ -77,7 +75,6 @@ vi.mock('./utils/kimiSessionTitleWatcher', () => ({
 }));
 
 import { kimiLocalLauncher } from './kimiLocalLauncher';
-import { hashKimiWirePrefix } from './utils/kimiWireFingerprint';
 import { encodeKimiWorkDirKey, getKimiStatePath, getKimiWirePath } from './utils/kimiWireLocator';
 
 // A process id far above any realistic pid ceiling: it exists on no platform,
@@ -228,7 +225,6 @@ describe('kimiLocalLauncher launch-gated journal discovery', () => {
 
         expect(exitReason).toBe('switch');
         expect(spawnMock).not.toHaveBeenCalled();
-        expect(hashKimiWirePrefix).not.toHaveBeenCalled();
         expect(publishedIds).toEqual([]);
     });
 

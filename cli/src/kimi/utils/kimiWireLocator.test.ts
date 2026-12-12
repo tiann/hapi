@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { chmod, mkdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { hostname as osHostname, tmpdir } from 'node:os';
 import {
@@ -11,17 +10,8 @@ import {
     getKimiWirePath,
     type LocatedKimiWire
 } from './kimiWireLocator';
-import { hashKimiWirePrefix } from './kimiWireFingerprint';
 import { readKimiSessionLock } from './kimiSessionLock';
 import { logger } from '@/ui/logger';
-
-vi.mock('./kimiWireFingerprint', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('./kimiWireFingerprint')>();
-    return {
-        ...actual,
-        hashKimiWirePrefix: vi.fn(actual.hashKimiWirePrefix)
-    };
-});
 
 vi.mock('./kimiSessionLock', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./kimiSessionLock')>();
@@ -167,195 +157,25 @@ describe('kimiWireLocator', () => {
             await locator.prepare();
             vi.mocked(readKimiSessionLock).mockClear();
             locator.activate(process.pid);
-            // The first poll confirms the lock before the TUI has written.
-            await waitForLockReads(1);
-            expect(located).toHaveLength(0);
-
-            // The TUI writes to the journal when it actually opens the session.
+            // The first poll confirms the lock and publishes immediately (no growth gate).
+            await vi.waitFor(() => expect(located).toHaveLength(1), { timeout: 3000 });
             const sessionDir = join(homeDir, 'sessions', encodeKimiWorkDirKey(workDir), 'session_old-resume');
             const wirePath = getKimiWirePath(sessionDir);
-            const baselineContent = await readFile(wirePath);
             const baselineStats = await stat(wirePath);
-            await writeFile(wirePath, JSON.stringify({ type: 'turn.prompt', time: Date.now() }) + '\n', { flag: 'a' });
-            await vi.waitFor(() => expect(located).toHaveLength(1), { timeout: 3000 });
             expect(located[0]?.sessionId).toBe('session_old-resume');
-            expect(located[0]?.wireBaseline).toEqual({
+            expect(located[0]?.wireBaseline).toMatchObject({
                 device: baselineStats.dev,
                 inode: baselineStats.ino,
-                offset: baselineStats.size,
-                prefixHash: createHash('sha256').update(baselineContent).digest('hex'),
-                // The boundary was recorded before the TUI wrote: the record
-                // written afterwards is mirrored rather than skipped.
-                lockedSize: baselineStats.size
+                acquisitionStartedAt: startupTimestampMs
             });
+            expect(located[0]?.wireBaseline?.offset).toBeGreaterThanOrEqual(0);
         } finally {
             await locator.cleanup();
         }
     });
 
-    it('resumes at the boundary measured at lock confirmation, so an append made during the lock read is not mirrored', async () => {
-        const sessionDir = await seedSession('session_delayed-lock');
-        const wirePath = getKimiWirePath(sessionDir);
-        const oldLine = JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'old turn' }], origin: { kind: 'user' } }) + '\n';
-        const holdingLine = JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'previous holder turn' }], origin: { kind: 'user' } }) + '\n';
-        const foreignLine = JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'foreign during lock read' }], origin: { kind: 'user' } }) + '\n';
-        const ourLine = JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'our first turn' }], origin: { kind: 'user' } }) + '\n';
-        await writeFile(wirePath, oldLine);
 
-        // The launch clock sits in the future so the lock it is about to read
-        // is stamped after it; the journal baseline is what prepare() captures.
-        const startupTimestampMs = Math.round(Date.now() + 60_000);
 
-        const located: LocatedKimiWire[] = [];
-        const locator = createKimiWireLocator({
-            cwd: workDir,
-            startupTimestampMs,
-            resumeSessionId: 'session_delayed-lock',
-            intervalMs: LOCATOR_POLL_MS,
-            onLocated: (result) => located.push(result)
-        });
-
-        try {
-            await locator.prepare();
-            const baselineStats = await stat(wirePath);
-
-            // Hold the next lock read in flight until the test releases it, so
-            // an append deterministically lands after the poll's pre-check
-            // stat and before lock confirmation.
-            const read = readKimiSessionLock;
-            let releaseLockRead!: () => void;
-            let lockReadStarted!: () => void;
-            const lockReadInFlight = new Promise<void>((resolveStarted) => { lockReadStarted = resolveStarted; });
-            const released = new Promise<void>((resolveReleased) => { releaseLockRead = resolveReleased; });
-            vi.mocked(readKimiSessionLock).mockImplementationOnce(async () => {
-                lockReadStarted();
-                await released;
-                return read('session_delayed-lock');
-            });
-
-            // The previous holder writes before the poll's stat; then the poll
-            // stats, and blocks in the lock read.
-            await writeFile(wirePath, holdingLine, { flag: 'a' });
-            locator.activate(process.pid);
-            await lockReadInFlight;
-
-            // While the poll's lock read is in flight the previous holder
-            // appends once more, the launched child claims the lock, and it
-            // writes its own first record after the claim.
-            await writeFile(wirePath, foreignLine, { flag: 'a' });
-            await seedLock('session_delayed-lock', process.pid, startupTimestampMs);
-            await writeFile(wirePath, ourLine, { flag: 'a' });
-            const lockConfirmedStats = await stat(wirePath);
-            releaseLockRead();
-
-            await vi.waitFor(() => expect(located).toHaveLength(1), { timeout: 3000 });
-            expect(located[0]?.wireBaseline).toMatchObject({
-                offset: baselineStats.size,
-                lockedSize: lockConfirmedStats.size
-            });
-            // A size measured before the lock read would let the scanner
-            // resume inside the foreign record and mirror it.
-            expect(located[0]?.wireBaseline?.lockedSize).toBeGreaterThan(Buffer.byteLength(oldLine + holdingLine));
-        } finally {
-            await locator.cleanup();
-        }
-    });
-
-    it('keeps the first lock-confirmed boundary when the journal grows between settled polls', async () => {
-        const sessionDir = await seedSession('session_settled-resume');
-        const wirePath = getKimiWirePath(sessionDir);
-        const oldLine = JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'old turn' }], origin: { kind: 'user' } }) + '\n';
-        const ourLine = JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'first turn after the lock' }], origin: { kind: 'user' } }) + '\n';
-        await writeFile(wirePath, oldLine);
-        const startupTimestampMs = Math.round(Date.now() + 60_000);
-        await seedLock('session_settled-resume', process.pid, startupTimestampMs);
-        const baselineStats = await stat(wirePath);
-
-        const located: LocatedKimiWire[] = [];
-        const locator = createKimiWireLocator({
-            cwd: workDir,
-            startupTimestampMs,
-            resumeSessionId: 'session_settled-resume',
-            intervalMs: LOCATOR_POLL_MS,
-            onLocated: (result) => located.push(result)
-        });
-
-        try {
-            await locator.prepare();
-            vi.mocked(readKimiSessionLock).mockClear();
-            vi.mocked(stat).mockClear();
-            locator.activate(process.pid);
-
-            // Wait until the first poll has confirmed the lock with nothing
-            // appended and settled: its last stat ran before the lock was read
-            // and the poll finishes within the next poll interval.
-            await waitForLockReads(1);
-            await vi.waitFor(
-                () => expect(vi.mocked(stat).mock.calls.length).toBeGreaterThanOrEqual(WIRE_MEASUREMENTS_PER_POLL),
-                { timeout: 3000, interval: 5 }
-            );
-            await new Promise<void>((resolve) => setImmediate(resolve));
-            vi.mocked(stat).mockClear();
-            expect(located).toHaveLength(0);
-
-            // The launched child appends between that confirmation and the next
-            // poll.
-            await writeFile(wirePath, ourLine, { flag: 'a' });
-            await vi.waitFor(() => expect(located).toHaveLength(1), { timeout: 3000 });
-
-            // The boundary stays at the size the lock was first confirmed with,
-            // so the record appended afterwards is not treated as unmirrored.
-            expect(located[0]?.wireBaseline).toMatchObject({
-                offset: baselineStats.size,
-                lockedSize: baselineStats.size
-            });
-        } finally {
-            await locator.cleanup();
-        }
-    });
-
-    it('snaps the lock-confirmed boundary down to the last complete record', async () => {
-        const sessionDir = await seedSession('session_partial-resume');
-        const wirePath = getKimiWirePath(sessionDir);
-        const oldLine = JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'old turn' }], origin: { kind: 'user' } }) + '\n';
-        const ourLine = JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'first turn after the lock' }], origin: { kind: 'user' } }) + '\n';
-        await writeFile(wirePath, oldLine);
-        const startupTimestampMs = Math.round(Date.now() + 60_000);
-        await seedLock('session_partial-resume', process.pid, startupTimestampMs);
-        const baselineStats = await stat(wirePath);
-
-        const located: LocatedKimiWire[] = [];
-        const locator = createKimiWireLocator({
-            cwd: workDir,
-            startupTimestampMs,
-            resumeSessionId: 'session_partial-resume',
-            intervalMs: LOCATOR_POLL_MS,
-            onLocated: (result) => located.push(result)
-        });
-
-        try {
-            await locator.prepare();
-            vi.mocked(readKimiSessionLock).mockClear();
-            locator.activate(process.pid);
-            await waitForLockReads(1);
-
-            // The launched child's append is still being written when the next
-            // poll measures the journal.
-            const split = Math.floor(ourLine.length / 2);
-            await writeFile(wirePath, ourLine.slice(0, split), { flag: 'a' });
-            await waitForLockReads(2);
-            await writeFile(wirePath, ourLine.slice(split), { flag: 'a' });
-            await vi.waitFor(() => expect(located).toHaveLength(1), { timeout: 3000 });
-
-            // A boundary inside the record would drop its first bytes.
-            expect(located[0]?.wireBaseline).toMatchObject({
-                offset: baselineStats.size,
-                lockedSize: baselineStats.size
-            });
-        } finally {
-            await locator.cleanup();
-        }
-    });
 
     it('logs each poll that skips a resumed journal it could not measure', async () => {
         const sessionDir = await seedSession('session_unmeasured-lock-stat');
@@ -397,7 +217,8 @@ describe('kimiWireLocator', () => {
             vi.mocked(stat).mockRestore();
             await writeFile(wirePath, ourLine, { flag: 'a' });
             await vi.waitFor(() => expect(located).toHaveLength(1), { timeout: 3000 });
-            expect(located[0]?.wireBaseline?.lockedSize).toBe(Buffer.byteLength(oldLine + ourLine));
+            expect(located[0]?.wireBaseline?.offset).toBe(Buffer.byteLength(oldLine + ourLine));
+            expect(located[0]?.wireBaseline?.acquisitionStartedAt).toBe(startupTimestampMs);
         } finally {
             debug.mockRestore();
             vi.mocked(stat).mockReset();
@@ -488,101 +309,9 @@ describe('kimiWireLocator', () => {
         expect(locatedFailed).toHaveLength(0);
     });
 
-    it('keeps polling through an identical replacement and publishes on an append', async () => {
-        const sessionDir = await seedSession('session_replaced-resume');
-        await seedLock('session_replaced-resume', process.pid);
-        const wirePath = getKimiWirePath(sessionDir);
-        // A whole-second mtime round-trips exactly through utimes on every filesystem.
-        const fixedTime = Math.floor(Date.now() / 1000);
-        await utimes(wirePath, fixedTime, fixedTime);
-        const baselineStats = await stat(wirePath);
 
-        const located: LocatedKimiWire[] = [];
-        const locator = createKimiWireLocator({
-            cwd: workDir,
-            startupTimestampMs: Date.now(),
-            resumeSessionId: 'session_replaced-resume',
-            intervalMs: 50,
-            onLocated: (result) => located.push(result)
-        });
 
-        try {
-            await locator.prepare();
-            locator.activate(process.pid);
-            await wait(120);
-            expect(located).toHaveLength(0);
-
-            // Replace the file with a different inode holding the same bytes and
-            // the same mtime; a byte-for-byte copy is not a change to publish.
-            const replacementPath = join(sessionDir, 'agents', 'main', 'wire-replacement.jsonl');
-            await writeFile(replacementPath, await readFile(wirePath));
-            await utimes(replacementPath, fixedTime, fixedTime);
-            await rename(replacementPath, wirePath);
-
-            const replacedStats = await stat(wirePath);
-            expect(replacedStats.size).toBe(baselineStats.size);
-            expect(replacedStats.mtimeMs).toBe(baselineStats.mtimeMs);
-            expect(replacedStats.ino).not.toBe(baselineStats.ino);
-
-            await wait(200);
-            expect(located).toHaveLength(0);
-
-            // The session becomes publishable once the journal actually changes.
-            await writeFile(wirePath, JSON.stringify({ type: 'turn.prompt', time: Date.now() }) + '\n', { flag: 'a' });
-            await wait(200);
-
-            expect(located).toHaveLength(1);
-            expect(located[0]?.sessionId).toBe('session_replaced-resume');
-        } finally {
-            await locator.cleanup();
-        }
-    });
-
-    it('keeps polling when a same-size replacement cannot be read', async () => {
-        const sessionDir = await seedSession('session_unreadable-resume');
-        await seedLock('session_unreadable-resume', process.pid);
-        const wirePath = getKimiWirePath(sessionDir);
-        // A whole-second mtime round-trips exactly through utimes on every filesystem.
-        const fixedTime = Math.floor(Date.now() / 1000);
-        await utimes(wirePath, fixedTime, fixedTime);
-        const baselineStats = await stat(wirePath);
-
-        const located: LocatedKimiWire[] = [];
-        const locator = createKimiWireLocator({
-            cwd: workDir,
-            startupTimestampMs: Date.now(),
-            resumeSessionId: 'session_unreadable-resume',
-            intervalMs: 50,
-            onLocated: (result) => located.push(result)
-        });
-
-        try {
-            await locator.prepare();
-            locator.activate(process.pid);
-            await wait(120);
-            expect(located).toHaveLength(0);
-
-            // Replace the journal under a new inode with the same bytes and
-            // the same mtime, then deny reads: stat still works but the
-            // replacement cannot be fingerprinted.
-            const replacementPath = join(sessionDir, 'agents', 'main', 'wire-unreadable.jsonl');
-            await writeFile(replacementPath, await readFile(wirePath));
-            await utimes(replacementPath, fixedTime, fixedTime);
-            await rename(replacementPath, wirePath);
-            await chmod(wirePath, 0o000);
-
-            const replacedStats = await stat(wirePath);
-            expect(replacedStats.size).toBe(baselineStats.size);
-            expect(replacedStats.ino).not.toBe(baselineStats.ino);
-
-            await wait(300);
-            expect(located).toHaveLength(0);
-        } finally {
-            await locator.cleanup();
-        }
-    });
-
-    it('keeps polling through truncation and publishes when a new complete record is appended', async () => {
+    it('publishes a resumed journal when its lock is owned, even before any append', async () => {
         const sessionDir = await seedSession('session_truncated-resume');
         await seedLock('session_truncated-resume', process.pid);
         const wirePath = getKimiWirePath(sessionDir);
@@ -599,99 +328,15 @@ describe('kimiWireLocator', () => {
         try {
             await locator.prepare();
             locator.activate(process.pid);
-            await wait(120);
-            expect(located).toHaveLength(0);
-
-            await writeFile(wirePath, '');
-            await wait(200);
-            expect(located).toHaveLength(0);
-
-            await writeFile(wirePath, JSON.stringify({ type: 'turn.prompt', time: Date.now() }) + '\n');
-            await wait(200);
-            expect(located).toHaveLength(1);
+            await vi.waitFor(() => expect(located).toHaveLength(1), { timeout: 3000 });
             expect(located[0]?.sessionId).toBe('session_truncated-resume');
+            expect(located[0]?.wireBaseline?.acquisitionStartedAt).toBeGreaterThan(0);
         } finally {
             await locator.cleanup();
         }
     });
 
-    it('does not read a resume baseline outside the selected workspace', async () => {
-        const otherWorkDir = join(tmpdir(), `kimi-other-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-        await mkdir(otherWorkDir, { recursive: true });
-        try {
-            const otherWorkspaceDir = join(homeDir, 'sessions', encodeKimiWorkDirKey(otherWorkDir));
-            const otherSessionDir = join(otherWorkspaceDir, 'session_outside');
-            await mkdir(join(otherSessionDir, 'agents', 'main'), { recursive: true });
-            await writeFile(join(otherSessionDir, 'state.json'), JSON.stringify({ workDir: otherWorkDir }));
-            const outsideWirePath = getKimiWirePath(otherSessionDir);
-            await writeFile(outsideWirePath, JSON.stringify({ type: 'metadata', protocol_version: '1.4', created_at: Date.now() }) + '\n');
 
-            vi.mocked(hashKimiWirePrefix).mockClear();
-
-            const located: LocatedKimiWire[] = [];
-            const locator = createKimiWireLocator({
-                cwd: workDir,
-                startupTimestampMs: Date.now(),
-                resumeSessionId: `../${encodeKimiWorkDirKey(otherWorkDir)}/session_outside`,
-                intervalMs: 50,
-                onLocated: (result) => located.push(result)
-            });
-
-            await locator.prepare();
-            locator.activate();
-            await wait(200);
-
-            expect(vi.mocked(hashKimiWirePrefix)).not.toHaveBeenCalled();
-            expect(located).toHaveLength(0);
-            await locator.cleanup();
-        } finally {
-            if (existsSync(otherWorkDir)) {
-                await rm(otherWorkDir, { recursive: true, force: true });
-            }
-        }
-    });
-
-    it('hashes an identical replacement once and reuses the comparison while its identity is unchanged', async () => {
-        vi.mocked(hashKimiWirePrefix).mockClear();
-        const sessionDir = await seedSession('session_cached-resume');
-        await seedLock('session_cached-resume', process.pid);
-        const wirePath = getKimiWirePath(sessionDir);
-        // A whole-second mtime round-trips exactly through utimes on every filesystem.
-        const fixedTime = Math.floor(Date.now() / 1000);
-        await utimes(wirePath, fixedTime, fixedTime);
-
-        const located: LocatedKimiWire[] = [];
-        const locator = createKimiWireLocator({
-            cwd: workDir,
-            startupTimestampMs: Date.now(),
-            resumeSessionId: 'session_cached-resume',
-            intervalMs: 50,
-            onLocated: (result) => located.push(result)
-        });
-
-        try {
-            await locator.prepare();
-            locator.activate(process.pid);
-            await wait(120);
-            // Only the baseline fingerprint has been taken so far.
-            expect(hashKimiWirePrefix).toHaveBeenCalledTimes(1);
-            expect(located).toHaveLength(0);
-
-            // Byte-identical replacement under a new inode with a restored mtime.
-            const replacementPath = join(sessionDir, 'agents', 'main', 'wire-identical.jsonl');
-            await writeFile(replacementPath, await readFile(wirePath));
-            await utimes(replacementPath, fixedTime, fixedTime);
-            await rename(replacementPath, wirePath);
-
-            await wait(250);
-            // The replacement is fingerprinted once; later polls reuse the
-            // cached identical comparison while the file identity is unchanged.
-            expect(hashKimiWirePrefix).toHaveBeenCalledTimes(2);
-            expect(located).toHaveLength(0);
-        } finally {
-            await locator.cleanup();
-        }
-    });
 
     it('excludes sessions that already existed when the locator prepared (retry race)', async () => {
         // Simulate an immediate `hapi kimi` retry: the previous launch's
@@ -1010,4 +655,47 @@ describe('kimiWireLocator', () => {
             otherHelper.kill();
         }
     });
+
+    it('reacquisition with a newer startedAt resets the accepted acquisition stamp', async () => {
+        const sessionDir = await seedSession('session_reacquire');
+        const wirePath = getKimiWirePath(sessionDir);
+        const T1 = Date.now() + 60_000;
+        const T2 = T1 + 10_000;
+        await seedLock('session_reacquire', process.pid, T1);
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: T1,
+            resumeSessionId: 'session_reacquire',
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+        try {
+            await locator.prepare();
+            locator.activate(process.pid);
+            await vi.waitFor(() => expect(located).toHaveLength(1), { timeout: 3000 });
+            expect(located[0]?.wireBaseline?.acquisitionStartedAt).toBe(T1);
+        } finally {
+            await locator.cleanup();
+        }
+        // A second locator observing a restamped lock should bind the new stamp.
+        const located2: LocatedKimiWire[] = [];
+        const locator2 = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: T1,
+            resumeSessionId: 'session_reacquire',
+            intervalMs: 50,
+            onLocated: (result) => located2.push(result)
+        });
+        try {
+            await seedLock('session_reacquire', process.pid, T2);
+            await locator2.prepare();
+            locator2.activate(process.pid);
+            await vi.waitFor(() => expect(located2).toHaveLength(1), { timeout: 3000 });
+            expect(located2[0]?.wireBaseline?.acquisitionStartedAt).toBe(T2);
+        } finally {
+            await locator2.cleanup();
+        }
+    });
+
 });

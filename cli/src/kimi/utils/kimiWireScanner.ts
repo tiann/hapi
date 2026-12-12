@@ -5,7 +5,12 @@ import { BaseSessionScanner, type SessionFileScanResult, type SessionFileScanSta
 
 import { logger } from '@/ui/logger';
 import type { CodexMessage } from '@/agent/messageConverter';
-import { hashKimiWirePrefix, type KimiWireBaseline } from './kimiWireFingerprint';
+import type { KimiWireBaseline } from './kimiWireFingerprint';
+
+// Wall-clock grace for record.time vs the observed acquisition lock.startedAt.
+// Small because writer and hapi run on the same host (same clock); larger skew
+// would risk dropping the first records written just before the lock was stamped.
+const RECORD_TIME_GRACE_MS = 2000;
 
 /**
  * One line of a kimi-code `wire.jsonl` journal: `{ type, ...payload, time }`.
@@ -206,15 +211,13 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
     private readonly wireBaseline: KimiWireBaseline | undefined;
 
     private fileEpoch = 0;
-    // Set when the scanner attached beyond the prelaunch offset, where the
-    // captured prefix no longer bounds what was mirrored.
-    private attachedBeyondPrelaunchOffset = false;
     private fileState: {
         device: number;
         inode: number;
         partialLine: Buffer;
         nextLineIndex: number;
     } | null = null;
+    private lastEffectiveTime: number | null = null;
 
     constructor(opts: KimiWireScannerOptions) {
         super({ intervalMs: 2000 });
@@ -225,16 +228,17 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
 
     protected async initialize(): Promise<void> {
         if (this.wireBaseline) {
-            // Resume: seed the identity the resume position refers to, so
-            // readWire tells a replacement journal apart from a continuation.
-            const resume = await this.resolveResumePosition();
+            const current = await stat(this.wirePath).catch(() => null);
+            // If the file identity matches the anchor, start at the anchored offset; if replaced, start at 0.
+            const sameIdentity = Boolean(current && current.dev === this.wireBaseline.device && current.ino === this.wireBaseline.inode);
+            const offset = sameIdentity ? Math.min(this.wireBaseline.offset, current?.size ?? this.wireBaseline.offset) : 0;
             this.fileState = {
-                device: resume.device,
-                inode: resume.inode,
+                device: current?.dev ?? this.wireBaseline.device,
+                inode: current?.ino ?? this.wireBaseline.inode,
                 partialLine: Buffer.alloc(0),
                 nextLineIndex: 0
             };
-            this.setCursor(this.wirePath, resume.offset);
+            this.setCursor(this.wirePath, offset);
             return;
         }
         // Prime to EOF: only events written after hapi attaches are forwarded,
@@ -265,82 +269,31 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
     }
 
     protected async handleFileScan(stats: SessionFileScanStats<KimiWireEvent>): Promise<void> {
+        const acquisitionStartedAt = this.wireBaseline?.acquisitionStartedAt;
         for (const event of stats.events) {
+            if (typeof acquisitionStartedAt === 'number') {
+                const t = typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : null;
+                if (t !== null) {
+                    this.lastEffectiveTime = t;
+                    if (t < acquisitionStartedAt - RECORD_TIME_GRACE_MS) {
+                        continue;
+                    }
+                } else {
+                    // No finite time: inherit previous verdict
+                    if (this.lastEffectiveTime === null) {
+                        continue; // at file start, skip
+                    }
+                    if (this.lastEffectiveTime < acquisitionStartedAt - RECORD_TIME_GRACE_MS) {
+                        continue;
+                    }
+                    // previous was kept, so keep this too
+                }
+            }
             this.onEvent(event);
         }
         if (stats.newCount > 0) {
             logger.debug(`[kimi-wire-scanner] ${stats.newCount} new events from ${stats.filePath}`);
         }
-    }
-
-    /**
-     * Reuse the captured offset only while the journal still starts with the
-     * captured prefix and had not grown before this launch acquired the session
-     * lock. Records added by an earlier holder, and journals with no
-     * fingerprint, have no mirrored boundary at the captured offset: resume at
-     * the lock boundary when the journal is still the one it was recorded
-     * against and reaches it, or at the journal's current end otherwise.
-     * Records written before the first read are not mirrored.
-     */
-    private async resolveResumePosition(): Promise<KimiResumePosition> {
-        const baseline = this.wireBaseline;
-        if (!baseline) {
-            return { offset: 0, device: 0, inode: 0 };
-        }
-        // The lock boundary bounds unmirrored records on its own: every record
-        // before it predates the lock. The captured prefix decides only between
-        // the prelaunch offset and that boundary, and only when the journal had
-        // not grown before the lock.
-        const grewBeforeLock = baseline.lockedSize !== undefined && baseline.lockedSize > baseline.offset;
-        const prefixHash = !grewBeforeLock && baseline.prefixHash
-            ? await hashKimiWirePrefix(this.wirePath, baseline.offset)
-            : null;
-        if (prefixHash !== null && prefixHash === baseline.prefixHash) {
-            return { offset: baseline.offset, device: baseline.device, inode: baseline.inode };
-        }
-        if (grewBeforeLock) {
-            // The matching check is skipped, so the attach position does not
-            // vouch for the captured prefix; nothing before the lock boundary
-            // was mirrored.
-            this.attachedBeyondPrelaunchOffset = true;
-        }
-        return await this.unmirroredResumePosition(baseline);
-    }
-
-    /**
-     * The lock boundary is a byte offset into the journal the locator recorded
-     * when this launch's lock was confirmed, so it bounds unmirrored records
-     * only while the same journal still reaches it. In every other case — a
-     * journal replaced before attach, one shortened below the boundary, or one
-     * attached beyond the prelaunch offset — no earlier offset bounds what hapi
-     * has not mirrored, and the journal is resumed at its current end.
-     */
-    private async unmirroredResumePosition(baseline: KimiWireBaseline): Promise<KimiResumePosition> {
-        const current = await stat(this.wirePath).catch(() => null);
-        if (!current) {
-            const boundary = baseline.lockedSize;
-            const offset = typeof boundary === 'number' && boundary > 0 ? boundary : baseline.offset;
-            return { offset, device: baseline.device, inode: baseline.inode };
-        }
-        const sameJournal = current.dev === baseline.device && current.ino === baseline.inode;
-        if (sameJournal && baseline.lockedSize !== undefined) {
-            if (baseline.lockedSize > 0 && current.size >= baseline.lockedSize) {
-                return { offset: baseline.lockedSize, device: current.dev, inode: current.ino };
-            }
-            if (baseline.lockedSize === 0) {
-                const offset = current.size >= baseline.offset ? baseline.offset : current.size;
-                return { offset, device: current.dev, inode: current.ino };
-            }
-        }
-        return { offset: current.size, device: current.dev, inode: current.ino };
-    }
-
-    private async replacementKeepsBaseline(size: number): Promise<boolean> {
-        const baseline = this.wireBaseline;
-        if (!baseline?.prefixHash) return false;
-        if (size < baseline.offset) return false;
-        const hash = await hashKimiWirePrefix(this.wirePath, baseline.offset);
-        return hash !== null && hash === baseline.prefixHash;
     }
 
     private async readWire(startOffset: number): Promise<SessionFileScanResult<KimiWireEvent>> {
@@ -354,44 +307,19 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
 
         const previous = this.fileState;
         const identityChanged = Boolean(
-            previous
-            && (previous.device !== fileStats.dev || previous.inode !== fileStats.ino)
+            previous && (previous.device !== fileStats.dev || previous.inode !== fileStats.ino)
         );
-        const pastPrelaunchOffset = this.attachedBeyondPrelaunchOffset
-            || startOffset > (this.wireBaseline?.offset ?? 0);
         let effectiveStartOffset = startOffset;
         let partialLine = previous?.partialLine ?? Buffer.alloc(0);
         let nextLineIndex = previous?.nextLineIndex ?? 0;
 
         if (identityChanged || fileStats.size < effectiveStartOffset) {
-            // A journal replaced under a new inode while this launch had not
-            // read past the prelaunch offset, and whose content still starts
-            // with the captured prefix, is a copy of it: the copied records
-            // already belong to the resumed conversation, so the scan
-            // continues after them. A replacement of a journal that had read
-            // past the prelaunch offset, or of one attached beyond it, is
-            // resumed from its current end: reading it from its start would
-            // mirror pre-lock history and copied records again. Any other
-            // replacement — including one under a new inode when no read has
-            // passed the prelaunch offset but the prefix cannot be fingerprinted
-            // — is a new journal and is read from its start. A same-inode
-            // journal shorter than the read position resumes at its current
-            // end.
-            const copiedPrefix = identityChanged
-                && !pastPrelaunchOffset
-                && await this.replacementKeepsBaseline(fileStats.size);
-            if (!copiedPrefix) {
-                if (!identityChanged) {
-                    effectiveStartOffset = fileStats.size;
-                } else {
-                    effectiveStartOffset = pastPrelaunchOffset
-                        ? fileStats.size
-                        : 0;
-                }
-                partialLine = Buffer.alloc(0);
-                nextLineIndex = 0;
-            }
+            // File replaced or truncated: restart reading from 0 (time filter will gate).
+            effectiveStartOffset = 0;
+            partialLine = Buffer.alloc(0);
+            nextLineIndex = 0;
             this.fileEpoch += 1;
+            this.lastEffectiveTime = null;
         }
 
         const bytesToRead = fileStats.size - effectiveStartOffset;

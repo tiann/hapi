@@ -44,7 +44,7 @@ describe('readKimiSessionLock', () => {
             startedAt: 1700000000000,
             clientIdentity: 'kimi_code_cli'
         }));
-        expect(await readKimiSessionLock('session_ok')).toEqual({ pid: 4242, startedAt: 1700000000000 });
+        expect(await readKimiSessionLock('session_ok')).toEqual({ pid: 4242, startedAt: 1700000000000, token: '4242:00000000-0000-4000-8000-000000000000' });
     });
 
     it('treats an empty holder hostname as local, like kimi-code does', async () => {

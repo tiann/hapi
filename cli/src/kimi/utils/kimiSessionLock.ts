@@ -6,6 +6,8 @@ import { getKimiCodeHome } from './config';
 export type KimiSessionLock = {
     pid: number;
     startedAt: number;
+    /** kimi-code lock token `<pid>:<uuid>`; restamped on every acquisition (claim/reclaim). */
+    token?: string;
 };
 
 /**
@@ -36,7 +38,7 @@ export async function readKimiSessionLock(sessionId: string): Promise<KimiSessio
         return null;
     }
     try {
-        const parsed = JSON.parse(raw) as { pid?: unknown; startedAt?: unknown; hostname?: unknown };
+        const parsed = JSON.parse(raw) as { pid?: unknown; startedAt?: unknown; hostname?: unknown; token?: unknown };
         if (typeof parsed.pid !== 'number' || !Number.isSafeInteger(parsed.pid) || parsed.pid <= 0) {
             return null;
         }
@@ -49,7 +51,8 @@ export async function readKimiSessionLock(sessionId: string): Promise<KimiSessio
         if (typeof parsed.hostname === 'string' && parsed.hostname.length > 0 && parsed.hostname !== osHostname()) {
             return null;
         }
-        return { pid: parsed.pid, startedAt: parsed.startedAt };
+        const token = typeof parsed.token === 'string' && parsed.token.length > 0 ? parsed.token : undefined;
+        return token ? { pid: parsed.pid, startedAt: parsed.startedAt, token } : { pid: parsed.pid, startedAt: parsed.startedAt };
     } catch {
         return null;
     }
