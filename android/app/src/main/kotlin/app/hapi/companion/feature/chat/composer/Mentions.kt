@@ -409,9 +409,11 @@ object Mentions {
         for (group in byAgentId.values) {
             group.sortWith(comparator)
             val preferred = group.first()
-            // An inactive preferred row without content must not hide its
-            // mentionable twin.
-            val candidate = if (!preferred.active && preferred.hasConversationContent != true) {
+            // An excluded current row or inactive preferred row without content
+            // must not hide a mentionable member of its group.
+            val needsFallback = preferred.id == selectedSessionId ||
+                (!preferred.active && preferred.hasConversationContent != true)
+            val candidate = if (needsFallback) {
                 group.firstOrNull { it.id != selectedSessionId && it.hasConversationContent == true } ?: preferred
             } else {
                 preferred

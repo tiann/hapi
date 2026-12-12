@@ -129,10 +129,27 @@ struct ComposerMentionSuggestionsTests {
                     session("codex", title: "Codex", agentId: "native", flavor: "codex")]
         #expect(Set(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current").map(\.id)) == ["session:live", "session:codex"])
         #expect(ComposerMentionSuggestions.sessions(pool, query: "Old", excluding: "current").isEmpty)
-        #expect(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "live").map(\.id) == ["session:codex"])
+        #expect(Set(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "live").map(\.id))
+            == ["session:old", "session:codex"])
         let husks = [session("old", title: "Old", agentId: "native"),
                      session("live", active: true, content: false, agentId: "native")]
         #expect(ComposerMentionSuggestions.sessions(husks, query: "old", excluding: "current").isEmpty)
+    }
+
+    @Test func mentionPoolKeepsLiveFlavorlessPeerWhenCurrentCodexRowWinsGroup() {
+        let current = session("current", title: "Current Codex", active: true, updated: 100,
+                              agentId: "thread-1", flavor: "codex")
+        let full = SessionMetadata(path: "/work/project", host: "h", machineId: "machine-1",
+                                   flavor: nil, codexSessionId: "thread-1")
+        let peer = SessionSummary(hasConversationContent: true, id: "live-peer", active: true, thinking: false,
+            activeAt: 0, updatedAt: 200,
+            metadata: .init(name: "Live peer", path: "/work/project", machineId: "machine-1", flavor: nil,
+                agentSessionId: nil, nativeIdDedup: NativeIdDedup.resolve(full)),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0)
+
+        #expect(NativeIdDedup.key(current.metadata?.nativeIdDedup) == NativeIdDedup.key(peer.metadata?.nativeIdDedup))
+        #expect(ComposerMentionSuggestions.sessions([current, peer], query: "Live peer", excluding: "current").map(\.id)
+            == ["session:live-peer"])
     }
 
     @Test func kimiAndDshRowsWithTheSameIdStayBecauseClientsNeverCollapseThem() {

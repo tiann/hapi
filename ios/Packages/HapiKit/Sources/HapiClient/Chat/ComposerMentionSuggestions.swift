@@ -88,9 +88,8 @@ public enum ComposerMentionSuggestions {
         limit: Int = 20
     ) -> [ComposerMentionSuggestion] {
         // Same native-session deduplication as web prepareSidebarSessions:
-        // active → selected → global/project pin → updatedAt. Dedup BEFORE
-        // content filtering, but let an inactive empty stub fall back to a
-        // matching row that can be mentioned.
+        // active → selected → global/project pin → updatedAt. An excluded
+        // current row or inactive empty stub falls back to a mentionable member.
         var keys: [NativeIdDedupIdentity: Int] = [:]
         var candidates: [SessionSummary] = []
         var groups: [[SessionSummary]] = []
@@ -119,10 +118,13 @@ public enum ComposerMentionSuggestions {
         }
         for index in candidates.indices {
             let candidate = candidates[index]
-            guard !candidate.active, candidate.hasConversationContent != true else { continue }
-            if let fallback = groups[index].first(where: {
-                $0.id != sessionId && $0.hasConversationContent == true
-            }) {
+            let needsFallback = candidate.id == sessionId
+                || (!candidate.active && candidate.hasConversationContent != true)
+            guard needsFallback else { continue }
+            let eligible = groups[index]
+                .filter({ $0.id != sessionId && $0.hasConversationContent == true })
+                .sorted(by: { preferred($0, to: $1) })
+            if let fallback = eligible.first {
                 candidates[index] = fallback
             }
         }

@@ -545,6 +545,32 @@ class MentionsTest {
     }
 
     @Test
+    fun `matchSessionsForMention keeps live flavorless peer when current Codex row wins group`() {
+        fun codexMetadata(flavor: String?): SessionSummaryMetadata? {
+            val full = SessionMetadata(
+                path = "/w/x",
+                host = "h",
+                name = "Dedup peer",
+                flavor = flavor,
+                machineId = "m1",
+                codexSessionId = "thread-1",
+            )
+            return SummaryPatching.toSessionSummaryMetadata(full)
+        }
+        val current = makeSession(id = "current", active = true, updatedAt = 100, metadata = codexMetadata("codex"))
+        val peer = makeSession(id = "live-peer", active = true, updatedAt = 200, metadata = codexMetadata(null))
+
+        assertEquals(
+            NativeIdDedup.key(current.metadata?.nativeIdDedup),
+            NativeIdDedup.key(peer.metadata?.nativeIdDedup),
+        )
+        assertEquals(
+            listOf("live-peer"),
+            Mentions.matchSessionsForMention(listOf(current, peer), "dedup peer", excludeId = "current").map { it.id },
+        )
+    }
+
+    @Test
     fun `matchSessionsForMention keeps Pi history when a flavorless empty stub wins`() {
         fun piMetadata(flavor: String?): SessionSummaryMetadata? {
             val full = SessionMetadata(
