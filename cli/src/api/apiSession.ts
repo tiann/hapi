@@ -1263,6 +1263,8 @@ if (isReconnect) {
     } | {
         type: 'message'
         message: string
+        /** Pi extension custom message: web renders a labelled card; older web shows plain text. */
+        customType?: string
     } | {
         type: 'error'
         message: string
