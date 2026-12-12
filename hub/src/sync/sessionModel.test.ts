@@ -4591,19 +4591,22 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'ns1'
             )
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'ns2'
             )
 
+            const mergeSpy = spyOn(cache, 'mergeSessions')
             await cache.deduplicateByAgentSessionId(s2.id)
 
+            expect(mergeSpy).not.toHaveBeenCalled()
+            mergeSpy.mockRestore()
             expect(cache.getSession(s1.id)).toBeDefined()
             expect(cache.getSession(s2.id)).toBeDefined()
         })
