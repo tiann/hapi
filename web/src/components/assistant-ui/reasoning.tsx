@@ -18,6 +18,7 @@ import {
     denyOnlyTransform,
     UriConfirmProvider,
 } from '@/components/assistant-ui/markdown-text'
+import { preprocessMarkdownSource } from '@/lib/remark-repair-tables'
 
 function ChevronIcon(props: { className?: string; open?: boolean }) {
     return (
@@ -65,8 +66,11 @@ export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
     ) {
         hasTextChangedDuringRunRef.current = true
     }
+    const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < 768
     const smooth = status.type === 'running'
         && (runStartedWithRunningRef.current || hasTextChangedDuringRunRef.current)
+        && text.length <= 2_048
+        && !isNarrowMobile
 
     previousTextRef.current = text
 
@@ -74,6 +78,7 @@ export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
         <UriConfirmProvider>
             <MarkdownTextPrimitive
                 smooth={smooth}
+                preprocess={preprocessMarkdownSource}
                 remarkPlugins={MARKDOWN_PLUGINS}
                 rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                 components={defaultComponents}

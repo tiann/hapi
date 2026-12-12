@@ -1,4 +1,5 @@
 import { float32ToPcm16, arrayBufferToBase64 } from './pcmUtils';
+import { createSilenceSuppressor, type SilenceSuppressor } from '../voiceTransport';
 
 // Inline worklet source to avoid Vite bundling issues with ?url imports.
 // AudioWorklet.addModule() requires a URL to valid JS, so we create a Blob URL.
@@ -35,15 +36,29 @@ function createWorkletUrl(): string {
 export class GeminiAudioRecorder {
   private audioContext: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
+  private ownsMediaStream: boolean = false;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
+  private muted: boolean = false;
+  private silenceSuppressor: SilenceSuppressor = createSilenceSuppressor();
 
-  async start(onChunk: (base64Pcm: string) => void, onError?: (error: Error) => void): Promise<void> {
+  async start(
+    onChunk: (base64Pcm: string) => void,
+    onError?: (error: Error) => void,
+    existingStream?: MediaStream | null
+  ): Promise<void> {
     try {
-      this.mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: { sampleRate: 16000, channelCount: 1 }
-      });
+      this.silenceSuppressor.reset();
+      if (existingStream) {
+        this.mediaStream = existingStream;
+        this.ownsMediaStream = false;
+      } else {
+        this.mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: { sampleRate: 16000, channelCount: 1 }
+        });
+        this.ownsMediaStream = true;
+      }
 
       this.mediaStream.getTracks().forEach((track) => {
         track.onended = () => {
@@ -58,6 +73,14 @@ export class GeminiAudioRecorder {
 
       this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
 
+      const handleSamples = (samples: Float32Array) => {
+        if (this.muted) return;
+        if (!this.silenceSuppressor.shouldSend(samples)) return;
+        const pcm16 = float32ToPcm16(samples);
+        const base64 = arrayBufferToBase64(pcm16);
+        onChunk(base64);
+      };
+
       try {
         const workletUrl = createWorkletUrl();
         await this.audioContext.audioWorklet.addModule(workletUrl);
@@ -65,9 +88,7 @@ export class GeminiAudioRecorder {
 
         this.workletNode = new AudioWorkletNode(this.audioContext, 'pcm-recorder-processor');
         this.workletNode.port.onmessage = (event) => {
-          const pcm16 = float32ToPcm16(event.data.samples);
-          const base64 = arrayBufferToBase64(pcm16);
-          onChunk(base64);
+          handleSamples(event.data.samples as Float32Array);
         };
         // Connect source → worklet → silent sink → destination.
         // The downstream connection is required so the audio graph pulls
@@ -82,9 +103,7 @@ export class GeminiAudioRecorder {
         this.scriptNode = this.audioContext.createScriptProcessor(4096, 1, 1);
         this.scriptNode.onaudioprocess = (event) => {
           const inputData = event.inputBuffer.getChannelData(0);
-          const pcm16 = float32ToPcm16(new Float32Array(inputData));
-          const base64 = arrayBufferToBase64(pcm16);
-          onChunk(base64);
+          handleSamples(new Float32Array(inputData));
         };
         this.sourceNode.connect(this.scriptNode);
         this.scriptNode.connect(this.audioContext.destination);
@@ -95,13 +114,17 @@ export class GeminiAudioRecorder {
     }
   }
 
-  stop(): void {
+  stop(options?: { keepStream?: boolean }): void {
+    const keepStream = options?.keepStream === true || !this.ownsMediaStream;
     if (this.mediaStream) {
       this.mediaStream.getTracks().forEach(track => {
         track.onended = null;
-        track.stop();
+        if (!keepStream) {
+          track.stop();
+        }
       });
       this.mediaStream = null;
+      this.ownsMediaStream = false;
     }
 
     if (this.scriptNode) {
@@ -126,6 +149,10 @@ export class GeminiAudioRecorder {
   }
 
   setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (muted) {
+      this.silenceSuppressor.reset();
+    }
     if (this.mediaStream) {
       this.mediaStream.getAudioTracks().forEach(track => {
         track.enabled = !muted;

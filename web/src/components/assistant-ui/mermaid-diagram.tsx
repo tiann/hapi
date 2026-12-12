@@ -1,5 +1,7 @@
 import type { SyntaxHighlighterProps } from '@assistant-ui/react-markdown'
 import {
+    createContext,
+    useContext,
     useEffect,
     useId,
     useRef,
@@ -11,6 +13,20 @@ import {
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
+
+export const MERMAID_RENDER_DEBOUNCE_MS = 450
+
+export type MermaidStreamingState = {
+    readonly isStreaming: boolean
+    readonly hasUnclosedFence: boolean
+}
+
+const DEFAULT_MERMAID_STREAMING_STATE: MermaidStreamingState = {
+    isStreaming: false,
+    hasUnclosedFence: false,
+}
+
+export const MermaidStreamingContext = createContext<MermaidStreamingState>(DEFAULT_MERMAID_STREAMING_STATE)
 
 let initializedTheme: 'light' | 'dark' | null = null
 let mermaidPromise: Promise<typeof import('mermaid').default> | null = null
@@ -291,6 +307,8 @@ function readMermaidE2eCaseId(code: string): string | undefined {
 
 export function MermaidDiagram(props: SyntaxHighlighterProps) {
     const { t } = useTranslation()
+    const streamingState = useContext(MermaidStreamingContext)
+    const skipStreamingUnclosed = streamingState.isStreaming && streamingState.hasUnclosedFence
     const e2eCaseId = readMermaidE2eCaseId(props.code)
     const [theme, setTheme] = useState<'light' | 'dark'>(() => resolveTheme())
     const [renderError, setRenderError] = useState(false)
@@ -299,6 +317,7 @@ export function MermaidDiagram(props: SyntaxHighlighterProps) {
     const [lightboxOpen, setLightboxOpen] = useState(false)
     const [lightboxFitSize, setLightboxFitSize] = useState<{ width: number; height: number } | null>(null)
     const inlineHostRef = useRef<HTMLDivElement>(null)
+    const hasStartedRenderRef = useRef(false)
     const id = useId().replace(/:/g, '-')
     const openLabel = t('mermaid.openFullscreen')
     const viewerLabel = t('mermaid.viewerTitle')
@@ -333,7 +352,15 @@ export function MermaidDiagram(props: SyntaxHighlighterProps) {
     }, [])
 
     useEffect(() => {
+        if (skipStreamingUnclosed) {
+            return undefined
+        }
+
         let cancelled = false
+        // Debounce while streaming or whenever diagram source updates after
+        // initial paint so token-by-token edits never redraw SVG per character.
+        const shouldDebounce = streamingState.isStreaming || hasStartedRenderRef.current
+        hasStartedRenderRef.current = true
 
         const render = async () => {
             try {
@@ -356,12 +383,24 @@ export function MermaidDiagram(props: SyntaxHighlighterProps) {
             }
         }
 
-        void render()
+        if (!shouldDebounce) {
+            void render()
+            return () => {
+                cancelled = true
+            }
+        }
+
+        const timer = window.setTimeout(() => {
+            if (!cancelled) {
+                void render()
+            }
+        }, MERMAID_RENDER_DEBOUNCE_MS)
 
         return () => {
             cancelled = true
+            window.clearTimeout(timer)
         }
-    }, [id, props.code, theme])
+    }, [id, props.code, skipStreamingUnclosed, streamingState.isStreaming, theme])
 
     const lightboxLayoutSize = lightboxFitSize ?? (svg ? getMermaidSvgLayoutSize(svg) : null)
 
