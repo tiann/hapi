@@ -484,7 +484,7 @@ function ToolCardInner(props: ToolCardProps) {
     const isAskUserQuestion = isAskUserQuestionToolName(toolName)
     const isRequestUserInput = isRequestUserInputToolName(toolName)
     const isQuestionTool = isAskUserQuestion || isRequestUserInput
-    const showsPermissionFooter = permissionFooterContent(permission, toolName, props.block.tool.input) !== null
+    const showsPermissionFooter = permissionFooterContent(permission, toolName, props.block.tool.input, props.metadata?.flavor) !== null
     const hasBody = showInline || taskSummary !== null || showsPermissionFooter
     // Header/content padding already supplies 12-16px below timing; add only
     // the remainder needed to match the detail dialog's 16px section gap.

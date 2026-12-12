@@ -86,6 +86,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             // Called when a request starts waiting for the user; the returned
             // callback runs once it is answered (agents timing their own work).
             onUserWait?: () => () => void
+            onBridgeDecision?: (id: string, tool: string, answer: BridgeApprovalAnswer) => void
             // Called synchronously when a permission 'abort' decision cancels
             // the prompt through the backend directly (never via the
             // launcher's abort handler). Flavors that track cancels — e.g.
@@ -275,20 +276,21 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             bridgeApproval.cleanupSignal?.()
             const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
             const approved = decision === 'approved' || decision === 'approved_for_session'
+            const answer = { approved, decision, ...(response.reason ? { reason: response.reason } : {}) }
             try {
                 if (decision === 'abort') {
                     await bridgeApproval.onAbort?.()
                 }
             } catch (error) {
                 logger.debug('[ACP] Failed to cancel prompt after bridge approval abort', error)
-            } finally {
-                this.endUserWait(response.id)
-                bridgeApproval.resolve({
-                    approved,
-                    decision,
-                    ...(response.reason ? { reason: response.reason } : {})
-                })
-                pending.resolve()
+            }
+            this.endUserWait(response.id)
+            bridgeApproval.resolve(answer)
+            pending.resolve()
+            try {
+                this.options.onBridgeDecision?.(response.id, pending.toolName, answer)
+            } catch (error) {
+                logger.warn('[ACP] Failed to record bridge approval', error)
             }
             return {
                 status: approved ? 'approved' : 'denied',

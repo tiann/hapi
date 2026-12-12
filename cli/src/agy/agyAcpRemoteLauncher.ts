@@ -1024,16 +1024,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (this.shouldExit || context.signal?.aborted) {
             return { approved: false, reason: 'Session is not active' };
         }
-        if (this.backendLost) return { approved: false, reason: 'Turn aborted' };
+        if (this.backendLost || this.turn?.aborted) return { approved: false, reason: 'Turn aborted' };
         if (isSafeAgyHapiMcpTool(toolName)) {
             return { approved: true };
         }
         const permissionHandler = this.permissionHandler;
         if (!permissionHandler) {
             return { approved: false, reason: 'Permission handler is not ready' };
-        }
-        if (this.turn?.aborted) {
-            return { approved: false, reason: 'Turn aborted' };
         }
         const { autoApprove, grantScope } = this.bridgePolicy();
         if (autoApprove) {
@@ -1404,6 +1401,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     requiresUser: isAgyQuestionRequest,
                     resolveAutoApproval: (request, mode) =>
                         resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId)),
+                    onBridgeDecision: (callId, tool, answer) => session.sendAgentMessage({
+                        type: 'tool-call-result',
+                        callId,
+                        output: { tool, approval: answer.decision },
+                        is_error: !answer.approved
+                    }),
                     onUserWait: () => {
                         const turn = this.turn;
                         if (!turn) return () => {};

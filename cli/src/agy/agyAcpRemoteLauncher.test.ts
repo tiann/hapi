@@ -3918,6 +3918,11 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             await Promise.allSettled([spawn.mock.results[0]!.value]);
             expect(http.post.mock.calls.some(([url]) => url.endsWith('/spawn'))).toBe(false);
             expect(spawn.mock.calls[0]![0].signal?.aborted).toBe(true);
+            if (phase === 'foreground') {
+                const late = await mcp.callTool({ name: 'session_waiting', arguments: { action: 'set', reason: 'late' } });
+                expect(metadataOf(client)).not.toHaveProperty('waiting');
+                expect(late).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Turn aborted' }] });
+            }
             finishDrain();
             if (phase === 'foreground') {
                 await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
@@ -3932,6 +3937,32 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             finishDrain();
             spawn.mockRestore();
             await mcp.close();
+            queue.close();
+            await run;
+        }
+    });
+
+    it.each(['approved_for_session', 'denied', 'abort'] as const)('records one independent bridge verdict for %s', async (decision) => {
+        const { session, queue, client } = makeSession();
+        const { run } = launch(session, [new FakeAgyBackend(), new FakeAgyBackend()]);
+        try {
+            await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+            const { ping, pending, answer } = bridgeApprovals(client);
+            const call = ping('private message');
+            const id = pending()[0]!;
+            expect(id).toMatch(/^hapi-mcp-/);
+            await answer(id, decision);
+            await call;
+            const approved = decision === 'approved_for_session';
+            expect(agentState(client)).toMatchObject({
+                completedRequests: { [id]: { status: approved ? 'approved' : 'denied', decision } }
+            });
+            expect(client.sendAgentMessage.mock.calls.map(([message]) => message).filter((message) => message.callId === id))
+                .toEqual([{
+                    type: 'tool-call-result', callId: id, output: { tool: 'mcp__hapi__ping_peer', approval: decision },
+                    is_error: !approved
+                }]);
+        } finally {
             queue.close();
             await run;
         }
