@@ -14,6 +14,8 @@
     <string name="code_copied">コピーしました</string>
     <string name="code_plain_fallback">テキスト</string>
     <string name="mermaid_render_error">図を表示できませんでした。</string>
+    <string name="code_wrap_enable">折り返しを有効にする</string>
+    <string name="code_wrap_disable">折り返しを無効にする</string>
     <string name="diff_binary_file">バイナリファイルは表示されません</string>
     <string name="diff_show_more">さらに %1$d 行を表示</string>
     <string name="diff_collapse">折りたたむ</string>
@@ -93,13 +95,25 @@
     <string name="new_session_agent_availability_loading">インストール済みのエージェントを確認中…</string>
     <string name="new_session_retry">再試行</string>
     <string name="new_session_model">モデル</string>
+    <string name="new_session_agy_fetching_models">利用可能なモデルを取得中…</string>
+    <string name="new_session_agy_auth_required">認証が必要です</string>
+    <string name="new_session_agy_auth_hint">ターミナルで `agy` を実行し、Google でサインインしてください。</string>
+    <string name="new_session_agy_no_models">利用可能な Antigravity モデルはありません</string>
+    <string name="new_session_agy_not_listed">一覧にありません</string>
+    <string name="new_session_opencode_loading">OpenCode モデルを検出中…</string>
+    <string name="new_session_opencode_empty">このディレクトリで検出された OpenCode モデルはありません</string>
+    <string name="new_session_opencode_default">デフォルト</string>
+    <string name="new_session_error_opencode_models_detail">OpenCode モデルを読み込めませんでした: %1$s</string>
+    <string name="new_session_variant">バリアント</string>
+    <string name="new_session_select_variant">バリアントを選択</string>
+    <string name="new_session_cursor_unavailable">Cursor のモデルはまだありません。Cursor セッションを一度開始するか、Auto を使用してください。</string>
+    <string name="new_session_grok_auto_unavailable">利用不可</string>
+    <string name="new_session_grok_auto_unavailable_desc">このアカウントまたは CLI ビルドでは、Grok の Auto 権限が有効になっていません。</string>
     <string name="new_session_effort">エフォート</string>
     <string name="new_session_reasoning_effort">推論エフォート</string>
     <string name="new_session_permission_mode">権限モード</string>
     <string name="new_session_permission_managed">エージェントが管理</string>
     <string name="new_session_permission_managed_desc">このエージェントは自身で権限を管理します。YOLO モードは利用できません。</string>
-    <string name="new_session_grok_auto_unavailable">利用不可</string>
-    <string name="new_session_grok_auto_unavailable_desc">このアカウントまたは CLI ビルドでは、Grok の Auto 権限が有効になっていません。</string>
     <string name="new_session_yolo">YOLO モード</string>
     <string name="new_session_yolo_title">承認とサンドボックスを回避</string>
     <string name="new_session_yolo_desc">起動時に危険なエージェントフラグを使用します。</string>
@@ -121,6 +135,11 @@
     <string name="settings_back">戻る</string>
     <string name="settings_cancel">キャンセル</string>
     <string name="settings_cursor_retry">一時的なモデルエラーを自動で1回再試行</string>
+    <string name="settings_section_chat">チャット</string>
+    <string name="settings_follow_up_default">フォローアップの既定</string>
+    <string name="settings_follow_up_default_description">エージェントの作業中、「ステア」は新しいメッセージを実行中のターンに届け、「キュー」はターン終了まで待ちます。</string>
+    <string name="settings_follow_up_steer">ステア</string>
+    <string name="settings_follow_up_queue">キュー</string>
     <string name="settings_retry">再試行</string>
     <string name="settings_load_error">このダッシュボードを読み込めませんでした。</string>
     <string name="settings_owner_only">このダッシュボードは Hub のオーナー（default namespace）のみ利用できます。</string>
@@ -157,7 +176,9 @@
     <string name="settings_section_language">言語</string>
     <string name="settings_language">アプリの言語</string>
     <string name="settings_language_system">システムに合わせる</string>
-
+    <string name="settings_section_summaries">セッションのステータスサマリー</string>
+    <string name="settings_summary_contract">ステータスサマリーを出力</string>
+    <string name="settings_summary_contract_desc">デフォルトではオフです。有効にすると、対応するエージェントに、各ターンの後に通知とバックグラウンド作業の記録用として末尾に AGENT_NOTIFY_SUMMARY 行を追加するよう依頼します。新規/再開したセッションに適用されます。（対応：Claude、Codex、OpenCode、リモート Grok、Cursor ACP。未対応：ローカル Grok）</string>
     <string name="settings_section_insights">インサイト</string>
     <string name="settings_usage_summary">エージェントとモデルごとのトークン使用量</string>
     <string name="settings_storage_summary">Hub データベースのディスク上のサイズ</string>
@@ -298,6 +319,7 @@
     <string name="sessions_action_delete">削除</string>
     <string name="sessions_error_pin">ピン留めに失敗しました</string>
     <string name="sessions_error_archive">アーカイブに失敗しました</string>
+    <string name="sessions_error_summary">生成したタイトルを保存できませんでした</string>
     <string name="sessions_error_rename">名前の変更に失敗しました</string>
     <string name="sessions_error_delete">削除に失敗しました</string>
     <string name="sessions_error_reopen">再開に失敗しました</string>
@@ -305,6 +327,12 @@
     <string name="sessions_error_delete_active">セッションはまだアクティブです。先にアーカイブしてください</string>
     <string name="sessions_reopen_failed_fallback">セッションの再開に失敗しました</string>
     <string name="sessions_rename_title">セッション名を変更</string>
+    <string name="sessions_action_rename_save">保存</string>
+    <string name="sessions_action_copy_reference">参照をコピー</string>
+    <string name="sessions_reference_copied">参照をコピーしました</string>
+    <string name="sessions_rename_suggest">生成</string>
+    <string name="sessions_rename_suggesting">生成中…</string>
+    <string name="sessions_rename_suggest_error">タイトルを生成できませんでした。もう一度お試しください。</string>
     <string name="sessions_rename_placeholder">セッション名</string>
     <string name="sessions_delete_title">セッションを削除しますか？</string>
     <string name="sessions_delete_message">「%1$s」とそのメッセージ履歴は Hub から完全に削除されます。アクティブなセッションは先にアーカイブする必要があります。</string>
@@ -329,6 +357,47 @@
     <string name="chat_new_messages_one">新着メッセージ 1 件 ↓</string>
     <string name="chat_new_messages_many">新着メッセージ %1$d 件 ↓</string>
 
+    <!-- Session status panel (live goal / todos / subagents / terminals) -->
+    <string name="session_status_title">セッションの状態</string>
+    <string name="session_status_goal">目標</string>
+    <string name="session_status_tasks">タスク</string>
+    <string name="session_status_subagents">サブエージェント</string>
+    <string name="session_status_terminals">バックグラウンドターミナル</string>
+    <string name="session_status_terminals_unavailable">%1$d 件が実行中 · コマンドの詳細は不明</string>
+    <string name="session_status_terminals_possible">実行中の可能性があるコマンド</string>
+    <string name="session_status_goal_active">進行中</string>
+    <string name="session_status_goal_paused">一時停止中</string>
+    <string name="session_status_goal_budget_limited">制限あり</string>
+    <string name="session_status_goal_usage_limited">使用量制限あり</string>
+    <string name="session_status_goal_blocked">ブロック中</string>
+    <string name="session_status_goal_complete">完了</string>
+    <string name="session_status_subagent_running">実行中</string>
+    <string name="session_status_subagent_waiting">待機中</string>
+    <string name="session_status_subagent_error">エラー</string>
+    <string name="session_status_task_empty">（空）</string>
+
+    <!-- Team roster panel (subagent team members / tasks / messages) -->
+    <string name="team_roster_title">チーム: %1$s</string>
+    <string name="team_roster_members_one">メンバー 1 件</string>
+    <string name="team_roster_members_many">メンバー %1$d 件</string>
+    <string name="team_roster_active_members">（%1$d 件が作業中）</string>
+    <string name="team_roster_task_progress">タスク %1$d/%2$d 件</string>
+    <string name="team_roster_members_section">メンバー</string>
+    <string name="team_roster_tasks_section">タスク</string>
+    <string name="team_roster_messages_section">最近のメッセージ</string>
+
+    <!-- Conversation outline panel (jump-to-message list) -->
+    <string name="outline_open">会話のアウトライン</string>
+    <string name="outline_close">アウトラインを閉じる</string>
+    <string name="outline_title">アウトライン</string>
+    <string name="outline_load_older">以前のものを読み込む</string>
+    <string name="outline_empty">読み込み済みのメッセージにアウトライン項目はありません</string>
+    <string name="outline_search_hint">アウトラインを検索</string>
+    <string name="outline_search_label">アウトライン項目を検索</string>
+    <string name="outline_search_results">%2$d 件中 %1$d 件</string>
+    <string name="outline_no_search_results">一致するアウトライン項目はありません</string>
+    <string name="outline_empty_message">空のメッセージ</string>
+
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">Hub に文字起こしプロバイダーが設定されていません</string>
     <string name="chat_notice_mic_permission">音声入力にはマイクの権限が必要です</string>
@@ -338,7 +407,10 @@
     <string name="chat_notice_draft_parked">下書きをスクラッチリストに退避しました</string>
     <string name="chat_notice_scratchlist_full">スクラッチリストがいっぱいです（200 件）</string>
     <string name="chat_notice_park_failed">下書きを退避できませんでした。Hub との接続を確認してください</string>
+    <string name="chat_notice_scratchlist_stage_failed">ノートの添付ファイルを準備できませんでした。Hub との接続を確認してください</string>
+    <string name="chat_notice_scratchlist_rehydrate_failed">一部の添付ファイルを入力欄に戻せませんでした</string>
     <string name="chat_notice_attachments_uploading">添付ファイルをアップロード中です。完了までお待ちいただくか、失敗したものを再試行または削除してください</string>
+    <string name="chat_notice_promoted_attachments_loading">ノートの添付ファイルを読み込み中です — 送信は完了まで待機します</string>
     <string name="chat_notice_resume_failed">セッションが非アクティブで、再開できませんでした</string>
     <string name="chat_notice_abort_failed">中止に失敗しました</string>
     <string name="chat_notice_rename_failed">セッション名の変更に失敗しました</string>
@@ -353,6 +425,23 @@
     <string name="chat_notice_request_failed">リクエストに失敗しました</string>
     <string name="chat_notice_models_failed">モデルの読み込みに失敗しました</string>
     <string name="chat_notice_config_failed">セッションの更新に失敗しました</string>
+    <string name="chat_notice_fork_failed">会話をフォークできませんでした</string>
+    <string name="chat_notice_rewind_failed">会話を巻き戻せませんでした</string>
+    <string name="chat_notice_rewind_diverged">巻き戻しの結果が不明です — このセッションの履歴を確認してください</string>
+
+    <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
+    <string name="chat_history_fork">フォーク</string>
+    <string name="chat_history_fork_confirm_title">会話をフォーク</string>
+    <string name="chat_history_fork_confirm_description">この時点から新しいセッションを作成しますか？\n現在のセッションは変更されません。</string>
+    <string name="chat_history_fork_pending">フォーク中…</string>
+    <string name="chat_history_rewind">巻き戻し</string>
+    <string name="chat_history_rewind_confirm_title">会話を巻き戻し</string>
+    <string name="chat_history_rewind_confirm_description">このセッションをこの時点まで巻き戻しますか？\n以降の会話履歴は完全に削除されます。ファイルは変更されません。</string>
+    <string name="chat_history_rewind_pending">巻き戻し中…</string>
+    <string name="chat_history_rewind_fallback_title">巻き戻しできません</string>
+    <string name="chat_history_rewind_fallback_description">ネイティブの Codex の境界が不明確なため、HAPI はこのセッションを変更しませんでした。\n代わりに、この時点より前から新しいセッションを作成しますか？現在のセッションは変更されません。</string>
+    <string name="chat_history_rewind_fallback_fork">ここからフォーク</string>
+    <string name="chat_history_rewind_fallback_pending">フォーク中…</string>
 
     <!-- Composer (B-M3a/ce/f) -->
     <string name="chat_composer_placeholder">エージェントにメッセージを送信…</string>
@@ -365,9 +454,15 @@
     <string name="chat_composer_mic">音声入力を開始</string>
     <string name="chat_composer_stop_recording">録音を停止</string>
     <string name="chat_composer_send">送信</string>
+    <string name="chat_composer_send_to_scratchlist">スクラッチリストに送る</string>
+    <string name="chat_composer_scratchlist_toggle">スクラッチリスト — メモと下書きを置いておく</string>
+    <string name="chat_scratchlist_held_label">保留中 — 未送信</string>
+    <string name="chat_scratchlist_mode_hint">送信するとチャットではなくスクラッチリストに追加されます。ノートのアイコンをもう一度タップすると終了します。</string>
     <string name="chat_composer_abort">現在のターンを停止</string>
     <string name="chat_mention_suggestions">メンション候補</string>
+    <string name="chat_skill_suggestions">スキル候補</string>
     <string name="chat_send_steer">現在のターンに割り込んで送信</string>
+    <string name="chat_send_queue">現在のターンの後に送信（キュー）</string>
     <string name="chat_schedule_send">送信を予約</string>
     <string name="chat_schedule_capsule">予約 · %1$s</string>
     <string name="chat_schedule_clear">予約を解除</string>
@@ -383,10 +478,12 @@
     <string name="chat_queued_scheduled">%1$s に予約</string>
     <string name="chat_queued_steer">割り込み</string>
     <string name="chat_queued_edit">編集</string>
+    <string name="chat_markdown_image_failed">画像を読み込めませんでした · タップして再試行</string>
     <string name="chat_picker_title">添付</string>
     <string name="chat_picker_photos">フォトライブラリ</string>
     <string name="chat_picker_camera">カメラ</string>
     <string name="chat_picker_files">ファイル</string>
+    <string name="chat_picker_clipboard">クリップボードから貼り付け</string>
 
     <!-- Dictation errors (B-M3ce) -->
     <string name="chat_dictation_start_failed">録音を開始できませんでした</string>
@@ -404,6 +501,10 @@
     <string name="chat_config_loading_models">モデルを読み込み中…</string>
     <string name="chat_config_models_unavailable">このセッションではモデル一覧を利用できません。</string>
     <string name="chat_config_effort">エフォート</string>
+    <string name="chat_config_reasoning_effort">推論エフォート</string>
+    <string name="chat_config_fast_mode">高速モード</string>
+    <string name="chat_config_fast_mode_standard">標準</string>
+    <string name="chat_config_fast_mode_fast">高速</string>
 
     <!-- Chat blocks (B-M2c/d) -->
     <string name="chat_tool_awaiting_approval">承認待ち</string>
@@ -600,6 +701,35 @@
     <string name="files_viewer_empty">このファイルは空です</string>
     <string name="files_viewer_binary">バイナリファイル — プレビューを利用できません</string>
     <string name="files_viewer_image_unsupported">この画像形式のプレビューは利用できません</string>
+    <string name="files_download">ファイルをダウンロード</string>
+    <string name="files_download_named">%1$s をダウンロード</string>
+    <string name="files_download_failed">ダウンロードに失敗しました</string>
+    <string name="files_download_failed_default">ファイルをダウンロードできませんでした。</string>
+    <string name="files_sort">ファイルを並べ替え</string>
+    <string name="files_sort_by">並べ替え</string>
+    <string name="files_sort_name">名前</string>
+    <string name="files_sort_modified">更新日時</string>
+    <string name="files_sort_size">ファイルサイズ</string>
+    <string name="files_sort_name_asc">A → Z</string>
+    <string name="files_sort_name_desc">Z → A</string>
+    <string name="files_sort_oldest">古い順</string>
+    <string name="files_sort_newest">新しい順</string>
+    <string name="files_sort_smallest">小さい順</string>
+    <string name="files_sort_largest">大きい順</string>
+    <string name="files_menu_title">ファイル操作</string>
+    <string name="files_menu_copy_path">パスをコピー</string>
+    <string name="files_menu_copy_absolute_path">絶対パスをコピー</string>
+    <string name="files_menu_add_to_composer">入力欄に追加</string>
+
+    <!-- Shared zoomable image viewer (web ImagePreview) -->
+    <string name="files_image_zoom_hint">タップして拡大</string>
+    <string name="files_image_viewer_previous">前の画像</string>
+    <string name="files_image_viewer_next">次の画像</string>
+    <string name="files_image_viewer_counter">%1$d / %2$d</string>
+    <string name="files_image_viewer_zoom_out">縮小</string>
+    <string name="files_image_viewer_reset">拡大率をリセット</string>
+    <string name="files_image_viewer_zoom_in">拡大</string>
+    <string name="files_image_viewer_close">閉じる</string>
 
     <!-- Scratchlist workbench (B-M4d) -->
     <string name="scratchlist_back">戻る</string>
@@ -610,6 +740,7 @@
     <string name="scratchlist_new_note">新規ノート</string>
     <string name="scratchlist_edit_note">ノートを編集</string>
     <string name="scratchlist_to_composer">入力欄へ</string>
+    <string name="scratchlist_action_promote_to_queue">送信キューに追加</string>
     <string name="scratchlist_attachment_only">添付ファイルのみ</string>
     <string name="scratchlist_placeholder">ノート、下書き、思いついたアイデア…</string>
     <string name="scratchlist_add_photo">写真を追加</string>
@@ -631,6 +762,7 @@
     <string name="scratchlist_notice_needs_content">ノートにはテキストか添付ファイルが必要です。削除する場合は「削除」を使用してください</string>
     <string name="scratchlist_notice_save_failed">ノートを保存できませんでした。Hub との接続を確認してください</string>
     <string name="scratchlist_notice_delete_failed">ノートを削除できませんでした。Hub との接続を確認してください</string>
+    <string name="scratchlist_notice_promote_failed">ノートを送信キューに追加できませんでした。Hub との接続を確認してください</string>
     <string name="scratchlist_notice_attach_failed">ファイルを添付できませんでした。Hub との接続を確認してください</string>
     <string name="scratchlist_notice_remove_attachment_failed">添付ファイルを削除できませんでした。Hub との接続を確認してください</string>
     <string name="scratchlist_notice_too_large">このファイルは Hub のファイルあたりのサイズ上限を超えています</string>
@@ -686,6 +818,16 @@
     <string name="chat_message_details">メッセージの詳細</string>
     <string name="chat_message_details_close">閉じる</string>
     <string name="chat_message_share">共有</string>
+    <string name="chat_share_turn">このやり取りを画像として共有</string>
+    <string name="chat_share_turn_share">共有</string>
+    <string name="chat_share_turn_preparing">画像を準備中…</string>
+    <string name="chat_share_turn_error">共有できませんでした</string>
+    <string name="chat_share_turn_empty">このやり取りには共有できる内容がありません。</string>
+    <string name="chat_share_turn_just_now">たった今</string>
+    <string name="chat_share_turn_minutes_ago">%1$d分前</string>
+    <string name="chat_share_turn_hours_ago">%1$d時間前</string>
+    <string name="chat_share_turn_days_ago">%1$d日前</string>
+    <string name="chat_share_turn_footer">Generated by HAPI</string>
     <string name="chat_copy_full_content">全文をコピー</string>
     <string name="chat_showing_parts">%2$d 件中 %1$d 件のパートを表示中</string>
     <string name="chat_load_more_content">さらに読み込む</string>
@@ -752,6 +894,25 @@
     <string name="sessions_time_filter_empty_title">この期間のセッションはありません</string>
     <string name="sessions_time_filter_empty_hint">日付フィルターを調整または解除すると、より多くのセッションが表示されます。</string>
     <string name="sessions_time_filter_recent_activity">最近のアクティビティ</string>
+    <string name="sessions_action_export">会話をエクスポート</string>
+    <string name="session_export_title">会話をエクスポート</string>
+    <string name="session_export_description">形式を選択して、表示されている会話全体とスクラッチリストのメモをエクスポートします。</string>
+    <string name="session_export_format_json">JSON</string>
+    <string name="session_export_format_json_description">セッションのメタデータ、メッセージ、スクラッチリストのメモ（添付ファイルはメタデータのみ）を含む可逆ペイロード。</string>
+    <string name="session_export_format_markdown">Markdown</string>
+    <string name="session_export_format_markdown_description">同じエクスポートペイロードから生成された読みやすいビュー。</string>
+    <string name="session_export_save">保存</string>
+    <string name="session_export_save_anyway">それでも保存</string>
+    <string name="session_export_share">共有</string>
+    <string name="session_export_share_anyway">それでも共有</string>
+    <string name="session_export_progress">エクスポート中…</string>
+    <string name="session_export_warning_title">大きなエクスポート</string>
+    <string name="session_export_warning_description">このエクスポートには %1$s 件のメッセージが含まれ、推定サイズは %2$s です。推奨しきい値の %3$s 件を超えています。</string>
+    <string name="session_export_error_too_large">このエクスポートは大きすぎるため、安全に準備できません（%1$s 件のメッセージ、%2$s、上限 %3$s）。</string>
+    <string name="session_export_error_too_large_device">このエクスポートはこのデバイスの安全上限（%1$s）を超えているため、ここでは準備できません。</string>
+    <string name="session_export_error_default">会話のエクスポートに失敗しました</string>
+    <string name="session_export_error_write">エクスポートファイルを書き込めませんでした。</string>
+    <string name="session_export_saved">%1$s を保存しました</string>
     <string name="privacy_policy">プライバシーポリシー</string>
     <string name="privacy_open_failed">このリンクを開けるアプリがありません。</string>
     <!-- Incoming Android shares. -->
@@ -841,4 +1002,97 @@
     <string name="sessions_other_project">その他</string>
     <string name="sessions_folder_expanded">展開中</string>
     <string name="sessions_folder_collapsed">折りたたみ中</string>
+    <string name="chat_model_error">モデルエラー · %1$s</string>
+    <string name="chat_model_error_recovered">最後のメッセージを再送しました · %1$s</string>
+    <string name="chat_model_error_retry_failed">再試行に失敗しました · %1$s</string>
+    <string name="chat_model_error_claimed_done">このエラーの前にエージェントは完了を報告しました。作業内容を確認してください。</string>
+    <string name="chat_model_error_bridge">ブリッジして再試行</string>
+    <string name="chat_model_error_bridging">ブリッジ中…</string>
+    <string name="chat_model_error_failed">モデルエラーを更新できませんでした</string>
+    <!-- Machines settings (web /settings/machines twin) -->
+    <string name="settings_machines">マシン</string>
+    <string name="settings_machines_summary">マシンに好きな名前を付けられます。現在オンラインのマシンのみ表示されます。</string>
+    <string name="machines_your">あなたのマシン</string>
+    <string name="machines_empty">オンラインのマシンはありません。</string>
+    <string name="machines_rename">%1$s の名前を変更</string>
+    <string name="machines_name_hint">ホスト名を使用</string>
+    <string name="machines_save">保存</string>
+    <string name="machines_rename_error">このマシンの名前を変更できませんでした。</string>
+    <string name="machines_status_online">オンライン</string>
+    <string name="machines_status_offline">オフライン</string>
+
+    <!-- Dictation settings (provider + language override) -->
+    <string name="settings_section_dictation">ディクテーション</string>
+    <string name="settings_dictation_provider">文字起こしプロバイダー</string>
+    <string name="settings_dictation_language">言語</string>
+    <string name="settings_dictation_language_auto">自動検出</string>
+
+    <!-- Cursor reopen gate + migration banner (tiann/hapi#1084, #873; slice C) -->
+    <string name="sessions_reopen_cursor_missing">記録されたマシン上の Cursor チャットデータは利用できなくなりました。</string>
+    <string name="sessions_reopen_cursor_checking">記録されたマシン上で Cursor のチャットデータがまだ利用可能か確認しています。</string>
+    <string name="sessions_reopen_cursor_unverified">Cursor チャットデータを確認できませんでした（runner が古い可能性があります）。再開は引き続き可能です。再開に失敗する場合は、そのマシンの CLI をアップグレードしてください。</string>
+    <string name="chat_cursor_migration_title">Cursor セッションをアップグレード中</string>
+    <string name="chat_cursor_migration_body">この従来のチャットをより安全な ACP プロトコルに切り替えています。履歴が長いセッションでは 15～20 秒かかります。会話は自動的に再開され、入力中の下書きも保持されます。</string>
+    <string name="chat_cursor_migration_ambiguous_title">Cursor セッションのアップグレードには手動確認が必要です</string>
+    <string name="chat_cursor_migration_ambiguous_body">このチャットが複数のワークスペースフォルダのディスク上に存在するか、ディスク上のサイズが同期済み履歴と一致しないため、HAPI は自動移行を行いませんでした。hub のログで候補リストを確認し（"[migrator] ambiguous legacy store" または "[migrator] size sanity check refused" で検索）、~/.cursor/chats/ 配下の古い drawer を削除してから、セッションを開き直してください。</string>
+
+    <!-- Interactive remote terminal (#2187) -->
+    <string name="chat_open_terminal">ターミナル</string>
+    <string name="terminal_title">ターミナル</string>
+    <string name="terminal_status_connected">接続済み</string>
+    <string name="terminal_status_connecting">接続中…</string>
+    <string name="terminal_status_offline">オフライン</string>
+    <string name="terminal_font_decrease">A−</string>
+    <string name="terminal_font_increase">A+</string>
+    <string name="terminal_inactive">セッションが非アクティブです。ターミナルは利用できません。</string>
+    <string name="terminal_unsupported">このホストではリモートターミナルを利用できません。</string>
+    <string name="terminal_retry">再試行</string>
+    <string name="terminal_exited">ターミナルが終了しました。</string>
+    <string name="terminal_exited_with_code">ターミナルが終了しました（コード %1$d）。</string>
+    <string name="terminal_exited_with_code_and_signal">ターミナルが終了しました（コード %1$d、%2$s）。</string>
+    <string name="terminal_input_mode">ターミナルの入力モード</string>
+    <string name="terminal_input_mode_command">コマンド</string>
+    <string name="terminal_input_mode_direct">ダイレクト</string>
+    <string name="terminal_command_placeholder">コマンドを入力…</string>
+    <string name="terminal_command_input_label">コマンドのクイックキー</string>
+    <string name="terminal_command_run">コマンドを実行</string>
+    <string name="terminal_command_shortcuts">基本コマンド</string>
+    <string name="terminal_direct_pages">ダイレクトキーのページ</string>
+    <string name="terminal_direct_page_control">コントロール</string>
+    <string name="terminal_direct_page_navigation">ナビゲーション</string>
+    <string name="terminal_direct_page_shell">シェル</string>
+    <string name="terminal_direct_page_symbols">記号</string>
+    <string name="terminal_paste">貼り付け</string>
+    <string name="terminal_direct_type_input">ターミナルのキーボード入力</string>
+    <string name="terminal_direct_type_placeholder">ここに入力 — キーはそのままターミナルへ送られます</string>
+    <string name="agent_terminal_menu">エージェントターミナル</string>
+    <string name="agent_terminal_hide">隠す</string>
+    <string name="agent_terminal_status_connected">エージェントターミナル接続済み</string>
+    <string name="agent_terminal_status_connecting">接続中…</string>
+    <string name="agent_terminal_status_idle">エージェントターミナルは待機中</string>
+    <string name="agent_terminal_status_error">エラー: %1$s</string>
+    <string name="agent_terminal_gate_loading">セッションを読み込み中…</string>
+    <string name="agent_terminal_gate_not_pty">このセッションにはエージェントターミナルがありません。エージェントターミナルは PTY セッションのみで利用できます。</string>
+    <string name="agent_terminal_gate_inactive">セッションが終了したため、エージェントターミナルは利用できません。</string>
+    <string name="agent_terminal_quick_keys">エージェントターミナルのクイックキー</string>
+    <string name="agent_terminal_long_press_format">%1$s（長押し: %2$s）</string>
+
+    <!-- Multi-URL failover & weak-network UX. -->
+    <string name="settings_save">保存</string>
+    <string name="settings_hub_fallback_urls">予備エントリー URL</string>
+    <string name="settings_hub_fallback_urls_none">未設定</string>
+    <string name="settings_hub_fallback_urls_description">自動フェイルオーバー用のカンマ区切り HTTPS 予備エンドポイント</string>
+    <string name="settings_hub_fallback_urls_dialog_hint">予備の Hub URL をカンマ区切りで入力してください。プライマリ接続失敗時に自動で切り替わります。</string>
+    <string name="settings_hub_fallback_urls_placeholder">backup1.example.com:8443, https://backup2.example.com</string>
+    <string name="settings_hub_fallback_active_note">使用中の予備 URL: %1$s</string>
+    <string name="connection_offline">オフライン — ネットワーク接続を待っています</string>
+    <string name="chat_header_offline">オフライン</string>
+    <string name="chat_reconnecting_with_reason">再接続中（%1$s）… タップして再試行</string>
+    <string name="chat_syncing_latest_messages">最新のメッセージを同期中…</string>
+    <string name="chat_warning_sync_timeout">メッセージの同期がタイムアウトしました。接続を確認して再試行してください。</string>
+    <string name="chat_warning_network_error">ネットワークエラーによりメッセージを同期できませんでした。タップして再試行してください。</string>
+    <string name="chat_warning_refresh_tool_failed">一部のツール状態を更新できませんでした。タップして再試行してください。</string>
+    <string name="chat_warning_older_load_failed">過去のメッセージの読み込みに失敗しました。タップして再試行してください。</string>
+    <string name="chat_warning_sync_failed">メッセージの同期に失敗しました。タップして再試行してください。</string>
+    <string name="chat_attachment_uploading_percent">アップロード中 %1$d%%</string>
 </resources>

@@ -11,6 +11,7 @@ import app.hapi.protocol.wire.ScratchlistAttachmentLimits
 import app.hapi.protocol.wire.ScratchlistEntry
 import app.hapi.protocol.wire.ScratchlistErrorCodes
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -21,6 +22,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 
 /** What [ScratchlistScreen] renders as the entry list. */
 data class ScratchlistUiState(
@@ -59,6 +62,9 @@ sealed interface ScratchlistNotice {
     data object RemoveAttachmentFailed : ScratchlistNotice
     data object UploadTooLarge : ScratchlistNotice
     data object UploadFailed : ScratchlistNotice
+
+    /** "Send to queue" was rejected by the hub — the entry stays, retryable. */
+    data object PromoteToQueueFailed : ScratchlistNotice
     data class ImportRejected(val reason: ScratchlistImportRejection) : ScratchlistNotice
 }
 
@@ -135,6 +141,55 @@ class ScratchlistViewModel(
     private val _events = MutableSharedFlow<ScratchlistEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<ScratchlistEvent> = _events.asSharedFlow()
 
+    private val _busyPromoteEntryId = MutableStateFlow<String?>(null)
+
+    /**
+     * Entry id with a "Send to queue" in flight (web `busyEntryId`): that
+     * card's actions all disable while it runs, and new promotes are
+     * ignored until it settles (single-flight, any card).
+     */
+    val busyPromoteEntryId: StateFlow<String?> = _busyPromoteEntryId.asStateFlow()
+
+    /**
+     * Web `handlePromoteToQueue` state machine: [send] runs the attachment
+     * staging + queue send (the chat ViewModel below this route); an
+     * accepted send deletes the entry — under [NonCancellable], because the
+     * message is already on the hub and Back may clear this holder any time
+     * — a rejected one keeps it with a notice — either way the busy flag
+     * clears.
+     */
+    fun promoteToQueue(entry: ScratchlistEntry, send: suspend (ScratchlistEntry) -> Boolean) {
+        if (_busyPromoteEntryId.value != null) return
+        _busyPromoteEntryId.value = entry.entryId
+        scope.launch {
+            try {
+                val accepted = try {
+                    send(entry)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    false
+                }
+                if (accepted) {
+                    // The send is on the hub, so the delete must outlive this
+                    // holder (Back clears it): interrupted mid-DELETE, the
+                    // real store has already dropped the entry locally but
+                    // the hub keeps it — it reappears on the next refresh and
+                    // a second promote delivers the text twice.
+                    withContext(NonCancellable) {
+                        if (!store.deleteEntry(sessionId, entry.entryId)) {
+                            notice(ScratchlistNotice.DeleteFailed)
+                        }
+                    }
+                } else {
+                    notice(ScratchlistNotice.PromoteToQueueFailed)
+                }
+            } finally {
+                _busyPromoteEntryId.value = null
+            }
+        }
+    }
+
     private var opened = false
 
     /** Idempotent; call from the screen's composition, paired with [stop]. */
@@ -163,6 +218,11 @@ class ScratchlistViewModel(
             notice(ScratchlistNotice.AtCapDeleteFirst)
             return
         }
+        // Busy-promote freeze (web `busyEntryId`): the in-flight send holds
+        // this entry's snapshot and the accepted send deletes it — edits made
+        // now would be dropped undelivered. The card disables itself; this is
+        // the ViewModel half of the guard.
+        if (entry != null && _busyPromoteEntryId.value == entry.entryId) return
         _editor.value = if (entry == null) {
             ScratchlistEditorState()
         } else {
@@ -197,6 +257,10 @@ class ScratchlistViewModel(
      */
     fun saveEditor() {
         val editor = _editor.value ?: return
+        // Same freeze as [openEditor]: an editor opened before the promote
+        // started must not save either — the update would land just before
+        // the accepted send deletes the entry, losing the edits silently.
+        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) return
         val text = editor.text.trim()
         if (text.isEmpty() && editor.attachments.isEmpty()) {
             // Nothing to keep: a new draft just closes; an existing entry
@@ -226,6 +290,7 @@ class ScratchlistViewModel(
 
     /** Sheet delete (or a per-card affordance); optimistic with store rollback. */
     fun deleteEntry(entryId: String) {
+        if (_busyPromoteEntryId.value == entryId) return
         if (_editor.value?.entryId == entryId) _editor.value = null
         scope.launch {
             if (!store.deleteEntry(sessionId, entryId)) {
@@ -239,6 +304,7 @@ class ScratchlistViewModel(
      * cache — no protocol request; the next refetch restores hub order.
      */
     fun moveEntry(entryId: String, direction: ScratchlistMoveDirection) {
+        if (_busyPromoteEntryId.value == entryId) return
         store.moveEntry(sessionId, entryId, direction)
     }
 
@@ -248,6 +314,7 @@ class ScratchlistViewModel(
     fun addAttachment(uri: Uri) {
         val importer = importer ?: return
         val editor = _editor.value ?: return
+        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) return
         if (editor.isUploading) return
         _editor.value = editor.copy(isUploading = true)
         scope.launch {
@@ -284,6 +351,10 @@ class ScratchlistViewModel(
             store.deleteAttachment(sessionId, attachment.id)
             return
         }
+        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) {
+            store.deleteAttachment(sessionId, attachment.id)
+            return
+        }
         val next = editor.attachments + attachment
         _editor.value = editor.copy(attachments = next)
         if (editor.entryId != null) {
@@ -306,6 +377,7 @@ class ScratchlistViewModel(
     /** Strip ✕: detach (existing entries PUT immediately) and free the stored file. */
     fun removeAttachment(attachment: ScratchlistAttachment) {
         val editor = _editor.value ?: return
+        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) return
         val next = editor.attachments.filter { it.id != attachment.id }
         if (next.size == editor.attachments.size) return
         _editor.value = editor.copy(attachments = next)

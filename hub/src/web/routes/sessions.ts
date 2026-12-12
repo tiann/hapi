@@ -39,6 +39,7 @@ import {
     UpdateSessionSummaryRequestSchema,
     supportsModelChange,
     supportsEffort,
+    SetSessionBlockedAckRequestSchema,
     usesEffortWithModelChange,
     usesModelReasoningEffort,
     toSessionSummary,
@@ -62,6 +63,7 @@ import {
     serializeContentSearchSessionIds
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
+import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -274,7 +276,7 @@ export function createSessionsRoutes(
             }
         })
 
-        return c.json({ sessions, serverTime: Date.now() })
+        return c.json({ sessions, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
     })
 
     app.get('/sessions/scratchlist-status', (c) => {
@@ -1524,6 +1526,7 @@ export function createSessionsRoutes(
         if (!supportsModelChange(flavor)) {
             return c.json({ error: 'Model selection is not supported for this session' }, 400)
         }
+
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
             if (flavor === 'codex') {
                 return c.json({ error: 'Model selection can only be changed for remote Codex sessions' }, 409)
@@ -1541,6 +1544,21 @@ export function createSessionsRoutes(
         const { model, effort } = parsed.data
         if (effort !== undefined && !usesEffortWithModelChange(flavor)) {
             return c.json({ error: 'Effort can only be sent with a model change for Claude and Antigravity sessions' }, 400)
+        }
+
+        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            if (flavor === 'claude') {
+                return c.json({ error: 'Model selection can only be changed for remote Claude sessions' }, 409)
+            }
+            if (flavor === 'kimi') {
+                return c.json({ error: 'Model selection can only be changed for remote Kimi sessions' }, 409)
+            }
+            if (flavor === 'opencode') {
+                return c.json({ error: 'Model selection can only be changed for remote OpenCode sessions' }, 409)
+            }
+            if (flavor === 'copilot') {
+                return c.json({ error: 'Model selection can only be changed for remote Copilot sessions' }, 409)
+            }
         }
 
         try {
@@ -1609,8 +1627,19 @@ export function createSessionsRoutes(
         if (!supportsEffort(flavor)) {
             return c.json({ error: 'Effort selection is not supported for this session type' }, 400)
         }
-        if (flavor === 'grok' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            return c.json({ error: 'Effort can only be changed for remote Grok sessions' }, 409)
+        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            if (flavor === 'claude') {
+                return c.json({ error: 'Effort can only be changed for remote Claude sessions' }, 409)
+            }
+            if (flavor === 'kimi') {
+                return c.json({ error: 'Effort can only be changed for remote Kimi sessions' }, 409)
+            }
+            if (flavor === 'copilot') {
+                return c.json({ error: 'Effort can only be changed for remote Copilot sessions' }, 409)
+            }
+            if (flavor === 'grok') {
+                return c.json({ error: 'Effort can only be changed for remote Grok sessions' }, 409)
+            }
         }
 
         try {
@@ -1762,6 +1791,41 @@ export function createSessionsRoutes(
 
         engine.setSessionPinMode(sessionResult.sessionId, parsed.data.mode)
         return c.json({ ok: true })
+    })
+
+    // #1717: manual unblock. Reason is required by the schema — a dismissal
+    // with no rationale is exactly what this endpoint exists to prevent.
+    app.put('/sessions/:id/blocked-ack', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) return sessionResult
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = SetSessionBlockedAckRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: reason is required' }, 400)
+        }
+
+        let ack: ReturnType<typeof engine.acknowledgeSessionBlocked>
+        try {
+            ack = engine.acknowledgeSessionBlocked(
+                sessionResult.sessionId,
+                parsed.data.reason,
+                parsed.data.observedAt,
+                parsed.data.observedKey
+            )
+        } catch (error) {
+            if (error instanceof BlockedAckMissingKeyError) {
+                return c.json({ error: error.message }, 400)
+            }
+            throw error
+        }
+        if (!ack) {
+            return c.json({ error: 'Failed to acknowledge' }, 500)
+        }
+        return c.json({ ok: true, blockedAck: ack })
     })
 
     app.delete('/sessions/:id', async (c) => {

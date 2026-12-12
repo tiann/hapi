@@ -144,10 +144,14 @@ export type SessionHandlersDeps = {
     /** Drops the queued-thinking grace so synchronous CLI handlers (e.g. slash
      *  commands) don't leave the spinner stuck for the full grace window. */
     onMessagesConsumed?: (sessionId: string) => void
+    /** Fired on CONFIRMED prompt consumption (#1717). */
+    onPromptDelivered?: (sessionId: string, deliveredAt: number) => void
+    /** #1717: the next turn is maintenance, so it must not clear the footer. */
+    onMaintenanceTurn?: (sessionId: string) => void
 }
 
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
-    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
+    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed, onPromptDelivered, onMaintenanceTurn } = deps
     const dispatches = new Map<string, {
         sid: string; localId: string; dispatchId: string; messageId: string
         expiresAt: number; timer: ReturnType<typeof setTimeout>; at?: number
@@ -360,6 +364,10 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 localId: msg.localId,
                 content: msg.content,
                 createdAt: msg.createdAt,
+                // Hub arrival must survive the hop into ingestion: without it
+                // the footer falls back to the runner's clock and a slow-clock
+                // agent's genuine blocker is rejected (#1717).
+                receivedAt: msg.receivedAt,
                 invokedAt: msg.invokedAt,
                 ...(msg.contentRevision ? { contentRevision: msg.contentRevision } : {})
             }
@@ -367,9 +375,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
     })
 
     const handleUpdateMetadata: UpdateMetadataHandler = (data, cb) => {
+        // The acknowledgement is the client's to send; one that leaves it out must not take the hub down.
+        const reply = typeof cb === 'function' ? cb : () => {}
         const parsed = updateMetadataSchema.safeParse(data)
         if (!parsed.success) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
 
@@ -380,17 +390,17 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // resurrect a concurrently-cleared one in this very write.
         const sessionAccess = resolveSessionAccess(sid, { fresh: true })
         if (!sessionAccess.ok) {
-            cb({ result: 'error', reason: sessionAccess.reason })
+            reply({ result: 'error', reason: sessionAccess.reason })
             return
         }
 
         const gatedMetadata = gateExternalRefs(metadata)
         if (!externalRefsInMetadataValid(gatedMetadata)) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
         if (!cliMetadataWaitingValid(gatedMetadata)) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
 
@@ -401,11 +411,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             sessionAccess.value.namespace
         )
         if (result.result === 'success') {
-            cb({ result: 'success', version: result.version, metadata: result.value })
+            reply({ result: 'success', version: result.version, metadata: result.value })
         } else if (result.result === 'version-mismatch') {
-            cb({ result: 'version-mismatch', version: result.version, metadata: result.value })
+            reply({ result: 'version-mismatch', version: result.version, metadata: result.value })
         } else {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
         }
 
         if (result.result === 'success') {
@@ -447,16 +457,18 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
     socket.on('update-metadata', handleUpdateMetadata)
 
     const handleUpdateState: UpdateStateHandler = (data, cb) => {
+        // The acknowledgement is the client's to send; one that leaves it out must not take the hub down.
+        const reply = typeof cb === 'function' ? cb : () => {}
         const parsed = updateStateSchema.safeParse(data)
         if (!parsed.success) {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
             return
         }
 
         const { sid, agentState, expectedVersion } = parsed.data
         const sessionAccess = resolveSessionAccess(sid)
         if (!sessionAccess.ok) {
-            cb({ result: 'error', reason: sessionAccess.reason })
+            reply({ result: 'error', reason: sessionAccess.reason })
             return
         }
 
@@ -467,11 +479,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             sessionAccess.value.namespace
         )
         if (result.result === 'success') {
-            cb({ result: 'success', version: result.version, agentState: result.value })
+            reply({ result: 'success', version: result.version, agentState: result.value })
         } else if (result.result === 'version-mismatch') {
-            cb({ result: 'version-mismatch', version: result.version, agentState: result.value })
+            reply({ result: 'version-mismatch', version: result.version, agentState: result.value })
         } else {
-            cb({ result: 'error' })
+            reply({ result: 'error' })
         }
 
         if (result.result === 'success') {
@@ -547,7 +559,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             dispatchId: data.dispatchId, messageId: row.id, placed: true })
     })
 
-    socket.on('messages-consumed', data => {
+    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean; dispatchId?: string }) => {
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
@@ -573,15 +585,27 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // forward readers encounter the row on their next page.
         const head = row ? store.messages.getNewestMessagePosition(data.sid) : null
         const invalidate = Boolean(row && head && (invokedAt < head.at || (invokedAt === head.at && row.seq <= head.seq)))
-        let consumed: { sessionUpdatedAt: number; messageEpoch: number; previousEpoch?: number }
+        let consumed: { sessionUpdatedAt: number; messageEpoch: number; previousEpoch?: number; consumed: number }
+        // Only rows that were still uninvoked count as newly delivered. A
+        // replayed acknowledgement after the turn already finished blocked,
+        // and one naming unknown local ids, consume nothing — clearing on
+        // those erased a blocker the agent genuinely reported (#1717).
+        let newlyDelivered = false
         try {
             consumed = store.recordMessagesConsumed(
                 data.sid,
                 localIds,
                 invokedAt,
                 sessionAccess.value.namespace,
-                invalidate
+                invalidate,
+                // Persist the disposition, not just the live decision below:
+                // the backfill, rewind and merge paths re-derive "was this
+                // answered?" from the transcript long afterwards, and
+                // `invoked_at` alone reads a locally handled command as an
+                // answer the agent never received (#1717).
+                { agentDelivered: data.clearQueuedThinkingGrace !== true && data.maintenance !== true }
             )
+            newlyDelivered = consumed.consumed > 0
         } catch (err) {
             console.error('recordMessagesConsumed failed', err)
             return
@@ -591,6 +615,48 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             onSessionActivity?.(data.sid, consumed.sessionUpdatedAt)
         } catch (err) {
             console.error('onSessionActivity failed', err)
+        }
+
+        // #1717: the blocker clears when the agent actually RECEIVES the
+        // prompt, not when the hub optimistically queues it. Clearing at
+        // queue time erased a footer on an idempotent retry of an
+        // already-consumed message (no new turn started), and on a prompt
+        // cancelled before it was ever delivered.
+        //
+        // `clearQueuedThinkingGrace` is the CLI saying it consumed the row
+        // synchronously and no agent turn will follow: a slash command it
+        // handled itself (Copilot `/model`, Pi `/stats`), a message it rejected
+        // or aborted, or a steer that failed. The operator typed something, so
+        // the row counts as consumed — but the agent never saw it, so whatever
+        // it was waiting on is still unanswered. A successful steer reaches the
+        // agent and reports `steered` instead, so it still clears.
+        //
+        // `maintenance` is the same statement on a separate axis: OpenCode
+        // acknowledges /compact when it DEQUEUES the command, before
+        // compaction starts, so that consumed a command rather than delivering
+        // a prompt. It cannot reuse `clearQueuedThinkingGrace`, because
+        // /compact must KEEP that grace for the prompts queued behind it — so
+        // without its own flag the hub cleared an unanswered blocker, and a
+        // cancellation during setup consumed no rows, leaving it gone.
+        if (data.maintenance === true) {
+            // The thinking start that follows must not delete the footer:
+            // OpenCode sends thinking=true before compaction begins, and that
+            // keepalive was erasing a blocker nothing had answered (#1717).
+            try {
+                onMaintenanceTurn?.(data.sid)
+            } catch (err) {
+                console.error('onMaintenanceTurn failed', err)
+            }
+        }
+
+        if (newlyDelivered
+            && data.clearQueuedThinkingGrace !== true
+            && data.maintenance !== true) {
+            try {
+                onPromptDelivered?.(data.sid, invokedAt)
+            } catch (err) {
+                console.error('onPromptDelivered failed', err)
+            }
         }
 
         // Only drop the queued-thinking grace when the CLI explicitly opts in

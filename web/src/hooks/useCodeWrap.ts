@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { useChatCodeWrapScroll, type ChatCodeWrapScroll } from '@/components/AssistantChat/code-wrap-scroll-context'
+import { restoreCodeWrapScroll } from '@/lib/code-wrap-scroll'
 
 function getCodeWrapStorageKey(): string {
     return 'hapi-code-wrap'
@@ -63,9 +66,19 @@ export function getInitialCodeWrap(): boolean {
     return parseCodeWrap(safeGetItem(getCodeWrapStorageKey()))
 }
 
-export function useCodeWrap(): {
+export function useCodeWrap() {
+    return useCodeWrapPreference()
+}
+
+// Only in-chat controls need the stable scroll-state accessor. Highlighting
+// and other read-only consumers subscribe to the wrap preference alone.
+export function useCodeWrapToggle() {
+    return useCodeWrapPreference(useChatCodeWrapScroll())
+}
+
+function useCodeWrapPreference(codeWrapScroll?: ChatCodeWrapScroll): {
     codeWrap: boolean
-    setCodeWrap: (wrap: boolean) => void
+    setCodeWrap: (wrap: boolean, trigger?: HTMLElement) => void
 } {
     const [codeWrap, setCodeWrapState] = useState<boolean>(getInitialCodeWrap)
 
@@ -89,21 +102,50 @@ export function useCodeWrap(): {
         }
     }, [])
 
-    const setCodeWrap = useCallback((wrap: boolean) => {
+    const setCodeWrap = useCallback((wrap: boolean, trigger?: HTMLElement) => {
         // Broadcast only: every mounted instance (including this one, which
         // registered its own `setCodeWrapState` as a listener on mount)
         // updates through the same path, so the initiating instance is not
         // double-set. Toggle buttons fire from onClick handlers, which React
         // guarantees run after the mount effect, so this instance's listener
         // is always registered by the time this runs.
-        broadcastSameTab(wrap)
+        // A corrective scroll inside reasoning also changes its follow state.
+        // Let the thread own both scroll positions while following the tail.
+        const viewport = codeWrapScroll?.isFollowingTail()
+            ? null
+            : trigger?.closest('.happy-thread-messages')?.closest<HTMLElement>('.chat-scroll-y')
+        if (trigger && viewport) {
+            // Capture all vertical scroll containers from the inside out.
+            // Include panes whose content currently fits: wrapping may make
+            // them scrollable. Hidden overflow wrappers are not scroll panes.
+            const scrollers: HTMLElement[] = []
+            for (let parent = trigger.parentElement; parent && parent !== viewport; parent = parent.parentElement) {
+                const { overflowY } = getComputedStyle(parent)
+                if (overflowY === 'auto' || overflowY === 'scroll') scrollers.push(parent)
+            }
+            scrollers.push(viewport)
+            const offset = (scroller: HTMLElement) => trigger.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+            const anchors = scrollers.map(scroller => ({
+                scroller,
+                before: offset(scroller),
+                previousTop: scroller.scrollTop
+            }))
+            flushSync(() => broadcastSameTab(wrap))
+            for (const { scroller, before, previousTop } of anchors) {
+                if (!scroller.contains(trigger)) continue
+                restoreCodeWrapScroll(scroller, previousTop, offset(scroller) - before)
+            }
+            codeWrapScroll?.onReflow()
+        } else {
+            broadcastSameTab(wrap)
+        }
 
         if (wrap) {
             safeSetItem(getCodeWrapStorageKey(), '1')
         } else {
             safeRemoveItem(getCodeWrapStorageKey())
         }
-    }, [])
+    }, [codeWrapScroll])
 
     return { codeWrap, setCodeWrap }
 }

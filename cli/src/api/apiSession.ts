@@ -959,6 +959,16 @@ if (isReconnect) {
                     timeout: 15_000
                 }
             )
+            // Keep process-wide hub prefs in sync with live GET fields (same as ApiClient.getSession).
+            const policy = response.data?.agentTitlePolicy
+            if (policy === 'name_once' || policy === 'allow_rename') {
+                const { applyHubAgentTitlePolicy } = await import('@/modules/common/agentTitlePolicy')
+                applyHubAgentTitlePolicy(policy)
+            }
+            if (typeof response.data?.sessionSummaryContract === 'boolean') {
+                const { applyHubSessionSummaryContract } = await import('@/modules/common/sessionSummaryInstruction')
+                applyHubSessionSummaryContract(response.data.sessionSummaryContract)
+            }
             const session = response.data?.session
             if (!session || typeof session.metadataVersion !== 'number') return false
             if (session.metadata !== null && !MetadataSchema.safeParse(session.metadata).success) return false
@@ -1392,7 +1402,10 @@ if (isReconnect) {
         }, 'droppable')
     }
 
-    emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; dispatchId?: string }): void {
+    emitMessagesConsumed(
+        localIds: string[],
+        options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean; dispatchId?: string }
+    ): void {
         if (localIds.length === 0) return
         // `clearQueuedThinkingGrace` is an opt-in signal for the hub to drop
         // the 15s queued-thinking grace immediately. Only synchronous handlers
@@ -1400,11 +1413,15 @@ if (isReconnect) {
         // inside `onUserMessage`) should set it — normal queue drains still
         // need the grace so the spinner doesn't flicker between drain and
         // backend.prompt start.
+        // `maintenance` is a separate axis from the grace: it says this
+        // acknowledgement consumed a COMMAND rather than delivering a prompt,
+        // so the hub must not read it as an answer to a blocked report (#1717).
         const payload: {
             sid: string
             localIds: string[]
             clearQueuedThinkingGrace?: boolean
             steered?: boolean
+            maintenance?: boolean
             dispatchId?: string
         } = {
             sid: this.sessionId,
@@ -1415,6 +1432,9 @@ if (isReconnect) {
         }
         if (options?.steered) {
             payload.steered = true
+        }
+        if (options?.maintenance) {
+            payload.maintenance = true
         }
         if (options?.dispatchId) payload.dispatchId = options.dispatchId
         this.emitOrQueue(() => this.socket.emit('messages-consumed', payload))

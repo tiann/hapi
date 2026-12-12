@@ -804,8 +804,10 @@ function SessionPage() {
         getSuggestions: getSlashSuggestions,
     } = useSlashCommands(api, sessionId, agentType)
     const {
+        skills,
         getSuggestions: getSkillSuggestions,
     } = useSkills(api, sessionId)
+    const autocompleteSkillNames = useMemo(() => skills.map(skill => skill.name), [skills])
     // Mentionable sessions must have conversation content (#1506).
     const { sessions: allSessions } = useSessions(api)
     const { mentionInactiveCollapsed, setMentionInactiveCollapsed } = useMentionInactiveCollapsed()
@@ -1003,6 +1005,7 @@ function SessionPage() {
             onJumpToTail={jumpToTail}
             onRetryMessage={retryMessage}
             autocompleteSuggestions={getAutocompleteSuggestions}
+            autocompleteSkillNames={autocompleteSkillNames}
             availableSlashCommands={slashCommands}
             sendError={sendError}
             onClearSendError={clearSendError}

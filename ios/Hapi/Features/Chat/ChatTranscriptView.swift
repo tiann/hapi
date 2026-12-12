@@ -43,6 +43,35 @@ enum TranscriptRow: Identifiable, Equatable {
     func spacing(after previous: TranscriptRow?) -> CGFloat {
         return role.spacing(after: previous?.role)
     }
+
+    /// Structural cell-recycling bucket so cells with matching SwiftUI view
+    /// graphs (`ProseTextView`, `CodeBlockView`, `NativeMarkdownTableView`,
+    /// `UserTextBlockView`, `ToolGroupBlockView`, …) reuse their underlying
+    /// UIKit/SwiftUI views instead of rebuilding them.
+    func reuseIdentifier(markdownCache: MarkdownRenderCache) -> String {
+        switch self {
+        case .history: return "history"
+        case .thinking: return "thinking"
+        case .group: return "tool-group"
+        case .withActions(let inner, _): return inner.reuseIdentifier(markdownCache: markdownCache)
+        case .message(.toolGroup, _): return "tool-group"
+        case .message(.block(let block), _):
+            switch block {
+            case .userText: return "user"
+            case .agentText(let text):
+                if let kind = markdownCache.cachedReuseKind(text.text) {
+                    return "agent-\(kind)"
+                }
+                return "agent-text"
+            case .agentReasoning: return "reasoning"
+            case .agentEvent: return "event"
+            case .cliOutput: return "cli"
+            case .generatedImage: return "media"
+            case .codexReview: return "review"
+            case .toolCall: return "tool"
+            }
+        }
+    }
 }
 
 struct ChatTranscriptView: View {
@@ -50,19 +79,11 @@ struct ChatTranscriptView: View {
     let model: ChatModel
 
     private var rows: [TranscriptRow] {
-        var rows: [TranscriptRow] = [.history(model.historyPaging.phase, model.hasMore)]
-        // One action row closes each agent response, under its last block
-        // (web card join).
-        let footers = buildMessageFooters(model.blocks)
-        let streamingIds = model.streamingBlockIds
-        for block in model.blocks {
-            let row: TranscriptRow = if case .toolGroup(let group) = block {
-                .group(ToolGroupPresentation(group))
-            } else {
-                .message(block, isStreaming: streamingIds.contains(block.stableId))
-            }
-            rows.append(footers[block.stableId].map { TranscriptRow.withActions(row, $0) } ?? row)
-        }
+        let bodyRows = model.transcriptMessageRows
+        var rows: [TranscriptRow] = []
+        rows.reserveCapacity(bodyRows.count + (model.header.thinking ? 2 : 1))
+        rows.append(.history(model.historyPaging.phase, model.hasMore))
+        rows.append(contentsOf: bodyRows)
         if model.header.thinking {
             rows.append(.thinking(startedAtMs: model.activeTurnStartedAtMs))
         }
@@ -88,28 +109,14 @@ struct ChatTranscriptView: View {
             onTailDisplayed: {
                 if scenePhase == .active { model.markDisplayed(revision: revision, serverState: readState) }
             },
-            spacingBefore: { previous, row in row.spacing(after: previous) }
+            spacingBefore: { previous, row in row.spacing(after: previous) },
+            reuseIdentifier: { row in row.reuseIdentifier(markdownCache: model.markdownCache) }
         ) { row in
             // The list bridges the current environment into its hosting roots.
             rowView(row)
         }
         .overlay(alignment: .bottomTrailing) {
-            if model.showsJumpToLatest {
-                Button(action: model.jumpToLatest) {
-                    HStack(spacing: 6) {
-                        if model.isJumpingToLatest { ProgressView().controlSize(.small) }
-                        Text("Back to latest")
-                        Image(systemName: "arrow.down")
-                    }
-                    .font(.footnote.weight(.medium))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(.regularMaterial, in: Capsule())
-                }
-                .disabled(model.isJumpingToLatest)
-                .accessibilityIdentifier("chat-latest")
-                .padding(12)
-            }
+            JumpToLatestButtonOverlay(model: model)
         }
     }
 
@@ -157,6 +164,32 @@ struct ChatTranscriptView: View {
         case .withActions:
             // Unwrapped by `rowView`; rows are never nested twice.
             EmptyView()
+        }
+    }
+}
+
+/// Isolated floating button so crossing the 80pt/24pt bottom-distance
+/// threshold while scrolling does not invalidate `ChatTranscriptView.body`
+/// or call into `AnchoredTranscriptList.updateUIViewController`.
+private struct JumpToLatestButtonOverlay: View {
+    let model: ChatModel
+
+    var body: some View {
+        if model.showsJumpToLatest {
+            Button(action: model.jumpToLatest) {
+                HStack(spacing: 6) {
+                    if model.isJumpingToLatest { ProgressView().controlSize(.small) }
+                    Text("Back to latest")
+                    Image(systemName: "arrow.down")
+                }
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+            }
+            .disabled(model.isJumpingToLatest)
+            .accessibilityIdentifier("chat-latest")
+            .padding(12)
         }
     }
 }

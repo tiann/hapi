@@ -14,24 +14,47 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.data.sse.ConnectionFailure
 import app.hapi.data.sse.DisconnectReason
 
 /**
  * The global connection banner (slice C-①): a full-width strip at the top of
- * Home, mirroring the web's fixed-position banners. Rendered on Home only —
- * an open chat already surfaces its own session-pipe state (chat title
- * "Reconnecting… Tap to retry"), so the two never double up on one screen.
+ * Home, mirroring the web's fixed-position banners (`OfflineBanner`,
+ * `SyncingBanner`, `ReconnectingBanner`).
  */
 @Composable
 fun GlobalConnectionBanner(chrome: ConnectionChrome, modifier: Modifier = Modifier) {
     val notice by chrome.notice.collectAsState()
     when (val current = notice) {
         null -> Unit
+        GlobalConnectionNotice.Offline -> OfflineBanner(modifier)
         GlobalConnectionNotice.Syncing -> SyncingBanner(modifier)
         is GlobalConnectionNotice.Reconnecting -> ReconnectingBanner(current, modifier)
+    }
+}
+
+/**
+ * Distinct "Offline" strip shown when the device has no active network
+ * interface (`networkRoute.networkId == null`), shared by Home and Chat so
+ * airplane mode / true disconnects do not masquerade as an active reconnect.
+ */
+@Composable
+internal fun OfflineBanner(modifier: Modifier = Modifier) {
+    BannerSurface(
+        color = OfflineSurface,
+        contentColor = Color.White,
+        modifier = modifier.testTag("offline-banner"),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Text(
+                text = stringResource(R.string.connection_offline),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
     }
 }
 
@@ -40,7 +63,7 @@ fun GlobalConnectionBanner(chrome: ConnectionChrome, modifier: Modifier = Modifi
  * spinner + message + dimmed reason label in parentheses.
  */
 @Composable
-private fun ReconnectingBanner(notice: GlobalConnectionNotice.Reconnecting, modifier: Modifier = Modifier) {
+internal fun ReconnectingBanner(notice: GlobalConnectionNotice.Reconnecting, modifier: Modifier = Modifier) {
     BannerSurface(color = ConnectionAmber, contentColor = Color.White, modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             CircularProgressIndicator(
@@ -55,12 +78,7 @@ private fun ReconnectingBanner(notice: GlobalConnectionNotice.Reconnecting, modi
                 modifier = Modifier.padding(start = 8.dp),
             )
             notice.failure?.let { failure ->
-                val reason = stringResource(reasonLabel(failure.reason))
-                val label =
-                    when (val code = failure.httpCode) {
-                        null -> reason
-                        else -> "$reason (${stringResource(R.string.connection_reason_http_code, code)})"
-                    }
+                val label = connectionFailureReasonText(failure)
                 Text(
                     text = "($label)",
                     style = MaterialTheme.typography.labelMedium,
@@ -69,6 +87,16 @@ private fun ReconnectingBanner(notice: GlobalConnectionNotice.Reconnecting, modi
                 )
             }
         }
+    }
+}
+
+/** Localized short failure reason shared by [ReconnectingBanner] and Chat header. */
+@Composable
+internal fun connectionFailureReasonText(failure: ConnectionFailure): String {
+    val reason = stringResource(reasonLabel(failure.reason))
+    return when (val code = failure.httpCode) {
+        null -> reason
+        else -> "$reason (${stringResource(R.string.connection_reason_http_code, code)})"
     }
 }
 
@@ -118,3 +146,6 @@ private fun reasonLabel(reason: DisconnectReason): Int =
 
 /** Tailwind amber-500 — same anchor the scratchlist mode chrome uses. */
 private val ConnectionAmber = Color(0xFFF59E0B)
+
+/** Neutral slate-700 for true offline state (distinct from amber reconnecting). */
+private val OfflineSurface = Color(0xFF334155)
