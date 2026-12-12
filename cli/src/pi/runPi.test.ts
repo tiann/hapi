@@ -711,10 +711,20 @@ describe('Pi abort queue boundary', () => {
         const answerEntries = entriesAnswerer();
 
         const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: unknown, localId: string) => void;
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'first' } }, 'first-id');
         onUserMessage({ role: 'user', content: { type: 'text', text: 'slow preflight' } }, 'slow-id');
-        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'slow preflight' })));
-        const prompt = harness.sent.find((item) => (item as { type?: string }).type === 'prompt') as { id: string };
-        harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: true });
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'first' })));
+        const prompts = () => harness.sent.filter((item) => (item as { type?: string }).type === 'prompt') as Array<{ id: string }>;
+        harness.onEvent!({ type: 'response', id: prompts()[0].id, command: 'prompt', success: true });
+        harness.onEvent!({ type: 'agent_start' });
+        harness.onEvent!({ type: 'turn_start' });
+        harness.onEvent!({ type: 'turn_end' });
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        await answerEntries();
+        // The first turn's ready is deferred behind the queued prompt.
+        await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+        harness.onEvent!({ type: 'response', id: prompts()[1].id, command: 'prompt', success: true });
         // Past the 1s lifecycle grace and its history read: the FIFO is released.
         await new Promise((resolve) => setTimeout(resolve, 1_100));
         await answerEntries();

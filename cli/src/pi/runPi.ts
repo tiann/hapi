@@ -629,6 +629,9 @@ export async function runPi(opts: {
             return;
         }
         setPromptCommandInFlight(true);
+        // This prompt's own settlement owns the next ready; an earlier turn's
+        // deferred one must not close its receipt.
+        turnEndPending = false;
         activePromptLocalId = dequeued.localId;
         agentLifecycleStarted = false;
         const promptId = randomUUID();
