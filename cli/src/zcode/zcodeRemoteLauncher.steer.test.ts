@@ -472,6 +472,8 @@ describe('zcodeRemoteLauncher fork/compact/usage', () => {
                         total: { inputTokens: 40, outputTokens: 30, cacheReadTokens: 25, cacheCreationTokens: 5 },
                         last: { inputTokens: 40, outputTokens: 30, cacheReadTokens: 25, cacheCreationTokens: 5 },
                     },
+                    usageSchema: 'hapi.usage.v1',
+                    inputTokenSemantics: 'includes-cache',
                 },
                 undefined,
                 expect.any(Number),

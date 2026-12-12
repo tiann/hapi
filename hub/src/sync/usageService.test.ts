@@ -125,7 +125,7 @@ describe('usage service', () => {
         store.close()
     })
 
-    it('diffs ZCode cumulative token_count snapshots with cache-exclusive input', () => {
+    it('diffs ZCode cumulative token_count snapshots with declared cache-inclusive input', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession(
             'zcode-usage-test',
@@ -135,14 +135,19 @@ describe('usage service', () => {
             'qwen4-v100'
         )
 
-        // The ZCode launcher emits sendAgentMessage({type:'token_count', info}),
-        // wrapped by AGENT_MESSAGE_PAYLOAD_TYPE ('codex') on the wire. No `model`
-        // in the payload → cache-exclusive input normalization (Anthropic shape).
+        // The ZCode launcher emits sendAgentMessage({type:'token_count', info,
+        // usageSchema:'hapi.usage.v1', inputTokenSemantics:'includes-cache'}),
+        // wrapped by AGENT_MESSAGE_PAYLOAD_TYPE ('codex') on the wire. ZCode's
+        // inputTokens are cache-INCLUSIVE (session/usage totalTokens === input +
+        // output exactly), so the declared semantics keep the summary aligned
+        // with the desktop instead of double-counting cacheRead.
         // Turn 1: first cumulative snapshot (total == last).
         addAgentMessage(store, session.id, {
             type: 'codex',
             data: {
                 type: 'token_count',
+                usageSchema: 'hapi.usage.v1',
+                inputTokenSemantics: 'includes-cache',
                 info: {
                     total: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 50, cacheCreationTokens: 10 },
                     last: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 50, cacheCreationTokens: 10 },
@@ -154,6 +159,8 @@ describe('usage service', () => {
             type: 'codex',
             data: {
                 type: 'token_count',
+                usageSchema: 'hapi.usage.v1',
+                inputTokenSemantics: 'includes-cache',
                 info: {
                     total: { inputTokens: 180, outputTokens: 45, cacheReadTokens: 90, cacheCreationTokens: 15 },
                     last: { inputTokens: 80, outputTokens: 25, cacheReadTokens: 40, cacheCreationTokens: 5 },
@@ -162,19 +169,20 @@ describe('usage service', () => {
         })
 
         const result = getUsageSummary(store, 'default', 'all')
-        // event1 (previous=null) → delta = last, normalized input = 100+50+10 = 160.
-        // event2 → delta = current - previous = (180+90+15) - 160 = 125 input.
+        // includes-cache → normalized input = raw inputTokens (no cache add).
+        // event1 (previous=null) → delta = last = [100,20,50,10].
+        // event2 → delta = current - previous = [180-100, 45-20, 90-50, 15-10] = [80,25,40,5].
         expect(result.totals.requests).toBe(2)
-        expect(result.totals.inputTokens).toBe(285)
+        expect(result.totals.inputTokens).toBe(180)
         expect(result.totals.outputTokens).toBe(45)
         expect(result.totals.cacheReadTokens).toBe(90)
         expect(result.totals.cacheCreationTokens).toBe(15)
-        expect(result.totals.totalTokens).toBe(330)
-        // uncached = (input - cacheRead) + output per event: (160-50+20) + (125-40+25) = 240
-        expect(result.totals.uncachedTokens).toBe(240)
-        expect(result.byAgent.find((row) => row.key === 'zcode')?.totalTokens).toBe(330)
+        expect(result.totals.totalTokens).toBe(225)
+        // uncached = (input - cacheRead) + output per event: (100-50+20) + (80-40+25) = 135
+        expect(result.totals.uncachedTokens).toBe(135)
+        expect(result.byAgent.find((row) => row.key === 'zcode')?.totalTokens).toBe(225)
         // byModel falls back to the session model (no `model` in the payload).
-        expect(result.byModel.find((row) => row.key === 'qwen4-v100')?.totalTokens).toBe(330)
+        expect(result.byModel.find((row) => row.key === 'qwen4-v100')?.totalTokens).toBe(225)
         expect(result.totals.sessions).toBe(1)
         store.close()
     })

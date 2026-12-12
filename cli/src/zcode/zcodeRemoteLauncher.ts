@@ -298,15 +298,25 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
             this.startMirrorLoop(session, backend, zcodeSessionId);
         }
 
-        // ONE metadata write for both keys (see emitBackfill — the client
+        // ONE metadata write for all keys (see emitBackfill — the client
         // metadata state is not synchronous across separate writes).
-        if (projectPath || backfillLastMessageId) {
-            session.client.updateMetadata((metadata) => ({
-                ...metadata,
-                ...(projectPath ? { projectPath } : {}),
-                ...(backfillLastMessageId ? { backfillCursor: backfillLastMessageId } : {}),
-            }));
-        }
+        // C14: publish conversation-history capabilities so the web thread
+        // renders fork/rewind actions on user messages. The launcher handles
+        // ForkConversation / PreviewForkBoundary / RewindConversation RPCs
+        // (rewind requires a mapped message boundary — own turns).
+        session.client.updateMetadata((metadata) => ({
+            ...metadata,
+            ...(projectPath ? { projectPath } : {}),
+            ...(backfillLastMessageId ? { backfillCursor: backfillLastMessageId } : {}),
+            capabilities: {
+                ...metadata?.capabilities,
+                conversationHistory: {
+                    forkCurrent: true,
+                    forkAtMessage: true,
+                    rewindToMessage: true,
+                },
+            },
+        }));
 
         // Phone-driven model/permission/effort changes: hub persists the RPC
         // `applied` response, so every requested key must come back applied —
@@ -1169,7 +1179,18 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                     : total;
                 this.lastUsageSnapshot = total;
                 this.session.client.sendAgentMessage(
-                    { type: 'token_count', info: { total, last } },
+                    {
+                        type: 'token_count',
+                        info: { total, last },
+                        // Self-describing input semantics (hapi.usage.v1): ZCode
+                        // reports the cache-INCLUSIVE Anthropic shape — session/usage
+                        // totalTokens === inputTokens + outputTokens exactly (cacheRead
+                        // is a subset of inputTokens, not added on top). Declaring
+                        // includes-cache keeps the hub summary's input/total aligned
+                        // with the desktop instead of double-counting cacheRead.
+                        usageSchema: 'hapi.usage.v1',
+                        inputTokenSemantics: 'includes-cache',
+                    },
                     undefined,
                     Date.now(),
                 );
