@@ -1052,8 +1052,9 @@ export class MessageService {
         }
 
         const sentFrom = payload.sentFrom ?? 'webapp'
+        const metadata = this.store.sessions.getSession(sessionId)?.metadata
         const deliveryMode = getNormalizedDeliveryMode(
-            this.store.sessions.getSession(sessionId)?.metadata,
+            metadata,
             payload.deliveryMode,
             payload.scheduledAt
         )
@@ -1094,7 +1095,8 @@ export class MessageService {
             ? msg.content
             : contentForDeferredDelivery(msg.content)
         const shouldEmitToCli = msg.deliveryState !== 'indeterminate'
-            && (inserted.inserted || this.store.messages.lookupQueuedMessage(actualSessionId, msg.id).status !== 'held')
+            && (inserted.inserted || !isObject(metadata) || metadata.flavor !== 'hermes'
+                || this.store.messages.lookupQueuedMessage(actualSessionId, msg.id).status === 'queued')
         this.onSessionActivity?.(actualSessionId, msg.createdAt)
 
         // Only emit to CLI if the message is not scheduled for the future.

@@ -11,7 +11,6 @@ import type { AgentState } from '@/api/types'
 import { HermesRemoteLauncher } from './hermesRemoteLauncher'
 import { HermesSession } from './session'
 import { hermesModeForPreference, type HermesMode, type HermesPermissionMode } from './types'
-import { formatHermesUserMessage, hermesImageAttachmentsFor } from './utils/hermesPromptContent'
 
 export async function runHermes(opts: {
     startedBy?: 'runner' | 'terminal'
@@ -64,13 +63,13 @@ export async function runHermes(opts: {
     }
 
     session.onUserMessage((message, localId) => {
-        const text = formatHermesUserMessage(message.content.text, message.content.attachments)
+        const { text, attachments } = message.content
         const mode = {
             ...hermesModeForPreference(currentPermissionMode, currentModel),
             modelRevision,
-            ...hermesImageAttachmentsFor(message.content.attachments)
+            ...(attachments?.length ? { attachments } : {})
         }
-        if (text.trimStart().startsWith('/')) {
+        if (attachments?.length || text.trimStart().startsWith('/')) {
             queue.pushIsolated(text, mode, localId)
         } else {
             queue.push(text, mode, localId)

@@ -4,6 +4,7 @@ import { getBuiltinSlashCommands } from '@hapi/protocol/slashCommands'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { hashObject } from '@/utils/deterministicJson'
 import { AcpEmptyLoadResultError, AcpSdkBackend } from '@/agent/backends/acp'
+import { cleanupUploadDir, registerUploadHandlers } from '@/modules/common/handlers/uploads'
 import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport'
 import type { AgentMessage, PermissionRequest, PermissionResponse } from '@/agent/types'
 import { createHermesBackend } from './utils/hermesBackend'
@@ -338,6 +339,35 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
+    it.each(['initialize', 'loadSession'] as const)('stops a stalled replacement %s and recovers the next message', async operation => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        const stalled = Promise.withResolvers<never>()
+        try {
+            await vi.waitFor(() => expect(session.client.emitSessionReady).toHaveBeenCalledOnce())
+            backendMockState.instances[0].markDead()
+            const replacement = createFakeBackend()
+            replacement[operation].mockReturnValueOnce(stalled.promise)
+            replacement.disconnect.mockImplementationOnce(async () => {
+                replacement.markDead()
+                stalled.reject(new Error('disconnected'))
+            })
+            vi.mocked(createHermesBackend).mockReturnValueOnce(replacement as never)
+            session.queue.push('stop', { permissionMode: 'default' }, 'stopped')
+            await vi.waitFor(() => expect(replacement[operation]).toHaveBeenCalledOnce())
+            session.queue.push('later', { permissionMode: 'default' }, 'later')
+            await session.getRpcHandler(RPC_METHODS.Abort)!()
+            expect(replacement.disconnect).toHaveBeenCalledOnce()
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['later']))
+            expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['stopped'], 'cancel')
+            expect(backendMockState.instances[1].loadSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'hermes-new-1' }), expect.anything())
+        } finally {
+            stalled.reject(new Error('test completed'))
+            await session.kill()
+            await running
+        }
+    })
+
     it.each(['exit', 'timeout'])('keeps the selected model and retries an unsent turn after a model switch %s', async failure => {
         const session = createFakeSession()
         const onModelRollback = vi.fn()
@@ -367,26 +397,68 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
-    it('holds an unsent image-only message for editing and lets later text through', async () => {
+    it('sends a complete upload set and holds the entire prompt if any upload is lost', async () => {
+        const session = createFakeSession()
+        const sessionId = `hermes-uploads-${Date.now()}`
+        session.client.sessionId = sessionId
+        const handlers = new Map<string, (payload: unknown) => Promise<{ path: string }>>()
+        registerUploadHandlers({ registerHandler: handlers.set.bind(handlers) } as never)
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        try {
+            const upload = async (filename: string, mimeType: string) => {
+                const { path } = await handlers.get(RPC_METHODS.UploadFile)!({ sessionId, filename, mimeType, content: 'AQID' })
+                return { path, mimeType, filename }
+            }
+            const image = await upload('image.png', 'image/png')
+            const document = await upload('file.pdf', 'application/pdf')
+            const mode: HermesMode = { permissionMode: 'default', attachments: [image, document] }
+            session.queue.pushIsolated('inspect', mode, 'valid')
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['valid']))
+            const backend = backendMockState.instances[0]
+            expect(backend.prompt.mock.calls[0][1]).toEqual([
+                { type: 'text', text: `@${document.path}\n\ninspect` },
+                { type: 'image', mimeType: 'image/png', data: 'AQID' }
+            ])
+            const missing = { ...document, path: `${document.path}.missing` }
+            session.queue.pushIsolated('partial', { ...mode, attachments: [image, missing] }, 'partial')
+            await vi.waitFor(() => expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['partial'], 'hold'))
+            await cleanupUploadDir(sessionId)
+            session.queue.pushIsolated('/model new', { ...mode, attachments: [document] }, 'replayed')
+            await vi.waitFor(() => expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['replayed'], 'hold'))
+            expect(backend.setModel).not.toHaveBeenCalled()
+            expect(backend.prompt).toHaveBeenCalledOnce()
+            expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce()
+        } finally {
+            await cleanupUploadDir(sessionId)
+            await session.kill()
+            await running
+        }
+    })
+
+    it.each([
+        { text: '', inline: true },
+        { text: 'inspect this image', inline: true },
+        { text: 'inspect this image', inline: false }
+    ])('holds the whole message when an upload is unavailable ($text, inline=$inline)', async ({ text, inline }) => {
         const session = createFakeSession()
         const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
         try {
-            const imageAttachments = [{ path: 'unavailable.png', mimeType: 'image/png' }]
-            session.queue.push('', { permissionMode: 'default', imageAttachments }, 'image')
-            await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({
-                type: 'message', message: expect.stringContaining('Could not attach image')
-            }))
+            await vi.waitFor(() => expect(session.client.emitSessionReady).toHaveBeenCalledOnce())
             const backend = backendMockState.instances[0]
+            backend.supportsImagePrompts.mockReturnValue(inline)
+            const attachments = [{ path: 'unavailable.png', mimeType: 'image/png' }]
+            session.queue.pushIsolated(text, { permissionMode: 'default', attachments }, 'image')
+            await vi.waitFor(() => expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['image'], 'hold'))
             expect(backend.prompt).not.toHaveBeenCalled()
+            expect(session.client.setSteerDeliveryState).not.toHaveBeenCalled()
             expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
             expect(session.sendSessionEvent).toHaveBeenCalledWith({
                 type: 'error', message: expect.stringContaining('Edit the queued message')
             })
-            session.queue.push('next', { permissionMode: 'default', imageAttachments }, 'next')
+            session.queue.push('next', { permissionMode: 'default' }, 'next')
             await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['next']))
             expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce()
             expect(backend.prompt.mock.calls[0][1]).toEqual([{ type: 'text', text: 'next' }])
-            expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['image'], 'hold')
             expect(session.queue.cancelByLocalId('image')).toBe(false)
         } finally {
             await session.kill()
@@ -414,6 +486,29 @@ describe('HermesRemoteLauncher', () => {
             backend.emitUsage({ type: 'usage', inputTokens: 1, outputTokens: 2 })
             expect(session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'token_count', model }))
         } finally {
+            await session.kill()
+            await running
+        }
+    })
+
+    it('claims /model before switching and leaves an uncertain result for explicit resolution', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        const claim = Promise.withResolvers<boolean>()
+        try {
+            await vi.waitFor(() => expect(session.client.emitSessionReady).toHaveBeenCalledOnce())
+            const backend = backendMockState.instances[0]
+            backend.setModel.mockRejectedValueOnce(Object.assign(new Error('timed out'), { [ACP_INDETERMINATE_SYMBOL]: true }))
+            session.client.setSteerDeliveryState.mockReturnValueOnce(claim.promise)
+            session.queue.pushIsolated('/model new', { permissionMode: 'default' }, 'switch')
+            await vi.waitFor(() => expect(session.client.setSteerDeliveryState).toHaveBeenCalledWith(['switch'], 'dispatching'))
+            expect(backend.setModel).not.toHaveBeenCalled()
+            claim.resolve(true)
+            await vi.waitFor(() => expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['switch']))
+            expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
+            expect(session.queue.pendingLocalIds()).toEqual([])
+        } finally {
+            claim.resolve(false)
             await session.kill()
             await running
         }

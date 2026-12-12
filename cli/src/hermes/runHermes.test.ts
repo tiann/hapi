@@ -27,7 +27,7 @@ vi.mock('./hermesRemoteLauncher', () => ({
     }
 }))
 
-it('keeps slash commands and their local IDs separate between ordinary Hermes turns', async () => {
+it('keeps commands and uploads separate between ordinary Hermes turns', async () => {
     const turns: string[] = []
     launch.mockImplementationOnce(async session => {
         while (session.queue.size()) {
@@ -42,15 +42,17 @@ it('keeps slash commands and their local IDs separate between ordinary Hermes tu
         rpcHandlerManager: { registerHandler: vi.fn() },
         onCancelQueuedMessage: vi.fn(),
         onUserMessage(enqueue: (message: UserMessage, localId: string) => void) {
-            for (const text of ['first', 'second', '/version', 'next']) {
-                enqueue({ role: 'user', content: { type: 'text', text } }, text)
+            const file = { id: 'file', path: 'file.pdf', filename: 'file.pdf', mimeType: 'application/pdf', size: 1 }
+            for (const text of ['first', 'second', '/version', 'pdf', 'next']) {
+                const attachments = text === 'pdf' ? [file] : undefined
+                enqueue({ role: 'user', content: { type: 'text', text, attachments } }, text)
             }
         }
     }
     vi.mocked(bootstrapSession).mockResolvedValue({ session: client, sessionInfo: {} } as never)
     await runHermes()
-    expect(turns).toEqual(['first\nsecond', '/version', 'next'])
-    expect(consumed.mock.calls).toEqual([[['first', 'second']], [['/version']], [['next']]])
+    expect(turns).toEqual(['first\nsecond', '/version', 'pdf', 'next'])
+    expect(consumed.mock.calls).toEqual([[['first', 'second']], [['/version']], [['pdf']], [['next']]])
 })
 
 it('ignores a stale model rollback while still rolling back the current selection', async () => {

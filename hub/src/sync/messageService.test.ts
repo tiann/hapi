@@ -1828,6 +1828,19 @@ describe('MessageService.sweepImmediateQueuedOnSessionEnd — scheduled rows are
         return { io, cliEmitted }
     }
 
+    it('returns a consumed Hermes message on duplicate POST without re-emitting it to a new launcher', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('hermes-retry', { flavor: 'hermes' }, null, 'default')
+        const { io, cliEmitted } = makeTrackingIo()
+        const service = new MessageService(store, io, makePublisher() as any)
+        const first = await service.sendMessage(session.id, { text: 'old', localId: 'old' })
+        store.messages.markMessagesInvoked(session.id, ['old'], Date.now())
+        const duplicate = await service.sendMessage(session.id, { text: 'old', localId: 'old' })
+        await service.sendMessage(session.id, { text: 'fresh', localId: 'fresh' })
+        expect(duplicate).toEqual({ ...first, inserted: false })
+        expect(cliEmitted).toHaveLength(2)
+    })
+
     it('keeps Hermes attachment failures editable across session end, replay and duplicate POST', async () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession('hermes-held', { flavor: 'hermes' }, null, 'default')

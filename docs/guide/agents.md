@@ -423,6 +423,7 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
 
 - **Permission modes:** `default` (`default`), `acceptEdits` (`accept_edits`), and `yolo` (`dont_ask` plus one-shot HAPI auto-approval for remaining requests).
 - **Models & resume:** HAPI persists the native Hermes session ID (`hermesSessionId`), restores prior context via ACP `session/load` (falling back to a new session if the stored DB session is gone), and exposes Hermes's live ACP model catalog in chat for inline `session/set_model` switching.
+- **Queued uploads** stay tied to the CLI process that received them. If any attachment becomes unavailable after a restart, the entire message stays in the queue for editing. Re-upload or remove the missing files to send it.
 - **MCP & skills:** HAPI mounts its MCP bridge (`change_title`, `session_job`, `skill_lookup`, peer tools) through ACP `mcpServers`, and discovers skills under `$HERMES_HOME/skills` (`~/.hermes/skills`), `.hermes/skills`, and `.agents/skills`.
 
 ## Other agents
