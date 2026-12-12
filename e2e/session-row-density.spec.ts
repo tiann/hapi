@@ -147,28 +147,24 @@ test.describe('session row density geometry (#2891)', () => {
         expect(trailBox!.x + trailBox!.width).toBeLessThanOrEqual(chipBox!.x + 1)
     })
 
-    test('keyboard focus: schedule tooltip uses start alignment; Archive clears the PR chip', async ({ page }) => {
+    test('keyboard focus: one combined bubble paints permission and firing time; Archive clears the PR chip', async ({ page }) => {
         await open(page)
         const row = page.locator('[data-session-row-id="density-leader"]')
         const rowButton = row.locator('.session-row-control')
         await rowButton.focus()
-        // Extended status fixture mounts both bubbles; schedule must open start
-        // (left-0) so it does not cover permission detail (align=end / right-0).
-        const scheduleTip = row.locator('[role="tooltip"]').filter({ hasText: /Scheduled message/i })
-        const permissionTip = row.locator('[role="tooltip"]').filter({ hasText: /Bash|permission|Permission/i })
-        await expect(scheduleTip).toHaveCount(1)
-        await expect(permissionTip).toHaveCount(1)
-        const scheduleCls = await scheduleTip.getAttribute('class')
-        const permissionCls = await permissionTip.getAttribute('class')
-        expect(scheduleCls ?? '').toContain('left-0')
-        expect(scheduleCls ?? '').not.toMatch(/(?:^|\s)right-0(?:\s|$)/)
-        expect(permissionCls ?? '').toContain('right-0')
-        // Permission keep: start-align so schedule does not cover permission.
-        // Clip-inside is required on schedule-only rows (clock at the list edge).
-        await expect(scheduleTip).toBeVisible()
-        await expect(permissionTip).toBeVisible()
-        await expect(scheduleTip.getByText(/Fires /)).toBeVisible()
-        await expect(permissionTip.getByText(/Bash/)).toBeVisible()
+        const combined = row.locator('[id$="-combined"]')
+        await expect(combined).toBeVisible()
+        await expect(combined.getByText(/Bash/)).toBeVisible()
+        await expect(combined.getByText(/Fires /)).toBeVisible()
+        const cls = await combined.getAttribute('class')
+        expect(cls ?? '').toMatch(/left-1/)
+        expect(cls ?? '').toMatch(/right-1/)
+        expect(await tooltipTextPaintsInsideClip(combined)).toBe(true)
+        // Individual hover bubbles stay hidden on row keyboard focus.
+        const permissionOnly = row.locator('[id$="-attention"]')
+        const scheduleOnly = row.locator('[id$="-schedule"]')
+        await expect(permissionOnly).toBeHidden()
+        await expect(scheduleOnly).toBeHidden()
         // Archive is reachable on keyboard focus without covering the PR chip.
         const archive = row.getByRole('button', { name: /archive/i })
         await expect(archive).toBeVisible()
@@ -177,6 +173,18 @@ test.describe('session row density geometry (#2891)', () => {
         const chipBox = await chip.boundingBox()
         expect(archiveBox && chipBox).toBeTruthy()
         expect(boxesOverlap(archiveBox!, chipBox!)).toBe(false)
+    })
+
+    test('blocked-since stays on the blocked chip when Archive hover hides the trail', async ({ page }) => {
+        await open(page)
+        const row = page.locator('[data-session-row-id="density-leader"]')
+        const blocked = row.getByTestId('session-blocked-chip')
+        await expect(blocked).toBeVisible()
+        const title = await blocked.getAttribute('title')
+        expect(title ?? '').toMatch(/Blocked since/i)
+        await row.hover()
+        await expect(row.getByRole('button', { name: /archive/i })).toBeVisible()
+        expect(await blocked.getAttribute('title')).toBe(title)
     })
 
     test('schedule-only row: firing time paints inside the list viewport', async ({ page }) => {

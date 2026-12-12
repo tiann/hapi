@@ -220,7 +220,7 @@ describe('SessionRowSummary density', () => {
         expect(todo?.className ?? '').toMatch(/truncate/)
     })
 
-    it('opens the schedule tooltip to the start so it does not cover permission detail', () => {
+    it('puts permission and schedule detail in one keyboard bubble, hover clock at the end', () => {
         const since = Date.now() - 60_000
         const { container } = render(
             <I18nProvider>
@@ -242,15 +242,46 @@ describe('SessionRowSummary density', () => {
                 />
             </I18nProvider>
         )
-        const tips = container.querySelectorAll('[role="tooltip"]')
-        expect(tips.length).toBeGreaterThanOrEqual(2)
-        const scheduleTip = Array.from(tips).find((el) =>
-            (el.textContent ?? '').toLowerCase().includes('sched')
-            || (el.id ?? '').includes('schedule')
-        ) ?? tips[tips.length - 1]
-        // align="start" → left-0; end alignment was the keyboard collision.
-        expect(scheduleTip.className).toContain('left-0')
-        expect(scheduleTip.className).not.toContain('right-0')
+        const tips = Array.from(container.querySelectorAll('[role="tooltip"]'))
+        const combined = tips.find((el) => (el.id ?? '').includes('combined'))
+        expect(combined).toBeTruthy()
+        expect(combined!.textContent ?? '').toMatch(/Bash/)
+        expect((combined!.textContent ?? '').toLowerCase()).toMatch(/sched/)
+        expect(combined!.className).toContain('left-1')
+        expect(combined!.className).toContain('right-1')
+        expect(combined!.className).toContain('group-focus-visible/session-row:visible')
+        expect(combined!.className).not.toContain('group-hover/hover-tooltip:visible')
+
+        const scheduleHover = tips.find((el) =>
+            (el.id ?? '').includes('schedule') && !(el.id ?? '').includes('combined')
+        )
+        expect(scheduleHover).toBeTruthy()
+        expect(scheduleHover!.className).toContain('right-0')
+        expect(scheduleHover!.className).not.toContain('group-focus-visible/session-row:visible')
+    })
+
+    it('keeps blocked-since on the blocked chip title', () => {
+        const since = Date.now() - 60_000
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        pendingRequestsCount: 1,
+                        pendingRequestKinds: ['permission'],
+                        pendingRequests: [{
+                            id: 'r-perm',
+                            kind: 'permission',
+                            tool: 'Bash',
+                            since,
+                        }],
+                    })}
+                />
+            </I18nProvider>
+        )
+        const badge = screen.getByTestId('session-blocked-chip')
+        expect(badge.getAttribute('title') ?? '').toMatch(/Blocked since/i)
+        expect(badge.getAttribute('aria-label') ?? '').toMatch(/Blocked since/i)
     })
 
     it('opens a schedule-only tooltip to the end so the list viewport does not clip it', () => {

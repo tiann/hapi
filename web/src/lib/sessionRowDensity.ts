@@ -30,16 +30,20 @@
  * PR chip tooltip (accepted trade: chip `title` still has the full string).
  *
  * ## Keyboard-focus affordances on the row (verify after layout moves)
- * 1. Row control `:focus-visible` → permission + schedule HoverTooltips
- *    (`SESSION_ROW_TOOLTIP_FOCUS_CLASS`). Schedule uses `align=start` when a
- *    permission/input bubble is also present so it does not cover that detail
- *    (`align=end`); schedule-only rows use `align=end` so the list viewport
- *    does not clip a start-aligned bubble at the right edge.
+ * 1. Row control `:focus-visible` → HoverTooltips
+ *    (`SESSION_ROW_TOOLTIP_FOCUS_CLASS`). When permission/input and schedule
+ *    are both present, one combined keyboard bubble carries both details
+ *    (`align=row`, spanning the row). A 14rem bubble cannot both clear a
+ *    sibling permission tip and fit a 280px row, so keyboard does not open
+ *    the two hover bubbles. Schedule-only rows keep the schedule bubble at
+ *    `align=end`.
  * 2. Archive / Unpin (revealed on row hover/focus) — hit boxes clear the PR chip.
  * 3. PR chip focus (`hoverGroup=help`) — bubble may clip at the member panel
  *    bottom; `title` / aria keep the full string (accepted trade).
  * 4. Group fold control — operable; not covered by the PR chip.
- * 5. Age / blocked / path — native `title` only (no HoverTooltip).
+ * 5. Age / path — native `title` only (no HoverTooltip). Blocked-since is on
+ *    the blocked chip `title` / aria as well as the age tooltip, so Archive
+ *    hover hiding the trail does not drop the promised stamp.
  */
 
 /** Title keeps at least this share of the header before ornaments compete. */

@@ -4,7 +4,7 @@ import type { SessionSummary } from '@/types/api'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { InfoIcon, LoaderIcon, ScheduleIcon, StoppedBadgeIcon } from '@/components/icons'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS, useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { getAttentionLabel, SessionAttentionIndicator, SessionRequestIcon } from '@/components/SessionAttentionIndicator'
+import { AttentionTooltipBody, getAttentionLabel, SessionAttentionIndicator, SessionRequestIcon } from '@/components/SessionAttentionIndicator'
 import {
     classifySessionAttention,
     getSessionBlockedLabelKey,
@@ -139,6 +139,8 @@ export function SessionRowSummary(props: {
     /** Recompute local unread attention when the session-list watermark changes. */
     lastSeenVersion?: number
     scheduleTooltipId?: string
+    /** One keyboard-focus bubble when permission and schedule would otherwise collide. */
+    combinedTooltipId?: string
     className?: string
     /** When enabled, show primary GitHub PR chip left of the time column (ADR D8). */
     githubPrAwarenessEnabled?: boolean
@@ -174,6 +176,7 @@ export function SessionRowSummary(props: {
         attentionTooltipId: attentionTooltipIdProp,
         lastSeenVersion,
         scheduleTooltipId: scheduleTooltipIdProp,
+        combinedTooltipId: combinedTooltipIdProp,
         className,
         githubPrAwarenessEnabled = false,
         showPrChip = true,
@@ -271,6 +274,12 @@ export function SessionRowSummary(props: {
         : s.active && (s.pendingRequestsCount ?? 0) > 0
             ? (s.pendingRequestKinds?.length && !s.pendingRequestKinds.includes('permission') ? 'input' : 'permission')
             : null
+    const combineKeyboardTooltips = Boolean(
+        requestKind && urgentAttention && nestedTooltips && attentionId
+        && hasScheduleTooltip && scheduleId
+    )
+    const combinedTooltipId = combinedTooltipIdProp
+        ?? (combineKeyboardTooltips && attentionId ? `${attentionId}-combined` : undefined)
     // While any work runs, the spinner colour carries unread; the bold title and
     // accented time are the at-rest look.
     const showAge = Boolean(timeLabel) && shouldShowSessionRowAge({
@@ -410,8 +419,18 @@ export function SessionRowSummary(props: {
                                         ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
                                         : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
                             }`}
-                            title={blocked.note ?? blockedLabel}
-                            aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
+                            title={[
+                                blocked.note ?? blockedLabel,
+                                blockedSinceAbsolute
+                                    ? t('session.time.referent.blockedSince', { time: blockedSinceAbsolute })
+                                    : null,
+                            ].filter(Boolean).join(' · ')}
+                            aria-label={[
+                                blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel,
+                                blockedSinceAbsolute
+                                    ? t('session.time.referent.blockedSince', { time: blockedSinceAbsolute })
+                                    : null,
+                            ].filter(Boolean).join(' · ')}
                         >
                             {blockedLabel}
                         </span>
@@ -446,6 +465,7 @@ export function SessionRowSummary(props: {
                                 label={attentionLabel ?? ''}
                                 tooltipId={attentionId}
                                 pendingRequestId={pendingRequestId}
+                                keyboardReveal={!combineKeyboardTooltips}
                             />
                         ) : requestKind ? (
                             <span className="inline-flex shrink-0 items-center gap-1 text-[var(--app-badge-warning-text)]">
@@ -464,14 +484,14 @@ export function SessionRowSummary(props: {
                                 id={scheduleId}
                                 target={<ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />}
                                 side="bottom"
-                                // Start when a permission/input bubble is also
-                                // on the trail (keeps permission detail). End
-                                // when the clock is the rightmost icon so the
-                                // list viewport does not clip a start-aligned
-                                // bubble.
-                                align={urgentAttention && requestKind ? 'start' : 'end'}
+                                // Hover stays on this icon. Keyboard uses the
+                                // combined bubble when permission is also
+                                // present, so start-align is no longer needed.
+                                align="end"
                                 className="shrink-0"
-                                revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
+                                revealOnParentFocusClass={
+                                    combineKeyboardTooltips ? undefined : SESSION_ROW_TOOLTIP_FOCUS_CLASS
+                                }
                             >
                                 <span className="block">
                                     <span className="block font-medium">{scheduledLabel}</span>
@@ -484,6 +504,36 @@ export function SessionRowSummary(props: {
                             <span className="shrink-0" aria-label={scheduledLabel} title={scheduledLabel}>
                                 <ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />
                             </span>
+                        ) : null}
+                        {combineKeyboardTooltips && combinedTooltipId && attention ? (
+                            <HoverTooltip
+                                id={combinedTooltipId}
+                                target={<span className="inline-flex h-0 w-0 overflow-hidden" aria-hidden />}
+                                side="bottom"
+                                // Row span: a 14rem end-aligned bubble on a
+                                // zero-width target at the trail clips the
+                                // left of a 280px list. left-1/right-1 stays
+                                // inside the row.
+                                align="row"
+                                className="shrink-0"
+                                revealOnHover={false}
+                                revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
+                            >
+                                <span className="block">
+                                    <AttentionTooltipBody
+                                        attention={attention}
+                                        summary={s}
+                                        label={attentionLabel ?? ''}
+                                        t={t}
+                                    />
+                                    <span className="mt-1 block">
+                                        <span className="block font-medium">{scheduledLabel}</span>
+                                        <span className="mt-1 block text-[var(--app-hint)]">
+                                            {formatScheduledTooltipDetail(s, t)}
+                                        </span>
+                                    </span>
+                                </span>
+                            </HoverTooltip>
                         ) : null}
                         {todoProgress ? (
                             <span className="flex min-w-0 items-center gap-1 truncate text-[var(--app-hint)]">
