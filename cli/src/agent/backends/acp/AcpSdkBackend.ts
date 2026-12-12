@@ -51,6 +51,12 @@ type AcpUsageUpdate = {
     contextWindow: number | undefined;
 };
 
+export class AcpEmptyLoadResultError extends Error {
+    constructor() {
+        super('ACP session/load returned empty result (session not found)');
+    }
+}
+
 export type AcpModelDescriptor = {
     modelId: string;
     name?: string;
@@ -557,21 +563,12 @@ export class AcpSdkBackend implements AgentBackend {
         }
 
         const response = await withRetry(
-            async () => {
-                const res = await this.transport!.sendRequest('session/load', {
-                    sessionId: config.sessionId,
-                    cwd: config.cwd,
-                    mcpServers: config.mcpServers,
-                    ...(config.meta ? { _meta: config.meta } : {})
-                });
-                const isEmptyResult = res === null
-                    || res === undefined
-                    || (isObject(res) && Object.keys(res).length === 0);
-                if (options?.rejectEmptyResult && isEmptyResult) {
-                    throw new Error('ACP session/load returned empty result (session not found)');
-                }
-                return res;
-            },
+            () => this.transport!.sendRequest('session/load', {
+                sessionId: config.sessionId,
+                cwd: config.cwd,
+                mcpServers: config.mcpServers,
+                ...(config.meta ? { _meta: config.meta } : {})
+            }),
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
                 ...(options?.signal ? { signal: options.signal } : {}),
@@ -582,6 +579,11 @@ export class AcpSdkBackend implements AgentBackend {
             }
         );
 
+        if (options?.rejectEmptyResult) {
+            if (response === null) throw new AcpEmptyLoadResultError();
+            if (!isObject(response) || Array.isArray(response)) throw new Error('Invalid ACP session/load result');
+            if (Object.keys(response).length === 0) throw new AcpEmptyLoadResultError();
+        }
         const loadedSessionId = isObject(response) ? asString(response.sessionId) : null;
         const sessionId = loadedSessionId ?? config.sessionId;
         this.setActiveSessionId(sessionId);

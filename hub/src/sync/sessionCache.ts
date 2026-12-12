@@ -24,6 +24,10 @@ const METADATA_RETRY_ATTEMPTS = 5
 type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode'
 type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'hermesSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'
 
+function isMachineScopedAgentId(field: AgentSessionIdField): boolean {
+    return field === 'piSessionId' || field === 'opencodeSessionId' || field === 'hermesSessionId'
+}
+
 /**
  * A DSH row is eligible for dedup only when the CLI attested the same native
  * id on the same machine as the row. A partial, stale or absent confirmation
@@ -3041,7 +3045,7 @@ export class SessionCache {
         metadata: NonNullable<Session['metadata']>
     ): { field: AgentSessionIdField; value: string; dedupeKey: string; machineId?: string } | null {
         const scoped = (field: AgentSessionIdField, value: string) => {
-            const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId'
+            const machineScoped = isMachineScopedAgentId(field)
             return {
                 field,
                 value,
@@ -3122,7 +3126,7 @@ export class SessionCache {
                 const passSession = currentSession ?? session
                 const passMetadata = currentSession?.metadata ?? session.metadata
                 const candidates: { id: string; session: Session }[] = []
-                const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId'
+                const machineScoped = isMachineScopedAgentId(agentId.field)
                 const matchesAgentId = (meta: NonNullable<Session['metadata']>) => {
                     if (agentId.field === 'dshSessionId') {
                         return agentId.machineId !== undefined

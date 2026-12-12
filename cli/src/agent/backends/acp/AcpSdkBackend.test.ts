@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import agySteeredTurn from './__fixtures__/agy-steered-turn.json';
 import type { AgentMessage, PermissionRequest } from '@/agent/types';
 import { logger } from '@/ui/logger';
-import { AcpSdkBackend } from './AcpSdkBackend';
+import { AcpEmptyLoadResultError, AcpSdkBackend } from './AcpSdkBackend';
 import { AcpMessageHandler } from './AcpMessageHandler';
 import { ACP_INDETERMINATE_SYMBOL, AcpStdioTransport, buildAcpStdioSpawnOptions } from './AcpStdioTransport';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
@@ -3394,11 +3394,11 @@ describe('AcpSdkBackend agentInfo.version and flushPendingMessageBuffers', () =>
             await expect(backend.loadSession(
                 { sessionId: 'missing-id-null', cwd: '/tmp/project', mcpServers: [] },
                 { rejectEmptyResult: true }
-            )).rejects.toThrow(/returned empty result/i);
+            )).rejects.toBeInstanceOf(AcpEmptyLoadResultError);
             await expect(backend.loadSession(
                 { sessionId: 'missing-id-empty', cwd: '/tmp/project', mcpServers: [] },
                 { rejectEmptyResult: true }
-            )).rejects.toThrow(/returned empty result/i);
+            )).rejects.toBeInstanceOf(AcpEmptyLoadResultError);
             expect(sendRequest).toHaveBeenCalledTimes(2);
             await backend.disconnect();
         });

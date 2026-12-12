@@ -4533,6 +4533,23 @@ describe('session model', () => {
             store.close()
         })
 
+        it('merges duplicate Hermes conversations only on their owning runner', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const create = (tag: string, machineId: string) => cache.getOrCreateSession(tag, {
+                path: '/tmp/project', host: machineId, machineId, flavor: 'hermes', hermesSessionId: 'native-id'
+            }, null, 'default')
+            const first = create('first', 'machine-1')
+            const duplicate = create('duplicate', 'machine-1')
+            const other = create('other', 'machine-2')
+
+            await cache.deduplicateByAgentSessionId(duplicate.id)
+
+            expect([first, duplicate].filter(row => cache.getSession(row.id))).toHaveLength(1)
+            expect(cache.getSession(other.id)).toBeDefined()
+            store.close()
+        })
+
         for (const [flavor, field] of [['codex', 'codexSessionId'], ['claude', 'claudeSessionId']] as const) {
             it(`does not merge the same ${flavor} session id across different machines`, async () => {
                 const store = new Store(':memory:')

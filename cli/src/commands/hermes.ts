@@ -11,6 +11,9 @@ export function parseHermesCommandOptions(commandArgs: string[]) {
     if (options.effort || options.modelReasoningEffort) {
         throw new Error('Hermes does not expose reasoning effort over ACP')
     }
+    if (options.startedBy !== 'runner' && (options.resumeSessionId || options.existingSessionId)) {
+        throw new Error('Use hapi resume <hapi-session-id> to resume Hermes, or hapi resume to select a session.')
+    }
     return { ...options, startingMode: 'remote' as const }
 }
 

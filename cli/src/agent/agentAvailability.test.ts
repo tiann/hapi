@@ -7,7 +7,7 @@ import { executableCandidates, getAgentLaunchCommand, resolveExecutable } from '
 import { getAgentAvailability } from './agentAvailability'
 
 async function makeExecutable(directory: string, name: string): Promise<string> {
-    const path = join(directory, name)
+    const path = join(directory, process.platform === 'win32' ? `${name}.EXE` : name)
     await writeFile(path, '#!/bin/sh\nexit 0\n')
     await chmod(path, 0o755)
     return path

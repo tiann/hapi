@@ -44,7 +44,7 @@ Choose a supported coding agent from your terminal and control its sessions remo
 - `hapi opencode` - Start OpenCode mode via ACP. See `src/opencode/runOpencode.ts`.
   Note: OpenCode supports local and remote modes; local mode streams via OpenCode plugins.
 - `hapi dsh` - Start DeepSeek Harness through ACP. See `src/dsh/runDsh.ts`.
-- `hapi hermes` - Start Hermes Agent through ACP (`hermes acp`). See `src/hermes/runHermes.ts`.
+- `hapi hermes` - Start Hermes Agent through ACP (`hermes acp`). Reopen a conversation with `hapi resume <hapi-session-id>` on its original machine.
   DSH is remote-only and its ACP server must be configured separately.
 - `hapi resume [sessionId]` - List resumable sessions for this machine or resume one locally.
 - `hapi ping-peer <session-id-prefix> <message>` - Message another session. Inactive targets are refused (exit 5) unless `--wake` resumes them first. Prefer this or MCP `ping_peer` / `list_peers` over reinventing JWT+curl. Also `--message-file` / `--list [--all]` (active sessions with machine and cwd; `--all` includes inactive).

@@ -64,14 +64,16 @@ export async function runHermes(opts: {
     }
 
     session.onUserMessage((message, localId) => {
-        queue.push(
-            formatHermesUserMessage(message.content.text, message.content.attachments),
-            {
-                ...hermesModeForPreference(currentPermissionMode, currentModel),
-                ...hermesImageAttachmentsFor(message.content.attachments)
-            },
-            localId
-        )
+        const text = formatHermesUserMessage(message.content.text, message.content.attachments)
+        const mode = {
+            ...hermesModeForPreference(currentPermissionMode, currentModel),
+            ...hermesImageAttachmentsFor(message.content.attachments)
+        }
+        if (text.trimStart().startsWith('/')) {
+            queue.pushIsolated(text, mode, localId)
+        } else {
+            queue.push(text, mode, localId)
+        }
     })
     session.onCancelQueuedMessage((localId) => queue.cancelByLocalId(localId))
 
@@ -112,13 +114,8 @@ export async function runHermes(opts: {
     })
     const launcher = new HermesRemoteLauncher(hermesSession, {
         model: opts.model,
-        permissionMode: initialPermissionMode,
         onModelRollback: (model) => {
             currentModel = model ?? undefined
-            syncSessionMode()
-        },
-        onPermissionModeRollback: (mode) => {
-            currentPermissionMode = mode
             syncSessionMode()
         },
         onConfigDiscovered: (model) => {

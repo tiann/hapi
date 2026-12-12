@@ -20,6 +20,15 @@ describe('parseHermesCommandOptions', () => {
         })
     })
 
+    it('routes terminal resumes through hapi resume while accepting the runner handoff', () => {
+        for (const flag of ['--resume', '--session', '-s', '--session-id', '--existing-session-id']) {
+            expect(() => parseHermesCommandOptions([flag, 'native-id'])).toThrow(/hapi resume/)
+        }
+        expect(parseHermesCommandOptions([
+            '--resume', 'native-id', '--started-by', 'runner', '--existing-session-id', 'hub-id'
+        ])).toMatchObject({ resumeSessionId: 'native-id', existingSessionId: 'hub-id' })
+    })
+
     it('rejects local starting mode and reasoning effort flags', () => {
         expect(() => parseHermesCommandOptions(['--hapi-starting-mode', 'local'])).toThrow(/remote/i)
         expect(() => parseHermesCommandOptions(['--effort', 'high'])).toThrow(/effort/i)

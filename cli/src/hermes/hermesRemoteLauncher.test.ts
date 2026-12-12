@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { hashObject } from '@/utils/deterministicJson'
+import { AcpEmptyLoadResultError, AcpSdkBackend } from '@/agent/backends/acp'
 import type { AgentMessage, PermissionRequest, PermissionResponse } from '@/agent/types'
+import { createHermesBackend } from './utils/hermesBackend'
 import { HermesRemoteLauncher } from './hermesRemoteLauncher'
 import type { HermesSession } from './session'
 import type { HermesMode, HermesPermissionMode } from './types'
@@ -50,7 +52,9 @@ function createFakeBackend() {
                 existing.currentModelId = modelId
             }
         }),
-        prompt: vi.fn(async (_sessionId: string, _content: unknown, onUpdate: (msg: AgentMessage) => void) => {
+        prompt: vi.fn(async (...[_sessionId, _content, onUpdate, options]: Parameters<AcpSdkBackend['prompt']>) => {
+            if (options?.shouldSend && !options.shouldSend()) return false
+            options?.timing?.onSent?.()
             onUpdate({ type: 'text', text: 'Hello from Hermes' })
             onUpdate({ type: 'turn_complete', stopReason: 'end_turn' })
             return true
@@ -100,6 +104,7 @@ function createFakeSession(opts: {
     permissionMode?: HermesPermissionMode
 } = {}) {
     const queue = new MessageQueue2<HermesMode>((mode) => hashObject(mode))
+    queue.onBatchConsumed = vi.fn()
     const rpcHandlers = new Map<string, (params?: unknown) => Promise<unknown> | unknown>()
     let permissionMode: HermesPermissionMode = opts.permissionMode ?? 'default'
     let killHandler: (() => void | Promise<void>) | null = null
@@ -112,6 +117,7 @@ function createFakeSession(opts: {
         queue,
         client: {
             sessionId: 'hapi-session-1',
+            emitSteerIndeterminate: vi.fn(),
             rpcHandlerManager: {
                 registerHandler: vi.fn((method: string, handler: (params?: unknown) => Promise<unknown> | unknown) => {
                     rpcHandlers.set(method, handler)
@@ -149,7 +155,6 @@ describe('HermesRemoteLauncher', () => {
         const session = createFakeSession({ permissionMode: 'acceptEdits' })
         const onConfigDiscovered = vi.fn()
         const launcher = new HermesRemoteLauncher(session as unknown as HermesSession, {
-            permissionMode: 'acceptEdits',
             onConfigDiscovered
         })
 
@@ -162,6 +167,8 @@ describe('HermesRemoteLauncher', () => {
             cwd: '/tmp/project',
             mcpServers: [{ name: 'hapi', command: 'node', args: ['mcp.js'], env: [] }]
         })
+        session.queue.push('edit', { permissionMode: 'acceptEdits' })
+        await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledOnce())
         expect(backend.setMode).toHaveBeenCalledWith('hermes-new-1', 'accept_edits')
         expect(onConfigDiscovered).toHaveBeenCalledWith('openrouter:anthropic/claude-sonnet-4')
 
@@ -181,7 +188,7 @@ describe('HermesRemoteLauncher', () => {
             model: 'openrouter:openai/gpt-5'
         })
 
-        await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledTimes(2))
         expect(backend.setMode).toHaveBeenCalledWith('hermes-new-1', 'dont_ask')
         expect(backend.setModel).toHaveBeenCalledWith('hermes-new-1', 'openrouter:openai/gpt-5', { flavor: 'hermes' })
         expect(session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -194,11 +201,107 @@ describe('HermesRemoteLauncher', () => {
         expect(backend.disconnect).toHaveBeenCalled()
     })
 
-    it('falls back to newSession when session/load rejects (e.g. missing DB session)', async () => {
-        const { createHermesBackend } = await import('./utils/hermesBackend')
+    it('keeps the native conversation on a transient load failure', async () => {
+        const backend = createFakeBackend()
+        backend.loadSession.mockRejectedValueOnce(new Error('session/load timed out'))
+        vi.mocked(createHermesBackend).mockReturnValueOnce(backend as never)
+        const session = createFakeSession({ sessionId: 'old-id' })
+        await expect(new HermesRemoteLauncher(session as unknown as HermesSession).launch()).rejects.toThrow('session/load timed out')
+        expect(backend.newSession).not.toHaveBeenCalled()
+        expect(session.sessionId).toBe('old-id')
+    })
+
+    it('holds the queued turn until Hermes accepts the downgrade from yolo', async () => {
+        const session = createFakeSession({ permissionMode: 'yolo' })
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        session.queue.push('first', { permissionMode: 'yolo' }, 'first')
+        await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['first']))
+        const backend = backendMockState.instances[0]
+        backend.setMode.mockRejectedValueOnce(new Error('mode rejected'))
+        session.setPermissionMode('default')
+        session.queue.push('second', { permissionMode: 'default' }, 'second')
+        try {
+            await vi.waitFor(() => expect(backend.setMode).toHaveBeenCalledWith('hermes-new-1', 'default'))
+            expect(backend.prompt).toHaveBeenCalledTimes(1)
+            expect(session.queue.pendingLocalIds()).toEqual(['second'])
+            expect(session.queue.onBatchConsumed).toHaveBeenCalledTimes(1)
+            await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledTimes(2), { timeout: 3000 })
+            expect(backend.setMode).toHaveBeenCalledTimes(3)
+            expect(session.queue.onBatchConsumed).toHaveBeenLastCalledWith(['second'])
+        } finally {
+            await session.kill()
+            await running
+        }
+    })
+
+    it('retries a failed reconnect without dropping or prematurely acknowledging the batch', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+        backendMockState.instances[0].markDead()
+        const failed = createFakeBackend()
+        failed.initialize.mockRejectedValueOnce(new Error('temporarily unavailable'))
+        vi.mocked(createHermesBackend).mockReturnValueOnce(failed as never)
+        session.queue.push('retry me', { permissionMode: 'default' }, 'queued')
+        try {
+            await vi.waitFor(() => expect(failed.disconnect).toHaveBeenCalledOnce())
+            expect(session.queue.pendingLocalIds()).toEqual(['queued'])
+            expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['queued']), { timeout: 3000 })
+            const recovered = backendMockState.instances[1]
+            expect(recovered.loadSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'hermes-new-1' }), expect.anything())
+            expect(recovered.prompt).toHaveBeenCalledOnce()
+            expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce()
+        } finally {
+            await session.kill()
+            await running
+        }
+    })
+
+    it('honors Stop during the ACP update drain and dispatches only the next turn', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+        const backend = backendMockState.instances[0]
+        const acp = new AcpSdkBackend({ command: 'hermes', toolCallLifetimeStore: null })
+        const drain = Promise.withResolvers<void>()
+        const dispatch = Promise.withResolvers<void>()
+        const response = Promise.withResolvers<{ stopReason: string }>()
+        const sendRequestWithDispatch = vi.fn(() => ({ dispatched: dispatch.promise, completed: response.promise }))
+        Object.assign(acp, { sessionUpdateQueue: drain.promise, transport: { sendRequestWithDispatch } })
+        backend.prompt.mockImplementation(acp.prompt.bind(acp))
+        session.queue.push('stop me', { permissionMode: 'default' }, 'stopped')
+        try {
+            await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledOnce())
+            session.queue.push('later', { permissionMode: 'default' }, 'later')
+            await session.getRpcHandler(RPC_METHODS.Abort)!()
+            drain.resolve()
+            await vi.waitFor(() => expect(sendRequestWithDispatch).toHaveBeenCalledOnce())
+            expect(sendRequestWithDispatch).toHaveBeenCalledWith('session/prompt', {
+                sessionId: 'hermes-new-1', prompt: [{ type: 'text', text: 'later' }]
+            }, expect.anything())
+            expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['stopped'])
+            expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
+            dispatch.resolve()
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['later']))
+            expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce()
+            expect(session.queue.cancelByLocalId('stopped')).toBe(false)
+            expect(backend.refreshSessionInfo).not.toHaveBeenCalled()
+            response.resolve({ stopReason: 'end_turn' })
+            await vi.waitFor(() => expect(backend.refreshSessionInfo).toHaveBeenCalledOnce(), { timeout: 3000 })
+        } finally {
+            drain.resolve()
+            dispatch.resolve()
+            response.resolve({ stopReason: 'end_turn' })
+            await session.kill()
+            await running
+        }
+    })
+
+    it('falls back to newSession only for an empty session/load response', async () => {
         vi.mocked(createHermesBackend).mockImplementationOnce(() => {
             const inst = createFakeBackend()
-            inst.loadSession.mockRejectedValueOnce(new Error('ACP session/load returned null (session not found)'))
+            inst.loadSession.mockRejectedValueOnce(new AcpEmptyLoadResultError())
             backendMockState.instances.push(inst)
             return inst as never
         })
@@ -217,9 +320,7 @@ describe('HermesRemoteLauncher', () => {
 
     it('does not auto-approve dangerous shell commands containing tool-name hint substrings in default mode', async () => {
         const session = createFakeSession({ permissionMode: 'default' })
-        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession, {
-            permissionMode: 'default'
-        })
+        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession)
 
         const runPromise = launcher.launch()
         await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledWith('hermes-new-1'))
@@ -248,14 +349,20 @@ describe('HermesRemoteLauncher', () => {
 
     it('auto-approves with allow_once in yolo mode so switching back never leaves standing grants', async () => {
         const session = createFakeSession({ permissionMode: 'yolo' })
-        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession, {
-            permissionMode: 'yolo'
-        })
+        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession)
 
         const runPromise = launcher.launch()
         await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledWith('hermes-new-1'))
         const backend = backendMockState.instances[0]
 
+        const answer = Promise.withResolvers<boolean>()
+        backend.prompt.mockImplementationOnce(async (_id, _content, _update, options) => {
+            options?.timing?.onSent?.()
+            return answer.promise
+        })
+        session.queue.push('run', { permissionMode: 'yolo' }, 'run')
+        await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['run']))
+        session.setPermissionMode('default')
         backend.emitPermissionRequest({
             id: 'perm-2',
             sessionId: 'hermes-new-1',
@@ -276,6 +383,7 @@ describe('HermesRemoteLauncher', () => {
             { outcome: 'selected', optionId: 'allow_once' }
         ))
 
+        answer.resolve(true)
         await session.kill()
         await runPromise
     })
