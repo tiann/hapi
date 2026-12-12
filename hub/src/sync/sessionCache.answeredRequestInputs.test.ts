@@ -1,4 +1,5 @@
 import { describe, expect, it, spyOn } from 'bun:test'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { AgentStateSchema } from '@hapi/protocol/schemas'
 import { Store } from '../store'
 import * as messageFunctions from '../store/messages'
@@ -18,6 +19,21 @@ function claudeCall(id: string, input: unknown): unknown {
             data: { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }] } }
         }
     }
+}
+
+function acpCall(callId: string, input: unknown, patch: Record<string, unknown> = {}): unknown {
+    return {
+        role: 'agent',
+        content: {
+            type: AGENT_MESSAGE_PAYLOAD_TYPE,
+            data: { type: 'tool-call', callId, name: 'shell', input, ...patch }
+        }
+    }
+}
+
+function writeLegacyAgentState(store: Store, sessionId: string, agentState: unknown): void {
+    const db = (store as unknown as { db: RawDb }).db
+    db.run('UPDATE sessions SET agent_state = ? WHERE id = ?', JSON.stringify(agentState), sessionId)
 }
 
 describe('SessionCache answered request inputs', () => {
@@ -101,6 +117,236 @@ describe('SessionCache answered request inputs', () => {
             })
         } finally {
             delete (store.messages as { getToolCallInputIndex?: unknown }).getToolCallInputIndex
+            store.close()
+        }
+    })
+
+    it('reads the transcript once when access is followed by pinning an inactive legacy session', () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('memo-access-pin', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        store.messages.addMessage(stored.id, claudeCall('call-access-pin', question))
+        writeLegacyAgentState(store, stored.id, {
+            requests: {},
+            completedRequests: {
+                'call-access-pin': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            cache.reloadAll()
+            const access = cache.resolveSessionAccess(stored.id, 'default')
+            expect(access.ok ? access.session.agentState : null).toMatchObject({
+                completedRequests: { 'call-access-pin': { arguments: null } }
+            })
+
+            cache.setSessionPinned(stored.id, true)
+
+            expect(cache.getSession(stored.id)?.pinned).toBe(true)
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it('verifies again after an agent-state version bump', () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('memo-state-version', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        store.messages.addMessage(stored.id, { role: 'user', content: { type: 'text', text: 'initial' } })
+        const completed = {
+            tool: 'AskUserQuestion', arguments: question,
+            createdAt: 1, completedAt: 2, status: 'approved'
+        }
+        writeLegacyAgentState(store, stored.id, {
+            requests: {}, completedRequests: { 'call-state-version': completed }
+        })
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            const first = cache.resolveSessionAccess(stored.id, 'default')
+            expect(first.ok ? first.session.agentState : null).toMatchObject({
+                completedRequests: { 'call-state-version': { arguments: question } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+
+            const written = store.sessions.updateSessionAgentState(stored.id, {
+                controlledByUser: true,
+                requests: {}, completedRequests: { 'call-state-version': completed }
+            }, store.sessions.getSession(stored.id)?.agentStateVersion ?? 0, 'default')
+            expect(written.result).toBe('success')
+            const readsAfterWrite = transcriptReads.mock.calls.length
+
+            const refreshed = cache.refreshSession(stored.id)
+
+            expect(refreshed?.agentState).toMatchObject({
+                controlledByUser: true,
+                completedRequests: { 'call-state-version': { arguments: question } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(readsAfterWrite + 1)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it.each(['append', 'epoch bump'] as const)('verifies again after a transcript %s', (change) => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession(`memo-transcript-${change}`, { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        store.messages.addMessage(stored.id, { role: 'user', content: { type: 'text', text: 'initial' } })
+        writeLegacyAgentState(store, stored.id, {
+            requests: {},
+            completedRequests: {
+                'call-transcript-change': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            const first = cache.resolveSessionAccess(stored.id, 'default')
+            expect(first.ok ? first.session.agentState : null).toMatchObject({
+                completedRequests: { 'call-transcript-change': { arguments: question } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+
+            if (change === 'append') {
+                store.messages.addMessage(stored.id, claudeCall('call-transcript-change', question))
+            } else {
+                store.messages.bumpMessageEpoch(stored.id)
+            }
+            const refreshed = cache.refreshSession(stored.id)
+
+            expect(refreshed?.agentState).toMatchObject({
+                completedRequests: {
+                    'call-transcript-change': { arguments: change === 'append' ? null : question }
+                }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(2)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it('verifies again after an in-place tool-call input edit', () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('memo-inplace-input-edit', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const first = { command: 'echo first' }
+        const second = { command: 'echo second' }
+        store.messages.addMessage(stored.id, acpCall('call-inplace-edit', first))
+        writeLegacyAgentState(store, stored.id, {
+            requests: {},
+            completedRequests: {
+                'request-inplace-edit': { tool: 'shell', toolCallId: 'call-inplace-edit', arguments: first, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            const initial = cache.resolveSessionAccess(stored.id, 'default')
+            expect(initial.ok ? initial.session.agentState : null).toMatchObject({
+                completedRequests: { 'request-inplace-edit': { arguments: null } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+
+            expect(store.messages.upsertToolCallMessage(
+                stored.id,
+                acpCall('call-inplace-edit', second),
+                'call-inplace-edit'
+            ).updated).toBe(true)
+            const refreshed = cache.refreshSession(stored.id)
+
+            expect(refreshed?.agentState).toMatchObject({
+                completedRequests: { 'request-inplace-edit': { arguments: first } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(2)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it('keeps the verified state memo across status-only tool-call edits', () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('memo-status-only-edit', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const input = { command: 'echo unchanged' }
+        store.messages.addMessage(stored.id, acpCall('call-status-edit', input))
+        writeLegacyAgentState(store, stored.id, {
+            requests: {},
+            completedRequests: {
+                'request-status-edit': { tool: 'shell', toolCallId: 'call-status-edit', arguments: input, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            const initial = cache.resolveSessionAccess(stored.id, 'default')
+            expect(initial.ok ? initial.session.agentState : null).toMatchObject({
+                completedRequests: { 'request-status-edit': { arguments: null } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+
+            expect(store.messages.upsertToolCallMessage(
+                stored.id,
+                acpCall('call-status-edit', input, { status: 'in_progress', progress: { step: 1 } }),
+                'call-status-edit'
+            ).updated).toBe(true)
+            const refreshed = cache.refreshSession(stored.id)
+
+            expect(refreshed?.agentState).toMatchObject({
+                completedRequests: { 'request-status-edit': { arguments: null } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it('does not reuse a deleted session\'s verified state after recreating its id', async () => {
+        const store = new Store(':memory:')
+        const original = store.sessions.getOrCreateSession('memo-reincarnate', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        store.messages.addMessage(original.id, claudeCall('call-reincarnate', question))
+        writeLegacyAgentState(store, original.id, {
+            requests: {},
+            completedRequests: {
+                'call-reincarnate': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            const first = cache.resolveSessionAccess(original.id, 'default')
+            expect(first.ok ? first.session.agentState : null).toMatchObject({
+                completedRequests: { 'call-reincarnate': { arguments: null } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+            await cache.deleteSession(original.id)
+
+            const recreated = store.sessions.getOrCreateSession(
+                'memo-reincarnate', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default',
+                undefined, undefined, undefined, original.id
+            )
+            store.messages.addMessage(recreated.id, { role: 'user', content: { type: 'text', text: 'new conversation' } })
+            writeLegacyAgentState(store, recreated.id, {
+                requests: {},
+                completedRequests: {
+                    'call-reincarnate': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            })
+
+            const second = cache.resolveSessionAccess(recreated.id, 'default')
+
+            expect(second.ok ? second.session.agentState : null).toMatchObject({
+                completedRequests: { 'call-reincarnate': { arguments: question } }
+            })
+            expect(transcriptReads).toHaveBeenCalledTimes(2)
+        } finally {
+            transcriptReads.mockRestore()
             store.close()
         }
     })

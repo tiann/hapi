@@ -41,6 +41,13 @@ const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 // HTTP caller as 409 instead of spinning forever.
 const METADATA_RETRY_ATTEMPTS = 5
 type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode'
+type VerifiedAgentStateMemo = {
+    agentStateVersion: number
+    messageEpoch: number
+    maxSeq: number
+    toolCallInputEditGeneration: number
+    agentState: unknown
+}
 type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'
 
 /**
@@ -232,6 +239,7 @@ export class SessionCache {
     private readonly lastBroadcastAtBySessionId: Map<string, number> = new Map()
     private readonly todoBackfillAttemptedSessionIds: Set<string> = new Set()
     private readonly inputCompactionDeferredSessionIds: Set<string> = new Set()
+    private readonly verifiedAgentStateBySessionId: Map<string, VerifiedAgentStateMemo> = new Map()
     private readonly deduplicateInProgress: Set<string> = new Set()
     private readonly deduplicatePending: Map<string, Set<string>> = new Map()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
@@ -461,6 +469,7 @@ export class SessionCache {
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
             this.inputCompactionDeferredSessionIds.delete(sessionId)
+            this.verifiedAgentStateBySessionId.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
@@ -508,12 +517,37 @@ export class SessionCache {
                 this.inputCompactionDeferredSessionIds.delete(sessionId)
             }
             const shouldVerifyCopiedInputs = needsInputVerification && !options.deferInputCompaction
-            const parsed = AgentStateSchema.safeParse(compactAnsweredRequestInputs(
-                stored.agentState,
-                shouldVerifyCopiedInputs
-                    ? this.store.messages.getToolCallInputIndex(sessionId)
-                    : EMPTY_CALL_INDEX
-            ))
+            let compactedAgentState: unknown
+            if (shouldVerifyCopiedInputs) {
+                const messageEpoch = this.store.messages.getMessageEpoch(sessionId)
+                const maxSeq = this.store.messages.getMaxSeq(sessionId)
+                const toolCallInputEditGeneration = this.store.messages.getToolCallInputEditGeneration(sessionId)
+                const memo = this.verifiedAgentStateBySessionId.get(sessionId)
+                if (memo
+                    && memo.agentStateVersion === stored.agentStateVersion
+                    && memo.messageEpoch === messageEpoch
+                    && memo.maxSeq === maxSeq
+                    && memo.toolCallInputEditGeneration === toolCallInputEditGeneration
+                ) {
+                    compactedAgentState = memo.agentState
+                } else {
+                    compactedAgentState = compactAnsweredRequestInputs(
+                        stored.agentState,
+                        this.store.messages.getToolCallInputIndex(sessionId)
+                    )
+                    this.verifiedAgentStateBySessionId.set(sessionId, {
+                        agentStateVersion: stored.agentStateVersion,
+                        messageEpoch,
+                        maxSeq,
+                        toolCallInputEditGeneration,
+                        agentState: compactedAgentState
+                    })
+                }
+            } else {
+                this.verifiedAgentStateBySessionId.delete(sessionId)
+                compactedAgentState = compactAnsweredRequestInputs(stored.agentState, EMPTY_CALL_INDEX)
+            }
+            const parsed = AgentStateSchema.safeParse(compactedAgentState)
             if (!(existing?.active ?? stored.active)) {
                 this.store.messages.releaseToolCallInputIndex(sessionId)
             }
@@ -617,6 +651,7 @@ export class SessionCache {
     }
 
     reloadAll(): void {
+        this.verifiedAgentStateBySessionId.clear()
         const sessions = this.store.sessions.getSessions()
         for (const session of sessions) {
             this.refreshSession(session.id, { deferInputCompaction: true })
@@ -2731,6 +2766,7 @@ export class SessionCache {
         this.lastBroadcastAtBySessionId.delete(sessionId)
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
         this.inputCompactionDeferredSessionIds.delete(sessionId)
+        this.verifiedAgentStateBySessionId.delete(sessionId)
         this.pendingThinkingUntilBySessionId.delete(sessionId)
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
@@ -3182,6 +3218,7 @@ export class SessionCache {
             }
             this.lastBroadcastAtBySessionId.delete(oldSessionId)
             this.todoBackfillAttemptedSessionIds.delete(oldSessionId)
+            this.verifiedAgentStateBySessionId.delete(oldSessionId)
             // The merged history is the new row's progress too — carry the
             // clock over so a resume-rotated id does not start out stale.
             const oldProgressAt = this.agentProgressAtBySessionId.get(oldSessionId)

@@ -18,6 +18,7 @@ export type ToolCallInputIndex = Map<string, ToolCallInput>
 type CachedIndex = { epoch: number; headSeq: number; index: ToolCallInputIndex }
 
 const indexByDb = new WeakMap<Database, Map<string, CachedIndex>>()
+const inputEditGenerationByDb = new WeakMap<Database, Map<string, number>>()
 
 const CALL_ID_FIELDS = ['id', 'callId', 'toolCallId', 'toolUseId', 'tool_use_id'] as const
 
@@ -123,16 +124,34 @@ export function invalidateToolCallInputIndexForEdit(
     invalidateToolCallInputIndex(db, sessionId)
 }
 
-/** Drop one session's memoized index. An in-place content swap keeps the row's
- *  seq and the message epoch, so the cache key alone cannot see it. */
-export function invalidateToolCallInputIndex(db: Database, sessionId: string): void {
+/** Expose in-place input edits to memo consumers whose seq and epoch keys do
+ *  not change when a tool-call row is updated. */
+export function getToolCallInputEditGeneration(db: Database, sessionId: string): number {
+    return inputEditGenerationByDb.get(db)?.get(sessionId) ?? 0
+}
+
+/** Release an inactive session's index without losing its input edit history. */
+export function releaseToolCallInputIndex(db: Database, sessionId: string): void {
     indexByDb.get(db)?.delete(sessionId)
 }
 
-/** Drop a deleted session's memoized index so a recreated session with the
- *  same id, head and epoch cannot reuse the old map. */
+/** Drop one session's memoized index and advance its edit generation. An
+ *  in-place content swap keeps the row's seq and the message epoch, so cache
+ *  keys without this generation cannot see it. */
+export function invalidateToolCallInputIndex(db: Database, sessionId: string): void {
+    releaseToolCallInputIndex(db, sessionId)
+    let generations = inputEditGenerationByDb.get(db)
+    if (!generations) {
+        generations = new Map()
+        inputEditGenerationByDb.set(db, generations)
+    }
+    generations.set(sessionId, (generations.get(sessionId) ?? 0) + 1)
+}
+
+/** Drop a deleted session's index state so a recreated id starts fresh. */
 export function evictToolCallInputIndex(db: Database, sessionId: string): void {
-    invalidateToolCallInputIndex(db, sessionId)
+    releaseToolCallInputIndex(db, sessionId)
+    inputEditGenerationByDb.get(db)?.delete(sessionId)
 }
 
 /** Whether an answered entry carries an input that transcript verification
