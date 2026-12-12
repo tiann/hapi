@@ -3812,10 +3812,19 @@ class ChatViewModelInteractionTest {
         // Review 2026-11-04: the resolver used to hand back null for dsh, so an
         // inactive DSH session with loaded history was refused before POST
         // /resume although the hub resolves metadata.dshSessionId.
-        val dsh = detail(flavor = "dsh", active = false, permissionMode = "acceptEdits").copy(
-            metadata = SessionMetadata(path = "/repo/app", host = "devbox", flavor = "dsh", dshSessionId = "dsh-1"),
+        assertResumeWithHistory(SessionMetadata(path = "/repo/app", host = "devbox", flavor = "dsh", dshSessionId = "dsh-1"))
+    }
+
+    @Test
+    fun `session_inactive send on a Hermes session with history resumes through its hermesSessionId`() = runTest {
+        assertResumeWithHistory(SessionMetadata(path = "/repo/app", host = "devbox", flavor = "hermes", hermesSessionId = "hermes-1"))
+    }
+
+    private suspend fun TestScope.assertResumeWithHistory(metadata: SessionMetadata) {
+        val harness = InteractionHarness(
+            this,
+            detail(flavor = requireNotNull(metadata.flavor), active = false, permissionMode = "acceptEdits").copy(metadata = metadata),
         )
-        val harness = InteractionHarness(this, dsh)
         harness.api.sendFailures += ApiError(409, code = "session_inactive")
         harness.api.resumeResult = ResumeSessionResponse(sessionId = IX_SESSION)
         harness.viewModel.start()
@@ -3832,11 +3841,12 @@ class ChatViewModelInteractionTest {
         harness.viewModel.setComposerText("wake up")
         harness.viewModel.sendMessage()
 
-        harness.window().state.first { state ->
-            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        val completed = harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && (it.status == MessageStatus.Sent || it.status == MessageStatus.Failed) }
         }
         assertEquals(listOf(IX_SESSION to "acceptEdits"), harness.api.resumeCalls.value)
         assertEquals(2, harness.api.sendCalls.value.size)
+        assertEquals(MessageStatus.Sent, completed.messages.first { it.localId == "local-1" }.status)
     }
 
     @Test

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import type { HermesModelSummary } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -23,19 +23,19 @@ export function useHermesModelsForSession(args: {
             : ['session-hermes-models', 'unknown'] as const,
         queryFn: async () => {
             if (!args.api || !args.sessionId) throw new Error('Hermes session unavailable')
-            return await args.api.getSessionHermesModels(args.sessionId)
+            const catalog = await args.api.getSessionHermesModels(args.sessionId)
+            if (!catalog.success) throw new Error(catalog.error ?? 'Failed to load Hermes models')
+            return catalog
         },
         enabled,
         staleTime: 30_000,
-        retry: false,
+        retry: (count, error) => count < 3 && (!(error instanceof ApiError) || error.status >= 500),
     })
 
     return {
         availableModels: query.data?.availableModels ?? [],
         currentModelId: query.data?.currentModelId ?? null,
         isLoading: query.isLoading,
-        error: query.data?.success === false
-            ? (query.data.error ?? 'Failed to load Hermes models')
-            : query.error instanceof Error ? query.error.message : null,
+        error: query.error?.message ?? null,
     }
 }
