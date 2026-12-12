@@ -18,6 +18,7 @@ import type {
     DecryptedMessage,
     PermissionMode,
     Session,
+    SessionMetadataSummary,
     PiModelSummary,
     SlashCommand
 } from '@/types/api'
@@ -59,6 +60,8 @@ import { useChatShortcuts } from '@/hooks/useChatShortcuts'
 import { DEFAULT_CHAT_SHORTCUTS, isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
 import { useHubScratchlist } from '@/lib/use-hub-scratchlist'
 import { useSessions } from '@/hooks/queries/useSessions'
+import { useMachines } from '@/hooks/queries/useMachines'
+import { deriveDshHistoryPoints, isDshHistoricalForkMachine } from '@/lib/dshFork'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { formatSessionMentionTooltip } from '@/lib/sessionReference'
 import { classifySessionAttention, getSessionAttentionLabelKey } from '@/lib/sessionAttention'
@@ -779,9 +782,22 @@ function SessionChatInner(props: SessionChatProps) {
     const [historyActionPending, setHistoryActionPending] = useState(false)
     const [branchPoint, setBranchPoint] = useState<{ messageLocalId?: string; messageId?: string } | null>(null)
     const [rewindForkFallback, setRewindForkFallback] = useState<string | null>(null)
+    // DSH historical fork entry, hidden for this session visit after the hub
+    // answered 404 (old hub without the routes, or the session is gone): no
+    // legacy fallback, no probing — it comes back on the next session open.
+    const [dshForkHidden, setDshForkHidden] = useState(false)
+    // Old DSH wrappers persist no conversationHistory capability or points;
+    // the entry opens live from the flavor + native id + the same machine
+    // being online with the dsh-historical-fork-v1 capability.
+    const dshSession = props.session.metadata?.flavor === 'dsh'
+    const { machines } = useMachines(props.api, dshSession)
+    const dshForkMachine = dshSession && !dshForkHidden
+        && isDshHistoricalForkMachine(props.session.metadata, machines)
     const forkFlow = useForkFlow({
         session: props.session,
         api: props.api,
+        historicalOnly: dshForkMachine,
+        onFeatureUnavailable: () => { setDshForkHidden(true) },
         onForked: (childSessionId) => {
             void navigate({
                 to: '/sessions/$sessionId',
@@ -1909,6 +1925,36 @@ function SessionChatInner(props: SessionChatProps) {
             isRunning: props.session.thinking }
     )
 
+    // DSH anchors are derived from the canonical thread (old wrappers persist
+    // no conversationHistoryPoints): invoked user localIds with at least one
+    // completed round before them. Assistant rows map to the next user localId
+    // through the same resolver, so a fork keeps the complete prior round and
+    // cuts before the next user message. An assistant run whose following user
+    // row is not loaded gets no guessed anchor.
+    const dshHistoryPoints = useMemo(
+        () => dshForkMachine ? deriveDshHistoryPoints(reconciled.blocks, {
+            hasMoreMessages: props.hasMoreMessages,
+            previousGroups: visibleGroupsRef.current,
+            previousGroupingMode: visibleGroupsModeRef.current,
+            groupingMode: toolGroupingMode,
+            codexExplorationCollapsed
+        }) : null,
+        [dshForkMachine, reconciled.blocks, props.hasMoreMessages, toolGroupingMode, codexExplorationCollapsed]
+    )
+    const threadMetadata = useMemo<SessionMetadataSummary | null>(() => {
+        const metadata = props.session.metadata
+        if (!dshForkMachine || !metadata) return metadata ?? null
+        return {
+            ...metadata,
+            capabilities: {
+                ...metadata.capabilities,
+                // Historical message fork only: no current fork, no rewind.
+                conversationHistory: { forkAtMessage: true },
+            },
+            conversationHistoryPoints: dshHistoryPoints ?? undefined,
+        }
+    }, [dshForkMachine, dshHistoryPoints, props.session.metadata])
+
     const assistantForkPoints = useMemo(
         // Resolve against the canonical thread: concise filtering hides
         // compact-summary/system/CLI boundaries and would bridge an
@@ -1919,9 +1965,9 @@ function SessionChatInner(props: SessionChatProps) {
             previousGroupingMode: visibleGroupsModeRef.current,
             groupingMode: toolGroupingMode,
             codexExplorationCollapsed
-        }, props.session.metadata?.conversationHistoryPoints),
+        }, threadMetadata?.conversationHistoryPoints),
         [reconciled.blocks, props.hasMoreMessages, toolGroupingMode, codexExplorationCollapsed,
-            props.session.metadata?.conversationHistoryPoints]
+            threadMetadata?.conversationHistoryPoints]
     )
     const isLatestCompletedBoundary = useCallback((messageId: string) => {
         return latestCompletedBoundaryId === messageId
@@ -2393,6 +2439,7 @@ function SessionChatInner(props: SessionChatProps) {
                         prefixMayHaveMore={props.hasMoreMessages || forkFlow.preview.view.prefixTruncated}
                         stale={forkFlow.stale}
                         loading={forkFlow.loading}
+                        dshHistorical={dshForkMachine}
                         onCancel={forkFlow.closePreview}
                         onConfirm={forkFlow.confirmPreview}
                     />
@@ -2490,10 +2537,11 @@ function SessionChatInner(props: SessionChatProps) {
                         session={props.session}
                         serviceTier={effectiveCodexServiceTier}
                         sessionId={props.session.id}
-                        metadata={props.session.metadata}
+                        metadata={threadMetadata}
                         disabled={sessionInactive}
                         allowInactiveFork={sessionInactive && props.session.metadata?.flavor === 'codex'
                             && Boolean(props.session.metadata?.codexSessionId && props.session.metadata?.machineId)}
+                        dshHistoricalFork={dshForkMachine}
                         onRefresh={props.onRefresh}
                         onRetryMessage={props.onRetryMessage}
                         onContinuePlan={() => focusComposerRef.current?.()}

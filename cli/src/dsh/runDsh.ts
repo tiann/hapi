@@ -146,6 +146,10 @@ export async function runDsh(opts: {
     registerKillSessionHandler(session.rpcHandlerManager, lifecycle, session)
     registerLocalHandoffHandler(session.rpcHandlerManager, lifecycle)
 
+    // A native fork already has an exact transcript. Unlike an ordinary DSH
+    // reopen, it must never attach that HAPI row to a fresh native session.
+    const metadata = sessionInfo.metadata
+    const strictResume = Boolean(metadata?.dshForkPending || (metadata?.forkedFrom && !metadata.conversationBranch))
     const dshSession = new DshSession({
         api,
         client: session,
@@ -153,7 +157,7 @@ export async function runDsh(opts: {
         logPath: logger.getLogPath(),
         model: opts.model,
         permissionMode: opts.permissionMode as SessionPermissionMode | undefined,
-        sessionId: opts.resumeSessionId ?? sessionInfo.metadata?.dshSessionId,
+        sessionId: opts.resumeSessionId ?? metadata?.dshForkPending ?? metadata?.dshSessionId,
         messageQueue: queue,
         onModeChange: () => {},
         startedBy,
@@ -162,6 +166,12 @@ export async function runDsh(opts: {
     })
     const launcher = new DshRemoteLauncher(dshSession, {
         model: opts.model,
+        ...(strictResume ? {
+            strictResume: {
+                nativeSessionId: priorEligibleForExisting ? metadata?.dshForkPending ?? metadata?.dshSessionId : undefined
+            },
+            onReady: () => session.emitSessionReady()
+        } : {}),
         // Spawn-time sandbox preset only: read-only pins
         // DSH_PERMISSION_MODE=read-only and yolo danger-full-access on the
         // child env; default/safe-yolo leave it unset (server default

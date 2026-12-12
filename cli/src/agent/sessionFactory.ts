@@ -14,7 +14,8 @@ import { runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { getProcessStartMarker } from '@/utils/process'
 import { readWorktreeEnv } from '@/utils/worktreeEnv'
-import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+import { CURRENT_MACHINE_CAPABILITIES, MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+import { resolveDshHistoricalToolchain } from '@/dsh/utils/dshHistoricalForkSupport'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
 import packageJson from '../../package.json'
 
@@ -100,7 +101,8 @@ export function buildMachineMetadata(options?: {
     }
     return {
         ...base,
-        capabilities: [...CURRENT_MACHINE_CAPABILITIES],
+        capabilities: [...CURRENT_MACHINE_CAPABILITIES,
+            ...(resolveDshHistoricalToolchain() ? [MACHINE_CAPABILITIES.DshHistoricalFork] : [])],
         ...(typeof startedCliMtimeMs === 'number' ? { startedCliMtimeMs } : {}),
         ...(typeof installedCliMtimeMs === 'number' ? { installedCliMtimeMs } : {}),
         // Always boolean so hub merge can clear a prior true on unsupervised restart.

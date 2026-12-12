@@ -708,6 +708,8 @@ export function HappyThread(props: {
     metadata: SessionMetadataSummary | null
     disabled: boolean
     allowInactiveFork?: boolean
+    /** Live-derived DSH historical fork view (see HappyChatContextValue). */
+    dshHistoricalFork?: boolean
     onRefresh: () => void
     onContinuePlan?: () => void
     onRetryMessage?: (localId: string) => void
@@ -2901,6 +2903,7 @@ export function HappyThread(props: {
             onRetryMessage: props.onRetryMessage,
             historyActionPending: props.historyActionPending,
             allowInactiveFork: props.allowInactiveFork,
+            dshHistoricalFork: props.dshHistoricalFork === true,
             onBranchConversation: props.onBranchConversation,
             onForkConversation: props.onForkConversation,
             onRewindConversation: props.onRewindConversation,

@@ -6,6 +6,7 @@ const harness = vi.hoisted(() => {
         rpcHandlerManager: { registerHandler: vi.fn() },
         keepAlive: vi.fn(),
         emitMessagesConsumed: vi.fn(),
+        emitSessionReady: vi.fn(),
         updateMetadata: vi.fn(),
         getMetadata: vi.fn(() => ({})),
         onUserMessage: vi.fn(),
@@ -136,6 +137,23 @@ describe('runDsh', () => {
             RPC_METHODS.HandoffLocal,
             expect.any(Function)
         )
+    })
+
+    it.each([true, false])('requires exact resume on a native fork (pending=%s)', async (pending) => {
+        const nativeSessionId = 'forked-dsh-native-id'
+        harness.bootstrapExistingSession.mockResolvedValue({
+            api: {}, session: harness.session, machineId: 'm1',
+            sessionInfo: { metadata: {
+                flavor: 'dsh', machineId: 'm1', forkedFrom: 'source',
+                ...(pending ? { dshForkPending: nativeSessionId } : { dshSessionId: nativeSessionId })
+            } }
+        })
+        await runDsh({ existingSessionId: 'hapi-fork-child', startedBy: 'runner', workingDirectory: '/tmp/project' })
+        const [dshSession, options] = harness.launcherConstructor.mock.calls[0]
+        expect(dshSession.sessionId).toBe(nativeSessionId)
+        expect(options.strictResume).toEqual({ nativeSessionId })
+        options.onReady()
+        expect(harness.session.emitSessionReady).toHaveBeenCalled()
     })
 
     it('confirms the native id on a fresh launch and drops it after a fallback to a different id', async () => {

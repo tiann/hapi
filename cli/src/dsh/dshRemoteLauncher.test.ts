@@ -26,6 +26,7 @@ const harness = vi.hoisted(() => ({
     supportsResume: false,
     resumeCalls: [] as unknown[],
     resumeError: null as Error | null,
+    resumedId: null as string | null,
     // When set, newSession() rejects with this — lets tests kill the backend
     // inside every recovery/reconnect window.
     newSessionError: null as Error | null,
@@ -115,7 +116,7 @@ vi.mock('./utils/dshBackend', () => ({
                     await harness.resumeBlocker
                 }
                 if (harness.resumeError) throw harness.resumeError
-                return (config as { sessionId: string }).sessionId
+                return harness.resumedId ?? (config as { sessionId: string }).sessionId
             }),
             supportsImagePrompts: vi.fn(() => harness.supportsImages),
             getConfigOptionByCategory: vi.fn((_sessionId: string, category: string) =>
@@ -277,6 +278,7 @@ describe('DshRemoteLauncher', () => {
         harness.supportsResume = false
         harness.resumeCalls = []
         harness.resumeError = null
+        harness.resumedId = null
         harness.newSessionError = null
         harness.resumeBlocker = null
         harness.permissionGetMode = null
@@ -638,6 +640,41 @@ describe('DshRemoteLauncher', () => {
 
         expect(harness.resumeCalls).toEqual([])
         expect(harness.newSessionCalls).toEqual([{ cwd: '/tmp/dsh-test', mcpServers: [] }])
+    })
+
+    it.each(['unsupported', 'resume failure', 'wrong native id', 'metadata not persisted'] as const)(
+        'fails a strict fork without ready or a fresh session when %s', async (failure) => {
+            harness.supportsResume = failure !== 'unsupported'
+            if (failure === 'resume failure') harness.resumeError = new Error('resume failed')
+            if (failure === 'wrong native id') harness.resumedId = 'another-native-id'
+            const session = createSessionWithBatches([['must not be sent', {}]], 'dsh-fork')
+            if (failure === 'metadata not persisted') session.client.flushMetadata.mockResolvedValue(false)
+            const onReady = vi.fn()
+            const launcher = new DshRemoteLauncher(session as never, { strictResume: { nativeSessionId: 'dsh-fork' }, onReady })
+
+            await expect(launcher.launch()).rejects.toThrow()
+            expect(onReady).not.toHaveBeenCalled()
+            expect(harness.newSessionCalls).toEqual([])
+            expect(harness.promptSessionIds).toEqual([])
+        }
+    )
+
+    it('reports fork readiness only after the exact native binding is persisted', async () => {
+        harness.supportsResume = true
+        const session = createSessionWithBatches([['first', {}]], 'dsh-fork')
+        let persist!: (confirmed: boolean) => void
+        session.client.flushMetadata.mockImplementation(() => new Promise(resolve => { persist = resolve }))
+        const onReady = vi.fn()
+        const launcher = new DshRemoteLauncher(session as never, { strictResume: { nativeSessionId: 'dsh-fork' }, onReady })
+        const launched = launcher.launch()
+        await vi.waitFor(() => expect(session.client.flushMetadata).toHaveBeenCalledOnce())
+        expect(session.onSessionFound).toHaveBeenCalledWith('dsh-fork')
+        expect(onReady).not.toHaveBeenCalled()
+        expect(harness.promptSessionIds).toEqual([])
+        persist(true)
+        await launched
+        expect(onReady).toHaveBeenCalledOnce()
+        expect(harness.promptSessionIds).toEqual(['dsh-fork'])
     })
 
     it('pins dshSessionId metadata for a fresh session before the main loop', async () => {

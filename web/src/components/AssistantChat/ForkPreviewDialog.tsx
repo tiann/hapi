@@ -15,6 +15,9 @@ type ForkPreviewDialogProps = {
     /** True while the hub re-answers the preview: the still-mounted view
      *  carries the stale boundary, so Confirm waits for the fresh one. */
     loading?: boolean
+    /** DSH historical fork: the copy keeps the native history up to the
+     *  previous completed round in the same directory, with no file rollback. */
+    dshHistorical?: boolean
     onCancel: () => void
     onConfirm: () => Promise<void>
 }
@@ -24,7 +27,7 @@ type ForkPreviewDialogProps = {
  * fork point, the excluded boundary message below it, and — for rewind — the
  * deleted region with destructive emphasis.
  */
-export function ForkPreviewDialog({ isOpen, view, prefixMayHaveMore = false, stale = false, loading = false, onCancel, onConfirm }: ForkPreviewDialogProps) {
+export function ForkPreviewDialog({ isOpen, view, prefixMayHaveMore = false, stale = false, loading = false, dshHistorical = false, onCancel, onConfirm }: ForkPreviewDialogProps) {
     const { t } = useTranslation()
     const [pending, setPending] = useState(false)
     const [error, setError] = useState<string | null>(null)
@@ -130,6 +133,11 @@ export function ForkPreviewDialog({ isOpen, view, prefixMayHaveMore = false, sta
                         : view.kind === 'message' ? 'forkPreview.below'
                         : view.kind === 'latestCompleted' || (view.kind === 'current' && view.counts.excluded > 0) ? 'forkPreview.latestCompletedTail' : 'forkPreview.currentTail')}
                 </p>
+                {dshHistorical ? (
+                    <p className="text-xs text-[var(--app-hint)]" data-testid="fork-preview-dsh-note">
+                        {t('forkPreview.dshHistoricalNote')}
+                    </p>
+                ) : null}
                 {stale ? (
                     <div className="rounded-md bg-[var(--app-subtle-bg)] p-3 text-sm" data-testid="fork-preview-stale">
                         {t('forkPreview.staleNotice')}

@@ -61,6 +61,14 @@ type UseForkFlowOptions = {
     onRewound?: (messageLocalId: string) => void | Promise<void>
     /** The runner can only fork at this boundary instead of rewinding. */
     onRewindForkSafeFallback?: (messageLocalId: string) => void
+    /**
+     * DSH historical-only fork: the flow has no token-less legacy confirm, so
+     * a 404 from the hub (no preview/fork route, or the session is gone)
+     * closes the dialog and hides the entry instead of falling back.
+     */
+    historicalOnly?: boolean
+    /** Fired once when [historicalOnly] hit a 404; the caller hides the entry. */
+    onFeatureUnavailable?: () => void
 }
 
 export function apiErrorText(error: unknown, fallback: string): string {
@@ -77,6 +85,26 @@ export function apiErrorText(error: unknown, fallback: string): string {
 }
 
 /**
+ * 409 refusals an older hub answers a DSH historical fork with: those hubs
+ * already ship the `/fork-preview` and `/fork` routes but not the DSH branch,
+ * so an active DSH session gets the codex-only message-fork guard and an
+ * archived one the codex-only inactive-fork guard. Matched exactly — a hub
+ * that has the DSH branch never answers a DSH session with them, and every
+ * other 409 (boundary_moved, runner offline, busy) must stay visible.
+ */
+const DSH_HISTORICAL_FORK_UNAVAILABLE_REFUSALS: readonly string[] = [
+    'Historical fork is not supported for this session',
+    'Inactive fork requires a Codex session with native history and a machine binding',
+]
+
+/** True when the hub's 409 says this hub has no DSH historical fork at all. */
+export function isDshHistoricalForkUnavailableRejection(error: unknown): boolean {
+    if (!(error instanceof ApiError) || error.status !== 409) return false
+    const text = apiErrorText(error, '')
+    return DSH_HISTORICAL_FORK_UNAVAILABLE_REFUSALS.some((message) => text === message)
+}
+
+/**
  * One fork/rewind flow for the session chat and the session list: ask the hub
  * for a preview, show it, and confirm with the boundary token. A 409
  * boundary_moved refreshes the preview in place and demands a re-confirm; a
@@ -85,6 +113,9 @@ export function apiErrorText(error: unknown, fallback: string): string {
 export function useForkFlow(options: UseForkFlowOptions): ForkFlow {
     const { api, onForked, onRewound, onRewindForkSafeFallback } = options
     const { t } = useTranslation()
+    const historicalOnly = options.historicalOnly === true
+    const onFeatureUnavailableRef = useRef(options.onFeatureUnavailable)
+    onFeatureUnavailableRef.current = options.onFeatureUnavailable
     const [state, setState] = useState<ForkFlowState | null>(null)
     const [loading, setLoading] = useState(false)
     const [confirming, setConfirming] = useState(false)
@@ -132,10 +163,27 @@ export function useForkFlow(options: UseForkFlowOptions): ForkFlow {
             if (seq !== requestSeq.current) return
             pendingRequestRef.current = null
             if (error instanceof ApiError && error.status === 404) {
+                if (historicalOnly) {
+                    // DSH historical fork has no legacy token-less confirm:
+                    // an older hub (or a session the hub no longer knows)
+                    // gets the flow closed and the entry hidden for this
+                    // session visit, not a confirm that cannot succeed.
+                    setState(null)
+                    onFeatureUnavailableRef.current?.()
+                    return
+                }
                 // Older hub without the preview route: keep the requested
                 // boundary for the legacy confirm dialog.
                 setLegacyRequest({ intent, messageLocalId })
                 setState(null)
+                return
+            }
+            if (historicalOnly && isDshHistoricalForkUnavailableRejection(error)) {
+                // An older hub that already has the routes but not the DSH
+                // branch answers these two exact 409s: same treatment as the
+                // 404 — the entry was a false positive on that hub.
+                setState(null)
+                onFeatureUnavailableRef.current?.()
                 return
             }
             // Drop the previous preview so the error dialog is not masked by
@@ -153,7 +201,7 @@ export function useForkFlow(options: UseForkFlowOptions): ForkFlow {
                 setLoading(false)
             }
         }
-    }, [api, t])
+    }, [api, historicalOnly, t])
 
     const openFork = useCallback((messageLocalId?: string) => {
         setStale(false)
@@ -252,12 +300,22 @@ export function useForkFlow(options: UseForkFlowOptions): ForkFlow {
                 onRewindForkSafeFallback?.(messageLocalId!)
                 return
             }
+            if (historicalOnly && (error instanceof ApiError && error.status === 404
+                || isDshHistoricalForkUnavailableRejection(error))) {
+                // The preview answered but the fork route is gone (hub changed
+                // underneath, or the session was removed), or this hub never
+                // had the DSH branch: same rule as the preview 404 — close
+                // the flow and hide the entry.
+                closePreview()
+                onFeatureUnavailableRef.current?.()
+                return
+            }
             throw error
         } finally {
             confirmingRef.current = false
             setConfirming(false)
         }
-    }, [api, closePreview, fetchPreview, onForked, onRewindForkSafeFallback, onRewound])
+    }, [api, closePreview, fetchPreview, historicalOnly, onForked, onRewindForkSafeFallback, onRewound])
 
     // The hub resolves the mode from the live session. Re-answer the preview
     // while the dialog is open when the source starts or stops running, so the

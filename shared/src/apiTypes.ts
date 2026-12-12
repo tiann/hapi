@@ -961,6 +961,40 @@ export const ForkArchivedCodexRequestSchema = z.object({
 export type ForkArchivedCodexRequest = z.infer<typeof ForkArchivedCodexRequestSchema>
 export type ForkArchivedCodexResponse = { nativeSessionId: string } | { error: string; rollbackSafe: boolean }
 
+/** DSH legacy turns are matched from the beginning, never by a guessed timestamp or row index. */
+export const DshForkTurnProofSchema = z.object({
+    inputDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    outputDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    toolCallIds: z.array(z.string().min(1).max(256)).max(512)
+}).strict()
+export type DshForkTurnProof = z.infer<typeof DshForkTurnProofSchema>
+
+const DshForkProofRequestFields = {
+    nativeSessionId: z.string().regex(/^(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i),
+    directory: z.string().min(1).max(8192),
+    turns: z.array(DshForkTurnProofSchema).min(1).max(10_000),
+    keptTurnCount: z.number().int().positive().max(10_000)
+}
+
+/** Only sent over the namespace-bound machine RPC. The browser never supplies native ids or turn proofs. */
+export const DshHistoricalForkRequestSchema = z.discriminatedUnion('action', [
+    z.object({ ...DshForkProofRequestFields, action: z.literal('preview') }).strict(),
+    z.object({ ...DshForkProofRequestFields, action: z.literal('fork'),
+        operationId: z.uuid(),
+        expectedEndSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+    }).strict()
+])
+export type DshHistoricalForkRequest = z.infer<typeof DshHistoricalForkRequestSchema>
+
+const DshForkEndSeqSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+export const DshHistoricalForkResponseSchema = z.discriminatedUnion('type', [
+    z.object({ type: z.literal('preview'), endSeq: DshForkEndSeqSchema }).strict(),
+    z.object({ type: z.literal('fork'), nativeSessionId: DshForkProofRequestFields.nativeSessionId,
+        operationId: z.uuid(), endSeq: DshForkEndSeqSchema }).strict(),
+    z.object({ type: z.literal('error'), code: z.enum(['unavailable', 'unverified', 'boundary_moved', 'indeterminate']) }).strict()
+])
+export type DshHistoricalForkResponse = z.infer<typeof DshHistoricalForkResponseSchema>
+
 export type RewindConversationErrorCode =
     | 'ambiguous_native_boundary'
     | 'ambiguous_native_boundary_fork_safe'

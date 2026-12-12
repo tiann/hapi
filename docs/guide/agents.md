@@ -43,7 +43,7 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | GitHub Copilot | — | ✓ | — | — | — |
 | Kimi | — | ✓ | — | — | — |
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
-| DeepSeek Harness | — | — | — | — | — |
+| DeepSeek Harness | — | — | Verified historical fork (Web only) | — | — |
 | Antigravity | ✓ (ACP sessions) | ✓ | — | — | — |
 | Pi | ✓ | ✓ | Probed | — | ✓ |
 

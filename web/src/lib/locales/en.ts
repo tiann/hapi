@@ -1021,6 +1021,7 @@ export default {
   'forkPreview.below': 'The new session resumes just before this message · The original session is unchanged',
   'forkPreview.currentTail': 'A copy of this conversation becomes a new session · The original session is unchanged',
   'forkPreview.latestCompletedTail': 'Copies up to the last completed turn · The reply still running in the source is not included · The original session is unchanged',
+  'forkPreview.dshHistoricalNote': 'Copies the history up to the previous completed round · The new session keeps the same working directory · Files are not rolled back',
   'forkPreview.rewindBelow': 'Messages from the rewind point onward are removed · Earlier messages stay',
   'forkPreview.staleNotice': 'The conversation changed since this preview. It has been refreshed — confirm again.',
   'forkPreview.cancel': 'Cancel',
