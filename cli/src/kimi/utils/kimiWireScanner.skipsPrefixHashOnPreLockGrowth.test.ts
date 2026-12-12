@@ -18,13 +18,13 @@ vi.mock('./kimiWireFingerprint', async (importOriginal) => {
 const line = (t: string) => JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: t }], origin: { kind: 'user' } }) + '\n';
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
-describe('F2 replacement output versus extra prefix check', () => {
+describe('scanner skips prefix hash when the journal grew before the lock', () => {
     let testDir: string;
     let wirePath: string;
     let scanner: KimiWireScanner | null = null;
 
     beforeEach(async () => {
-        testDir = join(tmpdir(), `kimi-f2-${Date.now()}-${Math.random()}`);
+        testDir = join(tmpdir(), `kimi-prelock-growth-${Date.now()}-${Math.random()}`);
         await mkdir(testDir, { recursive: true });
         wirePath = join(testDir, 'wire.jsonl');
     });

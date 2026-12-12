@@ -16,7 +16,7 @@ vi.mock('./kimiSessionLock', async (importOriginal) => {
     return { ...actual, readKimiSessionLock: vi.fn(actual.readKimiSessionLock) };
 });
 
-describe('F4 replaced poll logging', () => {
+describe('locator logs when a resumed journal is replaced during boundary measurement', () => {
     let homeDir: string;
     let workDir: string;
     let previousHome: string | undefined;

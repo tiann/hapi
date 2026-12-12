@@ -16,7 +16,7 @@ vi.mock('./kimiSessionLock', async (importOriginal) => {
     return { ...actual, readKimiSessionLock: vi.fn(actual.readKimiSessionLock) };
 });
 
-describe('F4 pre-check stat failure without baseline', () => {
+describe('locator logs when pre-check stat fails before a baseline is captured', () => {
     let homeDir: string;
     let workDir: string;
     let previousHome: string | undefined;

@@ -18,15 +18,15 @@ vi.mock('./kimiSessionLock', async (importOriginal) => {
 
 const line = (text: string): string => JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text }], origin: { kind: 'user' } }) + '\n';
 
-describe('actual locator generated lockedSize=0', () => {
+describe('locator resume baseline when the prefix cannot be fingerprinted', () => {
     let homeDir: string;
     let workDir: string;
     let previousHome: string | undefined;
 
     beforeEach(async () => {
         previousHome = process.env.KIMI_CODE_HOME;
-        homeDir = join(tmpdir(), `kimi-home-l0-${Date.now()}-${Math.random()}`);
-        workDir = join(tmpdir(), `kimi-wd-l0-${Date.now()}-${Math.random()}`);
+        homeDir = join(tmpdir(), `kimi-home-null-prefix-${Date.now()}-${Math.random()}`);
+        workDir = join(tmpdir(), `kimi-wd-null-prefix-${Date.now()}-${Math.random()}`);
         await mkdir(homeDir, { recursive: true });
         await mkdir(workDir, { recursive: true });
         process.env.KIMI_CODE_HOME = homeDir;
