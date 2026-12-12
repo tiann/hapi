@@ -2173,6 +2173,41 @@ describe('updateSessionAgentState: answered inputs the stored row already has', 
         store.close()
     })
 
+    it('lets a valid update replace a malformed stored entry', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'malformed-stored-entry',
+            { path: '/tmp/p', host: 'h', flavor: 'claude' },
+            null,
+            'default'
+        )
+        store.messages.addMessage(session.id, claudeToolUse('req', 'AskUserQuestion', question))
+        const db = (store as unknown as { db: Database }).db
+        db.prepare('UPDATE sessions SET agent_state = ? WHERE id = ?').run(
+            JSON.stringify({ requests: {}, completedRequests: { req: null } }),
+            session.id
+        )
+        const valid = {
+            tool: 'AskUserQuestion', arguments: question,
+            createdAt: 1, completedAt: 2, status: 'approved'
+        }
+
+        const result = store.sessions.updateSessionAgentState(session.id, {
+            requests: {},
+            completedRequests: { req: valid }
+        }, session.agentStateVersion, 'default')
+
+        const expected = {
+            requests: {},
+            completedRequests: { req: { ...valid, arguments: null } }
+        }
+        expect(result).toMatchObject({ result: 'success', value: expected })
+        const stored = store.sessions.getSession(session.id)?.agentState
+        expect(stored).toEqual(expected)
+        expect(AgentStateSchema.safeParse(stored).success).toBe(true)
+        store.close()
+    })
+
     it('keeps the stored entry whole when the incoming entry for an existing key is incomplete', () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(

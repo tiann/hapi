@@ -1,4 +1,5 @@
 import { describe, expect, it, spyOn } from 'bun:test'
+import { AgentStateSchema } from '@hapi/protocol/schemas'
 import { Store } from '../store'
 import * as messageFunctions from '../store/messages'
 import type { EventPublisher } from './eventPublisher'
@@ -275,6 +276,35 @@ describe('SessionCache answered request inputs', () => {
             transcriptReads.mockRestore()
             store.close()
         }
+    })
+
+    it('keeps a valid source completion when the target stored a malformed entry', async () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const valid = {
+            tool: 'AskUserQuestion', arguments: question,
+            createdAt: 1, completedAt: 2, status: 'approved' as const
+        }
+        const source = cache.getOrCreateSession('merge-valid-source', { path: '/tmp', host: 'h' }, {
+            requests: {}, completedRequests: { 'req-shared': valid }
+        }, 'default')
+        const target = cache.getOrCreateSession('merge-malformed-target', { path: '/tmp', host: 'h' }, null, 'default')
+        const db = (store as unknown as { db: RawDb }).db
+        db.run(
+            'UPDATE sessions SET agent_state = ? WHERE id = ?',
+            JSON.stringify({ requests: {}, completedRequests: { 'req-shared': null } }),
+            target.id
+        )
+
+        await cache.mergeSessionHistory(source.id, target.id, 'default')
+
+        const expected = { requests: {}, completedRequests: { 'req-shared': valid } }
+        const stored = store.sessions.getSession(target.id)?.agentState
+        expect(stored).toEqual(expected)
+        expect(AgentStateSchema.safeParse(stored).success).toBe(true)
+        expect(cache.getSession(target.id)?.agentState).toEqual(expected)
+        store.close()
     })
 
     it('releases the input index after a merge compacts the last copied input into an inactive target', async () => {

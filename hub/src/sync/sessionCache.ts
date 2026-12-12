@@ -5,7 +5,7 @@ import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchem
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store, StoredMessage, StoredSession } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
-import { compactAnsweredRequestInputs, EMPTY_CALL_INDEX, hasCopiedInputs } from '../store/sessions'
+import { compactAnsweredRequestInputs, EMPTY_CALL_INDEX, hasCopiedInputs, isValidCompletedRequest } from '../store/sessions'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
@@ -3744,9 +3744,13 @@ export class SessionCache {
         const oldObj = oldState as Record<string, unknown>
         const newObj = newState as Record<string, unknown>
 
-        const completedRequests = {
-            ...((oldObj.completedRequests as Record<string, unknown> | undefined) ?? {}),
-            ...((newObj.completedRequests as Record<string, unknown> | undefined) ?? {})
+        const oldCompleted = (oldObj.completedRequests as Record<string, unknown> | undefined) ?? {}
+        const newCompleted = (newObj.completedRequests as Record<string, unknown> | undefined) ?? {}
+        const completedRequests = { ...oldCompleted, ...newCompleted }
+        for (const [id, oldEntry] of Object.entries(oldCompleted)) {
+            if (Object.hasOwn(newCompleted, id) && isValidCompletedRequest(oldEntry) && !isValidCompletedRequest(newCompleted[id])) {
+                completedRequests[id] = oldEntry
+            }
         }
         // Filter out requests that are already completed to avoid resurrecting them as pending
         const completedIds = new Set(Object.keys(completedRequests))

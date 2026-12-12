@@ -764,6 +764,10 @@ function storedCompletedRequests(storedAgentState: unknown): Record<string, unkn
     return storedAgentState.completedRequests
 }
 
+export function isValidCompletedRequest(entry: unknown): entry is Record<string, unknown> {
+    return isPlainObject(entry) && AgentStateCompletedRequestSchema.safeParse(entry).success
+}
+
 /** Whether any answered entry carries a copied input that verification can
  *  clear, so no index is needed without one. */
 export function hasCopiedInputs(agentState: unknown): boolean {
@@ -791,7 +795,9 @@ function compactAnsweredEntry(entry: unknown, requestId: string, index: ToolCall
  * them duplicated. A resend therefore cannot bring a cleared input back,
  * while a legacy row full of inputs is compacted by the first successful
  * write. The merged entry must be a valid completed request under the shared
- * schema; an incomplete incoming entry keeps the stored entry whole.
+ * schema; an incomplete incoming entry keeps the stored entry whole. A valid
+ * incoming entry replaces a malformed stored entry instead of inheriting its
+ * arguments.
  */
 function mergeExistingCompletedEntry(
     incoming: unknown,
@@ -799,7 +805,12 @@ function mergeExistingCompletedEntry(
     requestId: string,
     index: ToolCallInputIndex
 ): unknown {
-    if (!isPlainObject(incoming) || !isPlainObject(stored)) return stored
+    if (!isValidCompletedRequest(stored)) {
+        return isValidCompletedRequest(incoming)
+            ? compactAnsweredEntry(incoming, requestId, index)
+            : stored
+    }
+    if (!isPlainObject(incoming)) return stored
     const merged = { ...incoming, arguments: stored.arguments }
     if (!AgentStateCompletedRequestSchema.safeParse(merged).success) return stored
     return compactAnsweredEntry(merged, requestId, index)
