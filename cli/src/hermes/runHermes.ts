@@ -59,7 +59,6 @@ export async function runHermes(opts: {
     const syncSessionMode = () => {
         const active = sessionRef.current
         if (!active) return
-        active.setPermissionMode(currentPermissionMode)
         active.setModel(currentModel ?? null)
         active.pushKeepAlive()
     }
@@ -85,8 +84,11 @@ export async function runHermes(opts: {
         modelMode: 'nullable',
         modelReasoningEffortMode: 'ignore',
         effortMode: 'ignore',
-        onApply: (config) => {
-            if (config.permissionMode !== undefined) currentPermissionMode = config.permissionMode
+        onApply: async (config) => {
+            if (config.permissionMode !== undefined) {
+                await launcher.applyPermissionMode(config.permissionMode)
+                currentPermissionMode = config.permissionMode
+            }
             if (config.model !== undefined) {
                 currentModel = config.model
                 modelRevision++

@@ -6,6 +6,7 @@ import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
+import { getNextModelForFlavor } from './AssistantChat/modelOptions'
 import { SessionChat } from './SessionChat'
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
@@ -27,6 +28,8 @@ vi.mock('@/components/AssistantChat/HappyComposer', () => ({
 vi.mock('@/hooks/queries/useClaudeModels', () => ({
     useClaudeModels: () => ({ availableModels: [] })
 }))
+const hermesCatalog = vi.hoisted(() => vi.fn(() => ({ availableModels: [] as { modelId: string }[] })))
+vi.mock('@/hooks/queries/useHermesModels', () => ({ useHermesModelsForSession: hermesCatalog }))
 vi.mock('@/hooks/queries/useKimiModelsForSession', () => ({
     useKimiModelsForSession: () => ({ availableModels: [] })
 }))
@@ -135,6 +138,21 @@ describe('SessionChat locally driven model and effort controls', () => {
     afterEach(() => {
         cleanup()
         captured.props = null
+        hermesCatalog.mockReset()
+    })
+
+    it('disables the Hermes model shortcut until the catalog is available', () => {
+        renderChat(makeSession({ flavor: 'hermes' }))
+        expect(capturedProps().onModelChange).toBeUndefined()
+        expect(getNextModelForFlavor('hermes', 'existing')).toBe('existing')
+    })
+
+    it('cycles through the live Hermes catalog once available', () => {
+        hermesCatalog.mockReturnValue({ availableModels: [{ modelId: 'provider:model' }] })
+        renderChat(makeSession({ flavor: 'hermes' }))
+        expect(capturedProps().onModelChange).toBeTypeOf('function')
+        const options = captured.props?.availableModelOptions as { value: string | null; label: string }[]
+        expect(getNextModelForFlavor('hermes', null, options)).toBe('provider:model')
     })
 
     it('hides the model and effort controls for a locally driven Claude session', () => {

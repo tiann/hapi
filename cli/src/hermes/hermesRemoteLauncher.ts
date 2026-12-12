@@ -62,6 +62,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     private initialBackendModel: string | null = null
     private currentBackendPermissionMode: HermesPermissionMode | null = null
     private activePermissionMode: HermesPermissionMode = 'default'
+    private permissionChange?: Promise<void>
     private abortGeneration = 0
 
     constructor(
@@ -111,6 +112,35 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
 
     protected getCurrentSessionId(): string | null {
         return this.acpSessionId
+    }
+
+    public async applyPermissionMode(mode: HermesPermissionMode): Promise<void> {
+        while (this.permissionChange) await this.permissionChange
+        const active = this.activePermissionMode
+        if (this.backend && this.acpSessionId && active !== 'default' && mode !== 'yolo' && mode !== active) {
+            this.activePermissionMode = mode
+            this.permissionChange = this.restrictActiveTurn(this.backend, this.acpSessionId, mode)
+            try {
+                await this.permissionChange
+            } finally {
+                this.permissionChange = undefined
+            }
+        }
+        this.session.setPermissionMode(mode)
+    }
+
+    private async restrictActiveTurn(backend: AcpSdkBackend, sessionId: string, mode: HermesPermissionMode): Promise<void> {
+        this.currentBackendPermissionMode = null
+        try {
+            await backend.sendExtensionRequest('session/set_mode', {
+                sessionId, modeId: hermesAcpModeForPermission(mode)
+            }, { timeoutMs: 5000 })
+            this.currentBackendPermissionMode = mode
+        } catch (error) {
+            logger.warn('[hermes-remote] Live permission downgrade failed, stopping turn', error)
+            await this.handleAbort()
+            await backend.waitForResponseComplete()
+        }
     }
 
     private armModelsReadiness(): HermesModelsReadiness {
@@ -283,7 +313,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             this.permissionHandler = new AcpPermissionHandler(
                 session.client,
                 backend,
-                () => this.activePermissionMode,
+                () => this.activePermissionMode === session.getPermissionMode() ? this.activePermissionMode : 'default',
                 {
                     autoApprovalRules: {
                         alwaysToolNameHints: [],
@@ -340,6 +370,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             this.currentBackendModel = targetModel
             return targetModel
         } catch (error) {
+            if (!backend.isTransportAlive()) throw error
             logger.warn('[hermes-remote] Failed to switch model', { targetModel, error })
             this.session.sendSessionEvent({
                 type: 'message',
@@ -471,6 +502,14 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                         await this.backend.setMode(this.acpSessionId, hermesAcpModeForPermission(mode))
                         this.currentBackendPermissionMode = mode
                     }
+                    if (!canSend()) continue
+                    const targetModel = batch.mode.model === null ? this.initialBackendModel : batch.mode.model
+                    if (targetModel && targetModel !== this.currentBackendModel) {
+                        operation = 'model switch'
+                        batch.mode.model = await this.applyModelSwitch(
+                            this.backend, this.acpSessionId, targetModel, this.currentBackendModel, batch.mode.modelRevision
+                        )
+                    }
                 } catch (error) {
                     if (!canSend() || session.queue.isClosed()) continue
                     logger.warn(`[hermes-remote] ${operation} failed`, error)
@@ -489,16 +528,6 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 retryDelayMs = 0
                 const backend = this.backend
                 const acpSessionId = this.acpSessionId
-
-                const targetModel = batch.mode.model === null
-                    ? this.initialBackendModel
-                    : batch.mode.model
-                if (targetModel && targetModel !== this.currentBackendModel) {
-                    const previousModel = this.currentBackendModel
-                    const effectiveModel = await this.applyModelSwitch(backend, acpSessionId, targetModel, previousModel, batch.mode.modelRevision)
-                    batch.mode.model = effectiveModel
-                    if (!canSend()) continue
-                }
 
                 const promptContent = await buildHermesPromptContent(
                     backend,
@@ -520,13 +549,13 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                         this.handleAgentMessage(message)
                     }, {
                         shouldSend: () => {
-                            dispatchStarted = canSend() && requestedPermissionMode() === mode
+                            dispatchStarted = canSend() && backend.isTransportAlive() && requestedPermissionMode() === mode
+                            if (dispatchStarted) this.activePermissionMode = mode
                             return dispatchStarted
                         },
                         timing: {
                             onSent: () => {
                                 dispatched = true
-                                if (canSend()) this.activePermissionMode = mode
                                 session.queue.commitBatch(batch)
                                 messageBuffer.addMessage(batch.message, 'user')
                             }
@@ -552,6 +581,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     messageBuffer.addMessage(`Hermes prompt failed: ${errorMessage}`, 'status')
                 } finally {
                     this.activePermissionMode = 'default'
+                    await this.permissionChange
                     session.onThinkingChange(false)
                     await this.permissionHandler?.cancelAll('Prompt finished')
                     if (!retry && session.queue.size() === 0 && !this.shouldExit) {

@@ -2784,6 +2784,10 @@ function SessionChatInner(props: SessionChatProps) {
                                         : undefined)
                                     : agentFlavor === 'pi'
                                         ? (props.session.active && !piModelsState.error ? handleModelChange : undefined)
+                                        : agentFlavor === 'hermes'
+                                            ? (props.session.active && hermesModelOptions && !hermesModelsState.error
+                                                ? handleModelChange
+                                                : undefined)
                                         : agentFlavor === 'grok'
                                             ? (props.session.active && !controlledByUser && !grokModelsState.error
                                                 ? handleModelChange
