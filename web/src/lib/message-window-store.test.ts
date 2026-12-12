@@ -3234,6 +3234,39 @@ describe('search-target message context', () => {
             viewMode: 'tail'
         })
     })
+
+    it('resets instead of applying a context page from an unexplained newer epoch', async () => {
+        const id = sessionId('search-context-unexplained-epoch')
+        const latest = makeAgentMessage({ id: 'latest', seq: 1, at: 1_000 })
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const fresh = makeAgentMessage({ id: 'fresh', seq: 2, at: 2_000 })
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse([latest], { epoch: 7 }))
+            .mockResolvedValueOnce(latestResponse([fresh], { epoch: 8, reset: true }))
+        const getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 8,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 40_000,
+            snapshotHeadSeq: 40,
+            targetMessageId: 'target'
+        }))
+        const api = createApi(getMessages, getMessageContext)
+
+        await syncTailMessages(api, id)
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(false)
+
+        expect(getMessageContext).toHaveBeenCalledTimes(1)
+        expect(getMessages).toHaveBeenCalledTimes(2)
+        expect(getMessageWindowState(id)).toMatchObject({
+            messages: [fresh],
+            epoch: 8,
+            requiresLatestReset: false,
+            isLoadingMore: false,
+            viewMode: 'tail'
+        })
+    })
 })
 
 describe('optimistic and queued-message operations', () => {
@@ -4419,6 +4452,139 @@ describe('gap recovery', () => {
         expect(state.pendingGapRecovery).toBe(false)
         expect(state.warning).toBeNull()
         expect(state.messages).toHaveLength(310)
+    })
+
+    it('retries a retained tool-call context read when adoption lands during the refresh', async () => {
+        const id = sessionId('gap-recovery-refresh-adoption')
+        const cachedTail = Array.from({ length: 9 }, (_, i) => (
+            makeUserMessage({ id: `n${1 + i}`, seq: 1 + i, invokedAt: (1 + i) * 10, createdAt: (1 + i) * 10 })
+        ))
+        const stale = toolCallRow('call-row', 10, 1_000, 'in_progress')
+        const missed = Array.from({ length: 300 }, (_, i) => (
+            makeUserMessage({ id: `n${11 + i}`, seq: 11 + i, invokedAt: (11 + i) * 10, createdAt: (11 + i) * 10 })
+        ))
+        const latestPage = missed.filter((message) => (message.seq ?? 0) >= 111)
+        const firstContext = deferred<MessageContextResponse | null>()
+        let latestCalls = 0
+        const contextQueries: string[] = []
+        const api = createApi(async (_sessionId, query) => {
+            if (query.afterAt !== undefined) {
+                return afterResponse(missed, {
+                    epoch: 7,
+                    hasMore: false,
+                    nextAfterAt: 3_100,
+                    nextAfterSeq: 310,
+                    snapshotHeadAt: 3_100,
+                    snapshotHeadSeq: 310
+                })
+            }
+            latestCalls += 1
+            if (latestCalls === 1) {
+                return latestResponse([...cachedTail, stale], { epoch: 7, hasMore: true, nextBeforeAt: 10, nextBeforeSeq: 1 })
+            }
+            return latestResponse(latestPage, { epoch: 7, hasMore: true, nextBeforeAt: 1_110, nextBeforeSeq: 111 })
+        }, async (_sessionId, messageId) => {
+            contextQueries.push(messageId)
+            if (contextQueries.length === 1) return firstContext.promise
+            return contextResponse([toolCallRow(messageId, 10, 1_000, 'completed')], {
+                epoch: 8,
+                nextBeforeAt: 10,
+                nextBeforeSeq: 1,
+                snapshotHeadAt: 3_100,
+                snapshotHeadSeq: 310,
+                targetMessageId: messageId
+            })
+        })
+
+        await syncTailMessages(api, id)
+        const recovery = recoverWindowAfterGapResume(api, id)
+        await vi.waitFor(() => expect(contextQueries).toEqual(['call-row']))
+
+        markMessagesConsumed(id, ['already-reconciled'], 4_500, true, 8, 7)
+        firstContext.resolve(contextResponse([toolCallRow('call-row', 10, 1_000, 'in_progress')], {
+            epoch: 7,
+            nextBeforeAt: 10,
+            nextBeforeSeq: 1,
+            snapshotHeadAt: 3_100,
+            snapshotHeadSeq: 310,
+            targetMessageId: 'call-row'
+        }))
+        await recovery
+
+        const state = getMessageWindowState(id)
+        expect(contextQueries).toEqual(['call-row', 'call-row'])
+        expect(mergedContentOf(state)).toEqual(toolCallRow('call-row', 10, 1_000, 'completed').content)
+        expect(state).toMatchObject({
+            epoch: 8,
+            pendingGapRecovery: false,
+            requiresLatestReset: false,
+            warning: null,
+            isSyncingTail: false
+        })
+    })
+
+    it('refreshes retained tool calls after an adoption-driven catch-up upsert verdict', async () => {
+        const id = sessionId('gap-recovery-catchup-upsert-refresh')
+        const stale = toolCallRow('call-row', 10, 1_000, 'in_progress')
+        const cachedTail = makeUserMessage({ id: 'cached-tail', seq: 20, invokedAt: 2_000, createdAt: 2_000 })
+        const verdictPage = [
+            makeUserMessage({ id: 'page-15', seq: 15, invokedAt: 1_500, createdAt: 1_500 }),
+            cachedTail,
+            makeUserMessage({ id: 'page-30', seq: 30, invokedAt: 3_000, createdAt: 3_000 })
+        ]
+        const catchUp = deferred<MessagesResponse>()
+        const requests: Array<Parameters<ApiClient['getMessages']>[1] | undefined> = []
+        const contextQueries: string[] = []
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            requests.push(options)
+            if (options?.afterAt !== undefined) return catchUp.promise
+            return latestResponse([stale, cachedTail], {
+                epoch: 7,
+                hasMore: true,
+                nextBeforeAt: 1_000,
+                nextBeforeSeq: 10
+            })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages, async (_sessionId, messageId) => {
+            contextQueries.push(messageId)
+            return contextResponse([toolCallRow(messageId, 10, 1_000, 'completed')], {
+                epoch: 8,
+                nextBeforeAt: 10,
+                nextBeforeSeq: 1,
+                snapshotHeadAt: 3_000,
+                snapshotHeadSeq: 30,
+                targetMessageId: messageId
+            })
+        })
+
+        await syncTailMessages(api, id)
+        const recovery = recoverWindowAfterGapResume(api, id)
+        await vi.waitFor(() => expect(requests).toHaveLength(2))
+        markMessagesConsumed(id, ['already-reconciled'], 2_500, true, 8, 7)
+
+        catchUp.resolve(latestResponse(verdictPage, {
+            epoch: 8,
+            reset: true,
+            hasMore: true,
+            nextBeforeAt: 1_500,
+            nextBeforeSeq: 15
+        }))
+        await recovery
+
+        const state = getMessageWindowState(id)
+        expect(requests).toHaveLength(2)
+        expect(contextQueries).toEqual(['call-row'])
+        expect(mergedContentOf(state)).toEqual(toolCallRow('call-row', 10, 1_000, 'completed').content)
+        expect(state.messages.map((message) => message.id)).toEqual([
+            'call-row', 'page-15', 'cached-tail', 'page-30'
+        ])
+        expect(state).toMatchObject({
+            epoch: 8,
+            pendingGapRecovery: false,
+            requiresLatestReset: false,
+            warning: null,
+            isSyncingTail: false
+        })
     })
 
     it('bounds retained inactive windows using LRU eviction while protecting active or unconfirmed ones', () => {
