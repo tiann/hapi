@@ -914,7 +914,7 @@ class ChatViewModel(
         .filterNotNull()
         .flatMapLatest { store ->
             combine(store.state, queuedOpPending, sessionStateFlow()) { window, opPending, session ->
-                buildQueuedRows(window, opPending, session.thinking)
+                buildQueuedRows(window, opPending, session)
             }
         }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -1926,14 +1926,14 @@ class ChatViewModel(
             )
             try {
                 api.sendMessage(sessionId, request)
-                store.updateStatus(localId, successStatus())
+                store.updateStatus(localId, successStatus(), onlyFrom = MessageStatus.Sending)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
                 if (error.isSessionInactive()) {
                     resumeAndRetry(store, request, localId)
                 } else {
-                    store.updateStatus(localId, MessageStatus.Failed)
+                    store.updateStatus(localId, MessageStatus.Failed, onlyFrom = MessageStatus.Sending)
                 }
             }
         } finally {
@@ -1971,7 +1971,7 @@ class ChatViewModel(
                 cursorChatOnDisk = (cursorChatStoreProbe.value as? CursorChatStoreProbe.Loaded)?.onDisk,
             )
         ) {
-            store.updateStatus(localId, MessageStatus.Failed)
+            store.updateStatus(localId, MessageStatus.Failed, onlyFrom = MessageStatus.Sending)
             _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
             return
         }
@@ -1980,7 +1980,7 @@ class ChatViewModel(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
-            store.updateStatus(localId, MessageStatus.Failed)
+            store.updateStatus(localId, MessageStatus.Failed, onlyFrom = MessageStatus.Sending)
             _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
             return
         }
@@ -2005,11 +2005,11 @@ class ChatViewModel(
 
         try {
             api.sendMessage(targetSessionId, request)
-            targetStore.updateStatus(localId, successStatus())
+            targetStore.updateStatus(localId, successStatus(), onlyFrom = MessageStatus.Sending)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
-            targetStore.updateStatus(localId, MessageStatus.Failed)
+            targetStore.updateStatus(localId, MessageStatus.Failed, onlyFrom = MessageStatus.Sending)
         }
         if (targetSessionId != sessionId) {
             _events.tryEmit(ChatEvent.SessionSuperseded(targetSessionId))
@@ -2496,7 +2496,7 @@ class ChatViewModel(
     private fun buildQueuedRows(
         window: MessageWindowState,
         opPending: Boolean,
-        thinking: Boolean,
+        session: SessionLiveState,
     ): List<QueuedRowUi> {
         val queued = window.messages.filter { it.isQueuedForInvocation }
         // Web `sortQueuedMessages`: immediate first (submission order), then
@@ -2508,7 +2508,10 @@ class ChatViewModel(
         return sorted.map { row ->
             val preview = queuedPreview(row)
             val hasServerEcho = row.localId == null || row.id != row.localId
-            val canAct = hasServerEcho && !opPending
+            val dispatching = row.status == MessageStatus.Dispatching
+            val pending = dispatching && session.active && session.thinking
+            val indeterminate = row.status == MessageStatus.Indeterminate || (dispatching && !pending)
+            val canAct = hasServerEcho && !opPending && !pending
             QueuedRowUi(
                 id = row.id,
                 localId = row.localId,
@@ -2516,9 +2519,8 @@ class ChatViewModel(
                 attachmentNames = preview.attachmentNames,
                 scheduledAt = row.wire.scheduledAt,
                 canAct = canAct,
-                canSteer = canAct && thinking && row.wire.scheduledAt == null
-                    && row.status != MessageStatus.Indeterminate,
-                indeterminate = row.status == MessageStatus.Indeterminate,
+                canSteer = canAct && session.thinking && row.wire.scheduledAt == null && !indeterminate,
+                indeterminate = indeterminate,
             )
         }
     }

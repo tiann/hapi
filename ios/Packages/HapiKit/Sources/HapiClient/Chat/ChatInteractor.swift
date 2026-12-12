@@ -687,7 +687,7 @@ public final class ChatInteractor {
     /// first in submission order, then scheduled by fire time.
     public var queuedRows: [QueuedMessageRow] {
         guard let windowState else { return [] }
-        let thinking = currentSessionState().thinking
+        let session = currentSessionState()
         let queued = windowState.messages.filter {
             $0.isQueuedForInvocation && $0.localId.map(directSendLocalIds.contains) != true
         }
@@ -702,7 +702,9 @@ public final class ChatInteractor {
         }.map(\.element)
         return sorted.map { row in
             let preview = Self.queuedPreview(row)
-            let canAct = Self.hasServerEcho(row) && !queuedOpPending
+            let pending = row.status == .dispatching && session.active && session.thinking
+            let indeterminate = row.status == .indeterminate || (row.status == .dispatching && !pending)
+            let canAct = Self.hasServerEcho(row) && !queuedOpPending && !pending
             return QueuedMessageRow(
                 id: row.id,
                 localId: row.localId,
@@ -710,8 +712,8 @@ public final class ChatInteractor {
                 attachmentNames: preview.attachmentNames,
                 scheduledAt: row.scheduledAt,
                 canAct: canAct,
-                canSteer: canAct && thinking && row.scheduledAt == nil && row.status != .indeterminate,
-                indeterminate: row.status == .indeterminate
+                canSteer: canAct && session.thinking && row.scheduledAt == nil && !indeterminate,
+                indeterminate: indeterminate
             )
         }
     }

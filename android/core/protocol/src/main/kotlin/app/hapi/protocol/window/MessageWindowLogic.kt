@@ -565,11 +565,16 @@ object MessageWindowLogic {
             advanceTailRevision = true,
         )
 
-    fun updateStatus(previous: MessageWindowState, localId: String, status: MessageStatus): MessageWindowState {
+    fun updateStatus(
+        previous: MessageWindowState,
+        localId: String,
+        status: MessageStatus,
+        onlyFrom: MessageStatus? = null,
+    ): MessageWindowState {
         if (localId.isEmpty()) return previous
         var changed = false
         val messages = previous.messages.map { message ->
-            if (message.localId != localId || message.status == status) {
+            if (message.localId != localId || message.status == status || (onlyFrom != null && message.status != onlyFrom)) {
                 message
             } else {
                 changed = true
@@ -579,17 +584,22 @@ object MessageWindowLogic {
         return if (changed) previous.withMessages(messages) else previous
     }
 
-    /** Mark a row's native delivery outcome as unknown without invoking it. */
-    fun markIndeterminate(previous: MessageWindowState, localIds: List<String>): MessageWindowState {
+    fun markIndeterminate(
+        previous: MessageWindowState,
+        localIds: List<String>,
+        dispatching: Set<String> = emptySet(),
+    ): MessageWindowState {
         if (localIds.isEmpty()) return previous
         val ids = localIds.toSet()
         var changed = false
         val messages = previous.messages.map { message ->
-            if (message.localId == null || message.localId !in ids || message.status == MessageStatus.Indeterminate) {
+            val localId = message.localId ?: return@map message
+            val status = if (localId in dispatching) MessageStatus.Dispatching else MessageStatus.Indeterminate
+            if (localId !in ids || !message.isQueuedForInvocation || message.status == status) {
                 message
             } else {
                 changed = true
-                message.copy(status = MessageStatus.Indeterminate)
+                message.copy(status = status)
             }
         }
         return if (changed) previous.withMessages(messages) else previous
@@ -600,7 +610,7 @@ object MessageWindowLogic {
         val ids = localIds.toSet()
         var changed = false
         val messages = previous.messages.map { message ->
-            if (message.localId == null || message.localId !in ids || message.status != MessageStatus.Indeterminate) {
+            if (message.localId !in ids || (message.status != MessageStatus.Indeterminate && message.status != MessageStatus.Dispatching)) {
                 message
             } else {
                 changed = true

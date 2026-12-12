@@ -579,7 +579,7 @@ class MessageWindowStore(
         when (event) {
             is SyncEvent.MessageReceived -> ingestSseMessages(listOf(event.message.asWindowMessage()))
             is SyncEvent.MessagesConsumed -> markConsumed(event.localIds, event.invokedAt)
-            is SyncEvent.MessagesIndeterminate -> markIndeterminate(event.localIds)
+            is SyncEvent.MessagesIndeterminate -> markIndeterminate(event.localIds, event.dispatching)
             is SyncEvent.MessagesRequeued -> markRequeued(event.localIds)
             is SyncEvent.MessageCancelled -> removeMessage(event.messageId)
             is SyncEvent.MessagesInvalidated -> {
@@ -605,8 +605,9 @@ class MessageWindowStore(
         persist()
     }
 
-    suspend fun markIndeterminate(localIds: List<String>) {
-        update { MessageWindowLogic.markIndeterminate(it, localIds) }
+    suspend fun markIndeterminate(localIds: List<String>, dispatching: Boolean = false) {
+        val pending = if (dispatching) localIds.toSet() else emptySet()
+        update { MessageWindowLogic.markIndeterminate(it, localIds, pending) }
         persist()
     }
 
@@ -655,8 +656,8 @@ class MessageWindowStore(
         )
     }
 
-    suspend fun updateStatus(localId: String, status: MessageStatus) {
-        update { MessageWindowLogic.updateStatus(it, localId, status) }
+    suspend fun updateStatus(localId: String, status: MessageStatus, onlyFrom: MessageStatus? = null) {
+        update { MessageWindowLogic.updateStatus(it, localId, status, onlyFrom) }
         persist()
     }
 
@@ -718,13 +719,16 @@ class MessageWindowStore(
         syncTail(ensureAfterCurrent = true)
         val candidateLocalIds = queuedReconcileCandidateLocalIds()
         if (candidateLocalIds.isEmpty()) return
+        val baseline = _state.value.messages.associateBy { it.localId }
         val queuedLocalIds = mutableListOf<String>()
         val indeterminateLocalIds = mutableListOf<String>()
+        val dispatching = mutableSetOf<String>()
         val invokedLocalMessages = mutableListOf<Pair<String, Long>>()
         candidateLocalIds.chunked(QUEUED_STATE_BATCH_SIZE).forEach { batch ->
             val response = api.getQueuedState(sessionId, batch)
             queuedLocalIds += response.queuedLocalIds
             indeterminateLocalIds += response.indeterminateLocalIds
+            dispatching += response.dispatchingLocalIds
             invokedLocalMessages += response.invokedLocalMessages.map { it.localId to it.invokedAt }
         }
         val invokedByTimestamp = LinkedHashMap<Long, MutableList<String>>()
@@ -734,8 +738,13 @@ class MessageWindowStore(
         for ((invokedAt, localIds) in invokedByTimestamp) {
             markConsumed(localIds, invokedAt)
         }
-        markIndeterminate(indeterminateLocalIds)
-        reconcileQueuedLocalIds(candidateLocalIds, queuedLocalIds + indeterminateLocalIds)
+        update { current ->
+            val unchanged = current.messages.mapNotNull { row -> row.localId?.takeIf { baseline[it] === row } }.toSet()
+            val queued = MessageWindowLogic.markRequeued(current, queuedLocalIds.filter(unchanged::contains))
+            val marked = MessageWindowLogic.markIndeterminate(queued, indeterminateLocalIds.filter(unchanged::contains), dispatching)
+            MessageWindowLogic.reconcileQueuedLocalIds(marked, candidateLocalIds.filter(unchanged::contains), queuedLocalIds + indeterminateLocalIds)
+        }
+        persist()
     }
 
     // ------------------------------------------------------------ lifecycle --

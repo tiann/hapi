@@ -31,6 +31,7 @@ public struct DecryptedMessage: Codable, Equatable, Sendable {
     public var scheduledAt: Int?
     /// `indeterminate` means a steer outcome is unknown and needs explicit resolution.
     public var deliveryState: String?
+    public var deliveryPending: Bool?
 
     public init(
         contentRevision: Int? = nil,
@@ -41,7 +42,8 @@ public struct DecryptedMessage: Codable, Equatable, Sendable {
         createdAt: Int,
         invokedAt: Int? = nil,
         scheduledAt: Int? = nil,
-        deliveryState: String? = nil
+        deliveryState: String? = nil,
+        deliveryPending: Bool? = nil
     ) {
         self.contentRevision = contentRevision
         self.id = id
@@ -52,6 +54,7 @@ public struct DecryptedMessage: Codable, Equatable, Sendable {
         self.invokedAt = invokedAt
         self.scheduledAt = scheduledAt
         self.deliveryState = deliveryState
+        self.deliveryPending = deliveryPending
     }
 
     public init(from decoder: Decoder) throws {
@@ -65,6 +68,7 @@ public struct DecryptedMessage: Codable, Equatable, Sendable {
         invokedAt = try container.decodeIfPresent(Int.self, forKey: .invokedAt)
         scheduledAt = try container.decodeIfPresent(Int.self, forKey: .scheduledAt)
         deliveryState = try container.decodeIfPresent(String.self, forKey: .deliveryState)
+        deliveryPending = try container.decodeIfPresent(Bool.self, forKey: .deliveryPending)
     }
 }
 

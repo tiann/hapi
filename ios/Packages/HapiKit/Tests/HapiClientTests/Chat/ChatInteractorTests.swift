@@ -810,6 +810,22 @@ struct ChatInteractorTests {
         #expect(harness.interactor.directSendLocalIds.isEmpty)
     }
 
+    @Test func hermesOffersRetryOnlyAfterLiveDeliveryBecomesUnknown() async throws {
+        let harness = try await ChatInteractionHarness(detail: chatDetail(flavor: "hermes", thinking: true))
+        let window = await harness.window()
+        await window.ingestSSEMessages([WindowMessage(wire: queuedServerRow(id: "srv-1", localId: "l-1", text: "hello"))])
+        let pending = #"{"type":"messages-indeterminate","sessionId":"sess-1","localIds":["l-1"],"dispatching":true}"#
+        await window.onMessageEvent(try decodeSyncEvent(pending))
+        #expect(await eventually {
+            harness.interactor.queuedRows.contains { !$0.indeterminate && !$0.canAct && !$0.canSteer }
+        })
+        let unknown = #"{"type":"messages-indeterminate","sessionId":"sess-1","localIds":["l-1"]}"#
+        await window.onMessageEvent(try decodeSyncEvent(unknown))
+        #expect(await eventually { harness.interactor.queuedRows.contains { $0.indeterminate && $0.canAct } })
+        await window.markConsumed(localIds: ["l-1"], invokedAt: 900)
+        #expect(await eventually { harness.interactor.queuedRows.isEmpty })
+    }
+
     @Test func queuedCancelInvokedRaceIngestsTheAuthoritativeRowAsSent() async throws {
         let harness = try await ChatInteractionHarness()
         await harness.window().ingestSSEMessages([

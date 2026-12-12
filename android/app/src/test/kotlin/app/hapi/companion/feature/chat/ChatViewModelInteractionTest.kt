@@ -74,6 +74,7 @@ import app.hapi.protocol.wire.SlashCommand
 import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
 import app.hapi.protocol.wire.SyncEvent
+import app.hapi.protocol.wire.SyncEvents
 import app.hapi.protocol.wire.UploadFileResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -231,8 +232,9 @@ private class RecordingChatApi : ChatSessionApi {
             ),
         )
 
+    var queuedState: (suspend () -> QueuedStateResponse)? = null
     override suspend fun getQueuedState(sessionId: String, localIds: List<String>): QueuedStateResponse =
-        QueuedStateResponse(queuedLocalIds = localIds, invokedLocalMessages = emptyList())
+        queuedState?.invoke() ?: QueuedStateResponse(queuedLocalIds = localIds, invokedLocalMessages = emptyList())
 
     override suspend fun getMessageContext(sessionId: String, messageId: String): MessageContextResponse? = null
 
@@ -1159,6 +1161,53 @@ class ChatViewModelInteractionTest {
                 }
             },
         )
+
+    @Test
+    fun `Hermes offers retry only after live delivery becomes unknown`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "hermes", thinking = true))
+        harness.viewModel.start()
+        testScheduler.runCurrent()
+        val window = harness.window()
+        window.ingestSseMessages(listOf(app.hapi.protocol.window.WindowMessage(queuedServerRow("srv-1", "l-1", "hello"))))
+        val pendingEvent = """{"type":"messages-indeterminate","sessionId":"$IX_SESSION","localIds":["l-1"],"dispatching":true}"""
+        window.onMessageEvent(SyncEvents.parse(pendingEvent))
+        window.updateStatus("l-1", MessageStatus.Queued, onlyFrom = MessageStatus.Sending)
+        testScheduler.runCurrent()
+        val pending = harness.viewModel.queuedRows.value.single()
+        assertFalse(pending.indeterminate)
+        assertFalse(pending.canAct)
+        assertFalse(pending.canSteer)
+        window.onMessageEvent(SyncEvents.parse("""{"type":"messages-indeterminate","sessionId":"$IX_SESSION","localIds":["l-1"]}"""))
+        testScheduler.runCurrent()
+        val unknown = harness.viewModel.queuedRows.value.single()
+        assertTrue(unknown.indeterminate && unknown.canAct)
+        window.markConsumed(listOf("l-1"), 900)
+        testScheduler.runCurrent()
+        assertTrue(harness.viewModel.queuedRows.value.isEmpty())
+    }
+
+    @Test
+    fun `reconnect restores pending delivery without overwriting a newer receipt`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "hermes", thinking = true))
+        harness.viewModel.start()
+        testScheduler.runCurrent()
+        val window = harness.window()
+        window.ingestSseMessages(listOf(app.hapi.protocol.window.WindowMessage(queuedServerRow("srv-1", "l-1", "hello"))))
+        val snapshot = HapiJson.decodeFromString<QueuedStateResponse>(
+            """{"queuedLocalIds":[],"invokedLocalMessages":[],"indeterminateLocalIds":["l-1"],"dispatchingLocalIds":["l-1"]}""",
+        )
+        harness.api.queuedState = { snapshot }
+        window.reconcileQueuedState()
+        assertEquals(MessageStatus.Dispatching, window.state.value.messages.single().status)
+        window.markRequeued(listOf("l-1"))
+        assertEquals(MessageStatus.Queued, window.state.value.messages.single().status)
+        harness.api.queuedState = {
+            window.markConsumed(listOf("l-1"), 900)
+            snapshot
+        }
+        window.reconcileQueuedState()
+        assertEquals(MessageStatus.Sent, window.state.value.messages.single().status)
+    }
 
     @Test
     fun `queued cancel invoked-race ingests the authoritative row as sent`() = runTest {
