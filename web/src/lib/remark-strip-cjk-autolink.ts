@@ -33,10 +33,12 @@ function emphasisType(delimiter: string | undefined): 'strong' | 'emphasis' | 'd
 }
 
 function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, end: number) => boolean): number {
-    const hostnameEnd = /^[a-z][a-z\d+.-]*:\/\/[\p{L}\p{N}\p{M}-]+(?:[.。．｡][\p{L}\p{N}\p{M}-]+)*/iu.exec(url)?.[0].length ?? 0
+    const hostname = /^([a-z][a-z\d+.-]*:\/\/(?:[^/?#@]*@)?)([\p{L}\p{N}\p{M}-]+(?:[.。．｡][\p{L}\p{N}\p{M}-]+)*)/iu.exec(url)
+    const hostnameStart = hostname?.[1].length ?? 0
+    const hostnameEnd = hostname?.[0].length ?? 0
     for (let i = 0; i < url.length; i++) {
         if (!CJK_PUNCT.test(url[i])) continue
-        if (i < hostnameEnd && /[。．｡]/u.test(url[i])) continue
+        if (i >= hostnameStart && i < hostnameEnd && /[。．｡]/u.test(url[i])) continue
         const closer = BRACKET_PAIRS[url[i]]
         if (closer) {
             let depth = 1
@@ -47,12 +49,13 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
             }
             const continuation = url.slice(end + 1)
             const inQuery = url.slice(0, i).includes('?') && !url.slice(0, i).includes('#')
-            const closing = inQuery ? continuation.match(/^([*_~])\1*/)?.[0] : undefined
+            const closing = continuation.match(/^([*_~])\1*/)?.[0]
             const afterClosing = closing ? continuation.slice(closing.length).replace(/^[.,:;!?'"]+/, '') : ''
-            const closesQuery = closing && (afterClosing === '' || CJK_PUNCT.test(afterClosing[0]))
+            const closesEmphasis = closing && (afterClosing === '' || CJK_PUNCT.test(afterClosing[0]))
                 && isClosingEmphasis(closing, end + 1 + closing.length)
             if (depth === 0 && (/^(?:[/?#]|(?:[-_][\p{L}\p{N}._-]+)?\.[\p{L}\p{N}]|[-_][\p{L}\p{N}])/u.test(continuation)
-                || (inQuery && (/^(?:$|&[\p{L}\p{N}._~-]+=|[、。，．；：！？　…｡､])/u.test(continuation) || closesQuery)))) {
+                || (inQuery && /^(?:$|&[\p{L}\p{N}._~-]+=|[、。，．；：！？　…｡､])/u.test(continuation))
+                || closesEmphasis)) {
                 i = end
                 continue
             }

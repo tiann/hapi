@@ -91,6 +91,16 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         }
     })
 
+    it.each([
+        ['**', 'strong'], ['__', 'strong'], ['*', 'em'], ['_', 'em'], ['~~', 'del'],
+    ])('preserves balanced path brackets before closing %s markers', (delimiter, tag) => {
+        for (const url of ['https://example.com/releases/build（arm64）', 'http://example.com/releases/build（arm64）']) {
+            expect(render(`${delimiter}${url}${delimiter}，`)).toBe(
+                `<p><${tag}><a href="${encodeURI(url)}">${url}</a></${tag}>，</p>`
+            )
+        }
+    })
+
     it.each(['）', '】'])('preserves a closing %s before sentence punctuation', (bracket) => {
         const url = `https://example.com/路径${bracket}`
         expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
@@ -124,6 +134,14 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
     it.each(['。', '．', '｡'])('preserves hostname separator %s after a combining mark', (separator) => {
         const url = `https://cafe\u0301${separator}com/docs`
         expect(render(`${url}，`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，</p>`)
+    })
+
+    it.each(['。', '．', '｡'])('preserves hostname separator %s after user information', (separator) => {
+        for (const userinfo of ['alice', 'alice:secret', 'alice%40team']) {
+            const url = `ssh://${userinfo}@dev${separator}example.com/repo`
+            const href = `ssh://${userinfo}@dev${encodeURI(separator)}example.com/repo`
+            expect(render(`${url}，`)).toBe(`<p><a href="${href}">${url}</a>，</p>`)
+        }
     })
 
     it.each([
