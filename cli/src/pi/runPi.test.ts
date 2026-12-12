@@ -5,6 +5,7 @@ type LifecycleOptions = { stopKeepAlive: () => void };
 
 const harness = vi.hoisted(() => ({
     transportOptions: null as TransportOptions | null,
+    permissionModeWrites: [] as Array<[string, string]>,
     sent: [] as unknown[],
     throwOnGetCommands: true,
     onError: null as ((error: Error) => void) | null,
@@ -65,6 +66,9 @@ vi.mock('@/ui/logger', () => ({
 
 vi.mock('./hapiExtension', () => ({
     materializePiExtension: vi.fn(async () => '/materialized/hapi-extension.ts'),
+    writePiPermissionModeFile: vi.fn(async (file: string, mode: string) => {
+        harness.permissionModeWrites.push([file, mode]);
+    }),
 }));
 
 vi.mock('@/claude/utils/startHappyServer', () => ({
@@ -210,6 +214,7 @@ describe('Pi command namespaces', () => {
 describe('runPi startup', () => {
     beforeEach(() => {
         harness.transportOptions = null;
+        harness.permissionModeWrites.length = 0;
         harness.sent.length = 0;
         harness.throwOnGetCommands = true;
         harness.onError = null;
@@ -259,6 +264,17 @@ describe('runPi startup', () => {
             HAPI_PI_MCP_URL: 'http://127.0.0.1:45678/',
         });
         expect(harness.happyServerStopCount).toBe(1);
+    });
+
+    it.each([
+        [undefined, 'default'],
+        ['yolo', 'yolo'],
+    ] as const)('publishes launch permission mode %s to the extension as %s', async (permissionMode, expected) => {
+        await runPi({ workingDirectory: '/work', permissionMode });
+
+        const modeFile = harness.transportOptions?.env?.HAPI_PI_PERMISSION_MODE_FILE;
+        expect(modeFile).toMatch(/^\/materialized\/permission-mode-/);
+        expect(harness.permissionModeWrites[0]).toEqual([modeFile, expected]);
     });
 
     it('does not start the peer MCP server when HAPI_DISABLE_PEER_TOOLS is set', async () => {
@@ -749,11 +765,28 @@ describe('Pi abort queue boundary', () => {
         harness.onEvent!({ type: 'response', id: abortCommand.id, command: 'abort', success: true });
 
         await expect(abortPromise).resolves.toEqual({ success: true });
-        expect(harness.session.keepAlive).toHaveBeenLastCalledWith(false, 'remote', undefined);
+        expect(harness.session.keepAlive).toHaveBeenLastCalledWith(false, 'remote', { permissionMode: 'default' });
         await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({
             type: 'prompt', message: 'after abort',
         })));
         expect(harness.sent.some((item) => (item as { type?: string }).type === 'steer')).toBe(false);
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('applies a live permission mode change to the extension and rejects unknown modes', async () => {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
+        await completeHistoryInitialization();
+        const modeFile = harness.transportOptions?.env?.HAPI_PI_PERMISSION_MODE_FILE;
+
+        const setConfig = harness.rpcHandlers.get(RPC_METHODS.SetSessionConfig)!;
+        await expect(setConfig({ permissionMode: 'yolo' })).resolves.toMatchObject({ applied: { permissionMode: 'yolo' } });
+        expect(harness.permissionModeWrites.at(-1)).toEqual([modeFile, 'yolo']);
+        await expect(setConfig({ permissionMode: 'bypassPermissions' })).rejects.toThrow('Invalid permission mode');
+        expect(harness.permissionModeWrites.at(-1)).toEqual([modeFile, 'yolo']);
 
         harness.onError?.(new Error('finish test'));
         await running;

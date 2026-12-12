@@ -28,8 +28,8 @@ const SESSION_CITATION_INSTRUCTION = buildSessionCitationSteerInstruction({
  * Pi's RPC mode does not support HAPI's MCP stdio bridge, but current Pi
  * releases expose built-in MCP support to extensions. This extension registers
  * HAPI's local streamable HTTP MCP server, gates the sensitive peer tools behind
- * the RPC confirmation UI, and injects the same title/citation instructions as
- * the other launchers.
+ * the RPC confirmation UI (skipped in the session's `yolo` permission mode),
+ * and injects the same title/citation instructions as the other launchers.
  *
  * The source is kept as a string (plain JS, no template literals) so it can be
  * materialized to disk at launch time and passed to `pi --extension`, including
@@ -64,6 +64,19 @@ const TITLE_INSTRUCTION = [
 
 const SESSION_CITATION_INSTRUCTION = ${JSON.stringify(SESSION_CITATION_INSTRUCTION)};
 const SESSION_CITATION_DISABLED_INSTRUCTION = ${JSON.stringify(SESSION_CITATION_DISABLED_STEER)};
+
+// The HAPI CLI rewrites this file when the session permission mode changes.
+// Anything other than an explicit 'yolo' (missing, unreadable, unknown) keeps the confirmation.
+async function isYoloPermissionMode() {
+    const modeFile = String(process.env.HAPI_PI_PERMISSION_MODE_FILE || '').trim();
+    if (!modeFile) return false;
+    try {
+        const { readFile } = await import('node:fs/promises');
+        return (await readFile(modeFile, 'utf8')).trim() === 'yolo';
+    } catch (error) {
+        return false;
+    }
+}
 
 export default function hapiPiExtension(pi) {
     const peerToolsDisabled = ['true', '1', 'yes'].includes(
@@ -106,6 +119,7 @@ export default function hapiPiExtension(pi) {
     pi.on('tool_call', async function (event, ctx) {
         const approvalMessage = peerToolsAvailable ? PEER_TOOL_APPROVALS[event.toolName] : undefined;
         if (!approvalMessage) return;
+        if (await isYoloPermissionMode()) return;
 
         let approved = false;
         try {
@@ -379,6 +393,16 @@ function detectImageMime(bytes) {
     return null;
 }
 `;
+
+/**
+ * Publishes the session permission mode for the extension, which reads it on
+ * every peer-tool call so live mode changes apply without restarting Pi.
+ */
+export async function writePiPermissionModeFile(file: string, mode: string): Promise<void> {
+    const temporaryFile = `${file}.${randomUUID()}.tmp`;
+    await writeFile(temporaryFile, mode, 'utf8');
+    await rename(temporaryFile, file);
+}
 
 async function fileExists(path: string): Promise<boolean> {
     try {

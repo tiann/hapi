@@ -40,12 +40,12 @@ describe('agent config descriptors', () => {
         })])
     })
 
-    test('reports Pi permission as managed rather than pretending YOLO applies', () => {
+    test('offers Pi permission modes as a select usable at launch and on a live session', () => {
         const descriptor = getAgentConfigDescriptor('pi')
         expect(descriptor.fields).toContainEqual(expect.objectContaining({
             id: 'permission',
-            kind: 'status',
-            availability: 'managed'
+            kind: 'select',
+            availability: 'both'
         }))
         expect(descriptor.fields).toContainEqual(expect.objectContaining({
             id: 'model',

@@ -54,7 +54,7 @@ to the agent; the other agents ignore them.
 
 | Flag | Description |
 |------|-------------|
-| `--permission-mode <mode>` | Initial permission mode. Allowed values depend on the agent (for example Claude `default`, `acceptEdits`, `auto`, `bypassPermissions`, `plan`). Pi has none. |
+| `--permission-mode <mode>` | Initial permission mode. Allowed values depend on the agent (for example Claude `default`, `acceptEdits`, `auto`, `bypassPermissions`, `plan`). Pi `default`, `yolo` (`yolo` skips the HAPI peer-tool confirmation). |
 | `--yolo` | Shortcut for the agent's auto-approve mode (`bypassPermissions`, `yolo` or `always-proceed`). Ignored when `--permission-mode` is given. |
 | `--model <id>` | Model to start with. |
 | `--effort <level>` | Reasoning effort, where the agent supports it. Codex uses `--model-reasoning-effort`; `hapi dsh` rejects it. |

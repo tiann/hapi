@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { Flavors } from '@hapi/protocol/modes';
 import { logger } from '@/ui/logger';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory';
@@ -13,11 +16,11 @@ import { PiConversationHistory, PiHistoryRestoreError } from './conversationHist
 import { parsePiModels, parsePiCommands, PiRpcTimeoutError, sendPiRpcAndWait, wireTransportEvents } from './loop';
 import { convertPiCompactionUsage } from './piEventConverter';
 import { PiThinkingLevelSchema, SetSessionConfigPayloadSchema, PiCompactResultSchema, PiFullSessionStatsSchema } from './schemas';
-import type { PiImageContent, PiThinkingLevel } from './types';
+import type { PiImageContent, PiPermissionMode, PiThinkingLevel } from './types';
 import { parsePiSpecialCommand, parseLeadingSlashName, type PiSpecialCommand } from './specialCommands';
 import { PiPromptQueue, isPiSpecialQueued, type PiPreparedPrompt } from './promptQueue';
 import { PiSteerDispatcher } from './steerDispatcher';
-import { materializePiExtension } from './hapiExtension';
+import { materializePiExtension, writePiPermissionModeFile } from './hapiExtension';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
@@ -193,6 +196,7 @@ export async function runPi(opts: {
     startingMode?: 'local' | 'remote';
     model?: string;
     effort?: string;
+    permissionMode?: PiPermissionMode;
     resumeSessionId?: string;
     existingSessionId?: string;
     /** Fresh machine-spawn stub (`--hapi-session-id`); adopt via bootstrapSession. */
@@ -246,6 +250,9 @@ export async function runPi(opts: {
     });
 
     const extensionPath = await materializePiExtension();
+    const permissionModeFile = join(dirname(extensionPath), `permission-mode-${process.pid}-${randomUUID()}`);
+    piSession.currentPermissionMode = opts.permissionMode ?? 'default';
+    await writePiPermissionModeFile(permissionModeFile, piSession.currentPermissionMode);
     const peerMcpServer = isPeerToolsDisabled()
         ? null
         : await startHappyServer(apiSession, {
@@ -256,7 +263,7 @@ export async function runPi(opts: {
     if (opts.resumeSessionId) {
         transportArgs.push('--session', opts.resumeSessionId);
     }
-    const transportEnv = { ...process.env };
+    const transportEnv: NodeJS.ProcessEnv = { ...process.env, HAPI_PI_PERMISSION_MODE_FILE: permissionModeFile };
     if (peerMcpServer) {
         transportEnv.HAPI_PI_MCP_URL = peerMcpServer.url;
     } else {
@@ -330,6 +337,7 @@ export async function runPi(opts: {
         steerDispatcher?.stop();
         piSession.cancelReadyGate();
         peerMcpServer?.stop();
+        try { rmSync(permissionModeFile, { force: true }); } catch { /* best effort */ }
         await lifecycle.cleanupAndExit();
     };
 
@@ -789,6 +797,13 @@ export async function runPi(opts: {
             }
             logger.debug(`[pi] SetSessionConfig resolved: model=${requestedModel.modelId}, provider=${requestedModel.provider}`);
         }
+        let requestedPermissionMode: PiPermissionMode | undefined;
+        if (config.permissionMode !== undefined) {
+            if (typeof config.permissionMode !== 'string' || !Flavors.pi.allowsPermissionMode(config.permissionMode)) {
+                throw new Error('Invalid permission mode');
+            }
+            requestedPermissionMode = config.permissionMode;
+        }
         let requestedThinkingLevel: PiThinkingLevel | null | undefined;
         if (config.effort !== undefined) {
             if (config.effort === null) {
@@ -837,6 +852,10 @@ export async function runPi(opts: {
                     await sendPiRpcAndWait(piSession, transport, { type: 'set_thinking_level', level });
                     piSession.currentThinkingLevel = requestedThinkingLevel;
                 }
+                if (requestedPermissionMode !== undefined) {
+                    await writePiPermissionModeFile(permissionModeFile, requestedPermissionMode);
+                    piSession.currentPermissionMode = requestedPermissionMode;
+                }
                 piSession.pushKeepAlive();
 
                 // Return provider-qualified model so the hub persists piSelectedModel.
@@ -850,6 +869,7 @@ export async function runPi(opts: {
                     applied: {
                         model: appliedModel,
                         effort: piSession.currentThinkingLevel,
+                        permissionMode: piSession.currentPermissionMode,
                     },
                 };
             }, { poisonOnError: (error) => error instanceof PiRpcTimeoutError });

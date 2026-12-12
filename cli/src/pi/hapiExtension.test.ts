@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PEER_CONTACT_SUMMARY } from '@hapi/protocol/sessionCitation';
-import { materializePiExtension, PI_EXTENSION_SOURCE } from './hapiExtension';
+import { materializePiExtension, PI_EXTENSION_SOURCE, writePiPermissionModeFile } from './hapiExtension';
 
 describe('pi bundled extension source', () => {
     it('registers a namespaced hapi_change_title tool and applies it via setTitle', () => {
@@ -65,7 +65,7 @@ function loadExtension(options: {
     const load = new Function('Type', 'fs', PI_EXTENSION_SOURCE
         .replace("import { Type } from '@sinclair/typebox';", '')
         .replace('export default function', 'function')
-        .replace("await import('node:fs/promises')", 'fs')
+        .replaceAll("await import('node:fs/promises')", 'fs')
         + '\nreturn hapiPiExtension;');
     load({
         Object: (properties: unknown) => properties,
@@ -201,6 +201,45 @@ describe('pi peer MCP integration', () => {
         expect(await toolCall({ toolName: 'mcp__hapi__inspect_peer', input: {} }, { ui: {} })).toMatchObject({
             block: true,
         });
+    });
+
+    it.each([
+        ['yolo', false],
+        ['default', true],
+        ['unknown', true],
+    ])('permission mode file %s → confirm %s, re-read on every call', async (mode, confirms) => {
+        const modeFile = join(await mkdtemp(join(tmpdir(), 'hapi-pi-mode-')), 'mode');
+        await writePiPermissionModeFile(modeFile, mode);
+        vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
+        vi.stubEnv('HAPI_PI_PERMISSION_MODE_FILE', modeFile);
+        const harness = loadExtension();
+        const toolCall = harness.handlers.get('tool_call')![0];
+        const confirm = vi.fn(async () => true);
+
+        for (const toolName of ['mcp__hapi__inspect_peer', 'mcp__hapi__ping_peer', 'mcp__hapi__spawn_peer']) {
+            expect(await toolCall({ toolName, input: {} }, { ui: { confirm } })).toBeUndefined();
+        }
+        expect(confirm).toHaveBeenCalledTimes(confirms ? 3 : 0);
+
+        // A live mode change applies to the next call without reloading Pi.
+        await writePiPermissionModeFile(modeFile, mode === 'yolo' ? 'default' : 'yolo');
+        confirm.mockClear();
+        await toolCall({ toolName: 'mcp__hapi__ping_peer', input: {} }, { ui: { confirm } });
+        expect(confirm).toHaveBeenCalledTimes(mode === 'yolo' ? 1 : 0);
+    });
+
+    it.each([
+        ['unset', undefined],
+        ['missing', '/nonexistent/hapi-pi-mode'],
+    ])('confirms when the permission mode file is %s', async (_label, modeFile) => {
+        vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
+        vi.stubEnv('HAPI_PI_PERMISSION_MODE_FILE', modeFile ?? '');
+        const harness = loadExtension();
+        const toolCall = harness.handlers.get('tool_call')![0];
+        const confirm = vi.fn(async () => false);
+
+        expect(await toolCall({ toolName: 'mcp__hapi__spawn_peer', input: {} }, { ui: { confirm } })).toMatchObject({ block: true });
+        expect(confirm).toHaveBeenCalledTimes(1);
     });
 
     it('does not gate peer tools when MCP registration did not succeed', async () => {
@@ -417,7 +456,7 @@ function loadImageTool(fileSystem: unknown = fs) {
     const load = new Function('Type', 'fs', PI_EXTENSION_SOURCE
         .replace("import { Type } from '@sinclair/typebox';", '')
         .replace('export default function', 'function')
-        .replace("await import('node:fs/promises')", 'fs')
+        .replaceAll("await import('node:fs/promises')", 'fs')
         + '\nreturn hapiPiExtension;');
     const registerTool = vi.fn();
     load({
