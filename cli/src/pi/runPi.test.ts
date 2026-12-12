@@ -592,7 +592,8 @@ describe('Pi abort queue boundary', () => {
         await running;
     });
 
-    it('defers ready past a built-in command queued behind the turn', async () => {
+    // Settle a task with a built-in command queued behind it; resolves once the command's RPC is sent.
+    async function settleTaskBefore(command: '/session' | '/compact', rpc: 'get_session_stats' | 'compact') {
         const running = runPi({ workingDirectory: '/work' });
         await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
         harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
@@ -602,13 +603,13 @@ describe('Pi abort queue boundary', () => {
         const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: unknown, localId: string) => void;
         onUserMessage({ role: 'user', content: { type: 'text', text: 'task' } }, 'task-id');
         await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'task' })));
-        onUserMessage({ role: 'user', content: { type: 'text', text: '/session' } }, 'session-id');
-        let getCommands: { id?: string } | undefined;
-        await vi.waitFor(() => {
-            getCommands = harness.sent.find((item) => (item as { type?: string; id?: string }).type === 'get_commands' && (item as { id?: string }).id) as { id?: string };
-            expect(getCommands).toBeDefined();
+        onUserMessage({ role: 'user', content: { type: 'text', text: command } }, 'command-id');
+        const getCommands = await vi.waitFor(() => {
+            const found = harness.sent.find((item) => (item as { type?: string; id?: string }).type === 'get_commands' && (item as { id?: string }).id) as { id: string } | undefined;
+            expect(found).toBeDefined();
+            return found!;
         });
-        harness.onEvent!({ type: 'response', id: getCommands!.id, command: 'get_commands', success: true, data: { commands: [] } });
+        harness.onEvent!({ type: 'response', id: getCommands.id, command: 'get_commands', success: true, data: { commands: [] } });
         await new Promise((resolve) => setTimeout(resolve, 0));
         const prompt = harness.sent.find((item) => (item as { type?: string }).type === 'prompt') as { id: string };
         harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: true });
@@ -616,12 +617,55 @@ describe('Pi abort queue boundary', () => {
         harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
         harness.onEvent!({ type: 'agent_settled' });
         await answerEntries();
-        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'get_session_stats' })));
+        const sentRpc = await vi.waitFor(() => {
+            const found = harness.sent.find((item) => (item as { type?: string }).type === rpc) as { id: string } | undefined;
+            expect(found).toBeDefined();
+            return found!;
+        });
+        expect(readyCount()).toBe(0);
+        return { running, answerEntries, rpcId: sentRpc.id };
+    }
+
+    it('defers ready past a built-in command queued behind the turn', async () => {
+        const { running, rpcId } = await settleTaskBefore('/session', 'get_session_stats');
+        harness.onEvent!({ type: 'response', id: rpcId, command: 'get_session_stats', success: true, data: { totalMessages: 1 } });
+        await vi.waitFor(() => expect(readyCount()).toBe(1));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('posts the deferred ready when Stop interrupts a trailing /compact that finishes first', async () => {
+        const { running, rpcId } = await settleTaskBefore('/compact', 'compact');
+        const abortPromise = harness.rpcHandlers.get(RPC_METHODS.Abort)!({});
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'abort' })));
+        harness.onEvent!({ type: 'response', id: rpcId, command: 'compact', success: false, error: 'Compaction cancelled' });
+        await new Promise((resolve) => setTimeout(resolve, 0));
         expect(readyCount()).toBe(0);
 
-        const stats = harness.sent.find((item) => (item as { type?: string }).type === 'get_session_stats') as { id: string };
-        harness.onEvent!({ type: 'response', id: stats.id, command: 'get_session_stats', success: true, data: { totalMessages: 1 } });
+        const abortRpc = harness.sent.find((item) => (item as { type?: string }).type === 'abort') as { id: string };
+        harness.onEvent!({ type: 'response', id: abortRpc.id, command: 'abort', success: true });
+        await abortPromise;
         await vi.waitFor(() => expect(readyCount()).toBe(1));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('leaves ready to an autonomous lifecycle still awaiting its settlement', async () => {
+        const { running, answerEntries, rpcId } = await settleTaskBefore('/session', 'get_session_stats');
+        harness.onEvent!({ type: 'agent_start' });
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        // /session finishes while the autonomous settlement's history sync is in flight.
+        harness.onEvent!({ type: 'response', id: rpcId, command: 'get_session_stats', success: true, data: { totalMessages: 1 } });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(readyCount()).toBe(0);
+
+        await answerEntries();
+        await vi.waitFor(() => expect(readyCount()).toBe(1));
+        await answerEntries();
+        expect(readyCount()).toBe(1);
 
         harness.onError?.(new Error('finish test'));
         await running;

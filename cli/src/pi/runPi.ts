@@ -535,6 +535,9 @@ export async function runPi(opts: {
             || promptCommandInFlight
             || piSpecialCommandInFlight
             || abortInFlight
+            // A native lifecycle (e.g. autonomous) awaiting its settlement
+            // callback will post its own ready.
+            || agentLifecycleStarted
             || piSession.piIsStreaming
             || promptQueue.size > 0
             || preparingLocalIds.size > 0
@@ -1313,6 +1316,9 @@ export async function runPi(opts: {
                 .finally(() => {
                     abortInFlight = false;
                     abortPromise = null;
+                    // The compact's own finalizer may have pumped while this
+                    // barrier was still up.
+                    pumpPromptQueue();
                 });
             return await abortPromise;
         }
