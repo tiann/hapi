@@ -411,6 +411,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly reactiveTimings: AgyReactiveTimingConfig;
     private happyServer: HapiMcpBridge['server'] | null = null;
     private bridgeState: { calls: Map<object, AgyTurn | null>; requests: AbortController } | null = null;
+    private wakeOnBridgeIdle: (() => void) | null = null;
     private bridgeCallSequence = 0;
     private stoppedBackendRetirement: Promise<boolean> | null = null;
     private exposedHapiMcpTools: readonly HapiMcpToolName[] = getDefaultAgyHapiMcpTools();
@@ -693,7 +694,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const owner = this.bridgeApprovalOwner();
                 if (context.onSettled) {
                     bridge.calls.set(context, owner);
-                    context.onSettled(() => bridge.calls.delete(context));
+                    context.onSettled(() => {
+                        bridge.calls.delete(context);
+                        if (bridge === this.bridgeState && !this.hasBridgeActivity()) this.wakeOnBridgeIdle?.();
+                    });
                 }
                 const result = await this.authorizeHapiMcpTool(toolName, args, context, owner);
                 return bridge === this.bridgeState || !result.approved
@@ -947,9 +951,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    private waitWakeupTick(acpSessionId: string, delayMs: number, signal: AbortSignal): Promise<void> {
+    private waitWakeupTick(acpSessionId: string, delayMs: number, signal: AbortSignal, waitForBridge = false): Promise<void> {
         return new Promise((resolve) => {
-            if (signal.aborted) {
+            const queue = this.session.queue;
+            if (signal.aborted || queue.isClosed() || queue.size() > 0) {
                 resolve();
                 return;
             }
@@ -961,15 +966,24 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 clearTimeout(timer);
                 watcher?.close();
                 signal.removeEventListener('abort', finish);
+                if (this.wakeOnBridgeIdle === finish) {
+                    this.wakeOnBridgeIdle = null;
+                    queue.setOnMessage(null);
+                }
                 resolve();
             };
             const timer = setTimeout(finish, delayMs);
             timer.unref?.();
             signal.addEventListener('abort', finish, { once: true });
+            if (waitForBridge) {
+                this.wakeOnBridgeIdle = finish;
+                queue.setOnMessage(finish);
+            }
             const paths = agyTranscriptPaths(this.brainDir, acpSessionId);
             if (paths) {
                 try {
                     watcher = watch(paths.logsDir, finish);
+                    watcher.once('error', finish);
                     watcher.unref?.();
                 } catch {
                     watcher = null;
@@ -1253,8 +1267,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
 
                 if (this.hasBridgeActivity()) {
-                    lastProgressAtMs = nowMs;
-                    await this.waitWakeupTick(acpSessionId, pollIntervalMs, abortController.signal);
+                    await this.waitWakeupTick(acpSessionId, 1_000, abortController.signal, true);
+                    lastProgressAtMs = Date.now();
                     continue;
                 }
 

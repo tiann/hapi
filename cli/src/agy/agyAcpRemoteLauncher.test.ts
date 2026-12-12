@@ -21,6 +21,7 @@ import agySteeredTurn from '@/agent/backends/acp/__fixtures__/agy-steered-turn.j
 import { probeAgySignIn } from '@/modules/common/agyModels';
 import { AgySession } from './session';
 import * as agyNativeTitle from './agyNativeTitle';
+import * as reactiveWakeup from './agyReactiveWakeup';
 import { RemoteLauncherBase, type RemoteLauncherTerminalHandlers } from '@/modules/common/remote/RemoteLauncherBase';
 import type { AgyMode } from './types';
 import {
@@ -4522,8 +4523,47 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         }
     });
 
+    it.each(['new message', 'Stop'])('interrupts an idle wakeup approval immediately on %s', async (action) => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-approval-interrupt-'));
+        const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const replacement = new FakeAgyBackend();
+        const { run } = launch(session, [backend, replacement], { brainDir, reactivePollMs: 10 });
+        const inspections = vi.spyOn(reactiveWakeup, 'inspectAgyReactiveSteps');
+        let finish!: () => void;
+        try {
+            await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+            const { authorizeToolCall } = mcpBridgeHarness.calls[0]!.options as { authorizeToolCall: HapiMcpToolAuthorizer };
+            const approval = authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-w' }, {
+                onSettled: (callback) => { finish = callback; }
+            });
+            writeFileSync(join(logsDir, 'transcript.jsonl'),
+                JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE' }) + '\n');
+            await vi.waitFor(() => expect(inspections.mock.calls.length).toBeGreaterThanOrEqual(2));
+            if (action === 'new message') {
+                queue.push('next prompt', REVIEW, 'next');
+                await vi.waitFor(() => expect(backend.prompts).toHaveLength(1), { timeout: 500 });
+                expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['next']);
+            } else {
+                await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
+                await vi.waitFor(() => expect(replacement.resumeCalls).toEqual(['agy-conv-new']), { timeout: 500 });
+                expect(backend.prompts).toHaveLength(0);
+            }
+            await expect(approval).resolves.toMatchObject({ approved: false });
+        } finally {
+            finish?.();
+            inspections.mockRestore();
+            queue.close();
+            await run;
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
+
     it('defers ACP wakeup reattachment through bridge approval and handler settlement past toolParkMs', async () => {
         const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-bridge-wakeup-'));
+        const inspections = vi.spyOn(reactiveWakeup, 'inspectAgyReactiveSteps');
         try {
             const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
             mkdirSync(logsDir, { recursive: true });
@@ -4561,7 +4601,10 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
 
             // Wait well beyond reactiveToolParkMs (30ms): no internal ACP prompt should be sent,
             // and the bridge approval card must remain open and actionable.
+            await vi.waitFor(() => expect(inspections.mock.calls.length).toBeGreaterThanOrEqual(2));
+            inspections.mockClear();
             await new Promise((resolve) => setTimeout(resolve, 120));
+            const scansWhilePending = inspections.mock.calls.length;
             expect(backend.prompts).toHaveLength(0);
             expect(latestPendingBridgeIds()).toHaveLength(1);
 
@@ -4571,7 +4614,11 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             expect(latestPendingBridgeIds()).toEqual([]);
             await new Promise((resolve) => setTimeout(resolve, 120));
             expect(backend.prompts).toHaveLength(0);
+            const scansBeforeSettlement = inspections.mock.calls.length;
             finish();
+            await vi.waitFor(() => expect(inspections.mock.calls.length).toBeGreaterThan(scansBeforeSettlement), {
+                interval: 5, timeout: 500
+            });
 
             // Finish the wakeup transcript cleanly so runReactiveWakeup exits before queue closes.
             writeFileSync(transcriptPath, [
@@ -4590,7 +4637,10 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
 
             queue.close();
             await run;
+            expect(scansWhilePending).toBeLessThanOrEqual(1);
+            expect(scansBeforeSettlement).toBeLessThanOrEqual(2);
         } finally {
+            inspections.mockRestore();
             rmSync(brainDir, { recursive: true, force: true });
         }
     });

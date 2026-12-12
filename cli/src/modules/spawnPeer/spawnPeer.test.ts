@@ -125,6 +125,31 @@ describe('resolveSpawnPeerDirectory', () => {
 })
 
 describe('spawn cancellation', () => {
+    it('keeps the child and reports an unsent remit when Stop interrupts the readiness GET', async () => {
+        const controller = new AbortController()
+        const post = vi.fn(async (url: string) => {
+            if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+            if (url.endsWith('/spawn')) return { status: 200, data: { type: 'success', sessionId: SESSION_ID } }
+            throw new Error(`unexpected POST ${url}`)
+        })
+        const get = vi.fn(async (_url: string, config: { signal?: AbortSignal }) => {
+            if (get.mock.calls.length === 1) {
+                return { status: 200, data: { session: { id: SESSION_ID, active: false } } }
+            }
+            controller.abort()
+            if (config.signal?.aborted) throw new Error('HTTP request cancelled')
+            return { status: 200, data: { session: { id: SESSION_ID, active: true } } }
+        })
+        await expect(spawnPeer({
+            directory: '/tmp/project', message: 'work', machineId: MACHINE_ID,
+            localMachineId: 'other', accessToken: 'tok', apiUrl: 'http://hub.test',
+            hubPeerSpawnDefaults: null, http: { get, post } as never, signal: controller.signal
+        })).rejects.toMatchObject({ child: { sessionId: SESSION_ID, remit: 'not-sent' } })
+        expect(get.mock.calls[1]![1].signal).toBe(controller.signal)
+        expect(get).toHaveBeenCalledTimes(2)
+        expect(post.mock.calls.some(([url]) => url.endsWith('/messages'))).toBe(false)
+    })
+
     it('keeps the child ID and skips rename and remit when cancelled during spawn', async () => {
         const controller = new AbortController()
         let release!: () => void

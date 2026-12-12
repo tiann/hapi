@@ -75,6 +75,33 @@ describe('pingPeer', () => {
         sleepCalls = []
     })
 
+    it.each(['new peer', 'resume', 'Pi'])('stops the %s readiness delay before another GET or message', async (stage) => {
+        const controller = new AbortController()
+        const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
+        const expectedReads = stage === 'new peer' ? 2 : 3
+        const post = vi.fn(async (url: string) => {
+            if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+            if (url.endsWith('/resume')) return { status: 200, data: { type: 'success' } }
+            throw new Error(`unexpected POST ${url}`)
+        })
+        const get = vi.fn(async () => ({
+            status: 200,
+            data: { session: { id: sessionId, active: stage === 'Pi', metadata: { flavor: stage === 'Pi' ? 'pi' : 'agy' } } }
+        }))
+        const settled = vi.fn()
+        const run = pingPeer({
+            sessionId, message: 'work', apiUrl: 'http://hub.test', accessToken: 'tok',
+            http: { get, post } as never, signal: controller.signal, wake: true,
+            waitForInitialActive: stage === 'new peer', waitActiveSecs: 1
+        }).catch(settled)
+        await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(expectedReads))
+        controller.abort()
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(controller.signal.reason), { timeout: 500 })
+        await run
+        expect(get).toHaveBeenCalledTimes(expectedReads)
+        expect(post).toHaveBeenCalledTimes(stage === 'resume' ? 2 : 1)
+    })
+
     it('does not send a message when cancelled during peer lookup', async () => {
         const controller = new AbortController()
         let releaseLookup!: () => void

@@ -21,7 +21,7 @@ import {
 } from '@hapi/protocol'
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import { configuration } from '@/configuration'
-import { isPeerPostPreflightRejection, isPeerToolsDisabled } from '@/modules/common/peerTools'
+import { isPeerPostPreflightRejection, isPeerToolsDisabled, waitForPeerPoll } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { PeerDeliveryModeSchema, type PeerDeliveryMode } from './deliveryMode'
@@ -208,13 +208,16 @@ function authFailedMessage(apiUrl: string, detail: string): string {
 export async function exchangeJwt(
     apiUrl: string,
     accessToken: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    signal?: AbortSignal
 ): Promise<string> {
+    signal?.throwIfAborted()
     try {
         const response = await http.post(
             `${apiUrl}/api/auth`,
             { accessToken },
             {
+                signal,
                 headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
                 timeout: 10_000,
                 validateStatus: () => true
@@ -229,6 +232,7 @@ export async function exchangeJwt(
         }
         return token
     } catch (error) {
+        signal?.throwIfAborted()
         if (error instanceof PingPeerError) {
             throw error
         }
@@ -278,8 +282,9 @@ async function listSessions(
     apiUrl: string,
     jwt: string,
     http: AxiosInstance,
-    options: { limit?: number; order?: 'updatedAt'; activeOnly?: boolean } = {}
+    options: { limit?: number; order?: 'updatedAt'; activeOnly?: boolean; signal?: AbortSignal } = {}
 ): Promise<PingPeerSessionSummary[]> {
+    options.signal?.throwIfAborted()
     const params: Record<string, string | number> = {}
     if (options.limit !== undefined) {
         params.limit = options.limit
@@ -293,6 +298,7 @@ async function listSessions(
     const response = await http.get(
         `${apiUrl}/api/sessions`,
         {
+            signal: options.signal,
             headers: authHeaders(jwt),
             // Omit params when unbounded so ping/inspect keep full-namespace resolution.
             ...(Object.keys(params).length > 0 ? { params } : {}),
@@ -325,16 +331,23 @@ async function getSession(
     apiUrl: string,
     jwt: string,
     sessionId: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    signal?: AbortSignal
 ): Promise<PingPeerSessionSummary> {
+    signal?.throwIfAborted()
     const response = await http.get(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
         {
+            signal,
             headers: authHeaders(jwt),
             timeout: 10_000,
             validateStatus: () => true
         }
-    )
+    ).catch((error: unknown) => {
+        signal?.throwIfAborted()
+        throw error
+    })
+    signal?.throwIfAborted()
     if (response.status < 200 || response.status >= 300 || !response.data?.session) {
         const detail = typeof response.data?.error === 'string'
             ? response.data.error
@@ -376,57 +389,36 @@ async function resumeSession(
     throw new PingPeerError('resume_failed', `resume failed: ${detail}; no message sent`)
 }
 
-async function waitUntilActive(
-    apiUrl: string,
-    jwt: string,
-    sessionId: string,
+async function waitForPeerReadiness(
+    stage: 'active' | 'pi',
+    readSession: () => Promise<PingPeerSessionSummary>,
     waitActiveSecs: number,
-    http: AxiosInstance,
-    sleep: (ms: number) => Promise<void>,
-    now: () => number,
-    onProgress?: (message: string) => void
+    options: PingPeerOptions
 ): Promise<void> {
+    const { now = Date.now, onProgress, signal } = options
     const deadline = now() + waitActiveSecs * 1000
-    onProgress?.(`waiting up to ${waitActiveSecs}s for active state...`)
+    onProgress?.(stage === 'active'
+        ? `waiting up to ${waitActiveSecs}s for active state...`
+        : `flavor=pi - waiting up to ${waitActiveSecs}s for metadata.piSessionId...`)
     while (now() < deadline) {
-        const session = await getSession(apiUrl, jwt, sessionId, http)
-        if (session.active) {
-            return
+        const session = await readSession()
+        if (stage === 'active') {
+            if (session.active) return
+        } else {
+            const piSessionId = session.metadata?.piSessionId
+            if (typeof piSessionId === 'string' && piSessionId.length > 0) {
+                onProgress?.(`piSessionId=${piSessionId}`)
+                return
+            }
         }
-        await sleep(POLL_ACTIVE_MS)
+        await waitForPeerPoll(stage === 'active' ? POLL_ACTIVE_MS : POLL_PI_READY_MS, options)
+        signal?.throwIfAborted()
     }
     throw new PingPeerError(
         'timeout',
-        `session did not become active within ${waitActiveSecs}s; runner may have failed to spawn; no message sent`
-    )
-}
-
-async function waitForPiReady(
-    apiUrl: string,
-    jwt: string,
-    sessionId: string,
-    waitActiveSecs: number,
-    http: AxiosInstance,
-    sleep: (ms: number) => Promise<void>,
-    now: () => number,
-    onProgress?: (message: string) => void
-): Promise<void> {
-    // active can precede piSessionId (tiann/hapi#1143). Instant /messages before
-    // get_state settles wedges (Prompt accepted / agent_start / silence).
-    onProgress?.(`flavor=pi - waiting up to ${waitActiveSecs}s for metadata.piSessionId...`)
-    const deadline = now() + waitActiveSecs * 1000
-    while (now() < deadline) {
-        const session = await getSession(apiUrl, jwt, sessionId, http)
-        const piSessionId = session.metadata?.piSessionId
-        if (typeof piSessionId === 'string' && piSessionId.length > 0) {
-            onProgress?.(`piSessionId=${piSessionId}`)
-            return
-        }
-        await sleep(POLL_PI_READY_MS)
-    }
-    throw new PingPeerError(
-        'timeout',
-        `piSessionId never appeared within ${waitActiveSecs}s; refusing to send (would likely wedge - see #1143)`
+        stage === 'active'
+            ? `session did not become active within ${waitActiveSecs}s; runner may have failed to spawn; no message sent`
+            : `piSessionId never appeared within ${waitActiveSecs}s; refusing to send (would likely wedge - see #1143)`
     )
 }
 
@@ -745,20 +737,19 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
     const apiUrl = resolveApiUrl(options.apiUrl)
     const accessToken = resolveAccessToken(options.accessToken)
     const http = options.http ?? axios
-    const sleep = options.sleep ?? defaultSleep
-    const now = options.now ?? Date.now
-    const onProgress = options.onProgress
+    const { onProgress, signal } = options
 
-    const jwt = await exchangeJwt(apiUrl, accessToken, http)
+    const jwt = await exchangeJwt(apiUrl, accessToken, http, signal)
     const matched = knownSessionId
-        ? await getSession(apiUrl, jwt, knownSessionId, http)
-        : resolveSessionByPrefix(await listSessions(apiUrl, jwt, http), prefix)
+        ? await getSession(apiUrl, jwt, knownSessionId, http, signal)
+        : resolveSessionByPrefix(await listSessions(apiUrl, jwt, http, { signal }), prefix)
+    const readSession = () => getSession(apiUrl, jwt, matched.id, http, signal)
     const name = resolvePeerSessionLabel(matched)
     onProgress?.(`resolved ${matched.id}  active=${matched.active}  name="${name}"`)
 
     let resumed = false
     const ensureActive = async (progressMessage: string): Promise<PingPeerSessionSummary> => {
-        const session = await getSession(apiUrl, jwt, matched.id, http)
+        const session = await readSession()
         if (session.active) {
             return session
         }
@@ -777,9 +768,9 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
         options.signal?.throwIfAborted()
         await resumeSession(apiUrl, jwt, matched.id, http)
         resumed = true
-        await waitUntilActive(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
+        await waitForPeerReadiness('active', readSession, waitActiveSecs, options)
         onProgress?.('session active')
-        return getSession(apiUrl, jwt, matched.id, http)
+        return readSession()
     }
 
     // Prefer the list snapshot for the first resume decision, then re-check before
@@ -787,7 +778,7 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
     if (!matched.active) {
         if (options.waitForInitialActive) {
             onProgress?.('waiting for newly spawned session to become active...')
-            await waitUntilActive(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
+            await waitForPeerReadiness('active', readSession, waitActiveSecs, options)
             onProgress?.('session active')
         } else {
             await ensureActive('requesting resume...')
@@ -796,12 +787,12 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
 
     let live = await ensureActive('session went inactive before send; requesting resume...')
     if (live.metadata?.flavor === 'pi') {
-        await waitForPiReady(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
+        await waitForPeerReadiness('pi', readSession, waitActiveSecs, options)
         const beforePiResume = resumed
         live = await ensureActive('session went inactive before send; requesting resume...')
         if (resumed && !beforePiResume && live.metadata?.flavor === 'pi') {
             // Fresh agent after mid-wait resume: wait for piSessionId again (#1143).
-            await waitForPiReady(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
+            await waitForPeerReadiness('pi', readSession, waitActiveSecs, options)
             live = await ensureActive('session went inactive before send; requesting resume...')
         }
     }

@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 /**
  * Kill switch for the peer-session MCP tools (`list_peers` / `inspect_peer` /
  * `ping_peer` / `spawn_peer`).
@@ -20,4 +22,17 @@ export function isPeerToolsDisabled(env: NodeJS.ProcessEnv = process.env): boole
 
 export function isPeerPostPreflightRejection(status: number): boolean {
     return [400, 401, 403, 404, 409].includes(status);
+}
+
+export async function waitForPeerPoll(
+    ms: number,
+    { signal, sleep }: { signal?: AbortSignal; sleep?: (ms: number) => Promise<void> }
+): Promise<void> {
+    if (signal?.aborted) return;
+    if (sleep) return sleep(ms);
+    try {
+        await delay(ms, undefined, { signal });
+    } catch (error) {
+        if (!signal?.aborted) throw error;
+    }
 }

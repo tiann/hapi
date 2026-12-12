@@ -34,7 +34,7 @@ import {
     type PeerParentIdentity,
 } from '@hapi/protocol/peerParentStamp'
 import { configuration } from '@/configuration'
-import { isPeerPostPreflightRejection, isPeerToolsDisabled } from '@/modules/common/peerTools'
+import { isPeerPostPreflightRejection, isPeerToolsDisabled, waitForPeerPoll } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
@@ -148,10 +148,6 @@ const AUTH_RECOVERY_HINT =
     'On a remote runner, set HAPI_API_URL to the runner hub, and set CLI_API_TOKEN ' +
     'or run `hapi auth login` to save the token. Inside a HAPI session prefer MCP ' +
     '`spawn_peer`, which uses the session CLI credentials.'
-
-function defaultSleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms))
-}
 
 /** Resolve parent identity from in-session env when callers omit `parent`. */
 export function parentIdentityFromEnv(
@@ -556,7 +552,6 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     const apiUrl = resolveApiUrl(options.apiUrl)
     const accessToken = resolveAccessToken(options.accessToken)
     const http = options.http ?? axios
-    const sleep = options.sleep ?? defaultSleep
     const now = options.now ?? Date.now
 
     const settings = await readSettings()
@@ -732,7 +727,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             apiUrl,
             accessToken,
             http,
-            sleep,
+            sleep: options.sleep,
             now,
             onProgress,
             signal: options.signal
@@ -765,7 +760,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         if (options.signal?.aborted || now() >= deadline) {
             break
         }
-        await sleep(POLL_VERIFY_MS)
+        await waitForPeerPoll(POLL_VERIFY_MS, options)
     }
 
     if (lastVerify !== 'absent') {
