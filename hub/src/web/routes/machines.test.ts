@@ -456,6 +456,51 @@ describe('machines routes', () => {
     })
 
 
+    it('accepts explicit DSH spawn-only modes and preserves its omitted-mode boolean path', async () => {
+        const machine = createMachine()
+        const spawnSession = mock(async (..._args: unknown[]) => ({ type: 'success' as const, sessionId: 'session-1' }))
+        const engine = {
+            getMachine: () => machine,
+            getMachineByNamespace: () => machine,
+            spawnSession
+        } as unknown as Partial<SyncEngine>
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+        app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
+            getPeerSpawnDefaults: () => ({ agent: 'dsh', permissionMode: 'read-only' })
+        }))
+
+        const spawn = (body: Record<string, unknown>) => app.request('/api/machines/machine-1/spawn', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ directory: '/tmp/project', ...body })
+        })
+
+        for (const agent of ['dsh', undefined]) {
+            for (const permissionMode of ['read-only', 'default']) {
+                expect((await spawn({ agent, permissionMode, yolo: true })).status).toBe(200)
+                const args = spawnSession.mock.calls.at(-1)!
+                expect(args[2]).toBe('dsh')
+                expect(args[10]).toBe(permissionMode)
+            }
+        }
+
+        const accepted = spawnSession.mock.calls.length
+        for (const permissionMode of ['yolo', 'safe-yolo', 'bypassPermissions', 'plan']) {
+            const response = await spawn({ permissionMode })
+            expect(response.status).toBe(400)
+            expect(await response.json()).toMatchObject({ code: 'invalid_permission_mode' })
+        }
+        expect(spawnSession).toHaveBeenCalledTimes(accepted)
+
+        for (const yolo of [undefined, false, true]) {
+            expect((await spawn({ yolo })).status).toBe(200)
+            const args = spawnSession.mock.calls.at(-1)!
+            expect(args[5]).toBe(yolo)
+            expect(args[10]).toBeUndefined()
+        }
+    })
+
     it('rejects incompatible explicit permissionMode for the resolved agent', async () => {
         const machine = createMachine()
         const engine = {
