@@ -1312,7 +1312,7 @@ export default {
   'settings.voice.credentials.cleared': 'hub の設定から削除しました。',
   'settings.voice.credentials.saveFailed': '認証情報を保存できませんでした。',
   'settings.voice.credentials.endpointIncomplete': 'ローカルエンドポイントが不完全です。不足: {fields}。',
-  'settings.voice.credentials.baseUrlInvalid': 'ベース URL は http:// または https:// で始まる絶対 URL にしてください。',
+  'settings.voice.credentials.baseUrlInvalid': 'ベース URL は http:// または https:// で始まる絶対 URL にしてください。クエリ文字列（?）やフラグメント（#）は含められません。',
   'settings.voice.credentials.configuredAs': '{source} 経由で設定済み：{hint}',
   'settings.voice.credentials.source.env': '環境変数',
   'settings.voice.credentials.source.settings': '設定',

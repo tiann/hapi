@@ -1411,7 +1411,7 @@ export default {
   'settings.voice.credentials.cleared': '已从 Hub 设置中清除。',
   'settings.voice.credentials.saveFailed': '无法保存凭据。',
   'settings.voice.credentials.endpointIncomplete': '本地端点不完整，缺少：{fields}。',
-  'settings.voice.credentials.baseUrlInvalid': '基础 URL 必须是以 http:// 或 https:// 开头的完整地址。',
+  'settings.voice.credentials.baseUrlInvalid': '基础 URL 必须是以 http:// 或 https:// 开头的完整地址，且不能包含查询字符串（?）或片段（#）。',
   'settings.voice.credentials.configuredAs': '已通过 {source} 配置：{hint}',
   'settings.voice.credentials.source.env': '环境变量',
   'settings.voice.credentials.source.settings': '设置',

@@ -64,6 +64,8 @@ function statusForProvider(
 function isAbsoluteHttpUrl(value: string): boolean {
     try {
         const url = new URL(value)
+        // The hub appends /audio/transcriptions to the raw URL, so a query or fragment would absorb it.
+        if (url.search || url.hash || value.includes('?') || value.includes('#')) return false
         return url.protocol === 'http:' || url.protocol === 'https:'
     } catch {
         return false

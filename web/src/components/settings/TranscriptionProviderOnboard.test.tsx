@@ -111,7 +111,24 @@ describe('TranscriptionProviderOnboard', () => {
         fireEvent.change(baseUrl, { target: { value: '127.0.0.1:8000/v1' } })
         fireEvent.change(screen.getByPlaceholderText('whisper-large-v3'), { target: { value: 'whisper-large-v3' } })
         await clickSave()
-        expect(await screen.findByText('Base URL must be an absolute http:// or https:// address.')).toBeTruthy()
+        expect(await screen.findByText('Base URL must be an absolute http:// or https:// address without a query string or fragment.')).toBeTruthy()
+        expect(screen.queryByText('Saved. Provider list updated.')).toBeNull()
+        expect(update).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['a query string', 'https://stt.example.com/v1?version=1'],
+        ['a fragment', 'https://stt.example.com/v1#frag'],
+        ['a bare trailing ?', 'https://stt.example.com/v1?'],
+        ['a bare trailing #', 'https://stt.example.com/v1#'],
+    ])('rejects a base URL with %s inline and does not call the hub', async (_name, value) => {
+        const update = setup(fresh())
+        const baseUrl = screen.getByPlaceholderText('http://127.0.0.1:8000/v1') as HTMLInputElement
+        await waitFor(() => expect(baseUrl.disabled).toBe(false))
+        fireEvent.change(baseUrl, { target: { value } })
+        fireEvent.change(screen.getByPlaceholderText('whisper-large-v3'), { target: { value: 'whisper-large-v3' } })
+        await clickSave()
+        expect(await screen.findByText('Base URL must be an absolute http:// or https:// address without a query string or fragment.')).toBeTruthy()
         expect(screen.queryByText('Saved. Provider list updated.')).toBeNull()
         expect(update).not.toHaveBeenCalled()
     })
