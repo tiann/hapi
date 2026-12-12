@@ -4,6 +4,7 @@ import { getBuiltinSlashCommands } from '@hapi/protocol/slashCommands'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { hashObject } from '@/utils/deterministicJson'
 import { AcpEmptyLoadResultError, AcpSdkBackend } from '@/agent/backends/acp'
+import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport'
 import type { AgentMessage, PermissionRequest, PermissionResponse } from '@/agent/types'
 import { createHermesBackend } from './utils/hermesBackend'
 import { HermesRemoteLauncher } from './hermesRemoteLauncher'
@@ -147,6 +148,16 @@ function createFakeSession(opts: {
         getAgentState: () => agentState
     }
     return session
+}
+
+function holdPrompt(backend: ReturnType<typeof createFakeBackend>) {
+    const answer = Promise.withResolvers<boolean>()
+    backend.prompt.mockImplementationOnce(async (_id, _content, _update, options) => {
+        if (!options?.shouldSend?.()) return false
+        options.timing?.onSent?.()
+        return answer.promise
+    })
+    return answer
 }
 
 describe('HermesRemoteLauncher', () => {
@@ -320,7 +331,7 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
-    it('keeps the selected model and retries an unsent turn when the child exits during a switch', async () => {
+    it.each(['exit', 'timeout'])('keeps the selected model and retries an unsent turn after a model switch %s', async failure => {
         const session = createFakeSession()
         const onModelRollback = vi.fn()
         const running = new HermesRemoteLauncher(session as unknown as HermesSession, { onModelRollback }).launch()
@@ -328,6 +339,7 @@ describe('HermesRemoteLauncher', () => {
             await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
             const backend = backendMockState.instances[0]
             backend.setModel.mockImplementationOnce(async () => {
+                if (failure === 'timeout') throw Object.assign(new Error('timed out'), { [ACP_INDETERMINATE_SYMBOL]: true })
                 backend.markDead()
                 throw new Error('child exited')
             })
@@ -337,10 +349,34 @@ describe('HermesRemoteLauncher', () => {
             expect(backend.prompt).not.toHaveBeenCalled()
             await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['retry']), { timeout: 3000 })
             const recovered = backendMockState.instances[1]
+            expect(backend.disconnect).toHaveBeenCalledOnce()
             expect(recovered.setModel).toHaveBeenCalledWith('hermes-new-1', 'new', { flavor: 'hermes' })
             expect(recovered.prompt).toHaveBeenCalledOnce()
             expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce()
             expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
+        } finally {
+            await session.kill()
+            await running
+        }
+    })
+
+    it('keeps a failed image-only turn recoverable and lets later text through', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        try {
+            const imageAttachments = [{ path: 'unavailable.png', mimeType: 'image/png' }]
+            session.queue.push('', { permissionMode: 'default', imageAttachments }, 'image')
+            await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({
+                type: 'message', message: expect.stringContaining('Could not attach image')
+            }))
+            const backend = backendMockState.instances[0]
+            expect(backend.prompt).not.toHaveBeenCalled()
+            expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['image'])
+            expect(session.queue.cancelByLocalId('image')).toBe(false)
+            session.queue.push('next', { permissionMode: 'default', imageAttachments }, 'next')
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['next']))
+            expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce()
+            expect(backend.prompt.mock.calls[0][1]).toEqual([{ type: 'text', text: 'next' }])
         } finally {
             await session.kill()
             await running
@@ -512,19 +548,50 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
+    it.each(['downgrade', 'upgrade'])('retires an unresponsive child after a failed live %s', async change => {
+        const downgrade = change === 'downgrade'
+        const permissionMode = downgrade ? 'yolo' : 'default'
+        const session = createFakeSession({ permissionMode })
+        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession)
+        const running = launcher.launch()
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+        const backend = backendMockState.instances[0]
+        const answer = holdPrompt(backend)
+        backend.waitForResponseComplete.mockImplementationOnce(async () => { await answer.promise })
+        backend.disconnect.mockImplementationOnce(async () => {
+            backend.markDead()
+            answer.reject(new Error('disconnected'))
+        })
+        backend.sendExtensionRequest.mockRejectedValueOnce(downgrade
+            ? new Error('rejected')
+            : Object.assign(new Error('timed out'), { [ACP_INDETERMINATE_SYMBOL]: true }))
+        try {
+            session.queue.push('first', { permissionMode }, 'first')
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce())
+            const applied = launcher.applyPermissionMode(downgrade ? 'default' : 'yolo').catch(error => error)
+            await vi.waitFor(() => expect(backend.disconnect).toHaveBeenCalled(), { timeout: 3500 })
+            if (downgrade) expect(await applied).toBeUndefined()
+            else expect(await applied).toBeInstanceOf(Error)
+            expect(session.getPermissionMode()).toBe('default')
+            session.queue.push('later', { permissionMode: 'default' }, 'later')
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['later']))
+            expect(backendMockState.instances[1].setMode).toHaveBeenCalledWith('hermes-new-1', 'default')
+            expect(backendMockState.instances[1].prompt).toHaveBeenCalledOnce()
+        } finally {
+            answer.resolve(true)
+            await session.kill()
+            await running
+        }
+    })
+
     it('waits for the affected turn to stop if Hermes rejects a live downgrade', async () => {
         const session = createFakeSession({ permissionMode: 'acceptEdits' })
         const launcher = new HermesRemoteLauncher(session as unknown as HermesSession)
         const running = launcher.launch()
-        const answer = Promise.withResolvers<boolean>()
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+        const backend = backendMockState.instances[0]
+        const answer = holdPrompt(backend)
         try {
-            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
-            const backend = backendMockState.instances[0]
-            backend.prompt.mockImplementationOnce(async (_id, _content, _update, options) => {
-                if (!options?.shouldSend?.()) return false
-                options.timing?.onSent?.()
-                return answer.promise
-            })
             backend.sendExtensionRequest.mockRejectedValueOnce(new Error('mode rejected'))
             backend.waitForResponseComplete.mockImplementationOnce(async () => { await answer.promise })
             session.queue.push('edit', { permissionMode: 'acceptEdits' }, 'edit')
@@ -545,22 +612,18 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
-    it('uses allow_once only until the running turn is downgraded', async () => {
-        const session = createFakeSession({ permissionMode: 'yolo' })
+    it('requires a confirmed live upgrade for allow_once and revokes it immediately on downgrade', async () => {
+        const session = createFakeSession()
         const launcher = new HermesRemoteLauncher(session as unknown as HermesSession)
 
         const runPromise = launcher.launch()
         await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledWith('hermes-new-1'))
         const backend = backendMockState.instances[0]
 
-        const answer = Promise.withResolvers<boolean>()
-        backend.prompt.mockImplementationOnce(async (_id, _content, _update, options) => {
-            if (!options?.shouldSend?.()) return false
-            options?.timing?.onSent?.()
-            return answer.promise
-        })
-        session.queue.push('run', { permissionMode: 'yolo' }, 'run')
+        const answer = holdPrompt(backend)
+        session.queue.push('run', { permissionMode: 'default' }, 'run')
         await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['run']))
+        const upgrade = Promise.withResolvers<void>()
         const restriction = Promise.withResolvers<void>()
         const request: PermissionRequest = {
             id: 'perm-2',
@@ -576,6 +639,17 @@ describe('HermesRemoteLauncher', () => {
             ]
         }
         try {
+            backend.sendExtensionRequest.mockRejectedValueOnce(new Error('unsupported'))
+            await expect(launcher.applyPermissionMode('yolo')).rejects.toThrow('unsupported')
+            expect(session.getPermissionMode()).toBe('default')
+            backend.sendExtensionRequest.mockReturnValueOnce(upgrade.promise)
+            const upgraded = launcher.applyPermissionMode('yolo')
+            backend.emitPermissionRequest({ ...request, id: 'before' })
+            expect(backend.respondToPermission).not.toHaveBeenCalled()
+            expect(session.getAgentState().requests).toHaveProperty('before')
+            upgrade.resolve()
+            await upgraded
+            expect(session.getPermissionMode()).toBe('yolo')
             backend.emitPermissionRequest(request)
             expect(backend.respondToPermission).toHaveBeenCalledWith(
                 'hermes-new-1', request, { outcome: 'selected', optionId: 'allow_once' }
@@ -594,6 +668,7 @@ describe('HermesRemoteLauncher', () => {
             expect(session.getPermissionMode()).toBe('default')
             expect(backend.cancelPrompt).not.toHaveBeenCalled()
         } finally {
+            upgrade.resolve()
             restriction.resolve()
             answer.resolve(true)
             await session.kill()

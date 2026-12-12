@@ -61,7 +61,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     private currentBackendModel: string | null = null
     private initialBackendModel: string | null = null
     private currentBackendPermissionMode: HermesPermissionMode | null = null
-    private activePermissionMode: HermesPermissionMode = 'default'
+    private activePermissionMode: HermesPermissionMode | null = null
     private permissionChange?: Promise<void>
     private abortGeneration = 0
 
@@ -117,11 +117,11 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     public async applyPermissionMode(mode: HermesPermissionMode): Promise<void> {
         while (this.permissionChange) await this.permissionChange
         const active = this.activePermissionMode
-        if (this.backend && this.acpSessionId && active !== 'default' && mode !== 'yolo' && mode !== active) {
-            this.activePermissionMode = mode
-            this.permissionChange = this.restrictActiveTurn(this.backend, this.acpSessionId, mode)
+        if (this.backend && this.acpSessionId && active && mode !== active) {
+            const change = this.changeActiveMode(this.backend, this.acpSessionId, active, mode)
+            this.permissionChange = change.catch(() => {})
             try {
-                await this.permissionChange
+                await change
             } finally {
                 this.permissionChange = undefined
             }
@@ -129,17 +129,30 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         this.session.setPermissionMode(mode)
     }
 
-    private async restrictActiveTurn(backend: AcpSdkBackend, sessionId: string, mode: HermesPermissionMode): Promise<void> {
-        this.currentBackendPermissionMode = null
+    private async changeActiveMode(
+        backend: AcpSdkBackend, sessionId: string, active: HermesPermissionMode, mode: HermesPermissionMode
+    ): Promise<void> {
+        const downgrade = active === 'yolo' || mode === 'default'
+        if (downgrade) this.activePermissionMode = mode
         try {
             await backend.sendExtensionRequest('session/set_mode', {
                 sessionId, modeId: hermesAcpModeForPermission(mode)
             }, { timeoutMs: 5000 })
+            if (this.backend !== backend) return
             this.currentBackendPermissionMode = mode
+            if (this.activePermissionMode !== null) this.activePermissionMode = mode
         } catch (error) {
-            logger.warn('[hermes-remote] Live permission downgrade failed, stopping turn', error)
+            const uncertain = isAcpIndeterminateError(error)
+            if (!downgrade && !uncertain) throw error
+            logger.warn('[hermes-remote] Live permission change failed, stopping turn', error)
+            this.currentBackendPermissionMode = null
             await this.handleAbort()
-            await backend.waitForResponseComplete()
+            const stopped = !uncertain && await Promise.race([
+                backend.waitForResponseComplete().then(() => true),
+                delay(1500, false, { ref: false })
+            ])
+            if (!stopped && this.backend === backend) await this.disconnectBackend()
+            if (!downgrade) throw error
         }
     }
 
@@ -353,7 +366,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             this.backend = null
             this.acpSessionId = null
             this.permissionHandler = null
-            await backend.disconnect({ waitForTransport: true }).catch(() => {})
+            await this.disconnectBackend(backend).catch(() => {})
             throw error
         }
     }
@@ -370,6 +383,11 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             this.currentBackendModel = targetModel
             return targetModel
         } catch (error) {
+            if (isAcpIndeterminateError(error)) {
+                this.currentBackendModel = null
+                await this.disconnectBackend()
+                throw error
+            }
             if (!backend.isTransportAlive()) throw error
             logger.warn('[hermes-remote] Failed to switch model', { targetModel, error })
             this.session.sendSessionEvent({
@@ -390,7 +408,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = null
         this.modelsReadiness = null
         if (previous) {
-            await previous.disconnect({ waitForTransport: true }).catch(() => {})
+            await this.disconnectBackend(previous).catch(() => {})
         }
         await this.establishBackend({ respawn: true })
     }
@@ -542,6 +560,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     }
                 )
                 if (!canSend()) continue
+                if (!promptContent.some(part => part.type !== 'text' || part.text.trim())) continue
                 session.onThinkingChange(true)
 
                 try {
@@ -572,7 +591,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                         this.acpSessionId = null
                         await this.permissionHandler?.cancelAll('Hermes disconnected')
                         this.permissionHandler = null
-                        await backend.disconnect({ waitForTransport: true }).catch(() => {})
+                        await this.disconnectBackend(backend).catch(() => {})
                     }
                     session.sendSessionEvent({
                         type: 'message',
@@ -580,7 +599,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     })
                     messageBuffer.addMessage(`Hermes prompt failed: ${errorMessage}`, 'status')
                 } finally {
-                    this.activePermissionMode = 'default'
+                    this.activePermissionMode = null
                     await this.permissionChange
                     session.onThinkingChange(false)
                     await this.permissionHandler?.cancelAll('Prompt finished')
@@ -622,15 +641,14 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         this.session.sendAgentMessage(converted)
     }
 
-    private async disconnectBackend(): Promise<void> {
-        const backend = this.backend
+    private async disconnectBackend(backend = this.backend): Promise<void> {
         this.disconnectPromise ??= backend?.disconnect({ waitForTransport: true })
         await this.disconnectPromise
     }
 
     private async handleAbort(isTerminal = false): Promise<void> {
         this.abortGeneration++
-        this.activePermissionMode = 'default'
+        this.activePermissionMode = null
         this.abortController.abort()
         if (isTerminal) {
             this.session.queue.reset()
