@@ -321,6 +321,7 @@ type AgyTurn = {
     answerMain: () => void;
     steerAnswers: Promise<void>[];
     openRequest?: AgyPromptRequest;
+    requestChain: AgyPromptRequest[];
     revokePlacement?: () => void;
     // agy echoes the prompt first, and that echo may contain a steer's text.
     promptEcho: { text: string; echo: string; done: boolean };
@@ -1379,6 +1380,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             mainAnswered,
             answerMain,
             steerAnswers: [],
+            requestChain: [],
             promptEcho: { text: normalizeEcho(message), echo: '', done: false },
             unechoedSteers: [],
             answeredSteers: [],
@@ -1496,6 +1498,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             try {
                 const request: AgyPromptRequest = {};
                 turn.openRequest = request;
+                turn.requestChain.push(request);
                 await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     ...(live ? { beforeHandlerSwap: beginWindow } : {}),
                     timing: {
@@ -1860,6 +1863,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             return { steered: false, error: 'Failed to steer into the active turn' };
         }
         turn.openRequest = request;
+        turn.requestChain.push(request);
         // Register before awaiting dispatch so the turn cannot end in between.
         const settled = Promise.all([steer.dispatched, steer.completed]).then(() => {}, () => {});
         turn.steers.push(settled);
@@ -1915,6 +1919,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 markIndeterminate();
                 return { steered: false, error: 'Steer outcome is being reconciled' };
             }
+            if (this.turn === turn && turn.openRequest === request) {
+                let restored: AgyPromptRequest | undefined;
+                for (let i = turn.requestChain.length - 1; i >= 0; i--) {
+                    const candidate = turn.requestChain[i];
+                    if (candidate === request || candidate.answered) continue;
+                    restored = candidate;
+                    break;
+                }
+                turn.openRequest = restored;
+            }
             await restoreQueued();
             return { steered: false, error: 'Failed to steer into the active turn' };
         }
@@ -1938,7 +1952,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 markIndeterminate();
                 return;
             }
-            // An explicit JSON-RPC error: agy never took the message.
+            // An explicit JSON-RPC error: agy never took the message, so the
+            // request the steer replaced is still open. A rejected request
+            // must not keep pointing the turn at it: restore the nearest
+            // still-open predecessor from the turn's request chain, or clear
+            // it when none remains.
+            if (this.turn === turn && turn.openRequest === request) {
+                let restored: AgyPromptRequest | undefined;
+                for (let i = turn.requestChain.length - 1; i >= 0; i--) {
+                    const candidate = turn.requestChain[i];
+                    if (candidate === request || candidate.answered) continue;
+                    restored = candidate;
+                    break;
+                }
+                turn.openRequest = restored;
+            }
             void restoreQueued();
         });
         return { steered: true };
