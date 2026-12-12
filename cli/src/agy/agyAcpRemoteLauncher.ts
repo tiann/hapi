@@ -458,7 +458,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private defaultModelId: string | null = null;
     private currentModelId: string | null = null;
     private turnPermissionMode: PermissionMode | undefined = undefined;
-    private lastUserDispatch: { permissionMode: PermissionMode } | null = null;
+    private lastUserDispatch: {
+        permissionMode: PermissionMode;
+        sessionModeAtTurnStart: PermissionMode | undefined;
+    } | null = null;
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
@@ -959,11 +962,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         };
     }
 
-    private bridgePolicy(): { mode: PermissionMode; grantScope: string } {
+    private bridgePolicy(): { autoApprove: boolean; grantScope: string } {
         const live = (this.session.getPermissionMode() as PermissionMode | undefined) ?? 'request-review';
         const dispatched = this.lastUserDispatch?.permissionMode;
         return {
-            mode: live === 'always-proceed' ? dispatched ?? 'request-review' : live,
+            autoApprove: live === 'always-proceed' && dispatched === 'always-proceed',
             grantScope: `${dispatched ?? 'undispatched'}:${live}`
         };
     }
@@ -1007,8 +1010,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (this.turn?.aborted) {
             return { approved: false, reason: 'Turn aborted' };
         }
-        const { mode, grantScope } = this.bridgePolicy();
-        if (mode === 'always-proceed') {
+        const { autoApprove, grantScope } = this.bridgePolicy();
+        if (autoApprove) {
             return { approved: true };
         }
         const grant = `${grantScope}:${toolName}`;
@@ -1076,6 +1079,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private currentWakeupMode(): AgyMode {
+        const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
+        const dispatch = this.lastUserDispatch;
+        const permissionMode = dispatch && sessionPerm === dispatch.sessionModeAtTurnStart
+            ? dispatch.permissionMode
+            : sessionPerm ?? 'request-review';
         const sessionModel = this.session.getModel();
         const sessionEffort = this.session.getEffort();
         const snap = this.lastSessionModeSnapshot;
@@ -1085,7 +1093,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const effort = snap && sessionEffort !== snap.effort
             ? sessionEffort
             : (this.lastTurnMode?.effort ?? sessionEffort);
-        const mode: AgyMode = { permissionMode: this.bridgePolicy().mode };
+        const mode: AgyMode = { permissionMode };
         if (model !== undefined) mode.model = model;
         if (effort !== undefined) mode.effort = effort;
         return mode;
@@ -1597,7 +1605,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const internalWakeup = opts.internalWakeup === true;
         const swarmBoardCommand = !internalWakeup ? parseAgySwarmBoardCommand(message) : null;
         const session = this.session;
-        if (!internalWakeup) {
+        const userDispatch = internalWakeup ? null : {
+            permissionMode: mode.permissionMode,
+            sessionModeAtTurnStart: session.getPermissionMode() as PermissionMode | undefined
+        };
+        if (userDispatch) {
             if (!swarmBoardCommand) {
                 applyAgySessionTitleFallback(session.client, message);
             }
@@ -1782,8 +1794,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             // in `Queued` while the model is thinking.
                             if (!turn.aborted) {
                                 this.lastDispatchedTurn = turn;
-                                if (!internalWakeup) {
-                                    this.lastUserDispatch = { permissionMode: mode.permissionMode };
+                                if (userDispatch) {
+                                    this.lastUserDispatch = userDispatch;
                                     this.permissionHandler?.cancelBridgeApprovals('Prompt preempted wakeup');
                                 }
                                 turn.acknowledge();

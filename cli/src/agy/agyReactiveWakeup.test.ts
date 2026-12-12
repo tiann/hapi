@@ -1056,6 +1056,43 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         await runPromise;
     });
 
+    it.each([
+        ['plan', 'acceptEdits', 'acceptEdits', 'plan', 'plan'],
+        ['plan', 'plan', 'acceptEdits', 'plan', 'accept-edits'],
+        ['acceptEdits', 'acceptEdits', 'plan', 'accept-edits', 'plan']
+    ] as const)('reattaches a queued %s prompt with session mode %s at turn start and %s at wakeup', async (
+        queued, atStart, atWakeup, initialAcpMode, wakeupAcpMode
+    ) => {
+        const backend = new WakeupTestBackend();
+        const { session, queue, client } = makeHarness(queued);
+        queue.push('queued prompt', { permissionMode: queued }, 'first');
+        session.setPermissionMode(atStart);
+        const launcher = new AgyAcpRemoteLauncher(session, {
+            createBackend: () => backend as unknown as AcpSdkBackend,
+            brainDir: tempBrainDir,
+            reactivePollMs: 15,
+            reactiveToolParkMs: 40
+        });
+        const run = launcher.launch();
+        try {
+            await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+            session.setPermissionMode(atWakeup);
+            writeTranscript(tempBrainDir, backend.sessionIdToCreate, [
+                { step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Wakeup' },
+                {
+                    step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE',
+                    tool_calls: [{ name: 'run_command', args: { CommandLine: '"pwd"' } }]
+                }
+            ]);
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+            expect(backend.prompts[1]).toEqual([{ type: 'text', text: AGY_WAKEUP_CONTINUE_PROMPT }]);
+            expect(backend.setModeCalls).toEqual([initialAcpMode, wakeupAcpMode]);
+        } finally {
+            queue.close();
+            await run;
+        }
+    });
+
     it('reattaches with an internal ACP prompt when a reactive wakeup parks on a gated run_command', async () => {
         const backend = new WakeupTestBackend();
         const { session, queue, client } = makeHarness('always-proceed');
