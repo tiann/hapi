@@ -36,6 +36,26 @@ function PiLogo() {
     )
 }
 
+/**
+ * ZCode brand mark — the forward-slanted "Z" from the desktop app tile,
+ * glyph-only (no dark tile) so it inherits `currentColor` like the other
+ * flavor logos. Built from three filled strokes (top arm, diagonal stem,
+ * bottom arm) sheared the same way; inner corners carry a small round join.
+ * Geometry traced from resources/icon_512x512.png (strata vision spec).
+ */
+function ZcodeLogo() {
+    return (
+        <svg viewBox="0 0 512 512" width="100%" height="100%" fill="currentColor">
+            {/* Top arm — horizontal bar, upper-left, rounded cap where it meets the stem. */}
+            <path d="M104 112h176l-14 40H118a14 14 0 0 1-14-14v-12a14 14 0 0 1 14-14z" />
+            {/* Diagonal stem — thick parallelogram, upper-right → lower-left. */}
+            <path d="M266 112h150L246 400H96z" />
+            {/* Bottom arm — horizontal bar, lower-right, mirror of the top arm. */}
+            <path d="M246 360h150l14 40a14 14 0 0 1-14 14H232z" />
+        </svg>
+    )
+}
+
 const UNKNOWN_FLAVOR_BADGE = {
     label: 'Un',
     colors: 'bg-[var(--app-secondary-bg)] text-[var(--app-hint)]',
@@ -64,6 +84,17 @@ export function AgentFlavorIcon({ flavor, className }: { flavor?: string | null;
                 className={`inline-flex items-center justify-center leading-none ${sizeClass}`}
             >
                 <Logo size="100%" color={normalized === 'codex' ? '#6179F5' : undefined} />
+            </span>
+        )
+    }
+
+    if (normalized === 'zcode') {
+        return (
+            <span
+                aria-hidden="true"
+                className={`inline-flex items-center justify-center leading-none text-[var(--app-fg)] ${sizeClass}`}
+            >
+                <ZcodeLogo />
             </span>
         )
     }
