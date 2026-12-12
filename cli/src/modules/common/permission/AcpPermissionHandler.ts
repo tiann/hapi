@@ -65,6 +65,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         resolve: (answer: BridgeApprovalAnswer) => void
         onAbort?: () => Promise<void> | void
         cleanupSignal?: () => void
+        owner?: object
     }>()
     // Clients hide a pending request whose id was already completed.
     private readonly usedIds = new Set<string>()
@@ -192,6 +193,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             signal?: AbortSignal
             toolCallId?: string
             onAbort?: () => Promise<void> | void
+            owner?: object
         }
     ): Promise<BridgeApprovalAnswer> {
         if (options?.signal?.aborted) {
@@ -228,6 +230,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             this.bridgeApprovals.set(id, {
                 resolve,
                 onAbort: options?.onAbort,
+                owner: options?.owner,
                 cleanupSignal
             })
             this.usedIds.add(id)
@@ -344,7 +347,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             || this.bridgeApprovals.size > 0
     }
 
-    async cancelAll(reason: string, options?: { preserveBridgeApprovals?: boolean }): Promise<void> {
+    async cancelAll(reason: string, options?: { bridgeOwner?: object }): Promise<void> {
         // Questions and bridge approvals first: answering them cannot fail,
         // while a permission reply can throw once the agent process is gone.
         const questions = Array.from(this.userQuestions.entries())
@@ -353,14 +356,12 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             this.endUserWait(id)
             answer({ decision: 'abort' })
         }
-        if (!options?.preserveBridgeApprovals) {
-            const bridgeApprovals = Array.from(this.bridgeApprovals.entries())
-            this.bridgeApprovals.clear()
-            for (const [id, entry] of bridgeApprovals) {
-                entry.cleanupSignal?.()
-                this.endUserWait(id)
-                entry.resolve({ approved: false, decision: 'abort', reason })
-            }
+        for (const [id, entry] of this.bridgeApprovals) {
+            if (options?.bridgeOwner && entry.owner !== options.bridgeOwner) continue
+            this.bridgeApprovals.delete(id)
+            entry.cleanupSignal?.()
+            this.endUserWait(id)
+            entry.resolve({ approved: false, decision: 'abort', reason })
         }
         const pending = Array.from(this.pendingBackendRequests.values())
         this.pendingBackendRequests.clear()
@@ -368,12 +369,12 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             await this.backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' })
             this.endUserWait(request.id)
         }
-        const preservedBridgeIds = options?.preserveBridgeApprovals ? new Set(this.bridgeApprovals.keys()) : null
+        const preservedBridgeIds = new Set(this.bridgeApprovals.keys())
         this.cancelPendingRequests({
             completedReason: reason,
             rejectMessage: reason,
             decision: 'abort',
-            filter: preservedBridgeIds ? (_toolName, id) => !preservedBridgeIds.has(id) : undefined
+            filter: (_toolName, id) => !preservedBridgeIds.has(id)
         })
     }
 }

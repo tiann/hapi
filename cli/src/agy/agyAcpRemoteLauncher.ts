@@ -181,12 +181,12 @@ const AGY_SAFE_HAPI_MCP_TOOL_NAMES = new Set<string>(AGY_SAFE_HAPI_MCP_TOOLS);
 
 const DIRECT_HAPI_MCP_PREFIX = 'mcp__hapi__';
 
-function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
+function toAcpMcpServers(config: HapiMcpBridge['mcpServers']): McpServerStdio[] {
     return Object.entries(config).map(([name, entry]) => ({
         name,
         command: entry.command,
         args: entry.args,
-        env: []
+        env: Object.entries(entry.env ?? {}).map(([name, value]) => ({ name, value }))
     }));
 }
 
@@ -339,7 +339,7 @@ type AgyTurn = {
     // agy's answers to the turn's requests, before HAPI drains late output.
     mainAnswered: Promise<void>;
     answerMain: () => void;
-    steerAnswers: Promise<void>[];
+    steerAnswers: Set<Promise<void>>;
     // agy echoes the prompt first, and that echo may contain a steer's text.
     promptEcho: { text: string; echo: string; done: boolean };
     unechoedSteers: Array<{ text: string; echo: string; accept: () => void }>;
@@ -379,7 +379,7 @@ function createIdleWakeupTurn(turnStartStepIndex: number, priorBackgroundCallIds
         steersTaken: 0,
         mainAnswered: Promise.resolve(),
         answerMain: () => {},
-        steerAnswers: [],
+        steerAnswers: new Set(),
         promptEcho: { text: '', echo: '', done: true },
         unechoedSteers: [],
         answeredSteers: [],
@@ -408,10 +408,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private stoppedBackendRetirement: Promise<boolean> | null = null;
     private exposedHapiMcpTools: readonly HapiMcpToolName[] = getDefaultAgyHapiMcpTools();
     private acpMcpServers: McpServerStdio[] = [];
-    // Tools explicitly approved for the session via a bridge permission card,
-    // keyed by `${permissionMode}:${toolName}` so narrowing modes re-prompt.
     private readonly sessionApprovedBridgeTools = new Set<string>();
-    private bridgeActivity = {};
     private titleSync: AcpSessionTitleController | null = null;
     private turnSettled: Promise<void> | null = null;
     // Option labels each question card showed, by agy tool call id.
@@ -453,7 +450,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private reactiveWakeupAbort: AbortController | null = null;
     private lastTurnMode: AgyMode | null = null;
     private lastSessionModeSnapshot: {
-        permissionMode: PermissionMode | undefined;
         model: SessionModel | undefined;
         effort: SessionEffort | undefined;
     } | null = null;
@@ -462,16 +458,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private defaultModelId: string | null = null;
     private currentModelId: string | null = null;
     private turnPermissionMode: PermissionMode | undefined = undefined;
-    // Bridge permission mode stays pinned to the active wakeup's mode through
-    // pre-prompt setup/drain and switches to the queued turn's mode at ACP dispatch.
-    private bridgeTurnPermissionMode: PermissionMode | undefined = undefined;
-    // Last permission mode actually dispatched to ACP via `session/prompt`, paired
-    // with the session setting at dispatch so failed pre-dispatch turns cannot
-    // alter wakeup bridge permissions.
-    private lastDispatchedBridgeMode: {
-        permissionMode: PermissionMode;
-        sessionPermissionMode: PermissionMode | undefined;
-    } | null = null;
+    private lastDispatchedBridgeMode: PermissionMode | null = null;
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
@@ -480,7 +467,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private recoveringStoppedBackend = false;
     private retryTurnAfterWakeupAbort: AgyTurn | null = null;
     private restoreWakeupRetry = false;
-    private bridgeSessionPermissionAtSetup: PermissionMode | undefined = undefined;
     // Stop discards the activity that owns the handler: its later command starts are dropped
     // until that activity ends (the aborted turn or wakeup settles before it reports ready).
     private discardingStoppedStarts = false;
@@ -973,29 +959,19 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         };
     }
 
-    private currentBridgeWakeupPermissionMode(): PermissionMode {
-        const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
-        const dispatched = this.lastDispatchedBridgeMode;
-        if (sessionPerm !== 'always-proceed' && dispatched?.permissionMode === 'always-proceed') {
-            return sessionPerm ?? 'request-review';
-        }
-        if (dispatched && sessionPerm === dispatched.sessionPermissionMode) {
-            return dispatched.permissionMode;
-        }
-        return sessionPerm ?? 'request-review';
+    private bridgePolicy(): { mode: PermissionMode; grantScope: string } {
+        const live = (this.session.getPermissionMode() as PermissionMode | undefined) ?? 'request-review';
+        const dispatched = this.lastDispatchedBridgeMode ?? live;
+        return {
+            mode: live === 'always-proceed' ? dispatched : live,
+            grantScope: `${dispatched}:${live}`
+        };
     }
 
-    private effectivePermissionMode(): PermissionMode {
-        const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
-        if (this.bridgeTurnPermissionMode === 'always-proceed' && sessionPerm !== 'always-proceed') {
-            return sessionPerm ?? 'request-review';
-        }
-        if (this.turn && (this.turn.sentAt === null || this.turn.internalWakeup)) {
-            if (sessionPerm !== this.bridgeSessionPermissionAtSetup) {
-                return sessionPerm ?? 'request-review';
-            }
-        }
-        return this.bridgeTurnPermissionMode ?? this.currentBridgeWakeupPermissionMode();
+    private bridgeApprovalOwner(): AgyTurn | null {
+        const turn = this.turn;
+        if (!turn || turn.sentAt === null) return null;
+        return this.backend?.isPromptRequestInFlight() || turn.steerAnswers.size > 0 ? turn : null;
     }
 
     private async cancelPromptForBridgeAbort(owner: AgyTurn | null): Promise<void> {
@@ -1031,35 +1007,37 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (this.turn?.aborted) {
             return { approved: false, reason: 'Turn aborted' };
         }
-        const mode = this.effectivePermissionMode();
+        const { mode, grantScope } = this.bridgePolicy();
         if (mode === 'always-proceed') {
             return { approved: true };
         }
-        if (this.sessionApprovedBridgeTools.has(`${mode}:${toolName}`)) {
+        const grant = `${grantScope}:${toolName}`;
+        if (this.sessionApprovedBridgeTools.has(grant)) {
             return { approved: true };
         }
 
-        const activity = this.bridgeActivity;
-        const owner = this.turn?.sentAt !== null ? this.turn : null;
+        const activity = this.lastDispatchedTurn;
+        const owner = this.bridgeApprovalOwner();
         const answer = await permissionHandler.requestToolApproval(
             `hapi-mcp-${randomUUID()}`,
             `${DIRECT_HAPI_MCP_PREFIX}${toolName}`,
             args,
             {
                 signal: context.signal,
-                onAbort: () => activity === this.bridgeActivity ? this.cancelPromptForBridgeAbort(owner) : undefined
+                owner: owner ?? undefined,
+                onAbort: () => activity === this.lastDispatchedTurn ? this.cancelPromptForBridgeAbort(owner) : undefined
             }
         );
 
-        if (activity !== this.bridgeActivity) {
+        if (activity !== this.lastDispatchedTurn) {
             return { approved: false, reason: 'Prompt preempted wakeup' };
         }
         if (this.shouldExit || context.signal?.aborted || this.turn?.aborted || this.backendLost) {
             return { approved: false, reason: answer.reason ?? 'Turn aborted' };
         }
         if (answer.approved) {
-            if (answer.decision === 'approved_for_session') {
-                this.sessionApprovedBridgeTools.add(`${mode}:${toolName}`);
+            if (answer.decision === 'approved_for_session' && grantScope === this.bridgePolicy().grantScope) {
+                this.sessionApprovedBridgeTools.add(grant);
             }
             return { approved: true };
         }
@@ -1098,22 +1076,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private currentWakeupMode(): AgyMode {
-        const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
         const sessionModel = this.session.getModel();
         const sessionEffort = this.session.getEffort();
         const snap = this.lastSessionModeSnapshot;
-        const permissionMode = snap && sessionPerm !== snap.permissionMode
-            ? sessionPerm
-            : (this.lastTurnMode?.permissionMode ?? sessionPerm);
         const model = snap && sessionModel !== snap.model
             ? sessionModel
             : (this.lastTurnMode?.model ?? sessionModel);
         const effort = snap && sessionEffort !== snap.effort
             ? sessionEffort
             : (this.lastTurnMode?.effort ?? sessionEffort);
-        const mode: AgyMode = {
-            permissionMode: permissionMode ?? 'request-review'
-        };
+        const mode: AgyMode = { permissionMode: this.bridgePolicy().mode };
         if (model !== undefined) mode.model = model;
         if (effort !== undefined) mode.effort = effort;
         return mode;
@@ -1263,10 +1235,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         this.reactiveWakeupAbort = null;
                     }
                     const replayAfterStepIndex = this.lastTranscriptStepIndex;
-                    const mode: AgyMode = {
-                        ...this.currentWakeupMode(),
-                        permissionMode: this.currentBridgeWakeupPermissionMode()
-                    };
+                    const mode = this.currentWakeupMode();
                     const modeHash = session.queue.modeHasher(mode);
                     await this.runTurn(AGY_WAKEUP_CONTINUE_PROMPT, mode, modeHash, [], {
                         internalWakeup: true,
@@ -1631,23 +1600,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const internalWakeup = opts.internalWakeup === true;
         const swarmBoardCommand = !internalWakeup ? parseAgySwarmBoardCommand(message) : null;
         const session = this.session;
-        const sessionPermissionAtSetup = session.getPermissionMode() as PermissionMode | undefined;
-        this.bridgeSessionPermissionAtSetup = sessionPermissionAtSetup;
-        const preDispatchBridgeMode = this.currentBridgeWakeupPermissionMode();
         if (!internalWakeup) {
             if (!swarmBoardCommand) {
                 applyAgySessionTitleFallback(session.client, message);
             }
             this.lastTurnMode = mode;
             this.lastSessionModeSnapshot = {
-                permissionMode: session.getPermissionMode() as PermissionMode | undefined,
                 model: session.getModel(),
                 effort: session.getEffort()
             };
         }
         session.onThinkingChange(true);
         this.turnPermissionMode = mode.permissionMode;
-        this.bridgeTurnPermissionMode = preDispatchBridgeMode;
         let releaseSteerWait!: () => void;
         const steerWaitReleased = new Promise<void>((resolve) => { releaseSteerWait = resolve; });
         let acknowledged = false;
@@ -1693,7 +1657,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             steersTaken: 0,
             mainAnswered,
             answerMain,
-            steerAnswers: [],
+            steerAnswers: new Set(),
             promptEcho: { text: normalizeEcho(message), echo: '', done: false },
             unechoedSteers: [],
             answeredSteers: [],
@@ -1814,13 +1778,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     shouldSend: () => !turn.aborted && !this.shouldExit && !this.backendLost,
                     timing: {
                         onSent: () => {
-                            const sessionPermissionAtDispatch = session.getPermissionMode() as PermissionMode | undefined;
-                            const dispatchBridgeMode = internalWakeup
-                                ? this.effectivePermissionMode()
-                                : sessionPermissionAtDispatch !== sessionPermissionAtSetup
-                                    || (mode.permissionMode === 'always-proceed' && sessionPermissionAtDispatch !== 'always-proceed')
-                                    ? sessionPermissionAtDispatch ?? 'request-review'
-                                    : mode.permissionMode;
                             turn.sentAt = Date.now();
                             // agy 1.5.11 suppresses `user_message_chunk` for
                             // the client's own `session/prompt`, so waiting for
@@ -1828,15 +1785,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             // in `Queued` while the model is thinking.
                             if (!turn.aborted) {
                                 this.lastDispatchedTurn = turn;
-                                this.bridgeActivity = {};
                                 this.permissionHandler?.cancelBridgeApprovals('Prompt preempted wakeup');
-                                this.bridgeTurnPermissionMode = dispatchBridgeMode;
-                                if (!internalWakeup) {
-                                    this.lastDispatchedBridgeMode = {
-                                        permissionMode: mode.permissionMode,
-                                        sessionPermissionMode: sessionPermissionAtSetup
-                                    };
-                                }
+                                if (!internalWakeup) this.lastDispatchedBridgeMode = mode.permissionMode;
                                 turn.acknowledge();
                             }
                         },
@@ -1897,8 +1847,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.turn === turn) this.turn = null;
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
             this.turnPermissionMode = undefined;
-            this.bridgeTurnPermissionMode = undefined;
-            this.bridgeSessionPermissionAtSetup = undefined;
             // agy's usage adds up every model call of a request, so it is not a
             // context size: it goes to the response footer, not the context
             // indicator (no token_count).
@@ -1912,7 +1860,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
             }
             session.onThinkingChange(false);
-            await this.permissionHandler?.cancelAll('Prompt finished', { preserveBridgeApprovals: turn.sentAt === null });
+            await this.permissionHandler?.cancelAll('Prompt finished', { bridgeOwner: turn });
             if (session.queue.size() === 0 && !this.shouldExit && !this.stoppedBackendRetirement) {
                 session.sendSessionEvent({ type: 'ready' });
             }
@@ -2185,11 +2133,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         turn.steers.push(settled);
         turn.steersTaken += 1;
         steerCounted = true;
-        turn.steerAnswers.push(steer.answered.then(() => {
+        turn.steerAnswers.add(steer.answered);
+        void steer.answered.then(() => {
+            turn.steerAnswers.delete(steer.answered);
             if (this.turn === turn) {
                 turn.answeredAt = Date.now();
             }
-        }));
+        });
         // agy echoes a steer (user_message_chunk) when it folds it into the
         // turn, which is the moment it belongs in the transcript; the request
         // itself is only answered when the turn ends.
@@ -2742,9 +2692,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const hadPendingBridge = this.permissionHandler?.hasPendingBridgeApprovals() === true;
         // A foreground turn that has not yet dispatched to ACP (`sentAt === null`)
         // can still have an earlier autonomous wakeup running underneath it.
-        const autonomousStop = turn?.internalWakeup === true || (!turn
-            ? (Boolean(wakeupAbort) || hadPendingBridge || opts.fromAutonomousBridgeAbort === true)
-            : turn.sentAt === null && (Boolean(wakeupAbort) || hadPendingBridge || opts.fromAutonomousBridgeAbort === true || this.lastDispatchedBridgeMode !== null));
+        const autonomousStop = opts.fromAutonomousBridgeAbort === true || turn?.internalWakeup === true
+            || (!this.bridgeApprovalOwner() && (Boolean(wakeupAbort) || hadPendingBridge))
+            || (turn?.sentAt === null && this.lastDispatchedBridgeMode !== null);
         if (wakeupAbort) {
             this.reactiveWakeupAbort = null;
             wakeupAbort.abort();

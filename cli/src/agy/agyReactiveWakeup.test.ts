@@ -134,11 +134,13 @@ class WakeupTestBackend {
         _sessionId: string,
         content: PromptContent[],
         onUpdate: (message: AgentMessage) => void,
-        timing?: { onSent?: () => void; onAnswered?: () => void }
-    ): Promise<void> {
+        options?: Parameters<AcpSdkBackend['prompt']>[3]
+    ): Promise<boolean> {
+        await options?.beforeHandlerSwap?.();
+        if (options?.shouldSend && !options.shouldSend()) return false;
         this.prompts.push(content);
         this.promptInFlight = true;
-        timing?.onSent?.();
+        options?.timing?.onSent?.();
         try {
             const script = this.promptScripts.shift();
             if (script) {
@@ -149,8 +151,9 @@ class WakeupTestBackend {
             }
         } finally {
             this.promptInFlight = false;
-            timing?.onAnswered?.();
+            options?.timing?.onAnswered?.();
         }
+        return true;
     }
     async cancelPrompt(sessionId: string): Promise<void> {
         this.cancelCalls.push(sessionId);

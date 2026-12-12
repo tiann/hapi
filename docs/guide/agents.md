@@ -477,11 +477,17 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   tools `display_image` / `display_video` / `display_media`). Unlike agy's own
   tools — which follow agy's `toolPermission` setting — sensitive HAPI MCP tools
   (`inspect_peer`, `ping_peer`, `spawn_peer`, `link_pr`, `display_*`) are gated
-  at the HAPI bridge itself using the session's HAPI permission mode, prompting
-  in `request-review`, `acceptEdits`, and `plan`, and auto-approving only in
-  `always-proceed`. If agy also requests ACP approval for the same sensitive
-  call, both approvals may be shown. Stopping an autonomous wakeup retires its
-  agy process and restores the conversation in a fresh process. System prompt instructions (`_meta.antigravity.systemPrompt.append`),
+  at the HAPI bridge itself. Each bridge authenticates its own MCP helper.
+  Sensitive calls prompt in `request-review`, `acceptEdits`, and `plan`.
+  Automatic approval requires `always-proceed` on both the last dispatched
+  user message and the live session. A queued message takes effect when it is
+  sent. Session approvals apply only to the same tool and pair of modes,
+  including during background wakeups. If agy also requests ACP approval for
+  the same sensitive call, both approvals may be shown.
+
+  A wakeup's approval stays open when the previous reply finishes displaying.
+  Stopping a wakeup retires its agy process and restores the conversation
+  with a fresh bridge. System prompt instructions (`_meta.antigravity.systemPrompt.append`),
   inline image prompts (`promptCapabilities.image` with `@path` fallback), and
   Antigravity manifest/plugin skill discovery are applied automatically when supported.
   [Google Antigravity](https://antigravity.google)

@@ -35,9 +35,10 @@ const mcpBridgeHarness = vi.hoisted(() => ({
     mcpServers: {
         hapi: {
             command: 'hapi',
-            args: ['mcp', '--url', 'http://127.0.0.1:0/mcp']
+            args: ['mcp', '--url', 'http://127.0.0.1:0/mcp'],
+            env: { HAPI_HTTP_MCP_TOKEN: 'test-bridge' }
         }
-    } as Record<string, { command: string; args: string[] }>
+    }
 }));
 
 vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
@@ -160,6 +161,7 @@ class FakeAgyBackend {
     preSendDelayMs = 0;
     ignoreShouldSend = false;
     postResponseDrainMs = 0;
+    postResponseGate: Promise<void> | null = null;
     private draining = false;
     private openSteers = 0;
     isPromptRequestInFlight(): boolean {
@@ -200,9 +202,9 @@ class FakeAgyBackend {
             this.promptInFlight = false;
             timing?.onAnswered?.();
         }
-        if (this.postResponseDrainMs) {
+        if (this.postResponseGate || this.postResponseDrainMs) {
             this.draining = true;
-            await new Promise((resolve) => setTimeout(resolve, this.postResponseDrainMs));
+            await (this.postResponseGate ?? new Promise((resolve) => setTimeout(resolve, this.postResponseDrainMs)));
             this.draining = false;
         }
         return true;
@@ -3205,9 +3207,22 @@ describe('AgyAcpRemoteLauncher questions (agy ask_question)', () => {
 
 describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-approval, and inline images', () => {
     beforeEach(() => {
+        vi.mocked(probeAgySignIn).mockReset().mockResolvedValue('inconclusive');
         mcpBridgeHarness.calls.length = 0;
         mcpBridgeHarness.stop.mockClear();
     });
+
+    function bridgeApprovals(client: ReturnType<typeof makeClient>) {
+        const bridge = mcpBridgeHarness.calls[0]!.options as {
+            authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<{ approved: boolean; reason?: string }>;
+        };
+        return {
+            ping: (message: string) => bridge.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer', message }, {}),
+            pending: () => Object.keys(agentState(client).requests ?? {}).filter((id) => id.startsWith('hapi-mcp-')),
+            answer: (id: string, decision: 'approved_for_session' | 'denied' | 'abort') =>
+                client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id, approved: decision === 'approved_for_session', decision })
+        };
+    }
 
     it('clears metadata when a bridge finishes starting after session exit', async () => {
         const { session, queue, client } = makeSession();
@@ -3284,7 +3299,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             name: 'hapi',
             command: 'hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:0/mcp'],
-            env: []
+            env: [{ name: 'HAPI_HTTP_MCP_TOKEN', value: 'test-bridge' }]
         }];
         expect(backend1.newSessionConfigs[0]?.mcpServers).toEqual(expectedMcpServers);
         const firstMeta = backend1.newSessionConfigs[0]?.meta as { antigravity?: { systemPrompt?: { append?: string } } };
@@ -3758,6 +3773,135 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: requestId, approved: false, decision: 'denied' });
         await expect(pending).resolves.toEqual({ approved: false, reason: 'User denied ping_peer' });
         finishPrompt();
+        queue.close();
+        await run;
+    });
+
+    it('does not reuse an acceptEdits session grant after a queued turn starts in plan mode', async () => {
+        const { session, queue, client } = makeSession();
+        session.setPermissionMode('acceptEdits');
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        const { ping, pending, answer } = bridgeApprovals(client);
+        queue.push('first', { permissionMode: 'acceptEdits' }, 'first');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        const first = ping('first');
+        await answer(pending()[0]!, 'approved_for_session');
+        await expect(first).resolves.toEqual({ approved: true });
+        queue.push('queued earlier', { permissionMode: 'acceptEdits' }, 'second');
+        session.setPermissionMode('plan');
+        await vi.waitFor(() => expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'ready')).toHaveLength(2));
+        const second = ping('again');
+        expect(pending()).toHaveLength(1);
+        await answer(pending()[0]!, 'denied');
+        await expect(second).resolves.toEqual({ approved: false, reason: 'User denied ping_peer' });
+        queue.close();
+        await run;
+    });
+
+    it('rechecks a foreground grant when the live mode changes without a new prompt', async () => {
+        const { session, queue, client } = makeSession();
+        session.setPermissionMode('acceptEdits');
+        const backend = new FakeAgyBackend();
+        let finish!: () => void;
+        backend.promptScripts.push(() => new Promise<void>((resolve) => { finish = resolve; }));
+        queue.push('first', { permissionMode: 'acceptEdits' }, 'first');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.promptInFlight).toBe(true));
+        const { ping, pending, answer } = bridgeApprovals(client);
+        try {
+            const first = ping('first');
+            await answer(pending()[0]!, 'approved_for_session');
+            await expect(first).resolves.toEqual({ approved: true });
+            await expect(ping('same mode')).resolves.toEqual({ approved: true });
+            session.setPermissionMode('plan');
+            const second = ping('after downgrade');
+            expect(pending()).toHaveLength(1);
+            await answer(pending()[0]!, 'denied');
+            await expect(second).resolves.toMatchObject({ approved: false });
+        } finally {
+            finish();
+            queue.close();
+            await run;
+        }
+    });
+
+    it('preserves an autonomous approval opened while the answered prompt drains', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let finishDrain!: () => void;
+        backend.postResponseGate = new Promise<void>((resolve) => { finishDrain = resolve; });
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        const { ping, pending, answer } = bridgeApprovals(client);
+        queue.push('first', REVIEW, 'first');
+        await vi.waitFor(() => {
+            expect(backend.prompts).toHaveLength(1);
+            expect(backend.promptInFlight).toBe(false);
+        });
+        const wakeup = ping('wakeup');
+        const [wakeupId] = pending();
+        expect(wakeupId).toBeDefined();
+        finishDrain();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(pending()).toEqual([wakeupId]);
+        await answer(wakeupId!, 'denied');
+        await expect(wakeup).resolves.toEqual({ approved: false, reason: 'User denied ping_peer' });
+        queue.close();
+        await run;
+    });
+
+    it('cleans up only the foreground card when the last steer answers before output drains', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let finish!: () => void;
+        backend.promptScripts.push(() => new Promise<void>((resolve) => { finish = resolve; }));
+        queue.push('first', REVIEW, 'first');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.promptInFlight).toBe(true));
+        const { ping, pending, answer } = bridgeApprovals(client);
+        queue.push('follow up', REVIEW, 'steer');
+        await expect(client.rpcHandlerManager.handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer' }))
+            .resolves.toMatchObject({ steered: true });
+        finish();
+        await vi.waitFor(() => expect(backend.promptInFlight).toBe(false));
+        const foreground = ping('steer');
+        const steer = backend.steerCompletions[0]!;
+        steer.answer();
+        await Promise.resolve();
+        const autonomous = ping('wakeup');
+        const [, wakeupId] = pending();
+        expect(wakeupId).toBeDefined();
+        steer.resolve('end_turn');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(pending()).toEqual([wakeupId]);
+        await expect(foreground).resolves.toMatchObject({ approved: false, reason: 'Prompt finished' });
+        await answer(wakeupId!, 'denied');
+        await expect(autonomous).resolves.toMatchObject({ approved: false, reason: 'User denied ping_peer' });
+        queue.close();
+        await run;
+    });
+
+    it.each(['card', 'Stop'])('retires the wakeup when %s aborts an approval during foreground drain', async (action) => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const replacement = new FakeAgyBackend();
+        let finishDrain!: () => void;
+        backend.postResponseGate = new Promise<void>((resolve) => { finishDrain = resolve; });
+        queue.push('first', REVIEW, 'first');
+        const { run } = launch(session, [backend, replacement]);
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        expect(backend.promptInFlight).toBe(false);
+        const { ping, pending, answer } = bridgeApprovals(client);
+        const wakeup = ping('wakeup');
+        if (action === 'card') await answer(pending()[0]!, 'abort');
+        else await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
+        finishDrain();
+        await expect(wakeup).resolves.toMatchObject({ approved: false });
+        await vi.waitFor(() => expect(replacement.resumeCalls).toEqual(['agy-conv-new']));
+        expect(backend.disconnected).toBe(true);
+        expect(mcpBridgeHarness.stop).toHaveBeenCalledOnce();
         queue.close();
         await run;
     });

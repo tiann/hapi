@@ -28,6 +28,7 @@ export interface McpServerToolConfig {
 export interface McpServerEntry extends CodexMcpServerConfig {
     command: string;
     args: string[];
+    env?: Record<string, string>;
     tools?: Record<string, McpServerToolConfig>;
 }
 
@@ -174,6 +175,7 @@ export async function buildHapiMcpBridge(
             hapi: {
                 command: bridgeCommand.command,
                 args: bridgeCommand.args,
+                ...(happyServer.authToken ? { env: { HAPI_HTTP_MCP_TOKEN: happyServer.authToken } } : {}),
                 tools
             }
         }

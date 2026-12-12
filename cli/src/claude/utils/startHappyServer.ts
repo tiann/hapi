@@ -12,7 +12,7 @@ import { z } from "zod";
 import { PeerDeliveryModeSchema, type PeerDeliveryMode } from '@/modules/pingPeer/deliveryMode';
 import { logger } from "@/ui/logger";
 import { ApiSessionClient } from "@/api/apiSession";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
     detectDisplayMediaMimeType,
     detectImageMimeType,
@@ -1100,7 +1100,16 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         return transport;
     };
 
+    const authToken = options.authorizeToolCall ? randomBytes(32).toString('base64url') : undefined;
+    const expectedAuth = authToken && Buffer.from(`Bearer ${authToken}`);
     const server = createServer(async (req, res) => {
+        if (expectedAuth) {
+            const actualAuth = Buffer.from(req.headers.authorization ?? '');
+            if (actualAuth.length !== expectedAuth.length || !timingSafeEqual(actualAuth, expectedAuth)) {
+                res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
+                return;
+            }
+        }
         const httpAbortController = new AbortController();
         const onResponseClose = () => {
             if (!res.writableEnded) {
@@ -1166,6 +1175,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     }
     return {
         url: mcpUrl,
+        authToken,
         toolNames,
         stop: () => {
             logger.debug('[hapiMCP] Stopping server');

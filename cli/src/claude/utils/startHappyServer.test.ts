@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ApiSessionClient } from '@/api/apiSession'
+import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
 import * as peerMessages from '@/modules/pingPeer/pingPeer'
@@ -1328,6 +1330,12 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
     let client: Client | null = null
     let stopServer: (() => void) | null = null
 
+    function authenticatedTransport(server: Awaited<ReturnType<typeof startHappyServer>>) {
+        return new StreamableHTTPClientTransport(new URL(server.url), {
+            requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } }
+        })
+    }
+
     afterEach(async () => {
         await client?.close()
         client = null
@@ -1335,6 +1343,61 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         stopServer = null
         vi.restoreAllMocks()
     })
+
+    it('authenticates each request before opening or reusing a gated bridge session', async () => {
+        let metadata = {}
+        const sessionClient = {
+            sessionId: 'agy-test',
+            isPending: () => false,
+            updateMetadata: (update: (current: object) => object) => { metadata = update(metadata) }
+        } as unknown as ApiSessionClient
+        const authorizeToolCall = vi.fn(() => ({ approved: false as const, reason: 'Approval required' }))
+        const openBridge = () => buildHapiMcpBridge(sessionClient, {
+            exportSessionEnv: false, enabledTools: ['inspect_peer'], authorizeToolCall
+        })
+        const first = await openBridge()
+        const previousToken = first.mcpServers.hapi.env?.HAPI_HTTP_MCP_TOKEN
+        first.server.stop()
+        const { server, mcpServers } = await openBridge()
+        stopServer = server.stop
+        const helper = mcpServers.hapi
+        const token = helper.env?.HAPI_HTTP_MCP_TOKEN
+        expect(metadata).toEqual({ hapiMcpUrl: server.url })
+        expect(new URL(server.url).pathname + new URL(server.url).search).toBe('/')
+        const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
+        const init = {
+            method: 'POST',
+            body: JSON.stringify({
+                jsonrpc: '2.0', id: 1, method: 'initialize',
+                params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } }
+            })
+        }
+        expect((await fetch(server.url, { ...init, headers })).status).toBe(401)
+        expect(token).toBeTruthy()
+        expect(previousToken).toBeTruthy()
+        expect(token).not.toEqual(previousToken)
+        expect(JSON.stringify([helper.command, helper.args, metadata])).not.toContain(token)
+        const previous = await fetch(server.url, { ...init, headers: { ...headers, authorization: `Bearer ${previousToken}` } })
+        expect(previous.status).toBe(401)
+        const valid = await fetch(server.url, { ...init, headers: { ...headers, authorization: `Bearer ${token}` } })
+        expect(valid.status).toBe(200)
+        await valid.text()
+        const sessionId = valid.headers.get('mcp-session-id')!
+        expect(sessionId).toBeTruthy()
+        for (const method of ['GET', 'POST', 'DELETE']) {
+            const response = await fetch(server.url, { method, headers: { ...headers, 'mcp-session-id': sessionId } })
+            expect(response.status).toBe(401)
+        }
+        expect(authorizeToolCall).not.toHaveBeenCalled()
+        client = new Client({ name: 'test', version: '1' })
+        await client.connect(new StdioClientTransport({
+            command: helper.command, args: helper.args, env: helper.env
+        }))
+        const result = await client.callTool({ name: 'inspect_peer', arguments: { sessionIdPrefix: 'test' } })
+        expect(result.isError).toBe(true)
+        expect(JSON.stringify(result.content)).toContain('Approval required')
+        expect(authorizeToolCall).toHaveBeenCalledOnce()
+    }, 15_000)
 
     it('blocks denied or throwing authorizations before tool execution and allows approved calls', async () => {
         const inspectSpy = vi.spyOn(peerMessages, 'inspectPeer').mockResolvedValue({
@@ -1372,7 +1435,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         stopServer = server.stop
 
         client = new Client({ name: 'hapi-auth-gate-test', version: '1.0.0' }, { capabilities: {} })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(authenticatedTransport(server))
 
         const denied = await client.callTool({
             name: 'inspect_peer',
@@ -1425,7 +1488,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         stopServer = server.stop
 
         client = new Client({ name: 'hapi-auth-stop-test', version: '1.0.0' }, { capabilities: {} })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(authenticatedTransport(server))
 
         const pendingCall = client.callTool({
             name: 'inspect_peer',
@@ -1465,7 +1528,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         })
         stopServer = server.stop
         client = new Client({ name: 'hapi-spawn-abort-test', version: '1.0.0' }, { capabilities: {} })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(authenticatedTransport(server))
         const call = client.callTool({ name: 'spawn_peer', arguments: { directory: '/repo', message: 'work' } }).catch(() => undefined)
         await enteredPreflight
         expect(spawn).toHaveBeenCalledOnce()
@@ -1503,7 +1566,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
             })
             stopServer = server.stop
             client = new Client({ name: 'media-abort-test', version: '1.0.0' }, { capabilities: {} })
-            await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+            await client.connect(authenticatedTransport(server))
             const call = client.callTool({ name: tool, arguments: { path: '/image' } }).catch(() => undefined)
             await reading
             server.stop()
@@ -1540,7 +1603,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         })
         stopServer = server.stop
         client = new Client({ name: 'pr-abort-test', version: '1.0.0' }, { capabilities: {} })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(authenticatedTransport(server))
         const call = client.callTool({ name: 'link_pr', arguments: { url: 'https://github.com/tiann/hapi/pull/2849' } }).catch(() => undefined)
         await checking
         server.stop()
@@ -1570,7 +1633,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         })
         stopServer = server.stop
         client = new Client({ name: 'title-abort-test', version: '1.0.0' }, { capabilities: {} })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(authenticatedTransport(server))
         const call = client.callTool({ name: 'change_title', arguments: { title: 'late rename' } }).catch(() => undefined)
         await refreshing
         server.stop()
@@ -1609,7 +1672,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         })
         stopServer = server.stop
         client = new Client({ name: 'reply-abort-test', version: '1.0.0' }, { capabilities: {} })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(authenticatedTransport(server))
         const args = tool === 'ping_peer'
             ? { sessionIdPrefix: 'peer', message: 'work', replyVia: 'caller' }
             : { directory: '/repo', message: 'work', replyVia: 'caller' }
@@ -1663,6 +1726,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         const initRes = await fetch(server.url, {
             method: 'POST',
             headers: {
+                authorization: `Bearer ${server.authToken}`,
                 'content-type': 'application/json',
                 accept: 'application/json, text/event-stream'
             },
@@ -1686,6 +1750,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         const callPromise = fetch(server.url, {
             method: 'POST',
             headers: {
+                authorization: `Bearer ${server.authToken}`,
                 'content-type': 'application/json',
                 accept: 'application/json, text/event-stream',
                 'mcp-session-id': mcpSessionId!

@@ -102,6 +102,11 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       process.exit(2);
     }
 
+    const target = new URL(baseUrl);
+    const authToken = process.env.HAPI_HTTP_MCP_TOKEN;
+    if (authToken && (target.protocol !== 'http:' || target.hostname !== '127.0.0.1')) {
+      throw new Error('Authenticated HAPI MCP requires a local bridge');
+    }
     let httpClient: Client | null = null;
     // Bridge-side user approvals and long peer waits can exceed the MCP SDK's
     // 60s default request timeout; stay within JS's 32-bit timer cap.
@@ -114,7 +119,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         { capabilities: {} }
       );
 
-      const transport = new StreamableHTTPClientTransport(new URL(baseUrl));
+      const transport = new StreamableHTTPClientTransport(target, authToken ? {
+        requestInit: { headers: { Authorization: `Bearer ${authToken}` }, redirect: 'error' }
+      } : undefined);
       await client.connect(transport);
       httpClient = client;
       return client;
