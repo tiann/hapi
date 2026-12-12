@@ -1926,14 +1926,14 @@ class ChatViewModel(
             )
             try {
                 api.sendMessage(sessionId, request)
-                store.updateStatus(localId, successStatus(), onlyFrom = MessageStatus.Sending)
+                store.updateStatus(localId, successStatus())
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
                 if (error.isSessionInactive()) {
                     resumeAndRetry(store, request, localId)
                 } else {
-                    store.updateStatus(localId, MessageStatus.Failed, onlyFrom = MessageStatus.Sending)
+                    store.updateStatus(localId, MessageStatus.Failed)
                 }
             }
         } finally {
@@ -1971,7 +1971,7 @@ class ChatViewModel(
                 cursorChatOnDisk = (cursorChatStoreProbe.value as? CursorChatStoreProbe.Loaded)?.onDisk,
             )
         ) {
-            store.updateStatus(localId, MessageStatus.Failed, onlyFrom = MessageStatus.Sending)
+            store.updateStatus(localId, MessageStatus.Failed)
             _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
             return
         }
@@ -1980,7 +1980,7 @@ class ChatViewModel(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
-            store.updateStatus(localId, MessageStatus.Failed, onlyFrom = MessageStatus.Sending)
+            store.updateStatus(localId, MessageStatus.Failed)
             _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
             return
         }
@@ -2005,11 +2005,11 @@ class ChatViewModel(
 
         try {
             api.sendMessage(targetSessionId, request)
-            targetStore.updateStatus(localId, successStatus(), onlyFrom = MessageStatus.Sending)
+            targetStore.updateStatus(localId, successStatus())
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
-            targetStore.updateStatus(localId, MessageStatus.Failed, onlyFrom = MessageStatus.Sending)
+            targetStore.updateStatus(localId, MessageStatus.Failed)
         }
         if (targetSessionId != sessionId) {
             _events.tryEmit(ChatEvent.SessionSuperseded(targetSessionId))

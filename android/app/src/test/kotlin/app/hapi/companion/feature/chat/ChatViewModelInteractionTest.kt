@@ -1171,7 +1171,7 @@ class ChatViewModelInteractionTest {
         window.ingestSseMessages(listOf(app.hapi.protocol.window.WindowMessage(queuedServerRow("srv-1", "l-1", "hello"))))
         val pendingEvent = """{"type":"messages-indeterminate","sessionId":"$IX_SESSION","localIds":["l-1"],"dispatching":true}"""
         window.onMessageEvent(SyncEvents.parse(pendingEvent))
-        window.updateStatus("l-1", MessageStatus.Queued, onlyFrom = MessageStatus.Sending)
+        window.updateStatus("l-1", MessageStatus.Queued)
         testScheduler.runCurrent()
         val pending = harness.viewModel.queuedRows.value.single()
         assertFalse(pending.indeterminate)

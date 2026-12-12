@@ -565,16 +565,13 @@ object MessageWindowLogic {
             advanceTailRevision = true,
         )
 
-    fun updateStatus(
-        previous: MessageWindowState,
-        localId: String,
-        status: MessageStatus,
-        onlyFrom: MessageStatus? = null,
-    ): MessageWindowState {
+    fun updateStatus(previous: MessageWindowState, localId: String, status: MessageStatus): MessageWindowState {
         if (localId.isEmpty()) return previous
         var changed = false
         val messages = previous.messages.map { message ->
-            if (message.localId != localId || message.status == status || (onlyFrom != null && message.status != onlyFrom)) {
+            val deliveryKnownToHub = message.status == MessageStatus.Dispatching ||
+                message.status == MessageStatus.Indeterminate || message.invokedAtOrNull != null
+            if (message.localId != localId || message.status == status || deliveryKnownToHub) {
                 message
             } else {
                 changed = true

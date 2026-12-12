@@ -656,8 +656,8 @@ class MessageWindowStore(
         )
     }
 
-    suspend fun updateStatus(localId: String, status: MessageStatus, onlyFrom: MessageStatus? = null) {
-        update { MessageWindowLogic.updateStatus(it, localId, status, onlyFrom) }
+    suspend fun updateStatus(localId: String, status: MessageStatus) {
+        update { MessageWindowLogic.updateStatus(it, localId, status) }
         persist()
     }
 
