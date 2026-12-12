@@ -1177,6 +1177,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // After a relaunch the resumed conversation reports the switched
             // model, not agy's default, so keep the first value.
             if (this.defaultModelId === null) this.defaultModelId = reported;
+            if (reported) session.adoptReportedModel(reported);
 
             this.permissionHandler = new AcpPermissionHandler(
                 session.client,

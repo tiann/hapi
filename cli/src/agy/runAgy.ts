@@ -188,6 +188,14 @@ export async function runAgy(opts: {
             onModeChange: createModeChangeHandler(session),
             onSessionReady: (instance) => {
                 sessionWrapperRef.current = instance;
+                // Without --model agy picks its own default. Record it like any
+                // other selection so the composer shows the running model and effort.
+                instance.adoptReportedModel = (modelId) => {
+                    if (sessionModel) return;
+                    // A requested effort still applies on top of the default's base.
+                    sessionModel = sessionEffort ? (splitAgyModelSelection(modelId).model ?? modelId) : modelId;
+                    syncSessionMode();
+                };
                 syncSessionMode();
             }
         });
