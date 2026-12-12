@@ -167,6 +167,13 @@ describe('AcpStdioTransport agent CLI guard', () => {
         expect(guard.unregister).toHaveBeenCalledWith({ childPid: 424242 });
     });
 
+    test('requires exit confirmation for a missing PID without a launch error', async () => {
+        spawnState.pid = undefined;
+        vi.mocked(killProcessByChildProcess).mockResolvedValueOnce(false);
+        const transport = await AcpStdioTransport.create({ command: 'agy' });
+        await expect(transport.close()).resolves.toBe(false);
+    });
+
     test('does not register guard for non-agent ACP backends', async () => {
         for (const command of ['gemini', 'opencode', 'kimi']) {
             guard.register.mockClear();

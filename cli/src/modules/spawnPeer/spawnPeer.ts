@@ -66,7 +66,7 @@ export type SpawnPeerErrorCode =
 
 export class SpawnPeerError extends Error {
     readonly code: SpawnPeerErrorCode
-    readonly child?: { sessionId: string; remit: 'not-sent' | 'unconfirmed' }
+    readonly child?: 'unconfirmed' | { sessionId: string; remit: 'not-sent' | 'unconfirmed' }
 
     constructor(code: SpawnPeerErrorCode, message: string, child?: SpawnPeerError['child']) {
         super(message)
@@ -648,9 +648,12 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             timeout: 60_000,
             validateStatus: () => true
         }
-    )
+    ).catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : String(error)
+        throw new SpawnPeerError('spawn_failed', `Spawn not confirmed: ${detail}. Check sessions before retrying.`, 'unconfirmed')
+    })
     const spawnData = spawnResponse.data as { type?: string; sessionId?: string; message?: string; error?: string } | undefined
-    const sessionId = typeof spawnData?.sessionId === 'string' ? spawnData.sessionId : ''
+    const sessionId = typeof spawnData?.sessionId === 'string' ? spawnData.sessionId.trim() : ''
     if (
         spawnResponse.status < 200
         || spawnResponse.status >= 300
@@ -660,7 +663,10 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         const detail = spawnData?.message
             || spawnData?.error
             || (spawnData?.type === 'success' && !sessionId ? 'spawn returned no sessionId' : `HTTP ${spawnResponse.status}`)
-        throw new SpawnPeerError('spawn_failed', `spawn failed: ${detail}`)
+        const unconfirmed = spawnData?.type !== 'error' && (
+            spawnResponse.status >= 500 || (spawnResponse.status >= 200 && spawnResponse.status < 300 && !sessionId)
+        )
+        throw new SpawnPeerError('spawn_failed', `spawn failed: ${detail}`, unconfirmed ? 'unconfirmed' : undefined)
     }
     onProgress?.(`spawned ${sessionId}`)
     const throwIfSpawnCancelled = () => {

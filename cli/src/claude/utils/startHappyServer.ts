@@ -874,7 +874,11 @@ function createHapiMcpServer(
                     isError: true,
                 };
             } finally {
-                if (extra?.setCancellationNotice && child) {
+                if (child === 'unconfirmed') {
+                    extra?.setCancellationNotice?.(
+                        'A peer may have been created. The first message was not sent. Check your session list before retrying.'
+                    );
+                } else if (extra?.setCancellationNotice && child) {
                     const status = {
                         'not-sent': 'The first message was not sent.',
                         unconfirmed: 'Delivery of the first message is unconfirmed.',

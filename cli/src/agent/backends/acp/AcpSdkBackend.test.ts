@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import agySteeredTurn from './__fixtures__/agy-steered-turn.json';
 import type { AgentMessage, PermissionRequest } from '@/agent/types';
 import { logger } from '@/ui/logger';
@@ -54,6 +57,15 @@ afterEach(() => {
 });
 
 describe('AcpSdkBackend', () => {
+    it('allows strict retirement after a real launch error without a child process', async () => {
+        const backend = new AcpSdkBackend({
+            command: process.execPath,
+            spawnCwd: join(tmpdir(), `hapi-missing-acp-cwd-${randomUUID()}`)
+        });
+        await expect(backend.initialize()).rejects.toThrow(/ENOENT|Failed to spawn/);
+        await expect(backend.disconnect({ waitForTransport: true, requireProcessExit: true })).resolves.toBeUndefined();
+    });
+
     it('rejects a strict disconnect when the process tree is not confirmed stopped', async () => {
         const backend = new AcpSdkBackend({ command: 'agent' });
         const internal = backend as unknown as { transport: unknown };

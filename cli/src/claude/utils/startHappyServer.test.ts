@@ -1547,16 +1547,24 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
     })
 
     it.each([
-        ['spawn', 'was not sent'],
-        ['messages', 'is unconfirmed']
-    ])('reports a child in the parent chat when Stop closes the bridge during the %s POST', async (stage, expected) => {
+        ['spawn', 'created', 'was not sent'],
+        ['messages', 'created', 'is unconfirmed'],
+        ['spawn', 'lost response', 'may have been created'],
+        ['spawn', 'missing ID', 'may have been created'],
+        ['spawn', 'refused', null]
+    ] as const)('handles Stop during the %s POST with a %s outcome', async (stage, outcome, expected) => {
         const childId = 'cccccccc-1111-1111-1111-111111111111'
         let release!: () => void
         const gate = new Promise<void>((resolve) => { release = resolve })
         const post = vi.fn(async (url: string) => {
             if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
             if (url.endsWith(`/${stage}`)) await gate
-            if (url.endsWith('/spawn')) return { status: 200, data: { type: 'success', sessionId: childId } }
+            if (url.endsWith('/spawn')) {
+                if (outcome === 'lost response') throw new Error('connection reset')
+                if (outcome === 'missing ID') return { status: 200, data: { type: 'success' } }
+                if (outcome === 'refused') return { status: 200, data: { type: 'error', message: 'Refused' } }
+                return { status: 200, data: { type: 'success', sessionId: childId } }
+            }
             if (url.endsWith('/messages')) return { status: 200, data: { ok: true } }
             throw new Error(`unexpected POST ${url}`)
         })
@@ -1570,8 +1578,12 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         const sessionClient = {
             sessionId: 'agy-session', getMetadata: () => ({ path: '/repo' }), updateMetadata: vi.fn(), sendAgentMessage
         } as unknown as ApiSessionClient
+        const settled = vi.fn()
         const server = await startHappyServer(sessionClient, {
-            enableLinkPr: false, authorizeToolCall: () => ({ approved: true })
+            enableLinkPr: false, authorizeToolCall: (_name, _args, context) => {
+                context.onSettled?.(settled)
+                return { approved: true }
+            }
         })
         stopServer = server.stop
         client = new Client({ name: 'spawn-stop-test', version: '1.0.0' }, { capabilities: {} })
@@ -1587,12 +1599,22 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         await client.close()
         client = null
         await call
-        await vi.waitFor(() => expect(sendAgentMessage).toHaveBeenCalledOnce())
-        expect(sendAgentMessage.mock.calls[0]![0]).toMatchObject({
-            type: 'message', message: expect.stringContaining(`](/sessions/${childId})`)
-        })
-        expect(sendAgentMessage.mock.calls[0]![0].message).toContain(expected)
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce())
+        expect(post.mock.calls.filter(([url]) => url.endsWith('/spawn'))).toHaveLength(1)
         expect(post.mock.calls.filter(([url]) => url.endsWith('/messages'))).toHaveLength(stage === 'spawn' ? 0 : 1)
+        if (expected === null) {
+            expect(sendAgentMessage).not.toHaveBeenCalled()
+            return
+        }
+        expect(sendAgentMessage).toHaveBeenCalledOnce()
+        const notice = sendAgentMessage.mock.calls[0]![0]
+        expect(notice).toMatchObject({ type: 'message', source: 'hapi-peer-status' })
+        expect(notice.message).toContain(expected)
+        if (outcome === 'created') expect(notice.message).toContain(`](/sessions/${childId})`)
+        else {
+            expect(notice.message).not.toContain('/sessions/')
+            expect(notice.message).toContain('before retrying')
+        }
     })
 
     it.each(['display_image', 'display_video', 'display_media'] as const)(
