@@ -1846,10 +1846,12 @@ function SessionChatInner(props: SessionChatProps) {
             goal: reduced.latestGoal,
             tasks: props.session.todos,
             blocks: reconciled.blocks,
-            backgroundTasks: props.session.backgroundTasks
+            backgroundTasks: props.session.backgroundTasks,
+            subagentDigest: reduced.latestSubagentDigest
         }),
         [
             reduced.latestGoal,
+            reduced.latestSubagentDigest,
             props.session.todos,
             props.session.backgroundTasks,
             reconciled.blocks

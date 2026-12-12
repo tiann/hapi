@@ -142,4 +142,16 @@ describe('buildSessionStatusData', () => {
         ])
         expect(buildSessionStatusData({ goal: null, tasks: [], blocks, backgroundTasks: [] })).toBeNull()
     })
+
+    it('carries the structured subagent digest (F4)', () => {
+        const data = buildSessionStatusData({
+            goal: null,
+            tasks: [],
+            blocks: [],
+            subagentDigest: { running: 2, ended: 5, childSessionIds: ['sess_a', 'sess_b'] }
+        })
+        expect(data?.subagentDigest).toEqual({ running: 2, ended: 5, childSessionIds: ['sess_a', 'sess_b'] })
+        // A digest alone (no free-ride subagents) still renders the panel.
+        expect(data).not.toBeNull()
+    })
 })

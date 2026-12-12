@@ -121,6 +121,11 @@ function makeBackend() {
             harness.promptCalls.push(content)
             harness.promptSessionIds.push(sessionId)
             await new Promise<void>((resolve) => { harness.endTurn = resolve })
+            // The turn ended (stop() resolved endTurn). Clear it so isTurnActive
+            // goes false — cleanup()'s waitTurnIdleForCleanup (Chain-1 guard)
+            // otherwise polls a stuck-active turn for the full 120s deadline and
+            // every steer test times out at 5s.
+            harness.endTurn = null
         },
         async steerTurn(_sessionId: string, text: string): Promise<{ steered: boolean; reason?: string }> {
             harness.steerCalls.push(text)

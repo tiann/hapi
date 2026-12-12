@@ -66,7 +66,7 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
                     </Section>
                 ) : null}
 
-                {data.subagents.length > 0 ? (
+                {data.subagents.length > 0 || data.subagentDigest !== null ? (
                     <Section title={t('session.status.subagents')}>
                         <div className="flex flex-col gap-1.5">
                             {data.subagents.map((subagent) => {
@@ -88,6 +88,15 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
                                     </div>
                                 )
                             })}
+                            {data.subagentDigest !== null
+                                && (data.subagentDigest.running > 0 || data.subagentDigest.ended > 0 || data.subagentDigest.childSessionIds.length > 0) ? (
+                                <div className="text-xs text-[var(--app-hint)]">
+                                    {data.subagentDigest.running} running · {data.subagentDigest.ended} ended
+                                    {data.subagentDigest.childSessionIds.length > 0
+                                        ? ` · ${data.subagentDigest.childSessionIds.length} child session${data.subagentDigest.childSessionIds.length === 1 ? '' : 's'}`
+                                        : ''}
+                                </div>
+                            ) : null}
                         </div>
                     </Section>
                 ) : null}

@@ -413,3 +413,17 @@ P1-P4 让内容跑通;§8 让壳长得像桌面。
 - 修复:schemas.ts 声明 `backfillCursor: z.string().optional()`。@hapi/protocol→symlink→shared(main=src/index.ts,无 dist)→ hub `bun src/index.ts hub` 加载 source → 重启 hub + runner 生效。cli tsc 0 ✓ steer 33/33 ✓。
 - **E2E** ✓:13:34 重启 backfill `emit=16`(不再全量 2573),backfillCursor 跨 restart 保留。
 - 余留:hub 既有 3 副本是历史重发射产物,F6 阻止未来重复;存量可清(DB delete)或留(PWA 显示重复)。
+
+### 9.8 F4 C8 subagents 结构化 — session/subagents digest → StatusPanel(2026-12-12 13:4x-14:0x)
+
+**F4 — subagent digest 结构化**(镜像 thread_goal_updated 设计):
+- 背景(C8):web StatusPanel subagents 纯 free-ride(tool blocks → subagentFromBlock,qualify `CodexAgent || isSubagentToolName`('task'/'agent'/'agent:*'/'task:*'),state!==completed)。zcode 'Agent' tool 已 qualified → free-ride 工作。但 launcher recordSubagentDigest 只发 `[SUBAGENTS] N running · M ended` messageBuffer system note(crude),childSessionIds/ended 无结构化消费。
+- 修复链:
+  - **launcher** recordSubagentDigest:diff-gated 后 `sendAgentMessage({type:'subagents_updated', thread_id, running, ended, childSessionIds})`(backend.getSubagents = `session/subagents` RPC)。
+  - **normalizeAgent**:`data.type==='subagents_updated'` → role:'event', content.type:'subagents-updated'(mirror thread-goal-updated)。
+  - **reducer**:getLatestSubagentDigest(normalized)(mirror getLatestThreadGoal)→ reduceChatBlocks 返回 latestSubagentDigest。
+  - **sessionStatus**:`SubagentDigest` 类型 + SessionStatusData.subagentDigest + buildSessionStatusData 参数(digest alone 也渲染 panel)。
+  - **SessionChat**:传 reduced.latestSubagentDigest。
+  - **SessionStatusPanel**:subagents section 条件 `|| subagentDigest!==null`,内部加摘要行 "N running · M ended · K child sessions"。
+- **steer test 挂起修复**(Chain-1 guard 副作用):launcher cleanup() 新增 waitTurnIdleForCleanup(Chain-1 guard,2026-12-12 interruption forensics)→ steer test mock `isTurnActive=(endTurn!==null)`,prompt resolve 后 endTurn 仍非 null → cleanup 每 test 等 120s(5 个 steer test 全 5s timeout 挂起)。修复:mock prompt resolve 后置 `harness.endTurn = null`(turn 真结束)。
+- 验证:steer **33/33** ✓、sessionStatus **6/6** ✓(F4 digest 携带 test)、Panel fixture 修(subagentDigest:null)、web tsc 0 ✓、cli tsc 0 ✓。

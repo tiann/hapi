@@ -14,6 +14,15 @@ export type SessionStatusSubagent = {
     endedAt: number | null
 }
 
+/** F4: structured subagent digest from the zcode launcher's session/subagents
+ *  RPC (wire message `subagents_updated`). Augments the Agent-tool free-ride —
+ *  child sessions the tool blocks don't surface still appear in the counts. */
+export type SubagentDigest = {
+    running: number
+    ended: number
+    childSessionIds: string[]
+}
+
 export type SessionStatusTerminal = {
     id: string
     command: string
@@ -25,6 +34,7 @@ export type SessionStatusData = {
     goal: ThreadGoal | null
     tasks: TodoItem[]
     subagents: SessionStatusSubagent[]
+    subagentDigest: SubagentDigest | null
     terminals: SessionStatusTerminal[]
 }
 
@@ -117,6 +127,8 @@ export function buildSessionStatusData(args: {
     tasks: readonly TodoItem[] | null | undefined
     blocks: readonly ChatBlock[]
     backgroundTasks?: readonly BackgroundTask[]
+    /** F4: structured subagent digest from the launcher's session/subagents RPC. */
+    subagentDigest?: SubagentDigest | null
 }): SessionStatusData | null {
     const tools = collectToolBlocks(args.blocks)
     const data: SessionStatusData = {
@@ -125,12 +137,14 @@ export function buildSessionStatusData(args: {
         subagents: tools
             .map(subagentFromBlock)
             .filter((subagent): subagent is SessionStatusSubagent => subagent !== null),
+        subagentDigest: args.subagentDigest ?? null,
         terminals: buildBackgroundTerminals(tools, args.backgroundTasks ?? [])
     }
 
     return data.goal
         || data.tasks.length > 0
         || data.subagents.length > 0
+        || data.subagentDigest !== null
         || data.terminals.length > 0
         ? data
         : null

@@ -1340,6 +1340,33 @@ export function normalizeAgentRecord(
             }
         }
 
+        // F4: structured subagent digest (zcode launcher session/subagents) —
+        // mirror of thread_goal_updated. The reducer extracts the latest into
+        // buildSessionStatusData, which merges it with the Agent-tool free-ride.
+        if (data.type === 'subagents_updated') {
+            const running = typeof data.running === 'number' ? data.running : undefined;
+            const ended = typeof data.ended === 'number' ? data.ended : undefined;
+            const childSessionIds = Array.isArray(data.childSessionIds)
+                ? data.childSessionIds.filter((id): id is string => typeof id === 'string')
+                : undefined;
+            if (running === undefined && ended === undefined && childSessionIds === undefined) return null;
+            return {
+                id: messageId,
+                localId,
+                createdAt,
+                role: 'event',
+                content: {
+                    type: 'subagents-updated',
+                    threadId: asString(data.threadId ?? data.thread_id) ?? undefined,
+                    running,
+                    ended,
+                    childSessionIds
+                },
+                isSidechain: false,
+                meta
+            }
+        }
+
         if (data.type === 'tool-call' && typeof data.callId === 'string') {
             const uuid = asString(data.id) ?? messageId
             return {

@@ -32,6 +32,9 @@ const BACKFILL_CHUNK_DELAY_MS = 25;
 const MIRROR_TICK_IDLE_MS = 3000;
 const MIRROR_TICK_ACTIVE_MS = 1500;
 
+/** Bounded idle-wait during cleanup so a restart doesn't cancel a live turn. */
+const CLEANUP_TURN_IDLE_WAIT_MS = 120_000;
+
 /**
  * ZCode native mode → HAPI permission mode (inverse of the backend MODE_MAP:
  * build/edit/plan/yolo/guarded ↔ default/acceptEdits/plan/yolo/autoReview).
@@ -553,6 +556,14 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
     protected async cleanup(): Promise<void> {
         this.stopMirrorLoop();
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
+        // Chain-1 guard (2026-12-12 interruption forensics): disconnecting the
+        // backend makes the app-server tear the session down (`session/stop`),
+        // cancelling any in-flight turn ("Turn was cancelled." → turn.failed).
+        // The server-side hadActivePrompt flag only mirrors activeAbortController,
+        // so tool-phase turns slip through it. Give a live turn a bounded chance
+        // to finish first; zcode-attach-restart.sh probes the same state one
+        // level up before it even sends the kill.
+        await this.waitTurnIdleForCleanup();
         try {
             try {
                 if (this.permissionHandler) {
@@ -571,6 +582,32 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 this.happyServer.stop();
                 this.happyServer = null;
             }
+        }
+    }
+
+    /**
+     * Bounded idle-wait for cleanup(): polls the backend's turn state (fed by
+     * turn events, including turns started on other surfaces via steer
+     * envelopes) and returns once idle or the deadline passes. Never throws —
+     * shutdown stays bounded even if the check misbehaves.
+     */
+    private async waitTurnIdleForCleanup(): Promise<void> {
+        try {
+            if (!this.backend?.isTurnActive()) return;
+            logger.info(
+                `[zcode-remote] cleanup: turn in flight — waiting up to ${CLEANUP_TURN_IDLE_WAIT_MS / 1000}s for it to finish`,
+            );
+            const deadline = Date.now() + CLEANUP_TURN_IDLE_WAIT_MS;
+            while (this.backend.isTurnActive() && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 1000));
+            }
+            if (this.backend.isTurnActive()) {
+                logger.warn(
+                    '[zcode-remote] cleanup: turn still active after wait — proceeding; the in-flight turn will be cancelled',
+                );
+            }
+        } catch (error) {
+            logger.debug('[zcode-remote] cleanup: idle-wait check failed', error);
         }
     }
 
@@ -1295,12 +1332,25 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
             const subagents = await backend.getSubagents(sessionId);
             const running = subagents.running?.length ?? 0;
             const ended = subagents.ended?.total ?? 0;
-            const digest = `${running}|${ended}|${(subagents.childSessionIds ?? []).join(',')}`;
+            const childSessionIds = subagents.childSessionIds ?? [];
+            const digest = `${running}|${ended}|${childSessionIds.join(',')}`;
             if (digest === this.lastSubagentDigest) return;
             this.lastSubagentDigest = digest;
             if (running > 0 || ended > 0) {
                 this.messageBuffer.addMessage(`[SUBAGENTS] ${running} running · ${ended} ended`, 'system');
             }
+            // F4: structured subagent digest for the web StatusPanel — mirror of
+            // thread_goal_updated (diff-gated above). The web normalizes it into
+            // an event and buildSessionStatusData merges it with the Agent-tool
+            // free-ride, so child sessions the tool blocks don't surface still
+            // appear in the status panel.
+            this.session.client.sendAgentMessage({
+                type: 'subagents_updated',
+                thread_id: sessionId,
+                running,
+                ended,
+                childSessionIds,
+            });
         } catch (error) {
             logger.debug('[zcode-remote] subagent digest failed', error);
         }
