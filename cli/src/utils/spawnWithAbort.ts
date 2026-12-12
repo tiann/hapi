@@ -31,9 +31,15 @@ export type SpawnWithAbortOptions = {
     shell?: SpawnOptions['shell'];
     stdio?: StdioOptions;
     windowsHide?: SpawnOptions['windowsHide'];
+    /** Invoked once when the underlying child process emits 'spawn', with the child's process id. */
+    onSpawn?: (childPid: number) => void;
 };
 
 export async function spawnWithAbort(options: SpawnWithAbortOptions): Promise<void> {
+    if (options.signal.aborted) {
+        return;
+    }
+
     const abortKillTimeoutMs = options.abortKillTimeoutMs ?? 5000;
     const abortExitCodes = options.abortExitCodes ?? DEFAULT_ABORT_EXIT_CODES;
     const abortSignals = options.abortSignals ?? DEFAULT_ABORT_SIGNALS;
@@ -56,6 +62,14 @@ export async function spawnWithAbort(options: SpawnWithAbortOptions): Promise<vo
             shell: options.shell,
             windowsHide: options.windowsHide ?? process.platform === 'win32'
         });
+
+        if (options.onSpawn) {
+            child.once('spawn', () => {
+                if (typeof child.pid === 'number') {
+                    options.onSpawn?.(child.pid);
+                }
+            });
+        }
 
         let abortKillTimeout: NodeJS.Timeout | null = null;
 

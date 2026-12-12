@@ -9,6 +9,7 @@ export async function kimiLocal(opts: {
     model?: string;
     yolo?: boolean;
     plan?: boolean;
+    onSpawn?: (childPid: number) => void;
 }): Promise<void> {
     const args: string[] = [];
 
@@ -42,6 +43,7 @@ export async function kimiLocal(opts: {
         spawnName: 'kimi',
         installHint: 'Kimi CLI',
         includeCause: true,
-        logExit: true
+        logExit: true,
+        onSpawn: opts.onSpawn
     });
 }
