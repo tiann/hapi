@@ -35,6 +35,12 @@ describe('buildCliArgs', () => {
             .toEqual(['--permission-mode', 'yolo'])
     })
 
+    it('ignores a legacy yolo toggle for Pi so it starts in default', () => {
+        const args = buildCliArgs('pi', { directory: '/tmp' }, true)
+        expect(args).not.toContain('--yolo')
+        expect(args).not.toContain('--permission-mode')
+    })
+
     it('ignores invalid permission mode and falls back to --yolo', () => {
         const args = buildCliArgs('claude', {
             directory: '/tmp',

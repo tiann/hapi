@@ -211,7 +211,11 @@ export default function SettingsGeneralPage() {
                                 onChange={(agent) => {
                                     updatePeerSpawnDefaults({
                                         ...peerDefaults,
-                                        agent: agent as AgentFlavor
+                                        agent: agent as AgentFlavor,
+                                        // Pi's yolo must be chosen for Pi (#2901), not inherited.
+                                        ...(agent === 'pi' && peerDefaults.agent !== 'pi'
+                                            ? { permissionMode: 'default' as const }
+                                            : {})
                                     })
                                 }}
                             />

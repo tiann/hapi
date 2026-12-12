@@ -91,6 +91,20 @@ export function resolvePermissionModeForFlavor(
     return launchModes[0]!
 }
 
+/**
+ * Carry a permission mode chosen for `sourceAgent` over to `targetAgent`.
+ * Pi only takes a mode chosen for Pi (#2901): its yolo turns off the HAPI
+ * peer-tool confirmation, so another agent's auto-approve preference must not.
+ */
+export function resolvePermissionModeForAgentSwitch(
+    mode: PermissionMode,
+    sourceAgent: AgentFlavor | undefined,
+    targetAgent: AgentFlavor
+): PermissionMode {
+    if (targetAgent === 'pi' && sourceAgent !== 'pi') return 'default'
+    return resolvePermissionModeForFlavor(mode, targetAgent)
+}
+
 export function mergePeerSpawnDefaults(
     stored?: PeerSpawnDefaults | null
 ): ResolvedPeerSpawnDefaults {
@@ -138,11 +152,13 @@ export function resolvePeerSpawnConfig(
 ): ResolvedPeerSpawnConfig {
     const stored = hubDefaults ?? {}
     const agent = overrides.agent ?? stored.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
-    const storedAgent = stored.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
-    const rawPermissionMode = overrides.permissionMode
-        ?? (agent === 'pi' && storedAgent !== 'pi' ? undefined : stored.permissionMode)
-        ?? stockPermissionModeFor(agent)
-    const permissionMode = resolvePermissionModeForFlavor(rawPermissionMode, agent)
+    const permissionMode = overrides.permissionMode !== undefined
+        ? resolvePermissionModeForFlavor(overrides.permissionMode, agent)
+        : resolvePermissionModeForAgentSwitch(
+            stored.permissionMode ?? stockPermissionModeFor(agent),
+            stored.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent,
+            agent
+        )
     const models: PeerSpawnModels = {
         ...STOCK_PEER_SPAWN_DEFAULTS.models,
         ...stored.models

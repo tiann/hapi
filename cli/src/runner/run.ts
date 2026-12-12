@@ -2325,7 +2325,9 @@ export function buildCliArgs(
   }
   if (options.permissionMode && (PERMISSION_MODES as readonly string[]).includes(options.permissionMode)) {
     args.push('--permission-mode', options.permissionMode);
-  } else if (yolo) {
+  } else if (yolo && agent !== 'pi') {
+    // Pi's yolo must be chosen as a Pi permission mode (#2901); a legacy yolo
+    // toggle carried over from another agent's form must not turn it on.
     args.push('--yolo');
   }
   if (agent === 'cursor' && options.sessionType === 'worktree') {

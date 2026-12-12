@@ -83,7 +83,7 @@ import {
     seedNewSessionFromPeerSpawnDefaults,
     isYoloStylePermissionMode,
 } from './preferences'
-import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
+import { resolvePermissionModeForAgentSwitch, resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import { SessionTypeSelector } from './SessionTypeSelector'
 import { PermissionField } from './PermissionField'
 import { CodexSessionSyncDialog } from '@/components/CodexSessionSyncDialog'
@@ -146,6 +146,8 @@ export function NewSession(props: {
     // late getHubSettings resolve does not re-run the effect and wipe edits.
     const hubPermissionModeRef = useRef(hubPeerSpawnDefaults?.permissionMode)
     hubPermissionModeRef.current = hubPeerSpawnDefaults?.permissionMode
+    const hubAgentRef = useRef(hubPeerSpawnDefaults?.agent)
+    hubAgentRef.current = hubPeerSpawnDefaults?.agent
     const hubModelsRef = useRef(hubPeerSpawnDefaults?.models)
     hubModelsRef.current = hubPeerSpawnDefaults?.models
 
@@ -389,8 +391,9 @@ export function NewSession(props: {
             setAgent(seeded.agent)
         }
         const targetAgent: AgentType = applyHubAgent ? seeded.agent : agent
-        const remappedPermission = resolvePermissionModeForFlavor(
+        const remappedPermission = resolvePermissionModeForAgentSwitch(
             hubPeerSpawnDefaults.permissionMode,
+            hubPeerSpawnDefaults.agent,
             targetAgent
         )
         if (!editedPermissionRef.current) {
@@ -1120,7 +1123,8 @@ export function NewSession(props: {
         const preferred = resolvePreferredLaunchSettings(
             agent,
             savedLaunch,
-            hubPermissionModeRef.current
+            hubPermissionModeRef.current,
+            hubAgentRef.current
         )
 
         // Model always seeds from the hub flavor default (Settings → Agents), never last-used.

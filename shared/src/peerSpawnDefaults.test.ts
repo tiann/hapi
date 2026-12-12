@@ -4,6 +4,7 @@ import {
     STOCK_PEER_SPAWN_DEFAULTS,
     mergePeerSpawnDefaults,
     resolvePeerSpawnConfig,
+    resolvePermissionModeForAgentSwitch,
     resolvePermissionModeForFlavor
 } from './peerSpawnDefaults'
 
@@ -123,6 +124,9 @@ describe('resolvePeerSpawnConfig', () => {
         expect(resolvePeerSpawnConfig({}, mergePeerSpawnDefaults({ agent: 'pi', permissionMode: 'yolo' })).permissionMode).toBe('yolo')
         expect(resolvePeerSpawnConfig({ agent: 'pi', permissionMode: 'yolo' }, mergePeerSpawnDefaults(null)).permissionMode).toBe('yolo')
         expect(resolvePermissionModeForFlavor('bypassPermissions', 'pi')).toBe('default')
+        expect(resolvePermissionModeForAgentSwitch('yolo', 'codex', 'pi')).toBe('default')
+        expect(resolvePermissionModeForAgentSwitch('yolo', 'pi', 'pi')).toBe('yolo')
+        expect(resolvePermissionModeForAgentSwitch('bypassPermissions', 'claude', 'codex')).toBe('yolo')
     })
 
     it('forwards explicit effort', () => {
