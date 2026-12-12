@@ -322,6 +322,7 @@ export async function runPi(opts: {
             piSession.stopKeepAlive();
             killedByCleanup = true;
             transport.kill();
+            try { rmSync(permissionModeFile, { force: true }); } catch { /* best effort */ }
         }
     });
 
@@ -337,7 +338,6 @@ export async function runPi(opts: {
         steerDispatcher?.stop();
         piSession.cancelReadyGate();
         peerMcpServer?.stop();
-        try { rmSync(permissionModeFile, { force: true }); } catch { /* best effort */ }
         await lifecycle.cleanupAndExit();
     };
 

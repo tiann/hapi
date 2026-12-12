@@ -76,8 +76,8 @@ class CatalogTest {
             listOf("default", "plan", "ask", "debug", "autoReview", "yolo"),
             PermissionModes.forFlavor("cursor").map { it.wireId }
         )
-        // Pi has no runtime permission switching.
-        assertTrue(PermissionModes.forFlavor("pi").isEmpty())
+        // Pi's modes only gate HAPI peer-tool confirmations.
+        assertEquals(listOf("default", "yolo"), PermissionModes.forFlavor("pi").map { it.wireId })
         // Unknown / null flavors fall back to the Claude list.
         assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor(null))
         assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor("mystery-agent"))
@@ -87,7 +87,8 @@ class CatalogTest {
     fun `mode allowance mirrors isPermissionModeAllowedForFlavor`() {
         assertTrue(PermissionModes.isAllowedForFlavor(PermissionMode.Plan, "claude"))
         assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.AcceptEdits, "codex"))
-        assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.Yolo, "pi"))
+        assertTrue(PermissionModes.isAllowedForFlavor(PermissionMode.Yolo, "pi"))
+        assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.Yolo, "dsh"))
     }
 
     @Test

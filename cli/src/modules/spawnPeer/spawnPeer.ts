@@ -608,7 +608,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         sessionType,
         agent: resolved.agent
     }
-    // Pi/DSH have empty launch-permission catalogs — omit permissionMode so the
+    // DSH has an empty launch-permission catalog — omit permissionMode so the
     // machine route does not 400 invalid_permission_mode on inherited default.
     if (getPermissionModesForFlavor(resolved.agent).length > 0) {
         spawnBody.permissionMode = resolved.permissionMode

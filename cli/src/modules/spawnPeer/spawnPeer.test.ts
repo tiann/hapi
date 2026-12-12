@@ -345,7 +345,7 @@ describe('spawnPeer', () => {
     })
 
 
-    it('omits permissionMode for pi (empty launch catalog)', async () => {
+    it('spawns pi in default mode, not the stock yolo fallback', async () => {
         let spawnedBody: Record<string, unknown> | undefined
         const http = createHttpMock({
             post: (url, body) => {
@@ -408,7 +408,7 @@ describe('spawnPeer', () => {
         })
 
         expect(spawnedBody?.agent).toBe('pi')
-        expect(spawnedBody).not.toHaveProperty('permissionMode')
+        expect(spawnedBody?.permissionMode).toBe('default')
     })
 
 it('resolves relative directory against cwd (MCP session working directory)', async () => {
