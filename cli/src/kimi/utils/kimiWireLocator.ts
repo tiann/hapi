@@ -95,7 +95,7 @@ export function getKimiStatePath(sessionDir: string): string {
 export function createKimiWireLocator(options: KimiWireLocatorOptions): KimiWireLocator {
     const locator = new KimiWireLocatorImpl(options);
     return {
-        prepare: () => locator.prepare(),
+        prepare: (signal?: AbortSignal) => locator.prepare(signal),
         activate: (childPid?: number) => locator.activate(childPid),
         cleanup: () => locator.cleanup()
     };
@@ -145,9 +145,14 @@ class KimiWireLocatorImpl {
             if (signal?.aborted) return;
             logger.debug('[kimi-wire-locator] Failed to prepare baseline', error);
         });
-        this.preparePromise = task;
+        // A filesystem call that is not abortable can block baseline capture;
+        // race it so an aborted preparation no longer holds the launch or the switch.
+        const pending = signal
+            ? Promise.race([task, abortedList(signal, task)]).then(() => undefined)
+            : task;
+        this.preparePromise = pending;
         try {
-            await task;
+            await pending;
         } finally {
             this.preparePromise = null;
         }
@@ -161,6 +166,9 @@ class KimiWireLocatorImpl {
             // AFTER prepare() may belong to the process hapi is about to spawn.
             try {
                 const entries = await readdir(this.workspaceDir, { withFileTypes: true });
+                // A directory listing that completes after abort must not contribute
+                // to the snapshot or move the locator out of idle.
+                if (signal?.aborted) return;
                 for (const entry of entries) {
                     if (entry.isDirectory() && entry.name.startsWith('session_')) {
                         this.initialSessionIds.add(entry.name);
@@ -170,9 +178,10 @@ class KimiWireLocatorImpl {
                 // Workspace dir does not exist yet — nothing to exclude.
             }
         }
-        if (this.state === 'idle') {
-            this.state = 'snapshotted';
+        if (signal?.aborted || this.state !== 'idle') {
+            return;
         }
+        this.state = 'snapshotted';
     }
 
     activate(childPid?: number): void {
@@ -242,8 +251,12 @@ class KimiWireLocatorImpl {
             return;
         }
         const subtree = createChildSubtreeMatcher(this.childPid, signal);
-        const owned = await this.listCandidates(subtree, signal);
-        if (signal.aborted || this.state !== 'active' || owned.length === 0) {
+        // Race the scan against abort so cleanup resolves promptly even when a
+        // candidate is blocked on I/O that is not itself abortable (stat, lock read).
+        const work = this.listCandidates(subtree, signal);
+        work.catch(() => {});
+        const owned = await Promise.race([work, abortedList(signal, work)]);
+        if (owned === null || signal.aborted || this.state !== 'active' || owned.length === 0) {
             return;
         }
         if (owned.length > 1) {
@@ -433,6 +446,24 @@ class KimiWireLocatorImpl {
 function normalizePath(value: string): string {
     const normalized = resolve(value);
     return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+/** Resolves null when the signal aborts; never rejects. */
+function abortedList(signal: AbortSignal, work?: Promise<unknown>): Promise<null> {
+    if (signal.aborted) return Promise.resolve(null);
+    return new Promise((resolve) => {
+        const onAbort = (): void => {
+            signal.removeEventListener('abort', onAbort);
+            resolve(null);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        // Drop the listener as soon as the raced work settles; an inert listener
+        // would otherwise accumulate for a signal that outlives the poll.
+        if (work) {
+            const clear = (): void => signal.removeEventListener('abort', onAbort);
+            work.then(clear, clear);
+        }
+    });
 }
 
 async function readFileRange(filePath: string, startOffset: number, length: number, signal?: AbortSignal): Promise<Buffer> {

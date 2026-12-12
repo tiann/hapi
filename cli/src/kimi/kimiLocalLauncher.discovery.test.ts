@@ -24,7 +24,8 @@ const spawnMock = vi.hoisted(() => vi.fn(() => {
 }));
 
 const fsHarness = vi.hoisted(() => ({
-    onReaddir: null as ((path: string) => Promise<void> | void) | null
+    onReaddir: null as ((path: string) => Promise<void> | void) | null,
+    onStat: null as ((path: string) => Promise<void> | void) | null
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -34,6 +35,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         readdir: vi.fn(async (...args: Parameters<typeof actual.readdir>) => {
             await fsHarness.onReaddir?.(String(args[0]));
             return actual.readdir(...args);
+        }),
+        stat: vi.fn(async (...args: Parameters<typeof actual.stat>) => {
+            await fsHarness.onStat?.(String(args[0]));
+            return actual.stat(...args);
         })
     };
 });
@@ -228,6 +233,34 @@ describe('kimiLocalLauncher launch-gated journal discovery', () => {
         expect(publishedIds).toEqual([]);
     });
 
+    it('returns switch promptly when a queued prompt aborts preparation blocked on workspace readdir', async () => {
+        const { session, publishedIds, recordLocalLaunchFailure, triggerQueuedMessage } = createSession();
+        const workspaceDir = join(homeDir, 'sessions', encodeKimiWorkDirKey(workDir));
+
+        let enteredPrepare!: () => void;
+        const prepareEntered = new Promise<void>((resolve) => { enteredPrepare = resolve; });
+        let releasePrepare!: () => void;
+        const prepareGate = new Promise<void>((resolve) => { releasePrepare = resolve; });
+        fsHarness.onReaddir = async (dirPath) => {
+            if (dirPath === workspaceDir) {
+                enteredPrepare();
+                await prepareGate;
+            }
+        };
+
+        const runPromise = kimiLocalLauncher(session as never, {});
+        await prepareEntered;
+        triggerQueuedMessage();
+
+        const exitReason = await runPromise;
+
+        expect(exitReason).toBe('switch');
+        expect(spawnMock).not.toHaveBeenCalled();
+        expect(recordLocalLaunchFailure).not.toHaveBeenCalled();
+        expect(publishedIds).toEqual([]);
+        releasePrepare();
+    });
+
     it('does not bind a foreign journal on a fast clean exit before the first poll', async () => {
         const { session, publishedIds, recordLocalLaunchFailure } = createSession({
             startedBy: 'terminal',
@@ -323,6 +356,46 @@ describe('kimiLocalLauncher launch-gated journal discovery', () => {
         expect(exitReason).toBe('switch');
         expect(recordLocalLaunchFailure).not.toHaveBeenCalled();
         expect(publishedIds).toEqual([]);
+    });
+
+    it('returns switch promptly when a queued prompt aborts a poll blocked on the resumed journal stat', async () => {
+        const { session, publishedIds, recordLocalLaunchFailure, triggerQueuedMessage } = createSession({
+            sessionId: 'session_abort-stat',
+            startedBy: 'terminal',
+            startingMode: 'local'
+        });
+        const sessionDir = await seedJournal('session_abort-stat');
+        const wirePath = getKimiWirePath(sessionDir);
+        await seedLock('session_abort-stat', 42424);
+
+        let statEntered!: () => void;
+        const statReady = new Promise<void>((resolve) => { statEntered = resolve; });
+        let releaseStat!: () => void;
+        const statGate = new Promise<void>((resolve) => { releaseStat = resolve; });
+        fsHarness.onStat = async (path) => {
+            if (path === wirePath) {
+                statEntered();
+                await statGate;
+            }
+        };
+
+        spawnHarness.onChild = (child) => {
+            void (async () => {
+                await Promise.resolve();
+                child.emit('spawn');
+            })();
+        };
+
+        const runPromise = kimiLocalLauncher(session as never, {});
+        await statReady;
+        triggerQueuedMessage();
+
+        // The launcher must resolve to switch without waiting for the gated stat.
+        const exitReason = await runPromise;
+        expect(exitReason).toBe('switch');
+        expect(recordLocalLaunchFailure).not.toHaveBeenCalled();
+        expect(publishedIds).toEqual([]);
+        releaseStat();
     });
 
     it('binds its journal during an active poll and proceeds with switch using that id', async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { chmod, mkdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostname as osHostname, tmpdir } from 'node:os';
@@ -25,6 +25,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
     return {
         ...actual,
+        readdir: vi.fn(actual.readdir),
         readFile: vi.fn(actual.readFile),
         stat: vi.fn(actual.stat)
     };
@@ -176,6 +177,105 @@ describe('kimiWireLocator', () => {
 
 
 
+
+    it('resolves prepare and cleanup promptly when readdir never settles after abort', async () => {
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+        const workspaceDir = join(homeDir, 'sessions', encodeKimiWorkDirKey(workDir));
+        let enteredReaddir!: () => void;
+        const readdirEntered = new Promise<void>((resolve) => { enteredReaddir = resolve; });
+        const stuckReaddir = new Promise<never>(() => {});
+        vi.mocked(readdir).mockImplementationOnce(async () => {
+            enteredReaddir();
+            return stuckReaddir;
+        });
+        const resolveWithin = (promise: Promise<unknown>): Promise<'resolved' | 'timeout'> =>
+            Promise.race([promise.then(() => 'resolved' as const), wait(1000).then(() => 'timeout' as const)]);
+
+        const controller = new AbortController();
+        const outcome = await Promise.all([
+            resolveWithin(locator.prepare(controller.signal)),
+            (async () => {
+                await readdirEntered;
+                controller.abort();
+                return resolveWithin(locator.cleanup());
+            })()
+        ]);
+
+        expect(outcome).toEqual(['resolved', 'resolved']);
+        expect(located).toHaveLength(0);
+    });
+
+    it('does not snapshot a directory listing that completes after abort', async () => {
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+        let enteredReaddir!: () => void;
+        const readdirEntered = new Promise<void>((resolve) => { enteredReaddir = resolve; });
+        let releaseReaddir!: () => void;
+        const readdirGate = new Promise<void>((resolve) => { releaseReaddir = resolve; });
+        vi.mocked(readdir).mockImplementationOnce(async () => {
+            enteredReaddir();
+            await readdirGate;
+            return [{ name: 'session_before-abort', isDirectory: () => true }] as unknown as Awaited<ReturnType<typeof readdir>>;
+        });
+
+        const controller = new AbortController();
+        const preparePromise = locator.prepare(controller.signal);
+        await readdirEntered;
+        controller.abort();
+        const prepareOutcome = await Promise.race([preparePromise.then(() => 'resolved' as const), wait(500).then(() => 'timeout' as const)]);
+        expect(prepareOutcome).toBe('resolved');
+
+        releaseReaddir();
+        await wait(25);
+        await seedSession('session_after-abort');
+        await seedLock('session_after-abort', process.pid);
+        locator.activate(process.pid);
+        await wait(250);
+        expect(located).toHaveLength(0);
+        await locator.cleanup();
+    });
+
+    it('removes abort listeners once completed scans settle', async () => {
+        const addSpy = vi.spyOn(AbortSignal.prototype, 'addEventListener');
+        const removeSpy = vi.spyOn(AbortSignal.prototype, 'removeEventListener');
+        try {
+            for (let index = 0; index < 3; index++) {
+                const located: LocatedKimiWire[] = [];
+                const locator = createKimiWireLocator({
+                    cwd: workDir,
+                    startupTimestampMs: Date.now(),
+                    intervalMs: 20,
+                    onLocated: (result) => located.push(result)
+                });
+                await locator.prepare();
+                await seedSession(`session_listener-cleanup-${index}`);
+                await seedLock(`session_listener-cleanup-${index}`, process.pid);
+                locator.activate(process.pid);
+                await vi.waitFor(() => expect(located).toHaveLength(1), { timeout: 3000 });
+                await locator.cleanup();
+            }
+
+            const abortAdds = addSpy.mock.calls.filter(([type]) => type === 'abort');
+            const abortRemoves = removeSpy.mock.calls.filter(([type]) => type === 'abort');
+            expect(abortAdds.length).toBeGreaterThanOrEqual(3);
+            expect(abortRemoves.length).toBe(abortAdds.length);
+            expect(abortAdds.every(([, listener]) => abortRemoves.some(([, removed]) => removed === listener))).toBe(true);
+        } finally {
+            addSpy.mockRestore();
+            removeSpy.mockRestore();
+        }
+    });
 
     it('logs each poll that skips a resumed journal it could not measure', async () => {
         const sessionDir = await seedSession('session_unmeasured-lock-stat');

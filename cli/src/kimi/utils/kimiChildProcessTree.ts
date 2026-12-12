@@ -26,16 +26,17 @@ type WindowsSnapshot = { parents: Map<number, number> | null };
  * per-poll cost bounded. Missing processes and read failures resolve false —
  * ownership is never assumed from an unreadable process.
  */
-export function createChildSubtreeMatcher(childPid: number): ChildSubtreeMatcher {
+export function createChildSubtreeMatcher(childPid: number, signal?: AbortSignal): ChildSubtreeMatcher {
     const parentCache = new Map<number, number | null>();
     const windows: WindowsSnapshot = { parents: null };
 
     const parentOf = async (pid: number): Promise<number | null> => {
+        if (signal?.aborted) return null;
         const cached = parentCache.get(pid);
         if (cached !== undefined) {
             return cached;
         }
-        const parent = await readParentPid(pid, windows);
+        const parent = await readParentPid(pid, windows, signal);
         parentCache.set(pid, parent);
         return parent;
     };
@@ -44,6 +45,7 @@ export function createChildSubtreeMatcher(childPid: number): ChildSubtreeMatcher
         async matches(pid: number): Promise<boolean> {
             let current = pid;
             for (let depth = 0; depth <= MAX_SUBTREE_DEPTH; depth++) {
+                if (signal?.aborted) return false;
                 if (current === childPid) {
                     return true;
                 }
@@ -61,7 +63,8 @@ export function createChildSubtreeMatcher(childPid: number): ChildSubtreeMatcher
     };
 }
 
-async function readParentPid(pid: number, windows: WindowsSnapshot): Promise<number | null> {
+async function readParentPid(pid: number, windows: WindowsSnapshot, signal?: AbortSignal): Promise<number | null> {
+    if (signal?.aborted) return null;
     if (process.platform === 'linux') {
         try {
             const status = await readFile(`/proc/${pid}/status`, 'utf8');
@@ -73,7 +76,7 @@ async function readParentPid(pid: number, windows: WindowsSnapshot): Promise<num
     }
     if (process.platform === 'win32') {
         if (windows.parents === null) {
-            windows.parents = await readWindowsProcessParents();
+            windows.parents = await readWindowsProcessParents(signal);
         }
         return windows.parents.get(pid) ?? null;
     }
@@ -82,7 +85,7 @@ async function readParentPid(pid: number, windows: WindowsSnapshot): Promise<num
         const { stdout } = await execFileAsync(
             'ps',
             ['-o', 'ppid=', '-p', String(pid)],
-            { timeout: PS_PROBE_TIMEOUT_MS }
+            { timeout: PS_PROBE_TIMEOUT_MS, signal }
         );
         const parsed = Number.parseInt(stdout.trim(), 10);
         return Number.isSafeInteger(parsed) ? parsed : null;
@@ -91,8 +94,9 @@ async function readParentPid(pid: number, windows: WindowsSnapshot): Promise<num
     }
 }
 
-async function readWindowsProcessParents(): Promise<Map<number, number>> {
+async function readWindowsProcessParents(signal?: AbortSignal): Promise<Map<number, number>> {
     const parents = new Map<number, number>();
+    if (signal?.aborted) return parents;
     try {
         const { stdout } = await execFileAsync(
             windowsSystemTool('powershell'),
@@ -102,7 +106,7 @@ async function readWindowsProcessParents(): Promise<Map<number, number>> {
                 '-Command',
                 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Csv -NoTypeInformation | Select-Object -Skip 1'
             ],
-            { timeout: WINDOWS_SNAPSHOT_TIMEOUT_MS, maxBuffer: WINDOWS_SNAPSHOT_MAX_BUFFER, windowsHide: true }
+            { timeout: WINDOWS_SNAPSHOT_TIMEOUT_MS, maxBuffer: WINDOWS_SNAPSHOT_MAX_BUFFER, windowsHide: true, signal }
         );
         for (const line of stdout.split(/\r?\n/)) {
             const match = /^"(\d+)","(\d+)"\s*$/.exec(line);

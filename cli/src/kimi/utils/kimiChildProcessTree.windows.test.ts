@@ -52,4 +52,33 @@ describe('Windows process snapshot probe', () => {
         await expect(matcher.matches(200)).resolves.toBe(false);
         expect(execFileMock).toHaveBeenCalledTimes(1);
     });
+
+    it('passes the abort signal to the snapshot probe and resolves promptly on abort', async () => {
+        let seenSignal: AbortSignal | undefined;
+        execFileMock.mockImplementation((_file, _args, options: { signal?: AbortSignal }, callback) => {
+            seenSignal = options?.signal;
+            // Simulate node execFile: reject when the signal aborts, never resolve otherwise.
+            options?.signal?.addEventListener('abort', () => {
+                const err = new Error('The operation was aborted');
+                (err as Error & { code?: string }).code = 'ABORT_ERR';
+                callback(err, '', '');
+            }, { once: true });
+            return { kill: vi.fn() };
+        });
+        const controller = new AbortController();
+        const matcher = createChildSubtreeMatcher(100, controller.signal);
+        const pending = matcher.matches(200);
+        await vi.waitFor(() => expect(execFileMock).toHaveBeenCalledTimes(1));
+        expect(seenSignal).toBe(controller.signal);
+        controller.abort();
+        await expect(pending).resolves.toBe(false);
+    });
+
+    it('does not start the probe when the signal is already aborted', async () => {
+        const controller = new AbortController();
+        controller.abort();
+        const matcher = createChildSubtreeMatcher(100, controller.signal);
+        await expect(matcher.matches(200)).resolves.toBe(false);
+        expect(execFileMock).not.toHaveBeenCalled();
+    });
 });
