@@ -1453,6 +1453,25 @@ export type KimiModelsResponse = {
 
 export type ListKimiModelsResponse = KimiModelsResponse
 
+export type ZcodeModelSummary = {
+    /** ZCode modelId as used by `session/setModel` (provider-qualified on the wire). */
+    modelId: string
+    name?: string
+    provider?: string
+}
+
+export type ZcodeModelsResponse = {
+    success: boolean
+    availableModels?: ZcodeModelSummary[]
+    currentModelId?: string | null
+    /** ZCode native mode: build/edit/plan/yolo/guarded/auto. */
+    currentMode?: string | null
+    thoughtLevel?: { current?: string | null; options?: Array<{ value: string; label?: string }> } | null
+    error?: string
+}
+
+export type ListZcodeModelsResponse = ZcodeModelsResponse
+
 export type GrokReasoningEffortResponse = {
     success: boolean
     options?: GrokReasoningEffortOption[]

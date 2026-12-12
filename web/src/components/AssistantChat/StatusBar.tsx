@@ -50,8 +50,11 @@ const VIBING_MESSAGES = [
 const PERMISSION_TONE_CLASSES: Record<PermissionModeTone, string> = {
     neutral: 'text-[var(--app-hint)]',
     info: 'text-blue-500',
-    warning: 'text-amber-500',
-    danger: 'text-red-500'
+    // ZCode desktop alignment: warning/danger ride the theme badge vars instead
+    // of hardcoded amber/red-500, so Yolo reads Mocha red (#f38ba8 dark) and
+    // warning reads Mocha yellow (#f9e2af dark) — light/oled keep sane hues.
+    warning: 'text-[var(--app-badge-warning-text)]',
+    danger: 'text-[var(--app-badge-error-text)]'
 }
 
 const CONTEXT_WARNING_THRESHOLD_PERCENT = 70

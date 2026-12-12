@@ -14,7 +14,7 @@ export default {
                 split: '920px'
             },
             maxWidth: {
-                content: 'var(--content-max-w, 960px)'
+                content: 'var(--content-max-w, 900px)'
             }
         }
     },

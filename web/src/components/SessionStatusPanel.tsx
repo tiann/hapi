@@ -40,7 +40,7 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
     }, [hasLiveElapsed])
 
     return (
-        <details className="group mx-3 mt-3 rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)]">
+        <details className="group mx-3 mt-3 shrink-0 rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)]">
             <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs font-semibold text-[var(--app-fg)] [&::-webkit-details-marker]:hidden">
                 {t('session.status.title')}
                 <span className="ml-auto text-[10px] text-[var(--app-hint)] transition-transform group-open:rotate-180" aria-hidden="true">▼</span>
@@ -66,7 +66,7 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
                     </Section>
                 ) : null}
 
-                {data.subagents.length > 0 ? (
+                {data.subagents.length > 0 || data.subagentDigest !== null ? (
                     <Section title={t('session.status.subagents')}>
                         <div className="flex flex-col gap-1.5">
                             {data.subagents.map((subagent) => {
@@ -88,6 +88,15 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
                                     </div>
                                 )
                             })}
+                            {data.subagentDigest !== null
+                                && (data.subagentDigest.running > 0 || data.subagentDigest.ended > 0 || data.subagentDigest.childSessionIds.length > 0) ? (
+                                <div className="text-xs text-[var(--app-hint)]">
+                                    {data.subagentDigest.running} running · {data.subagentDigest.ended} ended
+                                    {data.subagentDigest.childSessionIds.length > 0
+                                        ? ` · ${data.subagentDigest.childSessionIds.length} child session${data.subagentDigest.childSessionIds.length === 1 ? '' : 's'}`
+                                        : ''}
+                                </div>
+                            ) : null}
                         </div>
                     </Section>
                 ) : null}

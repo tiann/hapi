@@ -348,9 +348,35 @@ const pi = defineFlavor({
     steering: { activeTurnState: 'thinking' },
 })
 
+const zcode = defineFlavor({
+    label: 'ZCode',
+    supportsModelChange: true,
+    modelField: { kind: 'select', optionSource: 'machine' },
+    settingsFields: [],
+    effort: {
+        wireField: 'effort',
+        valueSource: 'runtime-first',
+        field: { kind: 'select', optionSource: 'model' },
+        displayWireField: 'effort',
+        defaultWhenUnset: false,
+        withModelChange: false,
+        launchGatedBySelectedModel: false,
+    },
+    permissionReplyStyle: 'generic',
+    // ZCode native modes build/edit/plan/yolo/guarded/auto, mapped in the backend.
+    permissionModes: ['default', 'acceptEdits', 'plan', 'yolo', 'autoReview'],
+    launchPermissionModes: null,
+    decisionToolNamePrefix: null,
+    ownPermissionFormState: false,
+    migratesYoloToggle: false,
+    creatable: true,
+    // Native steer over the ZCode runtime (turn.steerQueued/Drained).
+    steering: { activeTurnState: 'steeringActive' },
+})
+
 // One entry per flavor; the key is the flavor id stored in session metadata.
 export const Flavors = {
-    agy, claude, codex, dsh, copilot, cursor, gemini, grok, kimi, opencode, pi,
+    agy, claude, codex, dsh, copilot, cursor, gemini, grok, kimi, opencode, pi, zcode,
 } satisfies Record<string, FlavorTraits>
 
 export type AgentFlavor = keyof typeof Flavors

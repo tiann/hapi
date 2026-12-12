@@ -1,6 +1,7 @@
 import { ComposerPrimitive, useAui } from '@assistant-ui/react'
 import type { ConversationStatus } from '@/realtime/types'
 import { useTranslation } from '@/lib/use-translation'
+import * as Popover from '@radix-ui/react-popover'
 import { ScheduleIcon } from '@/components/icons'
 import { AttachmentPicker } from './AttachmentPicker'
 import { ScheduleTimePicker } from './ScheduleTimePicker'
@@ -46,6 +47,16 @@ export function getComposerToolbarJustifyContent(
 
 function ChevronIcon() {
     return <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M2.5 3.75L5 6.25L7.5 3.75" /></svg>
+}
+
+function MoreHorizontalIcon() {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="5" cy="12" r="1" />
+            <circle cx="12" cy="12" r="1" />
+            <circle cx="19" cy="12" r="1" />
+        </svg>
+    )
 }
 
 function VoiceAssistantIcon(props: { size?: number }) {
@@ -112,10 +123,11 @@ export function shouldShowDraftVoiceButton(args: {
 }
 
 export function unifiedButtonSizeClass(fillHeight: boolean): string {
-    // Fill the composer card column: fixed width, stretch height, soft square.
+    // Fill the composer card column: fixed width, stretch height, fully round
+    // (desktop circular send — was a right-only 20px squircle, F5 §8.5).
     // Compact remains for isolated toolbar previews / legacy callers.
     return fillHeight
-        ? 'h-full min-h-14 w-16 self-stretch rounded-none rounded-r-[20px]'
+        ? 'h-full min-h-14 w-16 self-stretch rounded-full'
         : 'h-8 w-8 rounded-full'
 }
 
@@ -414,7 +426,7 @@ export function ComposerToolbarItemPreview(props: { item: ComposerToolbarItemId;
 }
 
 export function ComposerSendButtonPreview() {
-    return <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black text-white dark:bg-white dark:text-black" aria-hidden="true"><SendIcon /></span>
+    return <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--app-button)] text-[var(--app-button-text)]" aria-hidden="true"><SendIcon /></span>
 }
 
 /**
@@ -645,11 +657,11 @@ export function UnifiedButton(props: {
 
     if (isConnecting) {
         icon = <LoadingIcon />
-        className = 'bg-black text-white'
+        className = 'bg-[var(--app-button)] text-[var(--app-button-text)]'
         ariaLabel = t('voice.connecting')
     } else if (isConnected) {
         icon = <StopIcon />
-        className = 'bg-black text-white'
+        className = 'bg-[var(--app-button)] text-[var(--app-button-text)]'
         ariaLabel = t('composer.stop')
     } else if (routesToScratchlist) {
         // Amber send button - matches the scratchlist drawer accent.
@@ -660,15 +672,17 @@ export function UnifiedButton(props: {
         ariaLabel = t('scratchlist.sendToScratchlist')
     } else if (hasText) {
         icon = <SendIcon />
-        className = 'bg-black text-white'
+        className = 'bg-[var(--app-button)] text-[var(--app-button-text)]'
         ariaLabel = t('composer.send')
     } else if (props.voiceEnabled) {
         icon = <VoiceAssistantIcon size={iconSize} />
-        className = 'bg-black text-white'
+        className = 'bg-[var(--app-button)] text-[var(--app-button-text)]'
         ariaLabel = props.voiceLabel ?? t('composer.voice')
     } else {
         icon = <SendIcon />
-        className = 'bg-[#C0C0C0] text-white'
+        // Empty-input disabled send: muted surface circle (was #C0C0C0/white,
+        // which washed out on the Mocha canvas). Theme-aware via --app vars.
+        className = 'bg-[var(--app-secondary-bg)] text-[var(--app-hint)]'
         ariaLabel = t('composer.send')
     }
 
@@ -708,7 +722,7 @@ export function UnifiedButton(props: {
                     disabled={props.controlsDisabled}
                     aria-label={t('composer.send')}
                     title={t('composer.send')}
-                    className="ml-1 flex self-center h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 bg-black text-white"
+                    className="ml-1 flex self-center h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 bg-[var(--app-button)] text-[var(--app-button-text)]"
                 >
                     <SendIcon />
                 </button>
@@ -758,7 +772,7 @@ export function DictationButton(props: {
             data-variant={companion ? 'companion' : 'toolbar'}
             className={
                 companion
-                    ? `flex ${draftVoiceCompanionSizeClass()} items-center justify-center bg-black text-white transition-colors hover:bg-black/90 disabled:cursor-not-allowed disabled:opacity-50`
+                    ? `flex ${draftVoiceCompanionSizeClass()} items-center justify-center bg-[var(--app-button)] text-[var(--app-button-text)] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50`
                     : 'flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50'
             }
         >
@@ -883,8 +897,62 @@ export function ComposerButtons(props: {
         await addSelectedAttachments((file) => composer.addAttachment(file), files)
     }, [api])
 
+    // F5 §8.5 narrow overflow — on narrow viewports these three low-traffic
+    // toggles (fast / switch-to-local / voice mic) shed from the horizontally
+    // scrolling toolbar row into the More menu, freeing width for the controls
+    // that earn their place inline (attach, settings, expand, terminal, abort,
+    // scratchlist, schedule). Rendered in both surfaces so the row and the menu
+    // share one definition.
+    const renderFastToggle = () => (props.onFastModeToggle ? (
+        <button
+            type="button"
+            aria-label={t('misc.fastMode')}
+            aria-pressed={props.fastModeEnabled}
+            title={t('misc.fastMode')}
+            disabled={props.controlsDisabled}
+            onClick={props.onFastModeToggle}
+            className={`flex h-8 items-center rounded-full px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                props.fastModeEnabled
+                    ? 'bg-[var(--app-button)] text-[var(--app-button-text)]'
+                    : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
+            }`}
+        >
+            {t('misc.fastModeFast')}
+        </button>
+    ) : null)
+    const renderSwitchToggle = () => (props.showSwitchButton ? (
+        <button
+            type="button"
+            aria-label={t('composer.switchRemote')}
+            title={t('composer.switchRemote')}
+            disabled={props.switchDisabled}
+            onClick={props.onSwitch}
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+            <SwitchToRemoteIcon />
+        </button>
+    ) : null)
+    const renderVoiceMicToggle = () => ((isVoiceConnected && props.onVoiceMicToggle) ? (
+        <button
+            type="button"
+            aria-label={props.voiceMicMuted ? t('voice.unmute') : t('voice.mute')}
+            title={props.voiceMicMuted ? t('voice.unmute') : t('voice.mute')}
+            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                props.voiceMicMuted
+                    ? 'bg-gray-200 text-gray-600 hover:bg-gray-300'
+                    : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
+            }`}
+            onClick={props.onVoiceMicToggle}
+        >
+            <SpeakerIcon muted={props.voiceMicMuted} />
+        </button>
+    ) : null)
+    const hasNarrowOverflowItems = Boolean(props.onFastModeToggle)
+        || Boolean(props.showSwitchButton)
+        || Boolean(isVoiceConnected && props.onVoiceMicToggle)
+
     return (
-        <div className="flex shrink-0 items-center gap-1 px-2 pb-2">
+        <div className="flex shrink-0 items-center gap-1 px-3 pb-2">
             <div
                 data-testid="composer-toolbar-items"
                 className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -933,23 +1001,7 @@ export function ComposerButtons(props: {
                 </ToolbarItemSlot>
 
                 <ToolbarItemSlot item="fast">
-                {props.onFastModeToggle ? (
-                    <button
-                        type="button"
-                        aria-label={t('misc.fastMode')}
-                        aria-pressed={props.fastModeEnabled}
-                        title={t('misc.fastMode')}
-                        disabled={props.controlsDisabled}
-                        onClick={props.onFastModeToggle}
-                        className={`flex h-8 items-center rounded-full px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                            props.fastModeEnabled
-                                ? 'bg-[var(--app-button)] text-[var(--app-button-text)]'
-                                : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
-                        }`}
-                    >
-                        {t('misc.fastModeFast')}
-                    </button>
-                ) : null}
+                {isNarrowViewport ? null : renderFastToggle()}
                 </ToolbarItemSlot>
 
                 <ToolbarItemSlot item="model">
@@ -1020,36 +1072,11 @@ export function ComposerButtons(props: {
                 </ToolbarItemSlot>
 
                 <ToolbarItemSlot item="switch">
-                {props.showSwitchButton ? (
-                    <button
-                        type="button"
-                        aria-label={t('composer.switchRemote')}
-                        title={t('composer.switchRemote')}
-                        disabled={props.switchDisabled}
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
-                        onClick={props.onSwitch}
-                    >
-                        <SwitchToRemoteIcon />
-                    </button>
-                ) : null}
+                {isNarrowViewport ? null : renderSwitchToggle()}
                 </ToolbarItemSlot>
 
                 <ToolbarItemSlot item="voiceMic">
-                {isVoiceConnected && props.onVoiceMicToggle ? (
-                    <button
-                        type="button"
-                        aria-label={props.voiceMicMuted ? t('voice.unmute') : t('voice.mute')}
-                        title={props.voiceMicMuted ? t('voice.unmute') : t('voice.mute')}
-                        className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-                            props.voiceMicMuted
-                                ? 'bg-gray-200 text-gray-600 hover:bg-gray-300'
-                                : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
-                        }`}
-                        onClick={props.onVoiceMicToggle}
-                    >
-                        <SpeakerIcon muted={props.voiceMicMuted} />
-                    </button>
-                ) : null}
+                {isNarrowViewport ? null : renderVoiceMicToggle()}
                 </ToolbarItemSlot>
 
                 {/*
@@ -1118,6 +1145,38 @@ export function ComposerButtons(props: {
                 </ToolbarItemSlot>
                 </OrderedToolbarItems>
             </div>
+
+            {/* Narrow overflow menu (F5 §8.5) — sheds fast/switch/voiceMic into a
+                Popover so the scrolling toolbar row keeps only inline-primary
+                controls (attach, settings, expand, terminal, abort, scratchlist,
+                schedule). shrink-0 keeps it pinned at the row's right edge. */}
+            {isNarrowViewport && hasNarrowOverflowItems ? (
+                <Popover.Root>
+                    <Popover.Trigger asChild>
+                        <button
+                            type="button"
+                            aria-label={t('session.more')}
+                            title={t('session.more')}
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]"
+                        >
+                            <MoreHorizontalIcon />
+                        </button>
+                    </Popover.Trigger>
+                    <Popover.Portal>
+                        <Popover.Content
+                            side="top"
+                            align="end"
+                            sideOffset={8}
+                            collisionPadding={8}
+                            className="z-50 flex items-center gap-1 rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1.5 shadow-lg"
+                        >
+                            {renderFastToggle()}
+                            {renderSwitchToggle()}
+                            {renderVoiceMicToggle()}
+                        </Popover.Content>
+                    </Popover.Portal>
+                </Popover.Root>
+            ) : null}
 
             {/*
               Draft voice/dictate: compact circle in the toolbar row (under text).

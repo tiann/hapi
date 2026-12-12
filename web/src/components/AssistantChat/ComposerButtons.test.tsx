@@ -123,9 +123,10 @@ describe('UnifiedButton — routesToScratchlist visual state', () => {
         expect(btn.className).toContain('bg-amber-500')
     })
 
-    it('paints chat black + announces "Send" when routesToScratchlist=false (e.g. pending schedule)', () => {
+    it('paints chat accent + announces "Send" when routesToScratchlist=false (e.g. pending schedule)', () => {
         // Caller computed routesToScratchlist=false because a pending schedule
-        // forces chat fallback. The button must look like a normal chat send.
+        // forces chat fallback. The button must look like a normal chat send —
+        // theme accent (--app-button: Mocha yellow in dark, desktop parity).
         renderInProviders(
             <UnifiedButton
                 canSend
@@ -139,7 +140,7 @@ describe('UnifiedButton — routesToScratchlist visual state', () => {
         )
         const btn = getButton('Send')
         expect(btn.className).not.toContain('bg-amber-500')
-        expect(btn.className).toContain('bg-black')
+        expect(btn.className).toContain('bg-[var(--app-button)]')
     })
 
     it('defaults routesToScratchlist to false when omitted', () => {
@@ -223,7 +224,7 @@ describe('UnifiedButton — fill-height primary (voice ↔ send)', () => {
         })).toBe(true)
         expect(unifiedButtonSizeClass(true)).toContain('h-full')
         expect(unifiedButtonSizeClass(true)).toContain('w-16')
-        expect(unifiedButtonSizeClass(true)).toContain('rounded-r-[20px]')
+        expect(unifiedButtonSizeClass(true)).toContain('rounded-full')
 
         renderInProviders(
             <UnifiedButton

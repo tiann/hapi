@@ -186,6 +186,10 @@ export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
 
 export const MetadataSchema = z.object({
     path: z.string(),
+    /** Display-only project folder (launcher git-root probe) — folder labels.
+     *  Must be declared here: SessionCache.refreshSession and the CLI api
+     *  client both parse via MetadataSchema and strip unknown keys (#1404). */
+    projectPath: z.string().optional(),
     host: z.string(),
     version: z.string().optional(),
     name: z.string().optional(),
@@ -268,6 +272,9 @@ export const MetadataSchema = z.object({
     // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
     // resume persisted sessions through the non-standard `session/resume`.
     dshSessionId: z.string().optional(),
+    // Native ZCode Protocol session id (sess_...), set when a ZCode session
+    // runs through `zcode app-server`.
+    zcodeSessionId: z.string().optional(),
     // Per-launch CLI attestation: ACP actually opened this native id on this
     // machine. Reopens and older CLIs drop it, so hub dedup only ever sees an
     // id confirmed for the current launch. A malformed value must not make the
@@ -363,6 +370,12 @@ export const MetadataSchema = z.object({
     // Native locators for historical fork/rewind (e.g. Grok prompt indexes).
     // Kept separately from the boolean UI markers above.
     conversationHistoryIndexes: z.record(z.string(), z.number().int().nonnegative()).optional(),
+    /** ZCode remote-launcher backfill cursor — the last mirrored native messageId.
+     *  Must be declared here: SessionCache.refreshSession (hub) and the CLI api
+     *  client both parse via MetadataSchema and strip unknown keys (#1404). Without
+     *  it, every runner restart reads cursor=undefined → emitBackfill start=0
+     *  re-emits the whole resume snapshot → duplicate hub messages (F6). */
+    backfillCursor: z.string().optional(),
     opencodeHistoryCheckpoint: z.object({
         sessionId: z.string().min(1),
         messageIds: z.array(z.string().min(1)),

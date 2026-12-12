@@ -69,7 +69,8 @@ import type {
     WorkspaceGitStatusRequest,
     WorkspaceGitDiffNumstatRequest,
     WorkspaceGitDiffFileRequest,
-    WorkspaceRipgrepRequest
+    WorkspaceRipgrepRequest,
+    ZcodeModelsResponse
 } from '@hapi/protocol/apiTypes'
 import type { Server } from 'socket.io'
 import type { RpcRegistry } from '../socket/rpcRegistry'
@@ -156,6 +157,7 @@ export type RpcListOpencodeModelVariantsResponse = OpencodeModelVariantsResponse
 export type RpcListGrokModelsResponse = GrokModelsResponse
 export type RpcListCopilotModelsResponse = CopilotModelsResponse
 export type RpcListKimiModelsResponse = KimiModelsResponse
+export type RpcListZcodeModelsResponse = ZcodeModelsResponse
 export type RpcListGrokReasoningEffortOptionsResponse = GrokReasoningEffortResponse
 export type RpcListOpencodeReasoningEffortOptionsResponse = OpencodeReasoningEffortResponse
 export type RpcListAgyModelsResponse = AgyModelsResponse
@@ -775,6 +777,15 @@ export class RpcGateway {
             {},
             MODEL_LIST_RPC_TIMEOUT_MS
         ) as RpcListKimiModelsResponse
+    }
+
+    async listZcodeModelsForSession(sessionId: string): Promise<RpcListZcodeModelsResponse> {
+        return await this.sessionRpc(
+            sessionId,
+            RPC_METHODS.ListZcodeModels,
+            {},
+            MODEL_LIST_RPC_TIMEOUT_MS
+        ) as RpcListZcodeModelsResponse
     }
 
     /** Generic Pi RPC call — routes all Pi-specific session RPCs through

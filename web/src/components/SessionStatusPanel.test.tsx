@@ -8,7 +8,7 @@ vi.mock('@/lib/use-translation', () => ({ useTranslation: () => ({ t: (key: stri
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
 function panel(subagent: Partial<SessionStatusSubagent>) {
-    return render(<SessionStatusPanel data={{ goal: null, tasks: [], terminals: [], subagents: [{
+    return render(<SessionStatusPanel data={{ goal: null, tasks: [], terminals: [], subagentDigest: null, subagents: [{
         id: 'child', title: 'Recovered agent', detail: null, state: 'running', startedAt: null, endedAt: null, ...subagent
     }] }} />)
 }

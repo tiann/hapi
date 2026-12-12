@@ -265,6 +265,21 @@ const RESUME_FLAVORS = {
                 model: target.model ?? undefined
             })
         }
+    },
+    zcode: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            // ZCode v1 is remote-only (app-server backend, no local TUI handoff
+            // yet), mirroring Pi: a stored local mode is dropped with a warning.
+            const { runZcode } = await import('@/zcode/runZcode')
+            await runZcode({
+                ...baseFields(target),
+                startingMode: 'remote',
+                permissionMode: storedMode(Flavors.zcode, mode),
+                model: target.model ?? undefined,
+                effort: target.effort ?? undefined
+            })
+        }
     }
 } satisfies Record<AgentFlavor, ResumeFlavor>
 async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {

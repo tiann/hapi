@@ -80,6 +80,7 @@ import {
     type RpcListDshModelsResponse,
     type RpcListCopilotModelsResponse,
     type RpcListKimiModelsResponse,
+    type RpcListZcodeModelsResponse,
     type RpcListGrokReasoningEffortOptionsResponse,
     type RpcListOpencodeReasoningEffortOptionsResponse,
     type RpcCursorModel,
@@ -151,6 +152,7 @@ export type {
     RpcListDshModelsResponse,
     RpcListCopilotModelsResponse,
     RpcListKimiModelsResponse,
+    RpcListZcodeModelsResponse,
     RpcListGrokReasoningEffortOptionsResponse,
     RpcListOpencodeReasoningEffortOptionsResponse,
     RpcCursorModel,
@@ -8184,6 +8186,10 @@ export class SyncEngine {
 
     async listKimiModelsForSession(sessionId: string): Promise<RpcListKimiModelsResponse> {
         return await this.rpcGateway.listKimiModelsForSession(sessionId)
+    }
+
+    async listZcodeModelsForSession(sessionId: string): Promise<RpcListZcodeModelsResponse> {
+        return await this.rpcGateway.listZcodeModelsForSession(sessionId)
     }
 
     /** Generic Pi RPC — delegates to rpcGateway.callPiRpc. */

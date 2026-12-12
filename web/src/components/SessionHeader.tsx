@@ -5,6 +5,7 @@ import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
+import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import { sessionArchiveMutationKey, sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
@@ -427,6 +428,8 @@ export function SessionHeader(props: {
         }
     }
 
+    const isNarrowViewport = useNarrowViewport()
+
     const handleMenuToggle = () => {
         if (!menuOpen && menuAnchorRef.current) {
             const rect = menuAnchorRef.current.getBoundingClientRect()
@@ -466,7 +469,7 @@ export function SessionHeader(props: {
                     </button>
 
                     {/* Session info - two lines: title and path */}
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-[5rem] flex-1">
                         <div className="truncate font-semibold">
                             {title}
                         </div>
@@ -535,7 +538,8 @@ export function SessionHeader(props: {
                         </div>
                     </div>
 
-                    {props.onToggleFiles ? (
+                    {/* doc/list toggles shed into the kebab on narrow viewports (F5 §8.5) */}
+                    {!isNarrowViewport && props.onToggleFiles ? (
                         <button
                             type="button"
                             onClick={props.onToggleFiles}
@@ -561,7 +565,7 @@ export function SessionHeader(props: {
                         </button>
                     ) : null}
 
-                    {props.onToggleOutline ? (
+                    {!isNarrowViewport && props.onToggleOutline ? (
                         <button
                             type="button"
                             onClick={props.onToggleOutline}
@@ -620,6 +624,10 @@ export function SessionHeader(props: {
                 readTarget={session}
                 onToggleTranslateInput={inputTranslation.visible ? () => void handleToggleTranslateInput() : undefined}
                 translateInputEnabled={inputTranslation.enabled}
+                onToggleFiles={props.onToggleFiles}
+                filesActive={props.filesActive}
+                onToggleOutline={props.onToggleOutline}
+                outlineActive={props.outlineActive}
                 onSetPinMode={api ? (mode) => void handleSetPinMode(mode) : undefined}
                 onExport={() => setExportOpen(true)}
                 onSyncCodex={api && codexSessionId && !session.active ? handleSyncCodex : undefined}

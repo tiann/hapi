@@ -116,7 +116,11 @@ function parseUsageEvent(session: StoredSession, message: StoredMessage): UsageE
         if (agent === 'codex' && explicitThreadId === null && hasImportedCodexHistory) {
             return null
         }
-        const cumulativeTotal = agent === 'codex'
+        // Codex forwards cumulative thread totals; the ZCode launcher emits the
+        // same cumulative `info.total` shape per turn (session/usage snapshot),
+        // so zcode is diffed as a cumulative stream too. Without `model` in the
+        // payload the input semantics stay cache-exclusive (Anthropic shape).
+        const cumulativeTotal = agent === 'codex' || agent === 'zcode'
             ? asRecord(info.total)
                 ?? asRecord(info.total_token_usage)
                 ?? asRecord(info.totalTokenUsage)

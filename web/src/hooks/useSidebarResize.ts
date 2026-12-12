@@ -18,7 +18,8 @@ const SESSION_SIDEBAR_OPTIONS: SidebarResizeOptions = {
     storageKey: 'hapi-sidebar-width',
     minWidth: 280,
     maxWidth: 600,
-    defaultWidth: 400,
+    // ZCode desktop parity: workspace sidebar default width (renderer R5n=360).
+    defaultWidth: 360,
 }
 
 function clamp(value: number, options: SidebarResizeOptions): number {
