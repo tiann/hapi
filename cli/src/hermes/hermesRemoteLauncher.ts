@@ -451,6 +451,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             const generationAtDequeue = this.abortGeneration
             const canSend = () => !this.shouldExit && !waitSignal.aborted && generationAtDequeue === this.abortGeneration
             let retry = false
+            let dispatchStarted = false
             let dispatched = false
 
             try {
@@ -518,7 +519,10 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     const sent = await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                         this.handleAgentMessage(message)
                     }, {
-                        shouldSend: () => canSend() && requestedPermissionMode() === mode,
+                        shouldSend: () => {
+                            dispatchStarted = canSend() && requestedPermissionMode() === mode
+                            return dispatchStarted
+                        },
                         timing: {
                             onSent: () => {
                                 dispatched = true
@@ -560,7 +564,9 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     } else {
                         session.queue.releaseBatch(batch)
                         if (!this.shouldExit) {
-                            session.client.emitSteerIndeterminate(batch.items.flatMap(item => item.localId ? [item.localId] : []))
+                            const localIds = batch.items.flatMap(item => item.localId ? [item.localId] : [])
+                            if (waitSignal.aborted && !dispatchStarted) session.client.emitMessagesCancelledBeforeDispatch(localIds)
+                            else session.client.emitSteerIndeterminate(localIds)
                         }
                     }
                 }

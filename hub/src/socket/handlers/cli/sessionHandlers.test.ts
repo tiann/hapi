@@ -153,6 +153,31 @@ describe('cli session handlers', () => {
         expect(store.messages.getAllMessages(session.id)[0]).toMatchObject({ localId: 'pending', invokedAt: null })
         store.close()
     })
+    it('removes only confirmed unsent rows on their own session socket', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('stopped', { flavor: 'hermes' }, null, 'default')
+        const socket = Object.assign(new FakeSocket(), { handshake: { auth: { sessionId: session.id } } })
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event)
+        })
+        const stopped = store.messages.addMessage(session.id, { text: 'stopped' }, 'stopped')
+        for (const localId of ['consumed', 'writing', 'unknown', 'later']) {
+            store.messages.addMessage(session.id, { text: localId }, localId)
+        }
+        store.messages.markMessagesInvoked(session.id, ['consumed'], Date.now())
+        store.messages.setMessagesDeliveryState(session.id, ['writing'], 'dispatching')
+        store.messages.setMessagesDeliveryState(session.id, ['unknown'], 'indeterminate')
+        const cancel = (localIds: string[]) => socket.trigger('messages-cancelled-before-dispatch', { sid: session.id, localIds })
+        socket.handshake.auth.sessionId = 'other'
+        cancel(['later'])
+        socket.handshake.auth.sessionId = session.id
+        cancel(['stopped', 'consumed', 'writing', 'unknown', 'stopped'])
+        expect(events).toEqual([{ type: 'message-cancelled', sessionId: session.id, messageId: stopped.id, localId: 'stopped' }])
+        expect(store.messages.getAllMessages(session.id).map(row => row.localId).sort()).toEqual(['consumed', 'later', 'unknown', 'writing'])
+        store.close()
+    })
     it('mirrors native queued edits/removal without overwriting or deleting a consumed row', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('shared-queue', { capabilities: { concurrentClients: true } }, null, 'default')

@@ -1434,6 +1434,11 @@ if (isReconnect) {
         }
     }
 
+    emitMessagesCancelledBeforeDispatch(localIds: string[]): void {
+        if (localIds.length === 0) return
+        this.emitOrQueue(() => this.socket.emit('messages-cancelled-before-dispatch', { sid: this.sessionId, localIds }))
+    }
+
     /** Persist a steer whose transport completed ambiguously; no consumed ACK. */
     emitSteerIndeterminate(localIds: string[]): void {
         if (localIds.length === 0) return

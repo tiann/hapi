@@ -118,6 +118,7 @@ function createFakeSession(opts: {
         queue,
         client: {
             sessionId: 'hapi-session-1',
+            emitMessagesCancelledBeforeDispatch: vi.fn(),
             emitSteerIndeterminate: vi.fn(),
             rpcHandlerManager: {
                 registerHandler: vi.fn((method: string, handler: (params?: unknown) => Promise<unknown> | unknown) => {
@@ -332,7 +333,8 @@ describe('HermesRemoteLauncher', () => {
             switching.resolve()
             await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalled())
             expect(backend.prompt.mock.calls.map(call => call[1])).toEqual([[{ type: 'text', text: 'later' }]])
-            expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['stopped'])
+            expect(session.client.emitMessagesCancelledBeforeDispatch).toHaveBeenCalledWith(['stopped'])
+            expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
             expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['later'])
         } finally {
             switching.resolve()
@@ -363,7 +365,8 @@ describe('HermesRemoteLauncher', () => {
             expect(sendRequestWithDispatch).toHaveBeenCalledWith('session/prompt', {
                 sessionId: 'hermes-new-1', prompt: [{ type: 'text', text: 'later' }]
             }, expect.anything())
-            expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['stopped'])
+            expect(session.client.emitMessagesCancelledBeforeDispatch).toHaveBeenCalledWith(['stopped'])
+            expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
             expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
             dispatch.resolve()
             await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['later']))
@@ -376,6 +379,31 @@ describe('HermesRemoteLauncher', () => {
             drain.resolve()
             dispatch.resolve()
             response.resolve({ stopReason: 'end_turn' })
+            await session.kill()
+            await running
+        }
+    })
+
+    it('preserves an uncertain transport outcome when Stop follows the send guard', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        const writing = Promise.withResolvers<boolean>()
+        try {
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+            const backend = backendMockState.instances[0]
+            backend.prompt.mockImplementationOnce(async (_id, _content, _update, options) => {
+                if (!options?.shouldSend?.()) return false
+                return writing.promise
+            })
+            session.queue.push('writing', { permissionMode: 'default' }, 'writing')
+            await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledOnce())
+            await session.getRpcHandler(RPC_METHODS.Abort)!()
+            writing.reject(new Error('write outcome unknown'))
+            await vi.waitFor(() => expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['writing']))
+            expect(session.client.emitMessagesCancelledBeforeDispatch).not.toHaveBeenCalled()
+            expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
+        } finally {
+            writing.resolve(false)
             await session.kill()
             await running
         }

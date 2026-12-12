@@ -538,6 +538,21 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
     })
 
+    socket.on('messages-cancelled-before-dispatch', data => {
+        const parsed = z.object({ sid: z.string(), localIds: z.array(z.string().min(1)) }).safeParse(data)
+        if (!parsed.success || socket.handshake.auth.sessionId !== parsed.data.sid) return
+        const { sid, localIds } = parsed.data
+        const access = resolveSessionAccess(sid, { fresh: true })
+        if (!access.ok) { emitAccessError('session', sid, access.reason); return }
+        for (const localId of new Set(localIds)) {
+            const row = store.messages.lookupQueuedMessage(sid, localId)
+            if (row.status !== 'queued' || row.localId !== localId || row.scheduledAt !== null) continue
+            if (store.messages.deleteQueuedMessageById(sid, row.resolvedId)) {
+                onWebappEvent?.({ type: 'message-cancelled', sessionId: sid, messageId: row.resolvedId, localId })
+            }
+        }
+    })
+
     socket.on('messages-indeterminate', (data: { sid: string; localIds: string[] }) => {
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
