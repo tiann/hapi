@@ -1551,6 +1551,9 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         ['messages', 'created', 'is unconfirmed'],
         ['spawn', 'lost response', 'may have been created'],
         ['spawn', 'missing ID', 'may have been created'],
+        ['spawn', 'runner timeout', 'may have been created'],
+        ['spawn', 'runner upgrade needed', null],
+        ['spawn', 'defaults unavailable', null],
         ['spawn', 'refused', null]
     ] as const)('handles Stop during the %s POST with a %s outcome', async (stage, outcome, expected) => {
         const childId = 'cccccccc-1111-1111-1111-111111111111'
@@ -1562,7 +1565,10 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
             if (url.endsWith('/spawn')) {
                 if (outcome === 'lost response') throw new Error('connection reset')
                 if (outcome === 'missing ID') return { status: 200, data: { type: 'success' } }
-                if (outcome === 'refused') return { status: 200, data: { type: 'error', message: 'Refused' } }
+                if (outcome === 'runner timeout') return { status: 200, data: { type: 'error', message: 'Codex startup is still unconfirmed for PID 123' } }
+                if (outcome === 'runner upgrade needed') return { status: 200, data: { type: 'error', code: 'runner_upgrade_required' } }
+                if (outcome === 'defaults unavailable') return { status: 500, data: { code: 'hub_spawn_defaults_unavailable' } }
+                if (outcome === 'refused') return { status: 200, data: { type: 'error', message: 'Refused', childStarted: false } }
                 return { status: 200, data: { type: 'success', sessionId: childId } }
             }
             if (url.endsWith('/messages')) return { status: 200, data: { ok: true } }
@@ -1761,13 +1767,19 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         expect(updateMetadata.mock.calls.map(([update]) => (update as (meta: object) => { name?: string })({}).name)).not.toContain('late rename')
     })
 
-    it('preserves the peer and message ID when Stop precedes a lost message POST response', async () => {
+    it.each([
+        ['lost response', null, true],
+        ['gateway timeout', { status: 504, data: 'Gateway Timeout' }, true],
+        ['missing acknowledgement', { status: 200, data: {} }, true],
+        ['rejected request', { status: 400, data: { error: 'Invalid body' } }, false]
+    ] as const)('reports a stopped queued ping according to its POST outcome: %s', async (_outcome, response, uncertain) => {
         const peerId = 'dddddddd-1111-1111-1111-111111111111'
         const turn = new AbortController()
         const post = vi.fn(async (url: string, body: { localId?: string }) => {
             if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
             if (url.endsWith('/messages') && body.localId) {
                 turn.abort()
+                if (response) return response
                 throw new Error('connection reset')
             }
             throw new Error(`unexpected POST ${url}`)
@@ -1787,10 +1799,14 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         stopServer = server.stop
         client = new Client({ name: 'ping-lost-test', version: '1.0.0' }, { capabilities: {} })
         await client.connect(authenticatedTransport(server))
-        const result = await client.callTool({ name: 'ping_peer', arguments: { sessionIdPrefix: peerId, message: 'work' } })
+        const result = await client.callTool({ name: 'ping_peer', arguments: { sessionIdPrefix: peerId, message: 'work', deliveryMode: 'queue' } })
         expect(result).toMatchObject({ isError: true, content: [{ text: 'Turn aborted' }] })
         const sends = post.mock.calls.filter(([url]) => url.endsWith('/messages'))
         expect(sends).toHaveLength(1)
+        if (!uncertain) {
+            expect(sendAgentMessage).not.toHaveBeenCalled()
+            return
+        }
         expect(sendAgentMessage).toHaveBeenCalledOnce()
         const notice = sendAgentMessage.mock.calls[0]![0]
         expect(notice).toMatchObject({ type: 'message', source: 'hapi-peer-status' })

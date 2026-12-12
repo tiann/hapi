@@ -17,3 +17,7 @@ export const PEER_TOOL_NAMES = ['list_peers', 'ping_peer', 'inspect_peer', 'spaw
 export function isPeerToolsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
     return ['true', '1', 'yes'].includes((env.HAPI_DISABLE_PEER_TOOLS ?? '').toLowerCase());
 }
+
+export function isPeerPostPreflightRejection(status: number): boolean {
+    return [400, 401, 403, 404, 409].includes(status);
+}

@@ -21,7 +21,7 @@ import {
 } from '@hapi/protocol'
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import { configuration } from '@/configuration'
-import { isPeerToolsDisabled } from '@/modules/common/peerTools'
+import { isPeerPostPreflightRejection, isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { PeerDeliveryModeSchema, type PeerDeliveryMode } from './deliveryMode'
@@ -521,10 +521,10 @@ async function sendMessage(
         : typeof response.data?.code === 'string'
             ? response.data.code
             : `HTTP ${response.status}`
-    if (deliveryMode === 'steer') {
-        throw unconfirmedSendError(sessionId, localId, detail)
+    if (isPeerPostPreflightRejection(response.status)) {
+        throw new PingPeerError('send_failed', `send failed: ${detail}`)
     }
-    throw new PingPeerError('send_failed', `send failed: ${detail}`)
+    throw unconfirmedSendError(sessionId, localId, detail)
 }
 
 /**

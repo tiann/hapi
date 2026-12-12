@@ -34,7 +34,7 @@ import {
     type PeerParentIdentity,
 } from '@hapi/protocol/peerParentStamp'
 import { configuration } from '@/configuration'
-import { isPeerToolsDisabled } from '@/modules/common/peerTools'
+import { isPeerPostPreflightRejection, isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
@@ -74,6 +74,10 @@ export class SpawnPeerError extends Error {
         this.code = code
         this.child = child
     }
+}
+
+function unconfirmedSpawnError(detail: string): SpawnPeerError {
+    return new SpawnPeerError('spawn_failed', `Spawn not confirmed: ${detail}. Check sessions before retrying.`, 'unconfirmed')
 }
 
 export type SpawnPeerOptions = {
@@ -650,23 +654,32 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         }
     ).catch((error: unknown) => {
         const detail = error instanceof Error ? error.message : String(error)
-        throw new SpawnPeerError('spawn_failed', `Spawn not confirmed: ${detail}. Check sessions before retrying.`, 'unconfirmed')
+        throw unconfirmedSpawnError(detail)
     })
-    const spawnData = spawnResponse.data as { type?: string; sessionId?: string; message?: string; error?: string } | undefined
+    const spawnData = spawnResponse.data as {
+        type?: string
+        sessionId?: string
+        message?: string
+        error?: string
+        code?: string
+        childStarted?: boolean
+    } | undefined
     const sessionId = typeof spawnData?.sessionId === 'string' ? spawnData.sessionId.trim() : ''
     if (
         spawnResponse.status < 200
         || spawnResponse.status >= 300
-        || spawnData?.type === 'error'
+        || spawnData?.type !== 'success'
         || !sessionId
     ) {
         const detail = spawnData?.message
             || spawnData?.error
             || (spawnData?.type === 'success' && !sessionId ? 'spawn returned no sessionId' : `HTTP ${spawnResponse.status}`)
-        const unconfirmed = spawnData?.type !== 'error' && (
-            spawnResponse.status >= 500 || (spawnResponse.status >= 200 && spawnResponse.status < 300 && !sessionId)
-        )
-        throw new SpawnPeerError('spawn_failed', `spawn failed: ${detail}`, unconfirmed ? 'unconfirmed' : undefined)
+        const rejected = isPeerPostPreflightRejection(spawnResponse.status)
+            || spawnData?.childStarted === false
+            || spawnData?.code === 'runner_upgrade_required'
+            || spawnData?.code === 'hub_spawn_defaults_unavailable'
+        if (!rejected) throw unconfirmedSpawnError(detail)
+        throw new SpawnPeerError('spawn_failed', `spawn failed: ${detail}`)
     }
     onProgress?.(`spawned ${sessionId}`)
     const throwIfSpawnCancelled = () => {

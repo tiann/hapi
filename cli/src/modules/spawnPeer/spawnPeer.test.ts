@@ -573,14 +573,17 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         expect(http.post).not.toHaveBeenCalled()
     })
 
-    it('maps spawn type=error to spawn_failed', async () => {
+    it.each([
+        [{ childStarted: false }, undefined, 'spawn failed: Path is not a Git repository'],
+        [{}, 'unconfirmed', 'Spawn not confirmed: Path is not a Git repository. Check sessions before retrying.']
+    ] as const)('uses the runner launch marker to classify a spawn error: %j', async (marker, child, message) => {
         const http = createHttpMock({
             post: (url) => {
                 if (url.endsWith('/api/auth')) {
                     return { status: 200, data: { token: 'jwt' } }
                 }
                 if (url.endsWith(`/api/machines/${MACHINE_ID}/spawn`)) {
-                    return { status: 200, data: { type: 'error', message: 'Path is not a Git repository' } }
+                    return { status: 200, data: { type: 'error', message: 'Path is not a Git repository', ...marker } }
                 }
                 throw new Error(`unexpected POST ${url}`)
             }
@@ -593,18 +596,21 @@ it('resolves relative directory against cwd (MCP session working directory)', as
             accessToken: 'tok',
             apiUrl: 'http://hub.test',
             http: http as never
-        })).rejects.toMatchObject({ code: 'spawn_failed', message: 'spawn failed: Path is not a Git repository' })
+        })).rejects.toMatchObject({ code: 'spawn_failed', child, message })
         expect(http.post).toHaveBeenCalledTimes(2)
     })
 
-    it('maps missing sessionId after spawn HTTP 200 to spawn_failed', async () => {
+    it.each([
+        { type: 'success' },
+        { sessionId: SESSION_ID }
+    ])('does not send a remit after an incomplete spawn acknowledgement: %j', async (data) => {
         const http = createHttpMock({
             post: (url) => {
                 if (url.endsWith('/api/auth')) {
                     return { status: 200, data: { token: 'jwt' } }
                 }
                 if (url.endsWith(`/api/machines/${MACHINE_ID}/spawn`)) {
-                    return { status: 200, data: { type: 'success' } }
+                    return { status: 200, data }
                 }
                 throw new Error(`unexpected POST ${url}`)
             }
@@ -617,7 +623,8 @@ it('resolves relative directory against cwd (MCP session working directory)', as
             accessToken: 'tok',
             apiUrl: 'http://hub.test',
             http: http as never
-        })).rejects.toMatchObject({ code: 'spawn_failed' })
+        })).rejects.toMatchObject({ code: 'spawn_failed', child: 'unconfirmed' })
+        expect(http.post).toHaveBeenCalledTimes(2)
     })
 
     it('spawns, renames, delivers remit, and verifies a user message', async () => {

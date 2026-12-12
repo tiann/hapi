@@ -898,14 +898,17 @@ describe('pingPeer delivery modes', () => {
         })
     })
 
-    it('does not attempt steering when a queue submission fails', async () => {
+    it('retains an uncertain queue submission without steering or resending after a server error', async () => {
         const { http, options } = setup()
         http.post.mockImplementationOnce(async () => ({ status: 200, data: { token: 'jwt' } }))
         http.post.mockImplementationOnce(async () => ({ status: 500, data: { error: 'Publish failed' } }))
         await expect(pingPeer({ ...options, deliveryMode: 'queue' })).rejects.toMatchObject({
-            code: 'send_failed', message: 'send failed: Publish failed'
+            code: 'send_failed',
+            message: expect.stringContaining('Publish failed'),
+            submission: { sessionId, localId: expect.stringMatching(/^ping-peer-/), acceptance: 'unknown' }
         })
         expect(http.post).toHaveBeenCalledTimes(2)
+        expect(http.post.mock.calls[1]![0]).toMatch(/\/messages$/)
     })
 })
 
