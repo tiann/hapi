@@ -1224,6 +1224,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     // The live stream already rendered this wakeup: settle it before the
                     // transcript conversion would mirror its commands as synthetic ones.
                     if (live) await this.settleLiveWakeup();
+                    else await this.advanceBackendCursor();
+                    if (abortController.signal.aborted || this.stoppedBackendRetirement || this.shouldExit) {
+                        session.onThinkingChange(false);
+                        return;
+                    }
                     resolveAgyBackgroundTaskIds(
                         this.brainDir,
                         acpSessionId,
@@ -1242,7 +1247,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     if (!this.backgroundCommands.some((entry) => entry.synthetic)) {
                         this.retainedAmbiguousCompletions.length = 0;
                     }
-                    if (!live) await this.advanceBackendCursor();
                     for (const msg of converted.messages) {
                         // Live mode forwards only the end of a card the transcript rendered.
                         if (!live || (msg.type === 'tool_result' && renderedFromTranscript.has(msg.id))) {
@@ -1842,9 +1846,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 restoreIfUserTurn();
                 return;
             }
-            if (!internalWakeup) {
-                this.messageBuffer.addMessage(message, 'user');
-            }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
             try {
                 const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
@@ -1860,6 +1861,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
+                            if (!internalWakeup) this.messageBuffer.addMessage(message, 'user');
                             // agy 1.5.11 suppresses `user_message_chunk` for
                             // the client's own `session/prompt`, so waiting for
                             // an echo or first output leaves the message stuck
@@ -2016,6 +2018,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private async settleLiveWakeup(): Promise<void> {
         if (this.discardingStoppedStarts) return this.discardStoppedWakeup();
         await this.backend?.flushPendingMessageBuffers();
+        if (this.discardingStoppedStarts || this.stoppedBackendRetirement || this.shouldExit) return;
         this.finishDrainedWakeup();
     }
 

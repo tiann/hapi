@@ -4537,17 +4537,29 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         const gate = new Promise<void>((resolve) => { release = resolve; });
         replacement.resumeSessionGate = () => gate;
         if (outcome === 'failure') replacement.resumeError = new Error('resume rejected');
-        const { run } = launch(session, [backend, replacement], { brainDir, reactivePollMs: 10, reactiveSettleMs: 20 });
+        const { run, launcher } = launch(session, [backend, replacement], { brainDir, reactivePollMs: 10, reactiveSettleMs: 20 });
         try {
             await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
             writeFileSync(join(logsDir, 'transcript.jsonl'), [
                 JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Wakeup' }),
-                JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' })
+                JSON.stringify({
+                    step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE',
+                    tool_calls: [{ name: 'run_command', args: { CommandLine: '"build"' } }]
+                }),
+                JSON.stringify({
+                    step_index: 3, source: 'MODEL', type: 'RUN_COMMAND', status: 'RUNNING',
+                    content: 'Tool is running as a background task with task id: agy-conv-new/task-3'
+                }),
+                JSON.stringify({ step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' })
             ].join('\n') + '\n');
             await vi.waitFor(() => expect(backend.resumeCalls).toEqual(['agy-conv-new']));
             await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
             await vi.waitFor(() => expect(replacement.resumeCalls).toEqual(['agy-conv-new']));
             expect(sessionEvents(client)).not.toContainEqual({ type: 'ready' });
+            expect(client.sendClaudeSessionMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+                subtype: 'background_tasks_changed', tasks: expect.arrayContaining([expect.objectContaining({ description: 'build' })])
+            }));
+            expect(launcher['backgroundCommands']).toHaveLength(0);
             release();
             if (outcome === 'failure') {
                 await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual(expect.objectContaining({ type: 'error' })));
@@ -5195,7 +5207,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         const replacement = new FakeAgyBackend();
         backend.preSendDelayMs = 150;
         const prompt = vi.spyOn(backend, 'prompt');
-        const { run } = launch(session, [backend, replacement]);
+        const { run, launcher } = launch(session, [backend, replacement]);
         await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
         const bridgeOpts = mcpBridgeHarness.calls[0]!.options as {
             authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<unknown>;
@@ -5210,8 +5222,10 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await vi.waitFor(() => expect(replacement.prompts).toHaveLength(1));
         expect(backend.prompts).toHaveLength(0);
         expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['next']);
+        const inputs = launcher['messageBuffer'].getMessages().filter((entry) => entry.type === 'user');
         queue.close();
         await run;
+        expect(inputs.map((entry) => entry.content)).toEqual(['next prompt']);
     });
 
     it('does not preserve an internal wakeup as a user prompt when its approval is aborted', async () => {
