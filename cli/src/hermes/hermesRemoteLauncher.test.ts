@@ -247,7 +247,17 @@ describe('HermesRemoteLauncher', () => {
             expect(result.commands.map(command => command.name)).not.toContain('steer')
             expect(getBuiltinSlashCommands('hermes').map(command => command.name)).not.toContain('steer')
             const update = session.client.updateMetadata.mock.calls.at(-1)![0]
-            expect(update({}).slashCommands).toEqual(['live'])
+            const live = update({})
+            expect(live.slashCommands).toEqual(['live'])
+            expect(live.hermesCatalogRevision).toBeTruthy()
+            const backend = backendMockState.instances[0]
+            session.client.updateMetadata.mockClear()
+            backend.emitCommands('hermes-new-1', [{ name: 'live' }])
+            expect(session.client.updateMetadata).not.toHaveBeenCalled()
+            backend.emitCommands('hermes-new-1', [])
+            const cleared = session.client.updateMetadata.mock.calls[0][0](live)
+            expect(cleared.slashCommands).toEqual([])
+            expect(cleared.hermesCatalogRevision).not.toBe(live.hermesCatalogRevision)
         } finally {
             await session.kill()
             await running

@@ -88,6 +88,11 @@ describe('SyncEngine model-list cache', () => {
         expect(next.availableModels).toEqual([{ modelId: 'replacement' }])
         expect(calls).toBe(2)
         expect((await engine.listSlashCommands('same', 'hermes')).commands).toEqual([])
+        revision = 'first'
+        await engine.listHermesModelsForSession('same')
+        expect(calls).toBe(3)
+        gateway.rpcGateway.listSlashCommands = async () => ({ success: true, commands: [] })
+        expect((await engine.listSlashCommands('same', 'hermes')).commands).toEqual([])
         engine.stop()
     })
 

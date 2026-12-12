@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import React from 'react'
 import { RPC_METHODS } from '@hapi/protocol'
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands'
@@ -190,9 +191,12 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
 
     private recordAvailableCommands(commands: AcpAvailableCommand[]): void {
         const supported = commands.filter(command => command.name.toLowerCase() !== 'steer')
+        if (isDeepStrictEqual(this.cachedAvailableCommands, supported)) return
         this.cachedAvailableCommands = supported.map((command) => ({ ...command }))
+        const revision = randomUUID()
         this.session.client.updateMetadata((metadata) => ({
             ...metadata,
+            hermesCatalogRevision: revision,
             slashCommands: supported.map((command) => command.name)
         }))
         for (const resolve of this.availableCommandsWaiters.splice(0)) {
