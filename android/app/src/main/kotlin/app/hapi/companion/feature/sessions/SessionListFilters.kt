@@ -12,8 +12,6 @@ import app.hapi.protocol.wire.SessionSummaryMetadata
  */
 object SessionListFilters {
 
-    private const val CLAUDE_SESSION_ID_FIELD = "claudeSessionId"
-
     /**
      * Dedup key from the hub-resolved identity (`nativeIdDedup`), compared
      * exactly as the hub compares it ([NativeIdDedup.key]). The flattened
@@ -52,18 +50,11 @@ object SessionListFilters {
             val sorted = group.sortedWith(winnerOrder(selectedSessionId))
             val winner = sorted.firstOrNull { shouldShowSessionInSidebar(it, selectedSessionId) } ?: sorted.first()
             result += winner
-            // The hub does not merge two live Claude sessions. Keep the active
-            // loser reachable, including a flavorless row whose resolved id
-            // still came from the Claude field.
-            // A group that pairs a labeled row with a legacy one holds two live
-            // processes the hub keeps apart: keep every live row of such a
-            // group reachable.
-            val mixesLabeledAndLegacy = sorted.any { NativeIdDedup.isKnownFlavor(it.metadata?.flavor) } &&
-                sorted.any { !NativeIdDedup.isKnownFlavor(it.metadata?.flavor) }
+            // The hub does not merge two live sessions, so no active member
+            // may disappear behind its group's preferred row.
             for (duplicate in sorted) {
                 if (duplicate === winner) continue
-                val liveClaude = duplicate.metadata?.nativeIdDedup?.field == CLAUDE_SESSION_ID_FIELD
-                if (duplicate.active && (liveClaude || mixesLabeledAndLegacy)) {
+                if (duplicate.active) {
                     result += duplicate
                 }
             }

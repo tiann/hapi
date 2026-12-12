@@ -204,6 +204,34 @@ class SessionListFiltersTest {
     }
 
     @Test
+    fun `keeps every live flavorless Pi row visible in a legacy-only group`() {
+        fun piRow(id: String, updatedAt: Long): SessionSummary {
+            val identity = NativeIdDedup.resolve(
+                SessionMetadata(
+                    path = "/repo/app",
+                    host = "h",
+                    flavor = null,
+                    machineId = "m1",
+                    piSessionId = "pi-1",
+                ),
+            )
+            return summary(id = id, updatedAt = updatedAt, active = true, flavor = null)
+                .let { row -> row.copy(metadata = row.metadata?.copy(nativeIdDedup = identity)) }
+        }
+        val first = piRow("pi-a", updatedAt = 100)
+        val second = piRow("pi-b", updatedAt = 200)
+
+        assertEquals(
+            SessionListFilters.getSessionDedupKey(first),
+            SessionListFilters.getSessionDedupKey(second),
+        )
+        assertEquals(
+            listOf("pi-b", "pi-a"),
+            SessionListFilters.prepareSidebarSessions(listOf(first, second)).map { it.id },
+        )
+    }
+
+    @Test
     fun `same agent id under different flavors does not collapse`() {
         val claudeView = summary("claude", updatedAt = 900, flavor = "claude", agentSessionId = "shared")
         val codexView = summary("codex", updatedAt = 800, flavor = "codex", agentSessionId = "shared")

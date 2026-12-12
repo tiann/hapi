@@ -310,12 +310,29 @@ describe('deduplicateSessionsByAgentId', () => {
         expect(deduplicateSessionsByAgentId(sessions).map((s) => s.id)).toEqual(['labeled', 'legacy'])
     })
 
-    it('still collapses live Codex duplicates', () => {
+    it('keeps every active flavorless Pi row visible in a legacy-only group', () => {
+        const metadata = toSessionSummaryMetadata({
+            host: 'localhost',
+            path: '/p',
+            machineId: 'm1',
+            piSessionId: 'pi-1'
+        })
+        const sessions = [
+            makeSession({ id: 'pi-a', active: true, metadata, updatedAt: 100 }),
+            makeSession({ id: 'pi-b', active: true, metadata, updatedAt: 200 })
+        ]
+
+        expect(getSessionDedupKey(sessions[0]!)).toBe(getSessionDedupKey(sessions[1]!))
+        expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id)).toEqual(['pi-b', 'pi-a'])
+        expect(prepareSidebarSessions(sessions).map((session) => session.id)).toEqual(['pi-b', 'pi-a'])
+    })
+
+    it('keeps every live Codex duplicate visible', () => {
         const sessions = [
             makeSession({ id: 'a', active: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1', flavor: 'codex' }), updatedAt: 100 }),
             makeSession({ id: 'b', active: true, metadata: summaryMetadata({ path: '/p', machineId: 'm1', nativeId: 'thread-1', flavor: 'codex' }), updatedAt: 200 })
         ]
-        expect(deduplicateSessionsByAgentId(sessions).map((s) => s.id)).toEqual(['b'])
+        expect(deduplicateSessionsByAgentId(sessions).map((s) => s.id)).toEqual(['b', 'a'])
     })
 
     it('prefers selected session among inactive duplicates', () => {
