@@ -68,7 +68,7 @@ struct ToolCallBlockView: View {
     private func headerRow(_ presentation: ToolCardPresentation) -> some View {
         ToolSummaryRow(
             presentation: presentation, state: block.tool.state,
-            showsStatus: block.tool.state != .pending || block.tool.permission?.status != .pending
+            showsStatus: !block.tool.isHapiBridgeDecision && (block.tool.state != .pending || block.tool.permission?.status != .pending)
         ) { openTool?(block) }
             .accessibilityHint(opensToolProcess(block)
                 ? String(localized: "View agent process") : String(localized: "View tool details"))
@@ -184,18 +184,27 @@ struct PermissionStateRow: View {
     let permission: ToolPermission
     var horizontalInset: CGFloat = 12
 
+    var approvalText: String {
+        let verdict = permission.decision == .approvedForSession
+            ? String(localized: "✓ Approved for this session")
+            : String(localized: "✓ Approved")
+        return verdict + (permission.mode.map { " · \($0)" } ?? "")
+    }
+
+    var denialText: String {
+        let verdict = permission.decision == .abort ? String(localized: "✕ Aborted") : String(localized: "✕ Denied")
+        return verdict + (permission.reason.map { " · \($0)" } ?? "")
+    }
+
     var body: some View {
         Group {
             switch permission.status {
             case .pending:
                 PermissionPendingStatus()
             case .approved:
-                PermissionLine(text: String(localized: "✓ Approved") + (permission.mode.map { " · \($0)" } ?? ""))
+                PermissionLine(text: approvalText)
             case .denied:
-                PermissionLine(
-                    text: String(localized: "✕ Denied") + (permission.reason.map { " · \($0)" } ?? ""),
-                    isError: true
-                )
+                PermissionLine(text: denialText, isError: true)
             case .resolved:
                 PermissionLine(text: String(localized: "Resolved in Codex"))
             case .canceled:

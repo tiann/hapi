@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.PermissionAction
 import app.hapi.companion.feature.chat.PermissionRowOverride
+import app.hapi.companion.feature.chat.permissions.PermissionVerdicts
 import app.hapi.companion.ui.components.ChatActionButton
 import app.hapi.companion.ui.components.ChatActionProminence
 import app.hapi.companion.ui.theme.HapiTheme
@@ -116,6 +117,7 @@ private fun PermissionActionsRow(
     val codex = isCodexUx(flavor, tool.name)
     val canAllowForSession = !codex && tool.name !in HIDE_ALLOW_FOR_SESSION
     val canAllowAllEdits = flavor == "claude" && tool.name in EDIT_TOOLS
+    val canAbortBridge = PermissionVerdicts.isAgyBridge(flavor, requestId)
     var overflowOpen by remember { mutableStateOf(false) }
 
     // The status line above owns the in-flight spinner; buttons only disable,
@@ -144,7 +146,7 @@ private fun PermissionActionsRow(
         ) {
             Text(stringResource(if (codex) R.string.chat_perm_abort else R.string.chat_perm_deny))
         }
-        if (codex || canAllowForSession || canAllowAllEdits) {
+        if (codex || canAllowForSession || canAllowAllEdits || canAbortBridge) {
             Box {
                 IconButton(onClick = { overflowOpen = true }, enabled = !resolving) {
                     Icon(
@@ -169,6 +171,15 @@ private fun PermissionActionsRow(
                             onClick = {
                                 overflowOpen = false
                                 onAction(requestId, PermissionAction.AllowAllEdits)
+                            },
+                        )
+                    }
+                    if (canAbortBridge) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_perm_abort)) },
+                            onClick = {
+                                overflowOpen = false
+                                onAction(requestId, PermissionAction.Abort)
                             },
                         )
                     }

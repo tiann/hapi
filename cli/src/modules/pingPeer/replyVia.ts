@@ -69,7 +69,8 @@ export type SettlePeerReplyOptions = {
     flavorSupported: boolean
     /** Perform the in-process watch. Resolve when it has *started* (MCP) or *finished* (shell). */
     forward: (task: { peerSessionId: string; taskLocalId: string; callerSessionId: string }) => Promise<void>
-    registerReceipt: (childSessionId: string, receipt: { parentSessionId: string; taskLocalId: string }) => Promise<unknown>
+    registerReceipt: (childSessionId: string, receipt: { parentSessionId: string; taskLocalId: string; signal?: AbortSignal }) => Promise<unknown>
+    signal?: AbortSignal
 }
 
 export type SettlePeerReplyResult = {
@@ -90,6 +91,11 @@ function registered(result: unknown): SettlePeerReplyResult {
 
 export async function settlePeerReply(options: SettlePeerReplyOptions): Promise<SettlePeerReplyResult> {
     const { task } = options
+    const cancelled: SettlePeerReplyResult = {
+        mode: 'unavailable', forwarded: false,
+        note: '; reply registration was cancelled; check the peer with inspect_peer'
+    }
+    if (options.signal?.aborted) return cancelled
     if (!task.localId) {
         return { mode: 'unavailable', forwarded: false, note: '; the delivered message could not be identified, so check the reply with inspect_peer' }
     }
@@ -99,11 +105,17 @@ export async function settlePeerReply(options: SettlePeerReplyOptions): Promise<
     }
 
     if (options.via === 'hub') {
-        const receipt = { parentSessionId: callerSessionId, taskLocalId: task.localId }
+        const receipt = { parentSessionId: callerSessionId, taskLocalId: task.localId, signal: options.signal }
         let refusal: unknown
         try {
             return registered(await options.registerReceipt(task.sessionId, receipt))
         } catch (error) {
+            if (options.signal?.aborted) {
+                return error === options.signal.reason || isReceiptRejection(error) ? cancelled : {
+                    mode: 'unavailable', forwarded: false,
+                    note: '; whether the hub will post its reply is unknown; check the peer with inspect_peer'
+                }
+            }
             // A timeout, network error or 5xx leaves the outcome unknown: the
             // first request may have been registered. Ask once more (the hub
             // answers a repeated registration with the first receipt). If
@@ -149,6 +161,7 @@ export async function settlePeerReply(options: SettlePeerReplyOptions): Promise<
             note: `; ${task.flavor ?? 'unknown'} peers do not report turn ends, so check the reply with inspect_peer`
         }
     }
+    if (options.signal?.aborted) return cancelled
     await options.forward({ peerSessionId: task.sessionId, taskLocalId: task.localId, callerSessionId })
     return { mode: 'caller', forwarded: true, note: '; its reply will be posted here' }
 }

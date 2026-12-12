@@ -264,7 +264,7 @@ struct ToolDetailHeader: View {
                     .font(.footnote)
                     .foregroundStyle(state == .failed ? Color.red : .secondary)
             } else {
-                if block.tool.state != .pending || block.tool.permission?.status != .pending {
+                if !block.tool.isHapiBridgeDecision && (block.tool.state != .pending || block.tool.permission?.status != .pending) {
                     HStack(spacing: 8) {
                         ToolStatusIndicator(state: block.tool.state)
                         Text(statusLabel).font(.footnote).foregroundStyle(.secondary)

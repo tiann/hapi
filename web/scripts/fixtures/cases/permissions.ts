@@ -71,6 +71,24 @@ const otherQuestionRequest = {
  * the oldest loaded message (web/src/chat/reducer.ts).
  */
 export const permissionCases: FixtureCase[] = [
+    ...(['pending', 'missing'] as const).map((state): FixtureCase => {
+        const callId = 'hapi-mcp-123'
+        const tool = 'mcp__hapi__link_pr'
+        const approval = state === 'pending' ? 'approved_for_session' : 'abort'
+        return {
+            name: `permission-agy-bridge-${state}`,
+            description: `A bridge verdict arrives while permission state is ${state}. It records a decision without tool output.`,
+            messages: [wireMessage({
+                id: 'bridge-decision', seq: 1, createdAt: T0 + 1_000,
+                content: { role: 'agent', content: { type: 'codex', data: {
+                    type: 'tool-call-result', callId, output: { tool, approval }, is_error: approval === 'abort'
+                } } }
+            })],
+            ...(state === 'pending' ? {
+                agentState: { requests: { [callId]: { tool, arguments: { repo: 'tiann/hapi', number: 2849 }, createdAt: T0 } } }
+            } : {})
+        }
+    }),
     {
         name: 'permission-request-user-input-other-pending',
         description: 'Codex isOther survives the pipeline without modifying the original options or inventing an answer.',

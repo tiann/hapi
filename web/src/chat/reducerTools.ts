@@ -1,10 +1,28 @@
 import type { AgentState } from '@/types/api'
 import type { ChatBlock, ChatToolCall, NormalizedMessage, ToolCallBlock, ToolPermission, UsageData } from '@/chat/types'
+import { isObject } from '@hapi/protocol'
 
 export type PermissionEntry = {
     toolName: string
     input: unknown
     permission: ToolPermission
+}
+
+export function bridgeDecisionEntry(id: string, output: unknown, current?: PermissionEntry): PermissionEntry | undefined {
+    if (!id.startsWith('hapi-mcp-') || !isObject(output)) return
+    const { tool, approval } = output
+    if (typeof tool !== 'string' || !tool.startsWith('mcp__hapi__')) return
+    if (approval !== 'approved' && approval !== 'approved_for_session' && approval !== 'denied' && approval !== 'abort') return
+    if (current && (current.permission.id !== id || current.toolName !== tool)) return
+    if (current && current.permission.status !== 'pending') return current
+    return {
+        toolName: tool,
+        input: current?.input ?? null,
+        permission: {
+            ...current?.permission, id, decision: approval,
+            status: approval === 'approved' || approval === 'approved_for_session' ? 'approved' : 'denied'
+        }
+    }
 }
 
 export function getPermissions(agentState: AgentState | null | undefined): Map<string, PermissionEntry> {

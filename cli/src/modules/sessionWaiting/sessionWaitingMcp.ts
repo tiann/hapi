@@ -63,20 +63,26 @@ function waitingIsSet(meta: Readonly<Metadata> | null): boolean {
 export async function applySessionWaiting(
     client: WaitingMetadataClient,
     args: SessionWaitingToolArgs,
-    options?: { flushTimeoutMs?: number }
+    options?: { flushTimeoutMs?: number; signal?: AbortSignal }
 ): Promise<SessionWaitingToolResult> {
     const flushTimeoutMs = options?.flushTimeoutMs ?? 5_000
     const deadline = new AbortController()
+    const abort = () => deadline.abort()
+    if (options?.signal?.aborted) abort()
+    else options?.signal?.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(() => deadline.abort(), flushTimeoutMs)
 
     try {
+        if (deadline.signal.aborted) {
+            return { text: `session_waiting ${args.action} unconfirmed: cancelled`, isError: true }
+        }
         if (args.action === 'clear') {
             client.updateMetadata((meta) => ({ ...meta, waiting: null }), { signal: deadline.signal })
             const flushed = await client.flushMetadata(flushTimeoutMs)
             if (!flushed || deadline.signal.aborted) {
                 deadline.abort()
                 return {
-                    text: 'session_waiting clear unconfirmed: hub metadata ack timed out',
+                    text: `session_waiting clear unconfirmed: ${options?.signal?.aborted ? 'cancelled' : 'hub metadata ack timed out'}`,
                     isError: true,
                 }
             }
@@ -99,7 +105,7 @@ export async function applySessionWaiting(
         if (!flushed || deadline.signal.aborted) {
             deadline.abort()
             return {
-                text: 'session_waiting set unconfirmed: hub metadata ack timed out',
+                text: `session_waiting set unconfirmed: ${options?.signal?.aborted ? 'cancelled' : 'hub metadata ack timed out'}`,
                 isError: true,
             }
         }
@@ -122,15 +128,17 @@ export async function applySessionWaiting(
         }
     } finally {
         clearTimeout(timer)
+        options?.signal?.removeEventListener('abort', abort)
     }
 }
 
 export async function handleSessionWaitingTool(
     args: SessionWaitingToolArgs,
-    client: WaitingMetadataClient
+    client: WaitingMetadataClient,
+    signal?: AbortSignal
 ): Promise<SessionWaitingToolResult> {
     try {
-        return await applySessionWaiting(client, args)
+        return await applySessionWaiting(client, args, { signal })
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return { text: `session_waiting failed: ${message}`, isError: true }

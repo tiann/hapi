@@ -17,6 +17,25 @@ function makeClient(initial: Metadata) {
 }
 
 describe('session_waiting MCP', () => {
+    it.each(['set', 'clear'] as const)('cancels a queued %s when the bridge closes', async (action) => {
+        const controller = new AbortController()
+        let updateSignal: AbortSignal | undefined
+        const client = {
+            updateMetadata: vi.fn((_handler: (meta: Metadata) => Metadata, options?: { signal?: AbortSignal }) => {
+                updateSignal = options?.signal
+            }),
+            flushMetadata: vi.fn(async () => {
+                controller.abort()
+                return true
+            }),
+            getMetadata: () => ({ path: '/tmp/p', host: 'h' }) as Metadata,
+        }
+        const result = await applySessionWaiting(client, { action }, { signal: controller.signal })
+        expect(updateSignal?.aborted).toBe(true)
+        expect(result.isError).toBe(true)
+        expect(result.text).toContain('unconfirmed')
+    })
+
     it('sets waiting with since + optional reason after hub flush', async () => {
         const client = makeClient({ path: '/tmp/p', host: 'h' })
         const before = Date.now()

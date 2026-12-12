@@ -34,13 +34,15 @@ import {
     type PeerParentIdentity,
 } from '@hapi/protocol/peerParentStamp'
 import { configuration } from '@/configuration'
-import { isPeerToolsDisabled } from '@/modules/common/peerTools'
+import { isPeerPostPreflightRejection, isPeerToolsDisabled, waitForPeerPoll } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
-import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
 import {
     PingPeerError,
+    authHeaders,
+    exchangeJwt,
     extractInspectMessageSnippet,
+    getPeerResource,
     pingPeer
 } from '@/modules/pingPeer/pingPeer'
 import {
@@ -66,17 +68,30 @@ export type SpawnPeerErrorCode =
 
 export class SpawnPeerError extends Error {
     readonly code: SpawnPeerErrorCode
+    readonly child?:
+        | 'unconfirmed'
+        | { sessionId: string; remit: 'not-sent' }
+        | { sessionId: string; remit: 'accepted'; localId: string }
+        | { sessionId: string; remit: 'unconfirmed'; localId?: string }
 
-    constructor(code: SpawnPeerErrorCode, message: string) {
+    constructor(code: SpawnPeerErrorCode, message: string, child?: SpawnPeerError['child']) {
         super(message)
         this.name = 'SpawnPeerError'
         this.code = code
+        this.child = child
     }
 }
+
+function unconfirmedSpawnError(detail: string): SpawnPeerError {
+    return new SpawnPeerError('spawn_failed', `Spawn not confirmed: ${detail}. Check sessions before retrying.`, 'unconfirmed')
+}
+
+export type SpawnPeerStatus = NonNullable<SpawnPeerError['child']> | 'rejected'
 
 export type SpawnPeerOptions = {
     directory: string
     message: string
+    signal?: AbortSignal
     name?: string
     agent?: AgentFlavor
     model?: string
@@ -124,6 +139,7 @@ export type SpawnPeerOptions = {
     sleep?: (ms: number) => Promise<void>
     now?: () => number
     onProgress?: (message: string) => void
+    onChildStatus?: (child: SpawnPeerStatus) => void
 }
 
 export type SpawnPeerResult = {
@@ -131,6 +147,7 @@ export type SpawnPeerResult = {
     name: string
     /** The remit's ping-peer localId; unknown when its delivery call failed but the remit still landed. */
     localId?: string
+    unconfirmedLocalId?: string
     flavor: AgentFlavor
 }
 
@@ -141,10 +158,6 @@ const AUTH_RECOVERY_HINT =
     'On a remote runner, set HAPI_API_URL to the runner hub, and set CLI_API_TOKEN ' +
     'or run `hapi auth login` to save the token. Inside a HAPI session prefer MCP ' +
     '`spawn_peer`, which uses the session CLI credentials.'
-
-function defaultSleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms))
-}
 
 /** Resolve parent identity from in-session env when callers omit `parent`. */
 export function parentIdentityFromEnv(
@@ -188,61 +201,14 @@ function resolveAccessToken(accessToken?: string): string {
     return token
 }
 
-function authHeaders(jwt: string): Record<string, string> {
-    return buildHubRequestHeaders({
-        Authorization: `Bearer ${jwt}`,
-        'Content-Type': 'application/json'
-    })
-}
-
-async function exchangeJwt(
-    apiUrl: string,
-    accessToken: string,
-    http: AxiosInstance
-): Promise<string> {
-    try {
-        const response = await http.post(
-            `${apiUrl}/api/auth`,
-            { accessToken },
-            {
-                headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
-                timeout: 10_000,
-                validateStatus: () => true
-            }
-        )
-        const token = typeof response.data?.token === 'string' ? response.data.token : ''
-        if (response.status < 200 || response.status >= 300 || !token) {
-            const detail = typeof response.data?.error === 'string'
-                ? response.data.error
-                : `HTTP ${response.status}`
-            throw new SpawnPeerError(
-                'auth_failed',
-                `failed to exchange access token for JWT (${detail}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
-            )
-        }
-        return token
-    } catch (error) {
-        if (error instanceof SpawnPeerError) {
-            throw error
-        }
-        throw new SpawnPeerError(
-            'auth_failed',
-            `failed to exchange access token for JWT (${error instanceof Error ? error.message : String(error)}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
-        )
-    }
-}
-
 async function fetchHubMachines(
     apiUrl: string,
     jwt: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    signal?: AbortSignal
 ): Promise<HubMachineListEntry[]> {
     try {
-        const response = await http.get(`${apiUrl}/api/machines`, {
-            headers: authHeaders(jwt),
-            timeout: 10_000,
-            validateStatus: () => true
-        })
+        const response = await getPeerResource(`${apiUrl}/api/machines`, jwt, http, { signal, timeout: 10_000 })
         if (response.status < 200 || response.status >= 300) {
             throw new SpawnPeerError(
                 'spawn_failed',
@@ -260,6 +226,7 @@ async function fetchHubMachines(
         }
         return list as HubMachineListEntry[]
     } catch (error) {
+        signal?.throwIfAborted()
         if (error instanceof SpawnPeerError) {
             throw error
         }
@@ -277,6 +244,7 @@ async function resolveTargetMachineId(options: {
     apiUrl: string
     jwt: string
     http: AxiosInstance
+    signal?: AbortSignal
 }): Promise<string> {
     const direct = (options.machineId ?? '').trim()
     if (direct) {
@@ -289,7 +257,7 @@ async function resolveTargetMachineId(options: {
         if (isUuidMachineSelector(selector)) {
             return selector
         }
-        const machines = await fetchHubMachines(options.apiUrl, options.jwt, options.http)
+        const machines = await fetchHubMachines(options.apiUrl, options.jwt, options.http, options.signal)
         try {
             const resolved = resolveSpawnMachineIdFromList(selector, machines)
             if (!resolved) {
@@ -376,14 +344,11 @@ export function resolveSpawnPeerDirectory(
 async function fetchHubPeerSpawnDefaults(
     apiUrl: string,
     jwt: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    signal?: AbortSignal
 ): Promise<ResolvedPeerSpawnDefaults> {
     try {
-        const response = await http.get(`${apiUrl}/api/hub-settings`, {
-            headers: authHeaders(jwt),
-            timeout: 10_000,
-            validateStatus: () => true
-        })
+        const response = await getPeerResource(`${apiUrl}/api/hub-settings`, jwt, http, { signal, timeout: 10_000 })
         if (response.status < 200 || response.status >= 300) {
             throw new SpawnPeerError('spawn_failed', 'Cannot load hub spawn defaults')
         }
@@ -391,6 +356,7 @@ async function fetchHubPeerSpawnDefaults(
             (response.data as { peerSpawnDefaults?: unknown } | undefined)?.peerSpawnDefaults
         )
     } catch (error) {
+        signal?.throwIfAborted()
         if (error instanceof SpawnPeerError) {
             throw error
         }
@@ -409,7 +375,8 @@ async function verifySessionRemit(
     jwt: string,
     sessionId: string,
     message: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    signal?: AbortSignal
 ): Promise<RemitVerifyResult> {
     const needle = collapsedRemitNeedle(message)
     if (!needle) {
@@ -423,6 +390,7 @@ async function verifySessionRemit(
     let beforeAt: number | undefined
     let beforeSeq: number | undefined
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+        if (signal?.aborted) return 'unavailable'
         let response: {
             status: number
             data?: {
@@ -438,6 +406,7 @@ async function verifySessionRemit(
             response = await http.get(
                 `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
                 {
+                    signal,
                     headers: authHeaders(jwt),
                     params: {
                         limit: pageLimit,
@@ -546,12 +515,15 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     const apiUrl = resolveApiUrl(options.apiUrl)
     const accessToken = resolveAccessToken(options.accessToken)
     const http = options.http ?? axios
-    const sleep = options.sleep ?? defaultSleep
     const now = options.now ?? Date.now
 
     const settings = await readSettings()
     const localMachineId = (options.localMachineId ?? settings.machineId ?? '').trim()
-    const jwt = await exchangeJwt(apiUrl, accessToken, http)
+    const jwt = await exchangeJwt(apiUrl, accessToken, http, options.signal).catch((error: unknown) => {
+        options.signal?.throwIfAborted()
+        if (error instanceof PingPeerError) throw new SpawnPeerError('auth_failed', error.message)
+        throw error
+    })
     const machineId = await resolveTargetMachineId({
         machineId: options.machineId,
         machine: options.machine,
@@ -559,6 +531,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         apiUrl,
         jwt,
         http,
+        signal: options.signal,
     })
     // Match estate hapi-spawn-peer.sh (`MACHINE != LOCAL_MACHINE`): empty local
     // settings.machineId still counts as not-equal, so explicit remote targets
@@ -583,7 +556,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
 
     const hubDefaults = options.hubPeerSpawnDefaults !== undefined
         ? options.hubPeerSpawnDefaults
-        : await fetchHubPeerSpawnDefaults(apiUrl, jwt, http)
+        : await fetchHubPeerSpawnDefaults(apiUrl, jwt, http, options.signal)
     const resolved = resolvePeerSpawnConfig({
         agent: options.agent,
         permissionMode: options.permissionMode,
@@ -633,6 +606,8 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     }
 
     onProgress?.(`spawning agent=${resolved.agent} permission=${resolved.permissionMode} type=${sessionType} dir=${directory}`)
+    options.signal?.throwIfAborted()
+    options.onChildStatus?.('unconfirmed')
     const spawnResponse = await http.post(
         `${apiUrl}/api/machines/${encodeURIComponent(machineId)}/spawn`,
         spawnBody,
@@ -641,21 +616,48 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             timeout: 60_000,
             validateStatus: () => true
         }
-    )
-    const spawnData = spawnResponse.data as { type?: string; sessionId?: string; message?: string; error?: string } | undefined
-    const sessionId = typeof spawnData?.sessionId === 'string' ? spawnData.sessionId : ''
+    ).catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : String(error)
+        throw unconfirmedSpawnError(detail)
+    })
+    const spawnData = spawnResponse.data as {
+        type?: string
+        sessionId?: string
+        message?: string
+        error?: string
+        code?: string
+        childStarted?: boolean
+    } | undefined
+    const sessionId = typeof spawnData?.sessionId === 'string' ? spawnData.sessionId.trim() : ''
     if (
         spawnResponse.status < 200
         || spawnResponse.status >= 300
-        || spawnData?.type === 'error'
+        || spawnData?.type !== 'success'
         || !sessionId
     ) {
         const detail = spawnData?.message
             || spawnData?.error
             || (spawnData?.type === 'success' && !sessionId ? 'spawn returned no sessionId' : `HTTP ${spawnResponse.status}`)
+        const rejected = isPeerPostPreflightRejection(spawnResponse.status)
+            || spawnData?.childStarted === false
+            || spawnData?.code === 'runner_upgrade_required'
+            || spawnData?.code === 'hub_spawn_defaults_unavailable'
+        if (!rejected) throw unconfirmedSpawnError(detail)
+        options.onChildStatus?.('rejected')
         throw new SpawnPeerError('spawn_failed', `spawn failed: ${detail}`)
     }
+    options.onChildStatus?.({ sessionId, remit: 'not-sent' })
     onProgress?.(`spawned ${sessionId}`)
+    const throwIfSpawnCancelled = () => {
+        if (options.signal?.aborted) {
+            throw new SpawnPeerError(
+                'send_failed',
+                `Spawn cancelled before remit delivery; left child running - inspect or archive ${sessionId}`,
+                { sessionId, remit: 'not-sent' }
+            )
+        }
+    }
+    throwIfSpawnCancelled()
 
     let renamed = false
     if (requestedName) {
@@ -664,6 +666,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
                 `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
                 { name: requestedName },
                 {
+                    signal: options.signal,
                     headers: authHeaders(jwt),
                     timeout: 10_000,
                     validateStatus: () => true
@@ -680,6 +683,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         }
     }
 
+    throwIfSpawnCancelled()
     onProgress?.(`delivering remit (${message.length} chars) via ping-peer path...`)
     let pingResult: { sessionId: string; name: string; localId: string } | undefined
     let deliveryError: unknown
@@ -694,14 +698,30 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             apiUrl,
             accessToken,
             http,
-            sleep,
+            sleep: options.sleep,
             now,
-            onProgress
+            onProgress,
+            onSubmission: ({ localId, acceptance }) => {
+                if (acceptance === 'rejected') options.onChildStatus?.({ sessionId, remit: 'not-sent' })
+                else options.onChildStatus?.({ sessionId, localId, remit: acceptance === 'confirmed' ? 'accepted' : 'unconfirmed' })
+            },
+            signal: options.signal
         })
     } catch (error) {
+        if (options.signal?.aborted && error === options.signal.reason) throwIfSpawnCancelled()
         deliveryError = error
     }
 
+    const submission = deliveryError instanceof PingPeerError ? deliveryError.submission : undefined
+    const accepted = pingResult ?? (submission?.acceptance === 'confirmed' ? submission : undefined)
+    let child: SpawnPeerError['child']
+    if (accepted) {
+        child = { sessionId, remit: 'accepted', localId: accepted.localId }
+    } else if (deliveryError instanceof PingPeerError && !submission) {
+        child = { sessionId, remit: 'not-sent' }
+    } else {
+        child = { sessionId, remit: 'unconfirmed', localId: submission?.localId }
+    }
     const deadline = now() + waitActiveSecs * 1000
     // Failure path never auto-archives (remit POST may still land). Poll only
     // to recover a late-visible remit; unread GETs must not look like success.
@@ -709,7 +729,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     // stick as empty_session once later transcript GETs become unavailable.
     let lastVerify: Exclude<RemitVerifyResult, 'found'> | null = null
     while (now() <= deadline) {
-        const verify = await verifySessionRemit(apiUrl, jwt, sessionId, message, http)
+        const verify = await verifySessionRemit(apiUrl, jwt, sessionId, message, http, options.signal)
         if (verify === 'found') {
             return {
                 sessionId,
@@ -717,21 +737,23 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
                     ? requestedName
                     : pingResult?.name || sessionId.slice(0, 8),
                 localId: pingResult?.localId,
+                unconfirmedLocalId: submission?.acceptance === 'unknown' ? submission.localId : undefined,
                 flavor: resolved.agent
             }
         }
         lastVerify = verify
-        if (now() >= deadline) {
+        if (options.signal?.aborted || now() >= deadline) {
             break
         }
-        await sleep(POLL_VERIFY_MS)
+        await waitForPeerPoll(POLL_VERIFY_MS, options)
     }
 
     if (lastVerify !== 'absent') {
         throw new SpawnPeerError(
             'verify_failed',
             `could not verify remit for ${sessionId} (transcript unread); `
-            + `left child running - inspect or archive ${sessionId} before retrying spawn-peer`
+            + `left child running - inspect or archive ${sessionId} before retrying spawn-peer`,
+            child
         )
     }
 
@@ -743,21 +765,23 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         `left child running - inspect or archive ${sessionId} before retrying spawn-peer`
     if (deliveryError) {
         if (deliveryError instanceof SpawnPeerError) {
-            throw new SpawnPeerError(deliveryError.code, `${deliveryError.message}; ${leaveRunning}`)
+            throw new SpawnPeerError(deliveryError.code, `${deliveryError.message}; ${leaveRunning}`, child)
         }
         if (deliveryError instanceof PingPeerError) {
             // Remit delivery passes wake, so 'inactive' only means the child never stayed up.
             const code = deliveryError.code === 'inactive' ? 'send_failed' : deliveryError.code
-            throw new SpawnPeerError(code, `${deliveryError.message}; ${leaveRunning}`)
+            throw new SpawnPeerError(code, `${deliveryError.message}; ${leaveRunning}`, child)
         }
         throw new SpawnPeerError(
             'send_failed',
-            `${deliveryError instanceof Error ? deliveryError.message : String(deliveryError)}; ${leaveRunning}`
+            `${deliveryError instanceof Error ? deliveryError.message : String(deliveryError)}; ${leaveRunning}`,
+            child
         )
     }
     throw new SpawnPeerError(
         'empty_session',
-        `session ${sessionId} still has no user message after remit delivery (empty shell); ${leaveRunning}`
+        `session ${sessionId} still has no user message after remit delivery (empty shell); ${leaveRunning}`,
+        child
     )
 }
 

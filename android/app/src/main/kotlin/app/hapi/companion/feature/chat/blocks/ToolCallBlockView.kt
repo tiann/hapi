@@ -51,6 +51,7 @@ import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.ToolPermission
 import app.hapi.protocol.chat.ToolState
+import app.hapi.protocol.chat.isHapiBridgeDecision
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -91,7 +92,7 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
                 presentation, tool.state, expanded = expanded.takeIf { planProposal },
                 // The approval section owns the pending state; a "pending"
                 // chip beside "Awaiting approval" would repeat it (iOS showsStatus).
-                showStatus = pendingApproval == null,
+                showStatus = pendingApproval == null && !tool.isHapiBridgeDecision,
                 onClick = {
                     if (planProposal) expanded = !expanded else inspection?.openTool(block.id)
                 },
@@ -348,7 +349,7 @@ private fun StatusChip(text: String, tint: Color, @DrawableRes icon: Int? = null
  * allowedTools (`Bash(command)` qualifier) inference.
  */
 @Composable
-private fun PermissionStateRow(permission: ToolPermission, tool: ChatToolCall, flavor: String?) {
+internal fun PermissionStateRow(permission: ToolPermission, tool: ChatToolCall, flavor: String?) {
     if (permission.status == "pending") {
         PermissionLine(
             text = stringResource(R.string.chat_tool_awaiting_approval_badge),

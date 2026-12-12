@@ -124,6 +124,123 @@ describe('resolveSpawnPeerDirectory', () => {
     })
 })
 
+describe('spawn cancellation', () => {
+    it.each(['auth', 'machines', 'hub-settings'])('interrupts the preflight %s request before spawning', async (stage) => {
+        const controller = new AbortController()
+        const interrupt = (config: { signal?: AbortSignal }) => {
+            controller.abort(new Error('turn stopped'))
+            if (config.signal?.aborted) throw new Error('HTTP request cancelled')
+            throw new Error('missing request signal')
+        }
+        const post = vi.fn(async (url: string, _body: unknown, config: { signal?: AbortSignal }) => {
+            if (!url.endsWith('/auth')) throw new Error(`unexpected POST ${url}`)
+            if (stage === 'auth') return interrupt(config)
+            return { status: 200, data: { token: 'jwt' } }
+        })
+        const get = vi.fn(async (_url: string, config: { signal?: AbortSignal }) => interrupt(config))
+        await expect(spawnPeer({
+            directory: '/tmp/project', message: 'work', machine: 'remote',
+            machineId: stage === 'machines' ? undefined : MACHINE_ID, localMachineId: 'other',
+            accessToken: 'tok', apiUrl: 'http://hub.test', http: { get, post } as never, signal: controller.signal
+        })).rejects.toThrow('turn stopped')
+        expect(post).toHaveBeenCalledOnce()
+        expect(post.mock.calls[0]![2].signal).toBe(controller.signal)
+        if (stage !== 'auth') {
+            expect(get).toHaveBeenCalledWith(`http://hub.test/api/${stage}`, expect.objectContaining({ signal: controller.signal }))
+        }
+    })
+
+    it('keeps the child and reports an unsent remit when Stop interrupts the readiness GET', async () => {
+        const controller = new AbortController()
+        const post = vi.fn(async (url: string) => {
+            if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+            if (url.endsWith('/spawn')) return { status: 200, data: { type: 'success', sessionId: SESSION_ID } }
+            throw new Error(`unexpected POST ${url}`)
+        })
+        const get = vi.fn(async (_url: string, config: { signal?: AbortSignal }) => {
+            if (get.mock.calls.length === 1) {
+                return { status: 200, data: { session: { id: SESSION_ID, active: false } } }
+            }
+            controller.abort()
+            if (config.signal?.aborted) throw new Error('HTTP request cancelled')
+            return { status: 200, data: { session: { id: SESSION_ID, active: true } } }
+        })
+        await expect(spawnPeer({
+            directory: '/tmp/project', message: 'work', machineId: MACHINE_ID,
+            localMachineId: 'other', accessToken: 'tok', apiUrl: 'http://hub.test',
+            hubPeerSpawnDefaults: null, http: { get, post } as never, signal: controller.signal
+        })).rejects.toMatchObject({ child: { sessionId: SESSION_ID, remit: 'not-sent' } })
+        expect(get.mock.calls[1]![1].signal).toBe(controller.signal)
+        expect(get).toHaveBeenCalledTimes(2)
+        expect(post.mock.calls.some(([url]) => url.endsWith('/messages'))).toBe(false)
+    })
+
+    it('keeps the child ID and skips rename and remit when cancelled during spawn', async () => {
+        const controller = new AbortController()
+        let release!: () => void
+        let entered!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const spawning = new Promise<void>((resolve) => { entered = resolve })
+        const http = createHttpMock({
+            post: async (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                if (url.endsWith('/spawn')) {
+                    entered()
+                    await gate
+                    return { status: 200, data: { type: 'success', sessionId: SESSION_ID } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: () => ({ status: 200, data: { session: { id: SESSION_ID, active: true, metadata: {} } } }),
+            patch: () => ({ status: 200, data: { ok: true } })
+        })
+        let clock = 0
+        const run = spawnPeer({
+            directory: '/tmp/project', message: 'work', name: 'child', machineId: MACHINE_ID,
+            localMachineId: 'other', accessToken: 'tok', apiUrl: 'http://hub.test',
+            hubPeerSpawnDefaults: null, http: http as never, signal: controller.signal,
+            waitActiveSecs: 0.01, now: () => clock, sleep: async () => { clock += 1000 }
+        })
+        const result = run.catch((error: unknown) => error)
+        await spawning
+        controller.abort()
+        release()
+        expect(await result).toMatchObject({ message: expect.stringContaining(SESSION_ID) })
+        expect(http.patch).not.toHaveBeenCalled()
+        expect(http.post.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false)
+    })
+
+    it('does not dispatch spawn when cancelled during hub defaults lookup', async () => {
+        const controller = new AbortController()
+        let releaseDefaults!: () => void
+        let enteredDefaults!: () => void
+        const defaultsGate = new Promise<void>((resolve) => { releaseDefaults = resolve })
+        const defaultsEntered = new Promise<void>((resolve) => { enteredDefaults = resolve })
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: async () => {
+                enteredDefaults()
+                await defaultsGate
+                return { status: 200, data: { peerSpawnDefaults: STOCK_RESOLVED_HUB_DEFAULTS } }
+            }
+        })
+        const run = spawnPeer({
+            directory: '/tmp/project', message: 'work', machineId: MACHINE_ID,
+            localMachineId: 'another-machine', accessToken: 'tok', apiUrl: 'http://hub.test',
+            http: http as never, signal: controller.signal
+        })
+        const result = run.catch((error: unknown) => error)
+        await defaultsEntered
+        controller.abort()
+        releaseDefaults()
+        expect(await result).toBeInstanceOf(Error)
+        expect(http.post.mock.calls.some(([url]) => url.includes('/spawn'))).toBe(false)
+    })
+})
+
 describe('spawnPeer', () => {
     let nowMs: number
 
@@ -506,14 +623,17 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         expect(http.post).not.toHaveBeenCalled()
     })
 
-    it('maps spawn type=error to spawn_failed', async () => {
+    it.each([
+        [{ childStarted: false }, undefined, 'spawn failed: Path is not a Git repository'],
+        [{}, 'unconfirmed', 'Spawn not confirmed: Path is not a Git repository. Check sessions before retrying.']
+    ] as const)('uses the runner launch marker to classify a spawn error: %j', async (marker, child, message) => {
         const http = createHttpMock({
             post: (url) => {
                 if (url.endsWith('/api/auth')) {
                     return { status: 200, data: { token: 'jwt' } }
                 }
                 if (url.endsWith(`/api/machines/${MACHINE_ID}/spawn`)) {
-                    return { status: 200, data: { type: 'error', message: 'Path is not a Git repository' } }
+                    return { status: 200, data: { type: 'error', message: 'Path is not a Git repository', ...marker } }
                 }
                 throw new Error(`unexpected POST ${url}`)
             }
@@ -526,18 +646,21 @@ it('resolves relative directory against cwd (MCP session working directory)', as
             accessToken: 'tok',
             apiUrl: 'http://hub.test',
             http: http as never
-        })).rejects.toMatchObject({ code: 'spawn_failed', message: 'spawn failed: Path is not a Git repository' })
+        })).rejects.toMatchObject({ code: 'spawn_failed', child, message })
         expect(http.post).toHaveBeenCalledTimes(2)
     })
 
-    it('maps missing sessionId after spawn HTTP 200 to spawn_failed', async () => {
+    it.each([
+        { type: 'success' },
+        { sessionId: SESSION_ID }
+    ])('does not send a remit after an incomplete spawn acknowledgement: %j', async (data) => {
         const http = createHttpMock({
             post: (url) => {
                 if (url.endsWith('/api/auth')) {
                     return { status: 200, data: { token: 'jwt' } }
                 }
                 if (url.endsWith(`/api/machines/${MACHINE_ID}/spawn`)) {
-                    return { status: 200, data: { type: 'success' } }
+                    return { status: 200, data }
                 }
                 throw new Error(`unexpected POST ${url}`)
             }
@@ -550,7 +673,8 @@ it('resolves relative directory against cwd (MCP session working directory)', as
             accessToken: 'tok',
             apiUrl: 'http://hub.test',
             http: http as never
-        })).rejects.toMatchObject({ code: 'spawn_failed' })
+        })).rejects.toMatchObject({ code: 'spawn_failed', child: 'unconfirmed' })
+        expect(http.post).toHaveBeenCalledTimes(2)
     })
 
     it('spawns, renames, delivers remit, and verifies a user message', async () => {
@@ -974,7 +1098,11 @@ it('resolves relative directory against cwd (MCP session working directory)', as
             http: http as never
         })
 
-        expect(result).toEqual({ sessionId: SESSION_ID, name: SESSION_ID.slice(0, 8), flavor: 'claude' })
+        const attempted = http.post.mock.calls.find(([url]) => url.endsWith('/messages'))![1] as { localId: string }
+        expect(result).toEqual({
+            sessionId: SESSION_ID, name: SESSION_ID.slice(0, 8), flavor: 'claude', unconfirmedLocalId: attempted.localId
+        })
+        expect(result.localId).toBeUndefined()
     })
 
     it('does not report a requested name when rename failed and ping-peer threw', async () => {

@@ -469,9 +469,58 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
 
   Remote-only — there is no local terminal input path or PTY/TUI wrapper. MCP
   servers are loaded natively from `~/.gemini/config/mcp_config.json` or
-  workspace `.agents/mcp_config.json`, and over ACP HAPI attaches its own
-  narrowed MCP bridge exposing self-session tools (`change_title`, `session_job`,
-  `skill_lookup`). System prompt instructions (`_meta.antigravity.systemPrompt.append`),
+  workspace `.agents/mcp_config.json`, and over ACP HAPI attaches its full MCP
+  bridge (self-session tools `change_title`, `session_job`, `session_waiting`,
+  `skill_lookup`, peer tools `list_peers` / `inspect_peer` / `ping_peer` /
+  `spawn_peer` unless `HAPI_DISABLE_PEER_TOOLS=1`, `link_pr` (when GitHub PR
+  awareness is enabled in **Settings → General**), and inline media
+  tools `display_image` / `display_video` / `display_media`). Unlike agy's own
+  tools — which follow agy's `toolPermission` setting — sensitive HAPI MCP tools
+  (`inspect_peer`, `ping_peer`, `spawn_peer`, `link_pr`, `display_*`) are gated
+  at the HAPI bridge itself. Each bridge authenticates its own MCP helper.
+  Sensitive calls prompt in `request-review`, `acceptEdits`, and `plan`.
+  Automatic approval requires `always-proceed` on both the last dispatched
+  user message and the live session. A user message sent with **Steer** during
+  a background wakeup counts once dispatched. If agy rejects it and HAPI
+  puts it back in the queue, the previous permission mode applies again.
+  When HAPI starts up and resumes a conversation, sensitive calls require
+  approval until HAPI sends the first user message. Session approvals
+  apply only to the same tool and pair of modes,
+  including during background wakeups. If agy also requests ACP approval for
+  the same sensitive call, both approvals may be shown.
+
+  **Deny** rejects a single bridge tool call. **Abort** stops the activity
+  that requested it. On mobile, find **Abort** in the approval card's menu.
+  The chat history records your decision separately from the tool's result.
+  An approved tool can still fail or be stopped before it finishes.
+  If you stop `spawn_peer` or `ping_peer` while a request is still in
+  flight, the parent chat immediately shows what HAPI knows. If the hub's
+  response changes that status, a second notice reports the result.
+  If **Stop** interrupts `spawn_peer` after the hub creates a session, the
+  parent chat links to the session and shows the first message ID when
+  available. It distinguishes an unsent message, unknown hub acceptance,
+  confirmed acceptance, and a match in the transcript. A transcript match
+  alone does not mean the agent has processed the message.
+  If startup times out or the creation response is lost,
+  HAPI warns that a peer may already exist. Check the session list before retrying.
+  If **Stop** interrupts a `ping_peer` submission, the parent chat shows the
+  message ID, a link to the peer, and whether the hub confirmed acceptance.
+  If the hub accepted the message but the **Steer** response was lost, the
+  chat reports the steer outcome as unknown. Stopping a wake request can
+  leave the peer running even when HAPI never sent the message.
+  Check the peer chat before retrying, since the message may still arrive
+  even if the connection dropped. HAPI excludes these status notices from
+  replies forwarded to other sessions.
+  A wakeup's approval stays open while the previous reply finishes displaying
+  and while HAPI reattaches to the wakeup. HAPI waits for a running bridge
+  tool to finish before sending a continuation prompt. A queued user message
+  takes effect and cancels outstanding wakeup approvals when HAPI sends it to agy.
+  Stopping a wakeup retires its agy process and restores the conversation
+  with a fresh bridge. HAPI waits for the conversation to resume before
+  showing **Ready**. If a message is already queued and the first resume
+  fails, HAPI retries once before waiting for new input.
+
+  System prompt instructions (`_meta.antigravity.systemPrompt.append`),
   inline image prompts (`promptCapabilities.image` with `@path` fallback), and
   Antigravity manifest/plugin skill discovery are applied automatically when supported.
   [Google Antigravity](https://antigravity.google)

@@ -31,6 +31,24 @@ struct PermissionEntry {
     var permission: ToolPermission
 }
 
+func bridgeDecisionEntry(_ result: ToolResultContent, current: PermissionEntry?) -> PermissionEntry? {
+    let id = result.toolUseId
+    guard id.hasPrefix("hapi-mcp-"),
+          let output = result.content?.objectValue,
+          let tool = output["tool"]?.stringValue, tool.hasPrefix("mcp__hapi__"),
+          let rawDecision = output["approval"]?.stringValue,
+          let decision = ToolPermissionDecision(rawValue: rawDecision) else { return nil }
+    if let current {
+        guard current.permission.id == id, current.toolName == tool else { return nil }
+        if current.permission.status != .pending { return current }
+    }
+    var permission = current?.permission ?? ToolPermission(id: id, status: .pending)
+    permission.status = decision == .approved || decision == .approvedForSession ? .approved : .denied
+    permission.decision = decision
+    permission.presentKeys.insert(.decision)
+    return PermissionEntry(toolName: tool, input: current?.input ?? .null, permission: permission)
+}
+
 /// Ordered stand-in for the TS `Map<string, PermissionEntry>`.
 ///
 /// The reference iterates JS object keys in insertion order; fixture inputs

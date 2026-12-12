@@ -172,6 +172,32 @@ final class PermissionActionPresentationTests: XCTestCase {
         }
     }
 
+    func testAgyBridgeOffersAbortAlongsideDeny() {
+        let tool = "mcp__hapi__ping_peer"
+        let bridge = PermissionActionOptions(flavor: "agy", toolName: tool, requestId: "hapi-mcp-123")
+        XCTAssertEqual(bridge.denyAction, .deny)
+        XCTAssertTrue(bridge.canAbortBridge)
+        XCTAssertTrue(bridge.canAllowForSession)
+        XCTAssertFalse(PermissionActionOptions(flavor: "agy", toolName: tool, requestId: "native").canAbortBridge)
+        XCTAssertFalse(PermissionActionOptions(flavor: "claude", toolName: tool, requestId: "hapi-mcp-123").canAbortBridge)
+    }
+
+    func testBridgeVerdictDistinguishesAbortFromDeny() {
+        let aborted = ToolPermission(id: "hapi-mcp-123", status: .denied, reason: "Stopped", decision: .abort)
+        let denied = ToolPermission(id: "hapi-mcp-456", status: .denied, decision: .denied)
+        XCTAssertEqual(PermissionStateRow(permission: aborted).denialText, String(localized: "✕ Aborted") + " · Stopped")
+        XCTAssertEqual(PermissionStateRow(permission: denied).denialText, String(localized: "✕ Denied"))
+    }
+
+    func testBridgeDecisionIsSeparateFromNativeExecution() {
+        let approval = ToolPermission(id: "hapi-mcp-123", status: .approved, decision: .approvedForSession)
+        XCTAssertEqual(PermissionStateRow(permission: approval).approvalText, String(localized: "✓ Approved for this session"))
+        var tool = ChatToolCall(id: approval.id, name: "mcp__hapi__link_pr", state: .completed, createdAt: 1, permission: approval)
+        XCTAssertTrue(tool.isHapiBridgeDecision)
+        tool.id = "native"
+        XCTAssertFalse(tool.isHapiBridgeDecision)
+    }
+
     func testApprovalActionsHave44PointOuterTargetsAndNeverShiftWhenDisabled() {
         for theme in [HapiTheme.light, .dark, .oled] {
             for locale in ["en", "zh-Hans"] {

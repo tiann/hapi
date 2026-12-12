@@ -3,6 +3,7 @@ package app.hapi.protocol.chat
 import app.hapi.protocol.wire.AgentState
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 
 /** Port of `web/src/chat/reducerTools.ts`. */
 
@@ -12,6 +13,26 @@ data class PermissionEntry(
     val input: JsonElement,
     val permission: ToolPermission,
 )
+
+internal fun bridgeDecisionEntry(result: NormalizedAgentContent.ToolResult, current: PermissionEntry?): PermissionEntry? {
+    val id = result.toolUseId
+    if (!id.startsWith("hapi-mcp-")) return null
+    val output = result.content as? JsonObject ?: return null
+    val tool = asString(output["tool"])?.takeIf { it.startsWith("mcp__hapi__") } ?: return null
+    val decision = asString(output["approval"])
+    val status = when (decision) {
+        "approved", "approved_for_session" -> "approved"
+        "denied", "abort" -> "denied"
+        else -> return null
+    }
+    if (current != null && (current.permission.id != id || current.toolName != tool)) return null
+    if (current != null && current.permission.status != "pending") return current
+    val permission = current?.permission ?: ToolPermission(id, status, presence = setOf("id", "status"))
+    return PermissionEntry(
+        tool, current?.input ?: JsonNull,
+        permission.copy(status = status, decision = decision, presence = permission.presence + "decision"),
+    )
+}
 
 fun getPermissions(agentState: AgentState?): LinkedHashMap<String, PermissionEntry> {
     val map = LinkedHashMap<String, PermissionEntry>()

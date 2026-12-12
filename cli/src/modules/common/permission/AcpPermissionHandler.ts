@@ -25,6 +25,12 @@ export type UserAnswer = {
     answers?: Record<string, string[]>
 }
 
+export type BridgeApprovalAnswer = {
+    approved: boolean
+    decision: NonNullable<PermissionResponseMessage['decision']>
+    reason?: string
+}
+
 function pickOptionId(request: PermissionRequest, preferredKinds: string[]): string | null {
     for (const kind of preferredKinds) {
         const match = request.options.find((option) => option.kind === kind)
@@ -55,6 +61,12 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     private readonly pendingBackendRequests = new Map<string, PermissionRequest>()
     private readonly userWaitEnds = new Map<string, () => void>()
     private readonly userQuestions = new Map<string, (answer: UserAnswer) => void>()
+    private readonly bridgeApprovals = new Map<string, {
+        resolve: (answer: BridgeApprovalAnswer) => void
+        onAbort?: () => Promise<void> | void
+        cleanupSignal?: () => void
+        owner?: object
+    }>()
     // Clients hide a pending request whose id was already completed.
     private readonly usedIds = new Set<string>()
 
@@ -74,6 +86,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             // Called when a request starts waiting for the user; the returned
             // callback runs once it is answered (agents timing their own work).
             onUserWait?: () => () => void
+            onBridgeDecision?: (id: string, tool: string, answer: BridgeApprovalAnswer) => void
             // Called synchronously when a permission 'abort' decision cancels
             // the prompt through the backend directly (never via the
             // launcher's abort handler). Flavors that track cancels — e.g.
@@ -168,6 +181,77 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         })
     }
 
+    /**
+     * Requests interactive approval for an MCP bridge tool call directly from
+     * the HAPI user, independent of whether the agent runtime sent an ACP
+     * `session/request_permission`. Cancels cleanly if `signal` aborts.
+     */
+    requestToolApproval(
+        id: string,
+        toolName: string,
+        input: unknown,
+        options?: {
+            signal?: AbortSignal
+            toolCallId?: string
+            onAbort?: () => Promise<void> | void
+            owner?: object
+        }
+    ): Promise<BridgeApprovalAnswer> {
+        if (options?.signal?.aborted) {
+            return Promise.resolve({
+                approved: false,
+                decision: 'abort',
+                reason: 'MCP request cancelled'
+            })
+        }
+        return new Promise((resolve) => {
+            let cleanupSignal: (() => void) | undefined
+            if (options?.signal) {
+                const signal = options.signal
+                const onSignalAbort = () => {
+                    const entry = this.bridgeApprovals.get(id)
+                    if (!entry) return
+                    this.bridgeApprovals.delete(id)
+                    this.pendingRequests.delete(id)
+                    this.endUserWait(id)
+                    this.finalizeRequest(id, {
+                        status: 'canceled',
+                        decision: 'abort',
+                        reason: 'MCP request cancelled'
+                    })
+                    entry.resolve({
+                        approved: false,
+                        decision: 'abort',
+                        reason: 'MCP request cancelled'
+                    })
+                }
+                signal.addEventListener('abort', onSignalAbort, { once: true })
+                cleanupSignal = () => signal.removeEventListener('abort', onSignalAbort)
+            }
+            this.bridgeApprovals.set(id, {
+                resolve,
+                onAbort: options?.onAbort,
+                owner: options?.owner,
+                cleanupSignal
+            })
+            this.usedIds.add(id)
+            this.startUserWait(id)
+            this.addPendingRequest(id, toolName, input, { resolve: () => {}, reject: () => {} }, options?.toolCallId)
+        })
+    }
+
+    cancelBridgeApprovals(reason: string): void {
+        const approvals = Array.from(this.bridgeApprovals.entries())
+        this.bridgeApprovals.clear()
+        for (const [id, entry] of approvals) {
+            entry.cleanupSignal?.()
+            this.pendingRequests.delete(id)
+            this.endUserWait(id)
+            this.finalizeRequest(id, { status: 'canceled', decision: 'abort', reason })
+            entry.resolve({ approved: false, decision: 'abort', reason })
+        }
+    }
+
     protected async handlePermissionResponse(
         response: PermissionResponseMessage,
         pending: PendingPermissionRequest<void>
@@ -184,6 +268,34 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
                 decision,
                 reason: response.reason,
                 answers: response.answers
+            }
+        }
+        const bridgeApproval = this.bridgeApprovals.get(response.id)
+        if (bridgeApproval) {
+            this.bridgeApprovals.delete(response.id)
+            bridgeApproval.cleanupSignal?.()
+            const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
+            const approved = decision === 'approved' || decision === 'approved_for_session'
+            const answer = { approved, decision, ...(response.reason ? { reason: response.reason } : {}) }
+            try {
+                if (decision === 'abort') {
+                    await bridgeApproval.onAbort?.()
+                }
+            } catch (error) {
+                logger.debug('[ACP] Failed to cancel prompt after bridge approval abort', error)
+            }
+            this.endUserWait(response.id)
+            bridgeApproval.resolve(answer)
+            pending.resolve()
+            try {
+                this.options.onBridgeDecision?.(response.id, pending.toolName, answer)
+            } catch (error) {
+                logger.warn('[ACP] Failed to record bridge approval', error)
+            }
+            return {
+                status: approved ? 'approved' : 'denied',
+                decision,
+                reason: response.reason
             }
         }
         const request = this.pendingBackendRequests.get(response.id)
@@ -227,18 +339,31 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         return this.usedIds.has(id) || this.pendingRequests.has(id)
     }
 
-    hasPendingRequests(): boolean {
-        return this.pendingBackendRequests.size > 0 || this.userQuestions.size > 0
+    hasPendingBridgeApprovals(): boolean {
+        return this.bridgeApprovals.size > 0
     }
 
-    async cancelAll(reason: string): Promise<void> {
-        // Questions first: answering them cannot fail, while a permission
-        // reply can throw once the agent process is gone.
+    hasPendingRequests(): boolean {
+        return this.pendingBackendRequests.size > 0
+            || this.userQuestions.size > 0
+            || this.bridgeApprovals.size > 0
+    }
+
+    async cancelAll(reason: string, options?: { bridgeOwner?: object }): Promise<void> {
+        // Questions and bridge approvals first: answering them cannot fail,
+        // while a permission reply can throw once the agent process is gone.
         const questions = Array.from(this.userQuestions.entries())
         this.userQuestions.clear()
         for (const [id, answer] of questions) {
             this.endUserWait(id)
             answer({ decision: 'abort' })
+        }
+        for (const [id, entry] of this.bridgeApprovals) {
+            if (options?.bridgeOwner && entry.owner !== options.bridgeOwner) continue
+            this.bridgeApprovals.delete(id)
+            entry.cleanupSignal?.()
+            this.endUserWait(id)
+            entry.resolve({ approved: false, decision: 'abort', reason })
         }
         const pending = Array.from(this.pendingBackendRequests.values())
         this.pendingBackendRequests.clear()
@@ -246,10 +371,12 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             await this.backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' })
             this.endUserWait(request.id)
         }
+        const preservedBridgeIds = new Set(this.bridgeApprovals.keys())
         this.cancelPendingRequests({
             completedReason: reason,
             rejectMessage: reason,
-            decision: 'abort'
+            decision: 'abort',
+            filter: (_toolName, id) => !preservedBridgeIds.has(id)
         })
     }
 }

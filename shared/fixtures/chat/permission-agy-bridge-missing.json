@@ -1,0 +1,74 @@
+{
+    "description": "A bridge verdict arrives while permission state is missing. It records a decision without tool output.",
+    "expected": {
+        "blocks": [
+            {
+                "createdAt": 1755000001000,
+                "id": "hapi-mcp-123",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "hapi-mcp-123",
+                    "input": null,
+                    "name": "mcp__hapi__link_pr",
+                    "permission": {
+                        "decision": "abort",
+                        "status": "denied"
+                    },
+                    "state": "error"
+                }
+            }
+        ],
+        "hasReadyEvent": false,
+        "latestUsage": null,
+        "visibleBlocks": [
+            {
+                "createdAt": 1755000001000,
+                "id": "hapi-mcp-123",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "hapi-mcp-123",
+                    "input": null,
+                    "name": "mcp__hapi__link_pr",
+                    "permission": {
+                        "decision": "abort",
+                        "status": "denied"
+                    },
+                    "state": "error"
+                }
+            }
+        ]
+    },
+    "fixtureVersion": 1,
+    "input": {
+        "agentState": null,
+        "messages": [
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "callId": "hapi-mcp-123",
+                            "is_error": true,
+                            "output": {
+                                "approval": "abort",
+                                "tool": "mcp__hapi__link_pr"
+                            },
+                            "type": "tool-call-result"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000001000,
+                "id": "bridge-decision",
+                "localId": null,
+                "seq": 1
+            }
+        ],
+        "options": {
+            "hasMoreMessages": false
+        }
+    },
+    "name": "permission-agy-bridge-missing"
+}

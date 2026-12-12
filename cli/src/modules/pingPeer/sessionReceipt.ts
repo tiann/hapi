@@ -42,6 +42,7 @@ export type RegisterReceiptOptions = {
     parentSessionId: string
     /** `PingPeerResult.localId` of the message this receipt is the answer to. */
     taskLocalId: string
+    signal?: AbortSignal
     apiUrl?: string
     accessToken?: string
     /** Injectable so every call is testable without a hub. */
@@ -94,19 +95,27 @@ export async function registerSessionReceipt(childSessionId: string, options: Re
     }
     const http = options.http ?? axios
     const apiUrl = resolveApiUrl(options.apiUrl)
+    options.signal?.throwIfAborted()
     let jwt: string
     try {
-        jwt = await exchangeJwt(apiUrl, resolveAccessToken(options.accessToken), http)
+        jwt = await exchangeJwt(apiUrl, resolveAccessToken(options.accessToken), http, options.signal)
     } catch (error) {
+        options.signal?.throwIfAborted()
         throw new SessionReceiptError('auth_failed', error instanceof Error ? error.message : String(error))
     }
     let status = 0
     let data: unknown
+    options.signal?.throwIfAborted()
     try {
         const response = await http.post(
             `${apiUrl}/api/sessions/${encodeURIComponent(child)}/receipts`,
             body.data,
-            { headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' }), timeout: 15_000, validateStatus: () => true }
+            {
+                headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' }),
+                signal: options.signal,
+                timeout: 15_000,
+                validateStatus: () => true
+            }
         )
         status = response.status
         data = response.data

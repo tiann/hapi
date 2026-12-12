@@ -151,6 +151,7 @@ candidate. `canceled` can instead mean withdrawal after a transport disconnect.
 | `POST /api/sessions/:id/permissions/:requestId/deny` | `{decision?}` | `{ok: true}` |
 
 - `decision`: `'approved' | 'approved_for_session' | 'denied' | 'abort'`.
+- In an `agy` session, request IDs beginning with `hapi-mcp-` identify HAPI bridge approvals. Show both **Deny** (send `{}` to `/deny` to reject just the call) and **Abort** (send `{"decision":"abort"}` to `/deny` to stop the activity). A native ACP request can have the same tool name.
 - `mode`: optionally switch permission mode while approving; validated against the session flavor.
 - `answers` has **two formats**, matching the requesting tool: flat `Record<string, string[]>` (AskUserQuestion) or nested `Record<string, {answers: string[]}>` (request_user_input). Both routes 404 with `Request not found` if the id is not currently pending, and 409 `session_inactive` when the session is inactive.
 

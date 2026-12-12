@@ -277,8 +277,15 @@ private func summarizeToolGroup(_ tools: [ToolCallBlock]) -> ToolGroupSummary {
 
 // MARK: - Eligibility
 
+public extension ChatToolCall {
+    var isHapiBridgeDecision: Bool {
+        id.hasPrefix("hapi-mcp-") && permission?.id == id && permission?.status != .pending
+    }
+}
+
 private func isInteractiveToolBlock(_ block: ToolCallBlock) -> Bool {
     interactiveToolNames.contains(block.tool.name)
+        || block.tool.isHapiBridgeDecision
         || block.tool.permission?.status == .pending
         || isAskUserQuestionToolName(block.tool.name)
         || isRequestUserInputToolName(block.tool.name)

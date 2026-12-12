@@ -75,6 +75,60 @@ describe('pingPeer', () => {
         sleepCalls = []
     })
 
+    it.each(['new peer', 'resume', 'Pi'])('stops the %s readiness delay before another GET or message', async (stage) => {
+        const controller = new AbortController()
+        const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
+        const expectedReads = stage === 'new peer' ? 2 : 3
+        const post = vi.fn(async (url: string) => {
+            if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+            if (url.endsWith('/resume')) return { status: 200, data: { type: 'success' } }
+            throw new Error(`unexpected POST ${url}`)
+        })
+        const get = vi.fn(async () => ({
+            status: 200,
+            data: { session: { id: sessionId, active: stage === 'Pi', metadata: { flavor: stage === 'Pi' ? 'pi' : 'agy' } } }
+        }))
+        const settled = vi.fn()
+        const run = pingPeer({
+            sessionId, message: 'work', apiUrl: 'http://hub.test', accessToken: 'tok',
+            http: { get, post } as never, signal: controller.signal, wake: true,
+            waitForInitialActive: stage === 'new peer', waitActiveSecs: 1
+        }).catch(settled)
+        await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(expectedReads))
+        controller.abort()
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(controller.signal.reason), { timeout: 500 })
+        await run
+        expect(get).toHaveBeenCalledTimes(expectedReads)
+        expect(post).toHaveBeenCalledTimes(stage === 'resume' ? 2 : 1)
+    })
+
+    it('does not send a message when cancelled during peer lookup', async () => {
+        const controller = new AbortController()
+        let releaseLookup!: () => void
+        let enteredLookup!: () => void
+        const gate = new Promise<void>((resolve) => { releaseLookup = resolve })
+        const entered = new Promise<void>((resolve) => { enteredLookup = resolve })
+        const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: async () => {
+                enteredLookup()
+                await gate
+                return { status: 200, data: { session: { id: sessionId, active: true, metadata: {} } } }
+            }
+        })
+        const run = pingPeer({ sessionId, message: 'work', accessToken: 'tok', apiUrl: 'http://hub.test', http: http as never, signal: controller.signal })
+        const result = run.catch((error: unknown) => error)
+        await entered
+        controller.abort()
+        releaseLookup()
+        expect(await result).toBeInstanceOf(Error)
+        expect(http.post.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false)
+    })
+
     it('sends to an already-active session without resume', async () => {
         const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
         const http = createHttpMock({
@@ -614,6 +668,37 @@ describe('pingPeer delivery modes', () => {
         }
     }
 
+    it.each(['auto', 'steer'] as const)('keeps the accepted receipt without steering after cancellation in %s mode', async (deliveryMode) => {
+        const controller = new AbortController()
+        let release!: () => void
+        let entered!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const sending = new Promise<void>((resolve) => { entered = resolve })
+        const http = createHttpMock({
+            get: (url) => url.endsWith('/api/sessions')
+                ? { status: 200, data: { sessions: [active] } }
+                : { status: 200, data: { session: active } },
+            post: async (url) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                if (url.endsWith('/messages')) {
+                    entered()
+                    await gate
+                    return { status: 200, data: { ok: true } }
+                }
+                return { status: 200, data: { status: 'steered' } }
+            }
+        })
+        const run = pingPeer({ sessionIdPrefix: sessionId, message: 'work', deliveryMode,
+            apiUrl: 'http://hub.test', accessToken: 'tok', http: http as never, signal: controller.signal })
+        await sending
+        controller.abort()
+        release()
+        const result = await run
+        expect(result.delivery).toBe('accepted')
+        expect(result.steerNote).toContain('cancelled')
+        expect(http.post.mock.calls.some(([url]) => url.endsWith('/steer'))).toBe(false)
+    })
+
     it('keeps auto out of the hub wire delivery modes', () => {
         expect(PeerDeliveryModeSchema.parse('auto')).toBe('auto')
         expect(MessageDeliveryModeSchema.safeParse('auto').success).toBe(false)
@@ -802,9 +887,13 @@ describe('pingPeer delivery modes', () => {
         ])('preserves the single submission when steer is unconfirmed: %j', async (failure) => {
             const { http, options } = setup(active, failure)
             if (deliveryMode === 'steer') {
-                await expect(pingPeer({ ...options, deliveryMode })).rejects.toThrow(
+                const submission = pingPeer({ ...options, deliveryMode })
+                await expect(submission).rejects.toThrow(
                     /Message accepted \(localId=ping-peer-.+\), but steer was not confirmed: .*Do not resend automatically/
                 )
+                await expect(submission).rejects.toMatchObject({
+                    submission: { acceptance: 'confirmed', sessionId, localId: (http.post.mock.calls[1]![1] as { localId: string }).localId }
+                })
             } else {
                 expect((await pingPeer({ ...options, deliveryMode })).delivery).toBe('accepted')
             }
@@ -836,14 +925,17 @@ describe('pingPeer delivery modes', () => {
         })
     })
 
-    it('does not attempt steering when a queue submission fails', async () => {
+    it('retains an uncertain queue submission without steering or resending after a server error', async () => {
         const { http, options } = setup()
         http.post.mockImplementationOnce(async () => ({ status: 200, data: { token: 'jwt' } }))
         http.post.mockImplementationOnce(async () => ({ status: 500, data: { error: 'Publish failed' } }))
         await expect(pingPeer({ ...options, deliveryMode: 'queue' })).rejects.toMatchObject({
-            code: 'send_failed', message: 'send failed: Publish failed'
+            code: 'send_failed',
+            message: expect.stringContaining('Publish failed'),
+            submission: { sessionId, localId: expect.stringMatching(/^ping-peer-/), acceptance: 'unknown' }
         })
         expect(http.post).toHaveBeenCalledTimes(2)
+        expect(http.post.mock.calls[1]![0]).toMatch(/\/messages$/)
     })
 })
 
@@ -1007,6 +1099,33 @@ describe('formatPeerSessionsList', () => {
         expect(peerListFetchLimit(100, { excludeCaller: true })).toBe(102)
         expect(peerListFetchLimit(100)).toBe(101)
         expect(peerListFetchLimit(499, { excludeCaller: true })).toBe(500)
+    })
+})
+
+describe('peer lookup cancellation', () => {
+    it.each([
+        ['list', 'sessions'],
+        ['list', 'machines'],
+        ['inspect', 'sessions'],
+        ['inspect', 'peer-id'],
+        ['inspect', 'messages'],
+        ['inspect', 'machines']
+    ])('interrupts %s during the %s request', async (tool, stage) => {
+        const controller = new AbortController()
+        const session = { id: 'peer-id', active: true }
+        const post = vi.fn(async () => ({ status: 200, data: { token: 'jwt' } }))
+        const get = vi.fn(async (url: string, config: { signal?: AbortSignal }) => {
+            if (url.endsWith(`/${stage}`)) {
+                controller.abort(new Error('turn stopped'))
+                if (config.signal?.aborted) throw new Error('HTTP request cancelled')
+            }
+            return { status: 200, data: { sessions: [session], session, messages: [], machines: [] } }
+        })
+        const options = { apiUrl: 'http://hub.test', accessToken: 'tok', http: { post, get } as never, signal: controller.signal }
+        const pending = tool === 'list' ? listPeerSessions(options) : inspectPeer({ ...options, sessionIdPrefix: session.id })
+        await expect(pending).rejects.toThrow('turn stopped')
+        expect(get.mock.calls.find(([url]) => url.endsWith(`/${stage}`))?.[1].signal).toBe(controller.signal)
+        expect(post).toHaveBeenCalledOnce()
     })
 })
 
