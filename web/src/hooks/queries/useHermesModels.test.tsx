@@ -7,7 +7,8 @@ import { useHermesModelsForSession } from './useHermesModels'
 function renderModels(getSessionHermesModels: ApiClient['getSessionHermesModels']) {
     const api = { getSessionHermesModels } as ApiClient
     const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } })
-    return renderHook(() => useHermesModelsForSession({ api, sessionId: 'same', enabled: true }), {
+    return renderHook(({ metadataVersion }) => useHermesModelsForSession({ api, sessionId: 'same', enabled: true, metadataVersion }), {
+        initialProps: { metadataVersion: 1 },
         wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
     })
 }
@@ -23,16 +24,23 @@ it('recovers the same session catalog after RPC registration and Hermes readines
     expect(getModels).toHaveBeenCalledTimes(3)
 })
 
-it('stops retrying unavailable Hermes catalogs and surfaces the error', async () => {
-    const getModels = vi.fn(async () => ({ success: false, error: 'unavailable' }))
-    const { result } = renderModels(getModels)
+it('recovers an exhausted catalog query when the replacement session republishes metadata', async () => {
+    const getModels = vi.fn<ApiClient['getSessionHermesModels']>().mockResolvedValue({ success: false, error: 'unavailable' })
+    const { result, rerender } = renderModels(getModels)
     await waitFor(() => expect(result.current.error).toBe('unavailable'))
+    rerender({ metadataVersion: 1 })
     expect(getModels).toHaveBeenCalledTimes(4)
+    getModels.mockResolvedValue({ success: true, availableModels: [{ modelId: 'restored' }] })
+    rerender({ metadataVersion: 2 })
+    await waitFor(() => expect(result.current.availableModels).toEqual([{ modelId: 'restored' }]))
+    rerender({ metadataVersion: 3 })
+    expect(getModels).toHaveBeenCalledTimes(5)
 })
 
 it('does not retry a denied request', async () => {
     const getModels = vi.fn().mockRejectedValue(new ApiError('denied', 403))
-    const { result } = renderModels(getModels)
+    const { result, rerender } = renderModels(getModels)
     await waitFor(() => expect(result.current.error).toBe('denied'))
+    rerender({ metadataVersion: 2 })
     expect(getModels).toHaveBeenCalledOnce()
 })

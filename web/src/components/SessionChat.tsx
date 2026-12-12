@@ -1371,6 +1371,7 @@ function SessionChatInner(props: SessionChatProps) {
     const hermesModelsState = useHermesModelsForSession({
         api: props.api,
         sessionId: props.session.id,
+        metadataVersion: props.session.metadataVersion,
         enabled: agentFlavor === 'hermes' && props.session.active
     })
     const hermesModelOptions = useMemo(() => (

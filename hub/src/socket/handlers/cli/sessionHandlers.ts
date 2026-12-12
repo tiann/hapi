@@ -544,9 +544,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const { sid, localIds } = parsed.data
         const access = resolveSessionAccess(sid, { fresh: true })
         if (!access.ok) { emitAccessError('session', sid, access.reason); return }
+        const now = Date.now()
         for (const localId of new Set(localIds)) {
             const row = store.messages.lookupQueuedMessage(sid, localId)
-            if (row.status !== 'queued' || row.localId !== localId || row.scheduledAt !== null) continue
+            if (row.status !== 'queued' || row.localId !== localId) continue
+            if (row.scheduledAt !== null && row.scheduledAt > now) continue
             if (store.messages.deleteQueuedMessageById(sid, row.resolvedId)) {
                 onWebappEvent?.({ type: 'message-cancelled', sessionId: sid, messageId: row.resolvedId, localId })
             }

@@ -163,6 +163,10 @@ describe('cli session handlers', () => {
             onWebappEvent: event => events.push(event)
         })
         const stopped = store.messages.addMessage(session.id, { text: 'stopped' }, 'stopped')
+        const now = Date.now()
+        const due = store.messages.addMessage(session.id, { text: 'due' }, 'due', now - 1000)
+        store.messages.addMessage(session.id, { text: 'future' }, 'future', now + 60_000)
+        expect(store.messages.getMatureScheduledMessages(now).map(row => row.localId)).toEqual(['due'])
         for (const localId of ['consumed', 'writing', 'unknown', 'later']) {
             store.messages.addMessage(session.id, { text: localId }, localId)
         }
@@ -173,9 +177,13 @@ describe('cli session handlers', () => {
         socket.handshake.auth.sessionId = 'other'
         cancel(['later'])
         socket.handshake.auth.sessionId = session.id
-        cancel(['stopped', 'consumed', 'writing', 'unknown', 'stopped'])
-        expect(events).toEqual([{ type: 'message-cancelled', sessionId: session.id, messageId: stopped.id, localId: 'stopped' }])
-        expect(store.messages.getAllMessages(session.id).map(row => row.localId).sort()).toEqual(['consumed', 'later', 'unknown', 'writing'])
+        cancel(['stopped', 'consumed', 'writing', 'unknown', 'stopped', 'due', 'future'])
+        expect(store.messages.getMatureScheduledMessages(now + 5000)).toEqual([])
+        expect(events).toEqual([
+            { type: 'message-cancelled', sessionId: session.id, messageId: stopped.id, localId: 'stopped' },
+            { type: 'message-cancelled', sessionId: session.id, messageId: due.id, localId: 'due' }
+        ])
+        expect(store.messages.getAllMessages(session.id).map(row => row.localId).sort()).toEqual(['consumed', 'future', 'later', 'unknown', 'writing'])
         store.close()
     })
     it('mirrors native queued edits/removal without overwriting or deleting a consumed row', () => {
