@@ -51,6 +51,7 @@ import { persistInactiveComposerAttachments, setComposerDraftSnapshot, updateCom
 import { useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
 import { FloatingOverlay } from '@/components/ChatInput/FloatingOverlay'
 import { Autocomplete } from '@/components/ChatInput/Autocomplete'
+import { PiExtensionUi } from '@/components/AssistantChat/PiExtensionUi'
 import { StatusBar, type StatusBarInputTranslation } from '@/components/AssistantChat/StatusBar'
 import {
     ComposerButtons,
@@ -2416,6 +2417,7 @@ export function HappyComposer(props: {
         t
     ])
 
+    const piExtensionUi = agentFlavor === 'pi' && active !== false ? agentState?.piExtensionUi : null
     const shellClassName = isExpanded
         ? `z-[60] flex min-h-0 flex-col bg-[var(--app-bg)] px-3 ${bottomPaddingClass} max-sm:fixed max-sm:inset-x-0 max-sm:top-0 max-sm:h-[var(--tg-viewport-stable-height,var(--app-viewport-height,100dvh))] max-sm:pt-[calc(0.5rem+env(safe-area-inset-top))] sm:absolute sm:inset-0 sm:pt-2`
         : `bg-[var(--app-bg)] px-3 ${bottomPaddingClass} pt-2`
@@ -2495,6 +2497,8 @@ export function HappyComposer(props: {
                             ) : null}
                         </div>
                     ) : null}
+
+                    <PiExtensionUi state={piExtensionUi} placement="aboveEditor" />
 
                     <div
                         className={`flex overflow-hidden rounded-[20px] bg-[var(--app-secondary-bg)] ${
@@ -2694,6 +2698,7 @@ export function HappyComposer(props: {
                             />
                         </div>
                     </div>
+                    <PiExtensionUi state={piExtensionUi} placement="belowEditor" />
                 </ComposerPrimitive.Root>
             </div>
         </div>

@@ -518,6 +518,15 @@ export const AgentStateSchema = z.object({
     // re-spawn in the same mode — notably 'pty', which has no agent terminal
     // otherwise (a reopened PTY session would silently fall back to 'remote').
     startingMode: z.enum(['local', 'remote', 'pty']).nullish(),
+    // Pi extension setStatus/setWidget output, keyed by extension key. Absent
+    // unless an extension has published something.
+    piExtensionUi: z.object({
+        status: z.record(z.string(), z.string()).nullish(),
+        widgets: z.record(z.string(), z.object({
+            lines: z.array(z.string()),
+            placement: z.enum(['aboveEditor', 'belowEditor'])
+        })).nullish()
+    }).nullish(),
     requests: z.record(z.string(), AgentStateRequestSchema).nullish(),
     completedRequests: z.record(z.string(), AgentStateCompletedRequestSchema).nullish()
 })

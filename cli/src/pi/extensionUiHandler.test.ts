@@ -15,6 +15,7 @@ function createHarness() {
         sendSessionEvent: vi.fn(),
         getMetadata: vi.fn(() => null),
         updateMetadata: vi.fn(),
+        getAgentStateSnapshot: vi.fn(() => state),
     };
     const sendResponse = vi.fn();
     const handler = new PiExtensionUiHandler({ session: session as never, sendResponse });
@@ -211,6 +212,64 @@ describe('PiExtensionUiHandler', () => {
     });
 });
 
+
+describe('PiExtensionUiHandler status and widgets', () => {
+    const status = (h: ReturnType<typeof createHarness>, statusKey: string, statusText?: string) =>
+        h.handler.handle({ type: 'extension_ui_request', id: 's', method: 'setStatus', statusKey, statusText });
+    const ui = (h: ReturnType<typeof createHarness>) => h.state().piExtensionUi;
+
+    it('sets, overwrites and clears status by key; empty state drops the field', () => {
+        const h = createHarness();
+        status(h, 'a', 'one');
+        status(h, 'b', 'two');
+        status(h, 'a', 'uno');
+        expect(ui(h)).toEqual({ status: { a: 'uno', b: 'two' } });
+        status(h, 'a');
+        status(h, 'b', '');
+        expect('piExtensionUi' in h.state()).toBe(false);
+    });
+
+    it('strips ANSI/control characters and truncates', () => {
+        const h = createHarness();
+        status(h, 'k', '\u001b[38;5;81mhi\u001b[0m \u001b]8;;http://x\u0007link\u001b]8;;\u0007\nthere\u0000');
+        expect(ui(h)).toEqual({ status: { k: 'hi link there' } });
+        status(h, 'long', 'x'.repeat(500));
+        expect((ui(h) as { status: Record<string, string> }).status.long).toHaveLength(200);
+    });
+
+    it('stores widgets with placement, caps lines and keys, ignores no-ops', () => {
+        const h = createHarness();
+        h.handler.handle({ type: 'extension_ui_request', id: 'w', method: 'setWidget', widgetKey: 'w', widgetLines: Array.from({ length: 30 }, (_, i) => `l${i}`), widgetPlacement: 'belowEditor' });
+        const widgets = (ui(h) as { widgets: Record<string, { lines: string[]; placement: string }> }).widgets;
+        expect(widgets.w.lines).toHaveLength(10);
+        expect(widgets.w.placement).toBe('belowEditor');
+        const calls = h.session.updateAgentState.mock.calls.length;
+        h.handler.handle({ type: 'extension_ui_request', id: 'w', method: 'setWidget', widgetKey: 'w', widgetLines: widgets.w.lines, widgetPlacement: 'belowEditor' });
+        expect(h.session.updateAgentState.mock.calls.length).toBe(calls);
+        h.handler.handle({ type: 'extension_ui_request', id: 'w', method: 'setWidget', widgetKey: 'w' });
+        expect('piExtensionUi' in h.state()).toBe(false);
+        for (let i = 0; i < 20; i++) status(h, `k${i}`, 'v');
+        expect(Object.keys((ui(h) as { status: object }).status)).toHaveLength(16);
+    });
+
+    it('does not touch state when no extension publishes anything', () => {
+        const h = createHarness();
+        expect(h.session.updateAgentState).not.toHaveBeenCalled();
+    });
+
+    it('clears stale state left by a previous Pi process', () => {
+        const stale = { piExtensionUi: { status: { old: 'x' } }, requests: {} };
+        let state: Record<string, unknown> = stale;
+        const session = {
+            rpcHandlerManager: { registerHandler: vi.fn() },
+            updateAgentState: vi.fn((u: (c: never) => unknown) => { state = u(state as never) as Record<string, unknown>; }),
+            sendAgentMessage: vi.fn(), sendSessionEvent: vi.fn(), getMetadata: vi.fn(), updateMetadata: vi.fn(),
+            getAgentStateSnapshot: vi.fn(() => state),
+        };
+        new PiExtensionUiHandler({ session: session as never, sendResponse: vi.fn() });
+        expect(state).toEqual({ requests: {} });
+    });
+});
 
 describe('PiExtensionUiHandler duplicate ids', () => {
     it('tombstones a reused id so delayed approval cannot bind a replacement dialog', async () => {
