@@ -365,4 +365,27 @@ P1-P4 让内容跑通;§8 让壳长得像桌面。
 - 上下文条 `ctx 20.7M` = token_count context_tokens=last.inputTokens(累积输入,非上下文窗)→ 发射应补 contextTokens(取 context-info 事件)。
 - 桌面面 turn fork 点:mirror user 消息无 localId(位置保真)→ 无点;需 hub addMessage localId+createdAt 折衷或 web 侧 messageId 匹配。
 - **session 增殖**:runner 每次 launch 新建 hub session(773e2ca5→f54e3440→d7909301→2f5de6d0),旧转 inactive 僵尸;PWA 停旧 URL 看 stale 镜像。
+
+### 9.5 F1/F2 follow-up 批实施 + E2E 终验(2026-12-12 12:0x-12:3x,"继续全面对其")
+
+**F1 — session 增殖(stable tag)**:
+- 根因:`runZcode` bootstrapSession 不传 tag → `sessionTag = options.tag ?? randomUUID()`(sessionFactory:284)→ hub getOrCreateSession `WHERE tag=? AND namespace=?` 无匹配 → 每次 launch 新建 hub session。
+- 修复(commit 34f0bcc):`tag: opts.resumeSessionId ? \`zcode-resume:${opts.resumeSessionId}\` : undefined`(codex 先例 codex/shared/attached.ts:157 `codex-desktop:${seed}`)。`--resume` → parseRemoteAgentCommandOptions → options.resumeSessionId。
+- 存量迁移:node:sqlite `UPDATE sessions SET tag` 把 3a978c6a 的随机 tag 改成 `zcode-resume:sess_18054d6e…`(让重启复用而非新建第 6 个)。
+- **E2E** ✓:12:15 重启 runner(2966989)→ log `Reporting session 3a978c6a`(复用,非新建)。增殖链 773e2ca5→f54e3440→d7909301→2f5de6d0→3a978c6a 终止。
+
+**F2 — 上下文条真上下文窗**:
+- 根因:`normalizeCodexTokenUsage`(normalizeAgent:208)用 `info.last` 当 usageSource,`context_tokens` 回退 `inputTokens`;recordTurnUsage 首发射 lastUsageSnapshot=null → last=total=累积 22.9M → ctx 显示累积输入。turn-summary usage 事件不带 contextTokens(全 session 零 `type:'usage'` 消息——per-request 事件 keys 含 `finishReason,usage` 但被 convertKindlessEvent 当 Unhandled 丢弃;context-info 事件 keys `messageCount,providerId,modelId,toolCount,iteration` 无 token)。
+- 修复(commit 34f0bcc):`backend.readContextUsage`(`session/read` → `projection.contextUsed`/`contextWindow`,窗口 probe-verified 200000)→ recordTurnUsage 发射 `contextTokens`/`modelContextWindow`;handleAgentMessage `case 'usage'` 留作 fallback。contextUsed 是 live app-server 实例态(usage 事件 stamp,fresh resume=0 不重算自消息日志),`>0` guard 防 stale 0 钉死上下文条。
+- steer test:mock readContextUsage 返 {contextUsed:1200, contextWindow:200000} + 精确断言 info 加 contextTokens/modelContextWindow。33/33 ✓。tsc 0 ✓。
+- **E2E** ✓:probe 4 turn(token_count seq 18600)info keys=[total,last,**contextTokens**,**modelContextWindow**],**contextTokens=235179 / modelContextWindow=200000**(lastIn=33151228 累积)。web context bar → `ctx 200K (0% left)`(235179>200000,触发 compact_boundary trigger:context_limit)。
+- 验证环坑:detached poller(f2-poll.mjs,扫 seq>16777 token_count)首跑 480s 超时——**recordTurnUsage 只在 turn 末尾发射,而本 turn 持续工具调用未结束**;改 300 iter(20min)+ run_in_background 任务 + turn 结束触发 → 捕获。
+
+**push**:origin push URL 固化 `ssh://git@ssh.github.com:443/zealotq/hapi.git`(github.com HTTPS SNI 黑洞;deploy key `id_ed25519_github`,`ssh -T` 认证 "Hi zealotq/hapi!")。`dedb8a9..34f0bcc` ✓。
+
+**余留 follow-up**:
+- **F3** 桌面面 turn fork 点(同 9.4:mirror user 消息无 localId)。
+- **F4** C8 subagents 结构化(session/subagents → StatusPanel;free-ride 已工作,增强项)。
+- **F5** Batch 4 cosmetic(§8.5)。
+- contextWindow=200000(projection)vs 模型真窗(qwen4-v100 strata max-context 1048576)——app-server 侧 model descriptor 配置,非 hapi 发射问题;桌面同源 projection。
 - 探针发送:PWA composer 合成 .click()/Enter 不一定触发 React handler → hub API `POST /api/sessions/:id/messages` {text}(requireActive)可靠。
