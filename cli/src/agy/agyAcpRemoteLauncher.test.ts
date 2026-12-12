@@ -304,6 +304,7 @@ function makeClient() {
         sendAgentMessage: vi.fn(),
         sendClaudeSessionMessage: vi.fn(),
         emitMessagesConsumed: vi.fn(),
+        emitAgySteerPlacement: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
         getMetadata: vi.fn(() => null),
@@ -1447,7 +1448,7 @@ describe('AgyAcpRemoteLauncher steer', () => {
 
         expect(result).toEqual({ steered: true });
         expect(backend.steerPrompts).toEqual([[{ type: 'text', text: 'also lint' }]]);
-        expect(client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'dispatching');
+        expect(client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'dispatching', expect.any(String));
         expect(queue.size()).toBe(0);
 
         // agy answers the interrupted request at once; the turn goes on.
@@ -2491,6 +2492,216 @@ describe('agy ACP helpers', () => {
 
 describe('AgyAcpRemoteLauncher steer state matrix', () => {
     type Handlers = Map<string, (payload?: unknown) => Promise<unknown>>;
+    it('marks the interrupted answer inside one stdout read without splitting ordinary replies', async () => {
+        const { session, queue, client } = makeSession();
+        const agentScript = `
+            const send = (...frames) => process.stdout.write(frames.map(frame =>
+                JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n').join(''));
+            const answer = (id, result = { stopReason: 'end_turn' }) => ({ id, result });
+            const text = (value) => ({
+                method: 'session/update',
+                params: { sessionId: 'agy-conv-1', update: {
+                    sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value }
+                } }
+            });
+            let prompts = 0;
+            let interruptedId;
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const request = JSON.parse(line);
+                if (request.id === undefined) return;
+                if (request.method === 'initialize') send(answer(request.id, { protocolVersion: 1 }));
+                else if (request.method === 'session/new') send(answer(request.id, { sessionId: 'agy-conv-1' }));
+                else if (request.method !== 'session/prompt') send(answer(request.id, {}));
+                else if (++prompts === 1) send(text('ordinary'), answer(request.id), text(' reply'));
+                else if (prompts === 2) interruptedId = request.id;
+                else send(text('before'), answer(interruptedId), text('after'), answer(request.id));
+            });
+        `;
+        const backend = new AcpSdkBackend({
+            command: process.execPath, args: ['-e', agentScript], flavor: 'agy', toolCallLifetimeStore: null
+        });
+        const order: string[] = [];
+        client.sendAgentMessage.mockImplementation((message: { type: string; message?: string }) => {
+            if (message.type === 'message') order.push(`text:${message.message}`);
+        });
+        client.emitAgySteerPlacement.mockImplementation(() => { order.push('placement'); });
+        const launcher = new AgyAcpRemoteLauncher(session, { createBackend: () => backend });
+        queue.push('hello', REVIEW, 'ordinary');
+        const run = launcher.launch();
+        try {
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }), { timeout: 3000 });
+            expect(order).toEqual(['text:ordinary reply']);
+            queue.push('run the tests', REVIEW, 'first');
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
+            queue.push('also lint', REVIEW, 'steer-1');
+            expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], expect.anything()));
+            expect(order).toEqual(['text:ordinary reply', 'text:before', 'placement', 'text:after']);
+            const [id, token, placed] = client.emitAgySteerPlacement.mock.calls[0]!;
+            expect([id, placed]).toEqual(['steer-1', true]);
+            expect(client.emitMessagesConsumed).toHaveBeenCalledWith([id], { steered: true, dispatchId: token });
+        } finally {
+            queue.close();
+            await session.kill();
+            await run;
+        }
+    });
+
+    it('places a lone unechoed steer even when the prompt echo completed', async () => {
+        const { session, queue, client } = makeSession();
+        const agentScript = `
+            const send = (...frames) => process.stdout.write(frames.map(frame =>
+                JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n').join(''));
+            const answer = (id, result = { stopReason: 'end_turn' }) => ({ id, result });
+            const user = (value) => ({
+                method: 'session/update',
+                params: { sessionId: 'agy-conv-1', update: {
+                    sessionUpdate: 'user_message_chunk', content: { type: 'text', text: value }
+                } }
+            });
+            let prompts = 0;
+            let interruptedId;
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const request = JSON.parse(line);
+                if (request.id === undefined) return;
+                if (request.method === 'initialize') send(answer(request.id, { protocolVersion: 1 }));
+                else if (request.method === 'session/new') send(answer(request.id, { sessionId: 'agy-conv-1' }));
+                else if (request.method !== 'session/prompt') send(answer(request.id, {}));
+                else if (++prompts === 1) { interruptedId = request.id; send(user(request.params.prompt[0].text)); }
+                else send(answer(interruptedId), answer(request.id));
+            });
+        `;
+        const backend = new AcpSdkBackend({
+            command: process.execPath, args: ['-e', agentScript], flavor: 'agy', toolCallLifetimeStore: null
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, { createBackend: () => backend });
+        queue.push('run the tests', REVIEW, 'first');
+        const run = launcher.launch();
+        try {
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
+            // agy has fully echoed the initial prompt before the steer registers.
+            queue.push('also lint', REVIEW, 'steer-1');
+            expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+
+            // agy never echoes the steer: answering the interrupted request is
+            // what places it above the interrupted reply.
+            await vi.waitFor(() => expect(client.emitAgySteerPlacement).toHaveBeenCalledWith('steer-1', expect.any(String), true));
+            const [id, token, placed] = client.emitAgySteerPlacement.mock.calls[0]!;
+            expect([id, placed]).toEqual(['steer-1', true]);
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true, dispatchId: token });
+        } finally {
+            queue.close();
+            await session.kill();
+            await run;
+        }
+    });
+
+    it('places a retried steer after agy rejected the first one in the same turn', async () => {
+        const { session, queue, client } = makeSession();
+        const agentScript = `
+            const send = (...frames) => process.stdout.write(frames.map(frame =>
+                JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n').join(''));
+            const answer = (id, result = { stopReason: 'end_turn' }) => ({ id, result });
+            const reject = (id) => ({ id, error: { code: -32603, message: 'steer rejected' } });
+            const user = (value) => ({
+                method: 'session/update',
+                params: { sessionId: 'agy-conv-1', update: {
+                    sessionUpdate: 'user_message_chunk', content: { type: 'text', text: value }
+                } }
+            });
+            const agent = (value) => ({
+                method: 'session/update',
+                params: { sessionId: 'agy-conv-1', update: {
+                    sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value }
+                } }
+            });
+            let prompts = 0;
+            let interruptedId;
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const request = JSON.parse(line);
+                if (request.id === undefined) return;
+                if (request.method === 'initialize') send(answer(request.id, { protocolVersion: 1 }));
+                else if (request.method === 'session/new') send(answer(request.id, { sessionId: 'agy-conv-1' }));
+                else if (request.method !== 'session/prompt') send(answer(request.id, {}));
+                else if (++prompts === 1) { interruptedId = request.id; send(user(request.params.prompt[0].text)); }
+                else if (prompts === 2) send(reject(request.id));
+                else send(agent('on it'), answer(interruptedId), answer(request.id));
+            });
+        `;
+        const backend = new AcpSdkBackend({
+            command: process.execPath, args: ['-e', agentScript], flavor: 'agy', toolCallLifetimeStore: null
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, { createBackend: () => backend });
+        queue.push('run the tests', REVIEW, 'first');
+        const run = launcher.launch();
+        try {
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
+
+            // agy rejects the steer with an explicit error: the row goes back
+            // to the queue and the prompt request it replaced is still open.
+            queue.push('also lint', REVIEW, 'steer-1');
+            expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+            await vi.waitFor(() => expect(queue.size()).toBe(1));
+
+            // The unechoed retry in the same turn must attach to the still-open
+            // prompt request: answering it places the retry above the reply.
+            expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+            await vi.waitFor(() => expect(client.emitAgySteerPlacement).toHaveBeenCalledWith('steer-1', expect.any(String), true));
+            const [id, token, placed] = client.emitAgySteerPlacement.mock.calls[0]!;
+            expect([id, placed]).toEqual(['steer-1', true]);
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true, dispatchId: token });
+        } finally {
+            queue.close();
+            await session.kill();
+            await run;
+        }
+    });
+
+    it('does not place a steer on an interrupted answer without a stop reason', async () => {
+        const { session, queue, client } = makeSession();
+        const agentScript = `
+            const send = (...frames) => process.stdout.write(frames.map(frame =>
+                JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n').join(''));
+            const answer = (id, result = { stopReason: 'end_turn' }) => ({ id, result });
+            let prompts = 0;
+            let interruptedId;
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const request = JSON.parse(line);
+                if (request.id === undefined) return;
+                if (request.method === 'initialize') send(answer(request.id, { protocolVersion: 1 }));
+                else if (request.method === 'session/new') send(answer(request.id, { sessionId: 'agy-conv-1' }));
+                else if (request.method !== 'session/prompt') send(answer(request.id, {}));
+                else if (++prompts === 1) interruptedId = request.id;
+                else send(answer(interruptedId, {}), answer(request.id));
+            });
+        `;
+        const backend = new AcpSdkBackend({
+            command: process.execPath, args: ['-e', agentScript], flavor: 'agy', toolCallLifetimeStore: null
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, { createBackend: () => backend });
+        queue.push('run the tests', REVIEW, 'first');
+        const run = launcher.launch();
+        try {
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
+            queue.push('also lint', REVIEW, 'steer-1');
+            expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+
+            // A `result: {}` answer carries no `end_turn` interruption
+            // evidence: the steer stays unplaced and is confirmed only when
+            // the turn ends cleanly.
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(client.emitAgySteerPlacement).not.toHaveBeenCalled();
+            expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true });
+        } finally {
+            queue.close();
+            await session.kill();
+            await run;
+        }
+    });
+
     const rpc = (client: ReturnType<typeof makeClient>, method: string) =>
         (client.rpcHandlerManager.handlers as Handlers).get(method)!;
     const lost = () => {
@@ -3601,6 +3812,185 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             expect(client.emitSteerIndeterminate).not.toHaveBeenCalledWith(['steer-img']);
         } finally {
             await cleanupUploadDir(client.sessionId);
+        }
+    });
+
+    it('restores the main prompt after concurrent steers reject in dispatch order', async () => {
+        const { session, queue, client } = makeSession();
+        const agentScript = `
+            const send = (...frames) => process.stdout.write(frames.map(frame =>
+                JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n').join(''));
+            const answer = (id, result = { stopReason: 'end_turn' }) => ({ id, result });
+            const reject = (id) => ({ id, error: { code: -32603, message: 'steer rejected' } });
+            const user = (value) => ({
+                method: 'session/update',
+                params: { sessionId: 'agy-conv-1', update: {
+                    sessionUpdate: 'user_message_chunk', content: { type: 'text', text: value }
+                } }
+            });
+            const agent = (value) => ({
+                method: 'session/update',
+                params: { sessionId: 'agy-conv-1', update: {
+                    sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value }
+                } }
+            });
+            let prompts = 0;
+            let mainId, steerA, steerB;
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const request = JSON.parse(line);
+                if (request.id === undefined) return;
+                if (request.method === 'initialize') send(answer(request.id, { protocolVersion: 1 }));
+                else if (request.method === 'session/new') send(answer(request.id, { sessionId: 'agy-conv-1' }));
+                else if (request.method !== 'session/prompt') send(answer(request.id, {}));
+                else if (++prompts === 1) { mainId = request.id; send(user(request.params.prompt[0].text)); }
+                else if (prompts === 2) { steerA = request.id; }
+                else if (prompts === 3) { steerB = request.id; send(reject(steerA), reject(steerB)); }
+                else send(agent('on it'), answer(mainId), answer(request.id));
+            });
+        `;
+        const backend = new AcpSdkBackend({
+            command: process.execPath, args: ['-e', agentScript], flavor: 'agy', toolCallLifetimeStore: null
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, { createBackend: () => backend });
+        queue.push('run the tests', REVIEW, 'first');
+        const run = launcher.launch();
+        try {
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
+
+            const steer = (client.rpcHandlerManager.handlers as Map<string, (...args: unknown[]) => unknown>).get(RPC_METHODS.SteerQueuedMessage)!;
+            queue.push('steer A', REVIEW, 'steer-a');
+            expect(await steer({ localId: 'steer-a' })).toEqual({ steered: true });
+            queue.push('steer B', REVIEW, 'steer-b');
+            expect(await steer({ localId: 'steer-b' })).toEqual({ steered: true });
+
+            await vi.waitFor(() => expect(queue.size()).toBe(2));
+
+            expect(await steer({ localId: 'steer-a' })).toEqual({ steered: true });
+            await vi.waitFor(() => expect(client.emitAgySteerPlacement).toHaveBeenCalledWith('steer-a', expect.any(String), true));
+            const [id, token, placed] = client.emitAgySteerPlacement.mock.calls[0]!;
+            expect([id, placed]).toEqual(['steer-a', true]);
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-a'], { steered: true, dispatchId: token });
+        } finally {
+            queue.close();
+            await session.kill();
+            await run;
+        }
+    });
+
+    it('restores the main prompt after concurrent steers reject in reverse order', async () => {
+        const { session, queue, client } = makeSession();
+        const agentScript = `
+            const send = (...frames) => process.stdout.write(frames.map(frame =>
+                JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n').join(''));
+            const answer = (id, result = { stopReason: 'end_turn' }) => ({ id, result });
+            const reject = (id) => ({ id, error: { code: -32603, message: 'steer rejected' } });
+            const user = (value) => ({
+                method: 'session/update',
+                params: { sessionId: 'agy-conv-1', update: {
+                    sessionUpdate: 'user_message_chunk', content: { type: 'text', text: value }
+                } }
+            });
+            const agent = (value) => ({
+                method: 'session/update',
+                params: { sessionId: 'agy-conv-1', update: {
+                    sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value }
+                } }
+            });
+            let prompts = 0;
+            let mainId, steerA, steerB;
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const request = JSON.parse(line);
+                if (request.id === undefined) return;
+                if (request.method === 'initialize') send(answer(request.id, { protocolVersion: 1 }));
+                else if (request.method === 'session/new') send(answer(request.id, { sessionId: 'agy-conv-1' }));
+                else if (request.method !== 'session/prompt') send(answer(request.id, {}));
+                else if (++prompts === 1) { mainId = request.id; send(user(request.params.prompt[0].text)); }
+                else if (prompts === 2) { steerA = request.id; }
+                else if (prompts === 3) { steerB = request.id; send(reject(steerB), reject(steerA)); }
+                else send(agent('on it'), answer(mainId), answer(request.id));
+            });
+        `;
+        const backend = new AcpSdkBackend({
+            command: process.execPath, args: ['-e', agentScript], flavor: 'agy', toolCallLifetimeStore: null
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, { createBackend: () => backend });
+        queue.push('run the tests', REVIEW, 'first');
+        const run = launcher.launch();
+        try {
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
+
+            const steer = (client.rpcHandlerManager.handlers as Map<string, (...args: unknown[]) => unknown>).get(RPC_METHODS.SteerQueuedMessage)!;
+            queue.push('steer A', REVIEW, 'steer-a');
+            expect(await steer({ localId: 'steer-a' })).toEqual({ steered: true });
+            queue.push('steer B', REVIEW, 'steer-b');
+            expect(await steer({ localId: 'steer-b' })).toEqual({ steered: true });
+
+            await vi.waitFor(() => expect(queue.size()).toBe(2));
+
+            expect(await steer({ localId: 'steer-a' })).toEqual({ steered: true });
+            await vi.waitFor(() => expect(client.emitAgySteerPlacement).toHaveBeenCalledWith('steer-a', expect.any(String), true));
+            const [id, token, placed] = client.emitAgySteerPlacement.mock.calls[0]!;
+            expect([id, placed]).toEqual(['steer-a', true]);
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-a'], { steered: true, dispatchId: token });
+        } finally {
+            queue.close();
+            await session.kill();
+            await run;
+        }
+    });
+
+    it('clears a rejected steer when the original request is already answered', async () => {
+        const { session, queue, client } = makeSession();
+        const agentScript = `
+            const send = (...frames) => process.stdout.write(frames.map(frame =>
+                JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n').join(''));
+            const answer = (id, result = { stopReason: 'end_turn' }) => ({ id, result });
+            const reject = (id) => ({ id, error: { code: -32603, message: 'steer rejected' } });
+            const user = (value) => ({
+                method: 'session/update',
+                params: { sessionId: 'agy-conv-1', update: {
+                    sessionUpdate: 'user_message_chunk', content: { type: 'text', text: value }
+                } }
+            });
+            let prompts = 0;
+            let mainId, steerA;
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const request = JSON.parse(line);
+                if (request.id === undefined) return;
+                if (request.method === 'initialize') send(answer(request.id, { protocolVersion: 1 }));
+                else if (request.method === 'session/new') send(answer(request.id, { sessionId: 'agy-conv-1' }));
+                else if (request.method !== 'session/prompt') send(answer(request.id, {}));
+                else if (++prompts === 1) { mainId = request.id; send(user(request.params.prompt[0].text)); }
+                else if (prompts === 2) { steerA = request.id; send(answer(mainId), reject(steerA)); }
+            });
+        `;
+        const backend = new AcpSdkBackend({
+            command: process.execPath, args: ['-e', agentScript], flavor: 'agy', toolCallLifetimeStore: null
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, { createBackend: () => backend });
+        queue.push('run the tests', REVIEW, 'first');
+        const run = launcher.launch();
+        try {
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
+
+            const steer = (client.rpcHandlerManager.handlers as Map<string, (...args: unknown[]) => unknown>).get(RPC_METHODS.SteerQueuedMessage)!;
+            const activeTurn = (launcher as any).turn;
+            queue.push('steer A', REVIEW, 'steer-a');
+            expect(await steer({ localId: 'steer-a' })).toEqual({ steered: true });
+
+            await vi.waitFor(() => {
+                const turn = (launcher as any).turn;
+                const open = turn?.openRequest;
+                expect(!open || open.answered !== true).toBe(true);
+            });
+            await vi.waitFor(() => expect((launcher as any).turn).not.toBe(activeTurn));
+            expect(client.emitAgySteerPlacement).not.toHaveBeenCalled();
+        } finally {
+            queue.close();
+            await session.kill();
+            await run;
         }
     });
 });

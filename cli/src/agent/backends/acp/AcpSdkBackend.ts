@@ -137,6 +137,8 @@ function userMessageChunkText(update: unknown): string | null {
     return null;
 }
 
+type AnswerBoundary = (succeeded: boolean, stopReason?: string) => ((flush: () => void) => void) | undefined;
+
 export class AcpSdkBackend implements AgentBackend {
     private transport: AcpStdioTransport | null = null;
     private readonly extensionHandlers = new Map<string, (params: unknown, requestId: string | number | null) => Promise<unknown>>();
@@ -887,7 +889,7 @@ export class AcpSdkBackend implements AgentBackend {
             preserveChildUpdates?: boolean;
             // prompt() waits for earlier output before it sends and for late output
             // after the answer; callers timing the agent itself need both moments.
-            timing?: { onSent?: () => void; onAnswered?: () => void }
+            timing?: { onSent?: () => void; onAnswered?: () => void; onAnswerBoundary?: AnswerBoundary }
         }
     ): Promise<boolean> {
         if (!this.transport) {
@@ -938,7 +940,7 @@ export class AcpSdkBackend implements AgentBackend {
                     const request = this.transport.sendRequestWithDispatch('session/prompt', {
                         sessionId,
                         prompt: content
-                    }, { timeoutMs: Infinity });
+                    }, { timeoutMs: Infinity, onResponse: this.queueAnswerBoundary(options?.timing?.onAnswerBoundary) });
                     // Avoid an unhandled rejection if `completed` settles while awaiting `dispatched`.
                     void request.completed.catch(() => {});
                     await request.dispatched;
@@ -1092,6 +1094,7 @@ export class AcpSdkBackend implements AgentBackend {
         // Agents that answer each request with its own share (Antigravity)
         // need every response's usage to total the turn.
         onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void;
+        onAnswerBoundary?: AnswerBoundary;
     }): {
         dispatched: Promise<void>;
         /** Settles when the agent answers, before late output is drained. */
@@ -1111,7 +1114,7 @@ export class AcpSdkBackend implements AgentBackend {
         const request = transport.sendRequestWithDispatch('session/prompt', {
             sessionId,
             prompt: content
-        }, { timeoutMs: Infinity, dispatchTimeoutMs: 20_000 });
+        }, { timeoutMs: Infinity, dispatchTimeoutMs: 20_000, onResponse: this.queueAnswerBoundary(options?.onAnswerBoundary) });
         const completed = (async () => {
             try {
                 const response = await request.completed;
@@ -1946,6 +1949,18 @@ export class AcpSdkBackend implements AgentBackend {
         }
 
         return await responsePromise;
+    }
+
+    private queueAnswerBoundary(select: AnswerBoundary | undefined): ((succeeded: boolean, stopReason?: string) => void) | undefined {
+        if (!select) return undefined;
+        return (succeeded, stopReason) => {
+            const mark = select(succeeded, stopReason);
+            if (!mark) return;
+            const handler = this.messageHandler;
+            this.sessionUpdateQueue = this.sessionUpdateQueue
+                .then(() => mark(() => handler?.drainBuffers()))
+                .catch(error => { logger.debug('[ACP] Failed to mark answer boundary', error); });
+        };
     }
 
     private beginPromptRequest(): number {

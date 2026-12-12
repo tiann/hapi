@@ -172,17 +172,22 @@ export class Store {
 
     /**
      * Atomically records a CLI prompt-consumption acknowledgement and returns
-     * the persisted session activity timestamp. A duplicate or sibling-stamped
-     * acknowledgement leaves the session untouched while returning its existing
-     * timestamp for replay-safe in-memory cache synchronization.
+     * the persisted session activity timestamp plus the message epoch state:
+     * `messageEpoch` is the epoch after the transition (bumped or current),
+     * and `previousEpoch` is set only when this transaction bumped the epoch,
+     * pairing the exact transition for consumers that adopt it. A duplicate or
+     * sibling-stamped acknowledgement leaves the session untouched while
+     * returning its existing timestamp for replay-safe in-memory cache
+     * synchronization.
      */
     recordMessagesConsumed(
         sessionId: string,
         localIds: string[],
         invokedAt: number,
         namespace: string,
+        invalidatePosition = false,
         options?: { agentDelivered?: boolean }
-    ): { updatedAt: number; consumed: number } {
+    ): { sessionUpdatedAt: number; updatedAt: number; messageEpoch: number; previousEpoch?: number; consumed: number } {
         return this.db.transaction(() => {
             // Which of these rows are actually the operator's prompts? Agent
             // OUTPUT also carries local ids and emits `messages-consumed`
@@ -200,8 +205,15 @@ export class Store {
                 (row) => isUserInputMessage(decodeMessageContent(row.content))
             ).length
             const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt, options)
+            let bumpedFromEpoch: number | undefined
             if (changes > 0) {
                 this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
+                if (invalidatePosition) {
+                    // Read-then-bump inside the same transaction pairs the
+                    // exact epoch transition this acknowledgement made.
+                    bumpedFromEpoch = this.messages.getMessageEpoch(sessionId)
+                    this.messages.bumpMessageEpoch(sessionId)
+                }
             }
 
             const session = this.sessions.getSessionByNamespace(sessionId, namespace)
@@ -212,14 +224,14 @@ export class Store {
                 throw new Error('session activity was not persisted after messages-consumed transition')
             }
 
-            // `consumed` is 0 for a replayed acknowledgement or unknown local
-            // ids: nothing reached the agent, so callers must not treat it as
-            // a delivery (#1717).
             // `consumed` counts only operator prompts: a replayed ack, unknown
             // local ids, and agent output all deliver nothing (#1717).
             return {
+                sessionUpdatedAt: session.updatedAt,
                 updatedAt: session.updatedAt,
-                consumed: operatorPrompts
+                messageEpoch: this.messages.getMessageEpoch(sessionId),
+                consumed: operatorPrompts,
+                ...(bumpedFromEpoch !== undefined ? { previousEpoch: bumpedFromEpoch } : {})
             }
         })()
     }

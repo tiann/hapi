@@ -110,6 +110,13 @@ type InternalState = MessageWindowState & {
     // history outside the latest page and the oldest cursor survive the
     // reconciliation.
     pendingGapRecovery: boolean
+    // Epoch transition last adopted from a steered consumed event (see
+    // markMessagesConsumed). Lets an in-flight page read or tail
+    // reconciliation recognize an epoch mismatch that the window itself
+    // adopted while the request was in flight instead of resetting loaded
+    // history. buildState clears it whenever the epoch changes for any other
+    // reason.
+    adoptedEpoch: { from: number; to: number } | null
     syncGeneration: number
     olderGeneration: number
 }
@@ -237,7 +244,7 @@ function persistState(sessionId: string, state: InternalState): void {
             return
         }
         const persisted: PersistedMessageWindowState = {
-            messages: state.messages,
+            messages: state.messages.map(({ agySteerPlaced: _placement, ...message }) => message),
             hasMore: state.hasMore,
             oldestPositionAt: state.oldestPositionAt,
             oldestPositionSeq: state.oldestPositionSeq,
@@ -457,6 +464,7 @@ function createState(sessionId: string): InternalState {
         requiresLatestReset: false,
         preferLatestOnActivation: false,
         pendingGapRecovery: false,
+        adoptedEpoch: null,
         syncGeneration: nextGenerationFloor,
         olderGeneration: nextGenerationFloor
     }
@@ -637,6 +645,7 @@ function buildState(
         | 'requiresLatestReset'
         | 'preferLatestOnActivation'
         | 'pendingGapRecovery'
+        | 'adoptedEpoch'
         | 'syncGeneration'
         | 'olderGeneration'
         | 'historyVersion'
@@ -645,9 +654,18 @@ function buildState(
 ): InternalState {
     const messages = updates.messages ?? previous.messages
     const bounds = deriveSeqBounds(messages)
+    // Only the adoption itself may record its transition; an epoch change
+    // from any other path (an authoritative read, a reset) invalidates the
+    // recorded adoption trail.
+    const adoptedEpoch = updates.adoptedEpoch !== undefined
+        ? updates.adoptedEpoch
+        : updates.epoch !== undefined && updates.epoch !== previous.epoch
+            ? null
+            : previous.adoptedEpoch
     return {
         ...previous,
         ...updates,
+        adoptedEpoch,
         messages,
         oldestSeq: bounds.oldestSeq,
         newestSeq: bounds.newestSeq,
@@ -909,6 +927,7 @@ function applyLatestResponse(
                 ? { ...message, queueDismissed: true }
                 : message
         ))
+    const authoritativeResponseIds = new Set(retainedResponseMessages.map((message) => message.id))
     const concurrentServerRows = previous.messages.filter((message) => (
         !optimisticMessage(message)
         && options.requestBaseline.get(message.id) !== message
@@ -916,6 +935,10 @@ function applyLatestResponse(
     const preserved = options.replaceServerRows
         ? previous.messages.filter((message) => (
             optimisticMessage(message)
+            // Live-only badges merge onto the matching authoritative row.
+            // Cached rows absent from that page follow the replacement rules.
+            || (message.steered === true && authoritativeResponseIds.has(message.id))
+            || (message.agySteerPlaced === true && authoritativeResponseIds.has(message.id))
             || options.requestBaseline.get(message.id) !== message
         ))
         : previous.messages
@@ -962,6 +985,69 @@ function applyLatestResponse(
             : previous.olderGeneration,
         warning: null
     })
+}
+
+/**
+ * Whether an epoch mismatch between a request's snapshot epoch and the
+ * response's epoch is fully explained by a steered adoption the window
+ * applied while the request was in flight: the recorded adoption must
+ * connect the request's epoch to the window's current epoch, and the
+ * response must belong to that same transition (the adopted epoch, or the
+ * request's pre-adoption epoch for a page prepared before the bump). Any
+ * other bump (a missed event, a rewind, a second unadopted change) keeps
+ * the authoritative reset.
+ */
+function epochMismatchExplainedByAdoption(
+    state: InternalState,
+    requestEpoch: number | null,
+    responseEpoch: number
+): boolean {
+    return requestEpoch !== null
+        && state.epoch !== null
+        && state.epoch !== requestEpoch
+        && state.adoptedEpoch !== null
+        && state.adoptedEpoch.from === requestEpoch
+        && state.adoptedEpoch.to === state.epoch
+        && (responseEpoch === state.epoch || responseEpoch === requestEpoch)
+}
+
+/**
+ * Fetch the latest page and never merge a page whose epoch is older than the
+ * window's current epoch. If an observed adoption explains the mismatch and
+ * that adoption's one retry is not spent, discard the response and re-request
+ * the same latest page once under the current epoch. Otherwise run the
+ * authoritative reset. Returns the accepted response, or null when the
+ * caller must stop: the sync was superseded, or the authoritative reset
+ * already ran.
+ */
+async function fetchLatestPageWithEpochGuard(
+    api: ApiClient,
+    sessionId: string,
+    requestEpoch: number | null,
+    limit: number,
+    isCurrent: () => boolean
+): Promise<MessagesResponse | null> {
+    let currentRequestEpoch = requestEpoch
+    let retriedAdoption: InternalState['adoptedEpoch'] = null
+    while (true) {
+        const response = await api.getMessages(sessionId, { limit })
+        if (!isCurrent()) return null
+        const current = getState(sessionId)
+        if (current.epoch !== null && response.page.epoch < current.epoch) {
+            if (
+                epochMismatchExplainedByAdoption(current, currentRequestEpoch, response.page.epoch)
+                && current.adoptedEpoch !== retriedAdoption
+            ) {
+                retriedAdoption = current.adoptedEpoch
+                currentRequestEpoch = current.epoch
+                continue
+            }
+            markMessageWindowForLatestReset(sessionId, current.messages)
+            await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+            return null
+        }
+        return response
+    }
 }
 
 function beginTailSync(sessionId: string): number {
@@ -1101,8 +1187,14 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                     : isColdWindow
                         ? INITIAL_PAGE_SIZE
                         : PAGE_SIZE
-            const response = await api.getMessages(sessionId, { limit: latestPageSize })
-            if (!isCurrentTailSync(sessionId, generation)) return
+            const response = await fetchLatestPageWithEpochGuard(
+                api,
+                sessionId,
+                initial.epoch,
+                latestPageSize,
+                () => isCurrentTailSync(sessionId, generation)
+            )
+            if (!response) return
             const context = isColdWindow
                 ? await fetchInitialContextPage(api, sessionId, response)
                 : null
@@ -1112,12 +1204,16 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 const next = applyLatestResponse(previous, response, {
                     // Gap recovery reconciles by id so already-loaded history
                     // outside the latest page survives; only a structural
-                    // reset, a server reset verdict, or an epoch change (a
-                    // remote rewind whose messages-invalidated event was
-                    // missed can have deleted held rows) may replace rows.
+                    // reset, a server reset verdict, or an epoch change the
+                    // window did not itself adopt while the request was in
+                    // flight (a remote rewind whose messages-invalidated
+                    // event was missed can have deleted held rows) may
+                    // replace rows.
                     replaceServerRows: initial.requiresLatestReset
                         || response.page.reset
-                        || (initial.epoch !== null && response.page.epoch !== initial.epoch)
+                        || (initial.epoch !== null
+                            && response.page.epoch !== initial.epoch
+                            && !epochMismatchExplainedByAdoption(previous, initial.epoch, response.page.epoch))
                         || (preferLatestOnActivation && !pendingGapRecovery),
                     requestBaseline
                 })
@@ -1139,6 +1235,12 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
         let after = initialCursor
         let until: MessagePosition | null = null
         let catchUpReset = false
+        let catchUpUpsertPage: MessagesResponse | null = null
+        // Every request carries the epoch the window holds when it is sent.
+        let requestEpoch = initial.epoch
+        // One retry per adopted epoch transition; a verdict the same adoption
+        // has already explained once falls back to the authoritative reset.
+        let retriedAdoption: InternalState['adoptedEpoch'] = null
         while (true) {
             const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
             const response = await api.getMessages(sessionId, {
@@ -1146,20 +1248,69 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 afterSeq: after.seq,
                 untilAt: until?.at ?? null,
                 untilSeq: until?.seq ?? null,
-                epoch: initial.epoch,
+                epoch: requestEpoch,
                 limit: PAGE_SIZE
             })
             if (!isCurrentTailSync(sessionId, generation)) return
 
+            const current = getState(sessionId)
+            // A page prepared before the window's current epoch is never
+            // merged. If the mismatch is explained by an observed adoption,
+            // discard it and re-request the same cursor once under the
+            // current epoch; otherwise fall back to an authoritative reset.
+            if (current.epoch !== null && response.page.epoch < current.epoch) {
+                if (
+                    epochMismatchExplainedByAdoption(current, requestEpoch, response.page.epoch)
+                    && current.adoptedEpoch !== retriedAdoption
+                ) {
+                    retriedAdoption = current.adoptedEpoch
+                    requestEpoch = current.epoch
+                    continue
+                }
+                markMessageWindowForLatestReset(sessionId, getState(sessionId).messages)
+                await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+                return
+            }
+
             if (response.page.reset || response.page.direction === 'latest') {
+                // A latest page whose oldest bound sits above the catch-up
+                // cursor does not cover the interval the cursor still owes.
+                // A verdict explained by an adopted epoch is then retried
+                // from that cursor under the adopted epoch — upserting the
+                // page instead would advance the newest cursor past the
+                // un-fetched rows and strand them below it. One retry per
+                // adoption; a page that covers the cursor, or an exhausted
+                // bound, keeps the reconciliation below.
+                const pageOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
+                const verdictCoversCursor = pageOldest === null || comparePosition(pageOldest, after) <= 0
+                if (
+                    response.page.epoch !== requestEpoch
+                    && !verdictCoversCursor
+                    && epochMismatchExplainedByAdoption(current, requestEpoch, response.page.epoch)
+                    && current.adoptedEpoch !== retriedAdoption
+                ) {
+                    retriedAdoption = current.adoptedEpoch
+                    requestEpoch = current.epoch
+                    continue
+                }
+                // A reset verdict caused only by the request's stale epoch
+                // — the window adopted the bump while the request was in
+                // flight — reconciles as an upsert: loaded history outside
+                // the latest page survives. Any other verdict replaces.
+                const adoptedEpochReset = response.page.epoch !== requestEpoch
+                    && epochMismatchExplainedByAdoption(current, requestEpoch, response.page.epoch)
                 updateState(sessionId, (previous) => {
                     if (previous.syncGeneration !== generation) return previous
                     return applyLatestResponse(previous, response, {
-                        replaceServerRows: true,
-                        requestBaseline
+                        replaceServerRows: !adoptedEpochReset,
+                        requestBaseline,
+                        trimLimit: adoptedEpochReset
+                            ? Math.min(OLDER_LOAD_WINDOW_SIZE, Math.max(VISIBLE_WINDOW_SIZE, previous.messages.length))
+                            : undefined
                     })
                 })
-                catchUpReset = true
+                catchUpReset = !adoptedEpochReset
+                if (adoptedEpochReset) catchUpUpsertPage = response
                 break
             }
 
@@ -1194,10 +1345,11 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 })
             })
 
-            const current = getState(sessionId)
+            const currentState = getState(sessionId)
+            requestEpoch = currentState.epoch ?? requestEpoch
             if (
-                current.requiresLatestReset
-                || current.preferLatestOnActivation
+                currentState.requiresLatestReset
+                || currentState.preferLatestOnActivation
                 || !response.page.hasMore
                 || !nextAfter
             ) {
@@ -1237,25 +1389,43 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 // On a catch-up failure the catch above skips this block, the
                 // original cursor and the flag survive, and the next sync
                 // retries the whole recovery.
-                const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
-                const response = await api.getMessages(sessionId, { limit: PAGE_SIZE })
-                if (!isCurrentTailSync(sessionId, generation)) return
-                updateState(sessionId, (previous) => {
-                    if (previous.syncGeneration !== generation) return previous
-                    const trimLimit = Math.min(OLDER_LOAD_WINDOW_SIZE, Math.max(VISIBLE_WINDOW_SIZE, previous.messages.length))
-                    const next = applyLatestResponse(previous, response, {
-                        replaceServerRows: response.page.reset
-                            || (previous.epoch !== null && response.page.epoch !== previous.epoch),
-                        requestBaseline,
-                        trimLimit
+                let response = catchUpUpsertPage
+                if (response) {
+                    // The catch-up verdict already reconciled the latest page;
+                    // only the activation flag remains to consume before the
+                    // retained-row refresh.
+                    updateState(sessionId, (previous) => {
+                        if (previous.syncGeneration !== generation) return previous
+                        return buildState(previous, { preferLatestOnActivation: false })
                     })
-                    // The activation flag is consumed here — the upsert
-                    // subsumed its refresh — but the recovery stays pending
-                    // until the row sweep below succeeds, so a failed context
-                    // request retries on the next sync instead of leaving the
-                    // enriched cached call stale with no retry path.
-                    return buildState(next, { preferLatestOnActivation: false })
-                })
+                } else {
+                    const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
+                    const fetchedResponse = await fetchLatestPageWithEpochGuard(
+                        api,
+                        sessionId,
+                        getState(sessionId).epoch ?? null,
+                        PAGE_SIZE,
+                        () => isCurrentTailSync(sessionId, generation)
+                    )
+                    if (!fetchedResponse) return
+                    response = fetchedResponse
+                    updateState(sessionId, (previous) => {
+                        if (previous.syncGeneration !== generation) return previous
+                        const trimLimit = Math.min(OLDER_LOAD_WINDOW_SIZE, Math.max(VISIBLE_WINDOW_SIZE, previous.messages.length))
+                        const next = applyLatestResponse(previous, fetchedResponse, {
+                            replaceServerRows: fetchedResponse.page.reset
+                                || (previous.epoch !== null && fetchedResponse.page.epoch !== previous.epoch),
+                            requestBaseline,
+                            trimLimit
+                        })
+                        // The activation flag is consumed here — the upsert
+                        // subsumed its refresh — but the recovery stays pending
+                        // until the row sweep below succeeds, so a failed context
+                        // request retries on the next sync instead of leaving the
+                        // enriched cached call stale with no retry path.
+                        return buildState(next, { preferLatestOnActivation: false })
+                    })
+                }
 
                 // A tool-call row the client cached before the gap can be
                 // enriched in place afterwards; when more than a latest page of
@@ -1284,35 +1454,46 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                         // surfaces the usual warning; the row stays as is and
                         // the recovery stays pending, so the next sync —
                         // ordinary or recovery — retries the whole sweep.
-                        const context = await api.getMessageContext(sessionId, candidate.id)
-                        if (!isCurrentTailSync(sessionId, generation)) return
-                        const refreshed = context?.messages.find((message) => message.id === candidate.id)
-                        if (!refreshed) {
-                            // The row is no longer reachable through the
-                            // context endpoint: leave it as is and finish the
-                            // run's bookkeeping — an early return here would
-                            // leave the window marked syncing.
-                            finishTailSync(sessionId, generation, 'Failed to refresh a merged tool call')
-                            return
-                        }
-                        if (context!.page.epoch !== getState(sessionId).epoch) {
-                            // The refresh answered under a different epoch:
-                            // server rows may have been deleted since the
-                            // page was fetched. Mark the window for the
-                            // authoritative replacement instead of
-                            // reconciling against a stale snapshot, and
-                            // finish the run's bookkeeping.
+                        let requestEpoch = getState(sessionId).epoch ?? null
+                        let retriedAdoption: InternalState['adoptedEpoch'] = null
+                        while (true) {
+                            const context = await api.getMessageContext(sessionId, candidate.id)
+                            if (!isCurrentTailSync(sessionId, generation)) return
+                            const current = getState(sessionId)
+                            if (context && context.page.epoch !== current.epoch) {
+                                if (
+                                    epochMismatchExplainedByAdoption(current, requestEpoch, context.page.epoch)
+                                    && current.adoptedEpoch !== retriedAdoption
+                                ) {
+                                    retriedAdoption = current.adoptedEpoch
+                                    requestEpoch = current.epoch
+                                    continue
+                                }
+                                // An unexplained epoch mismatch requires an
+                                // authoritative replacement instead of merging
+                                // a stale snapshot.
+                                updateState(sessionId, (previous) => {
+                                    if (previous.syncGeneration !== generation) return previous
+                                    return buildState(previous, { requiresLatestReset: true })
+                                })
+                                finishTailSync(sessionId, generation, 'Failed to refresh a merged tool call')
+                                return
+                            }
+                            const refreshed = context?.messages.find((message) => message.id === candidate.id)
+                            if (!refreshed) {
+                                // The row is no longer reachable through the
+                                // context endpoint: leave it as is and finish the
+                                // run's bookkeeping — an early return here would
+                                // leave the window marked syncing.
+                                finishTailSync(sessionId, generation, 'Failed to refresh a merged tool call')
+                                return
+                            }
                             updateState(sessionId, (previous) => {
                                 if (previous.syncGeneration !== generation) return previous
-                                return buildState(previous, { requiresLatestReset: true })
+                                return buildState(previous, { messages: mergeMessages(previous.messages, [refreshed]) })
                             })
-                            finishTailSync(sessionId, generation, 'Failed to refresh a merged tool call')
-                            return
+                            break
                         }
-                        updateState(sessionId, (previous) => {
-                            if (previous.syncGeneration !== generation) return previous
-                            return buildState(previous, { messages: mergeMessages(previous.messages, [refreshed]) })
-                        })
                     }
                 }
 
@@ -1601,23 +1782,54 @@ export async function fetchOlderMessages(
     }))
 
     try {
-        const response = await api.getMessages(sessionId, {
-            beforeAt: before.at,
-            beforeSeq: before.seq,
-            limit: PAGE_SIZE
-        })
-        if (getState(sessionId).olderGeneration !== generation) {
-            return { kind: 'stopped', reason: 'invalidated' }
-        }
-
-        if (initial.epoch !== null && response.page.epoch !== initial.epoch) {
-            const current = getState(sessionId)
-            if (current.olderGeneration !== generation) {
+        let requestEpoch = initial.epoch
+        let retriedAdoption: InternalState['adoptedEpoch'] = null
+        let response!: MessagesResponse
+        while (true) {
+            const nextResponse = await api.getMessages(sessionId, {
+                beforeAt: before.at,
+                beforeSeq: before.seq,
+                limit: PAGE_SIZE
+            })
+            if (getState(sessionId).olderGeneration !== generation) {
                 return { kind: 'stopped', reason: 'invalidated' }
             }
-            markMessageWindowForLatestReset(sessionId, current.messages)
-            await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
-            return { kind: 'stopped', reason: 'epoch-reset' }
+
+            const current = getState(sessionId)
+            if (current.epoch !== null && nextResponse.page.epoch < current.epoch) {
+                if (
+                    epochMismatchExplainedByAdoption(current, requestEpoch, nextResponse.page.epoch)
+                    && current.adoptedEpoch !== retriedAdoption
+                ) {
+                    retriedAdoption = current.adoptedEpoch
+                    requestEpoch = current.epoch
+                    continue
+                }
+                markMessageWindowForLatestReset(sessionId, current.messages)
+                await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+                return { kind: 'stopped', reason: 'epoch-reset' }
+            }
+
+            if (requestEpoch !== null && nextResponse.page.epoch !== requestEpoch) {
+                if (current.olderGeneration !== generation) {
+                    return { kind: 'stopped', reason: 'invalidated' }
+                }
+                if (!epochMismatchExplainedByAdoption(current, requestEpoch, nextResponse.page.epoch)) {
+                    // The epoch changed for a reason the window did not observe:
+                    // cursors captured under the old epoch are meaningless, so
+                    // the window resets once; the next older page answers under
+                    // the new epoch and applies normally.
+                    markMessageWindowForLatestReset(sessionId, current.messages)
+                    await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+                    return { kind: 'stopped', reason: 'epoch-reset' }
+                }
+                // The mismatch is the in-flight adoption itself: the response
+                // answers under the epoch the window already holds, so the page
+                // merges normally and the loaded history survives.
+            }
+
+            response = nextResponse
+            break
         }
 
         let historyVersion = 0
@@ -1719,9 +1931,45 @@ export async function loadMessageContext(
     }), true)
 
     try {
-        const response = await api.getMessageContext(sessionId, messageId)
-        if (getState(sessionId).olderGeneration !== generation) {
-            return false
+        let requestEpoch = initial.epoch
+        let retriedAdoption: InternalState['adoptedEpoch'] = null
+        let response: Awaited<ReturnType<ApiClient['getMessageContext']>> | null = null
+        while (true) {
+            const nextResponse = await api.getMessageContext(sessionId, messageId)
+            if (getState(sessionId).olderGeneration !== generation) {
+                return false
+            }
+            if (!nextResponse) {
+                response = nextResponse
+                break
+            }
+            const current = getState(sessionId)
+            if (current.epoch !== null && nextResponse.page.epoch < current.epoch) {
+                if (
+                    epochMismatchExplainedByAdoption(current, requestEpoch, nextResponse.page.epoch)
+                    && current.adoptedEpoch !== retriedAdoption
+                ) {
+                    retriedAdoption = current.adoptedEpoch
+                    requestEpoch = current.epoch
+                    continue
+                }
+                markMessageWindowForLatestReset(sessionId, current.messages)
+                await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+                return false
+            }
+
+            if (requestEpoch !== null && nextResponse.page.epoch !== requestEpoch) {
+                if (current.olderGeneration !== generation) {
+                    return false
+                }
+                if (!epochMismatchExplainedByAdoption(current, requestEpoch, nextResponse.page.epoch)) {
+                    markMessageWindowForLatestReset(sessionId, current.messages)
+                    await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+                    return false
+                }
+            }
+            response = nextResponse
+            break
         }
 
         if (!response) {
@@ -1862,21 +2110,43 @@ export async function fetchNewerMessages(
     }))
 
     try {
-        const response = await api.getMessages(sessionId, {
-            afterAt: after.at,
-            afterSeq: after.seq,
-            limit: PAGE_SIZE
-        })
-        if (getState(sessionId).olderGeneration !== generation) {
-            return { kind: 'stopped', reason: 'invalidated' }
-        }
-        if (initial.epoch !== null && response.page.epoch !== initial.epoch) {
-            // The history changed under us; the same authoritative refresh the
-            // older path uses also releases the search lock.
+        let requestEpoch = initial.epoch
+        let retriedAdoption: InternalState['adoptedEpoch'] = null
+        let response!: MessagesResponse
+        while (true) {
+            const nextResponse = await api.getMessages(sessionId, {
+                afterAt: after.at,
+                afterSeq: after.seq,
+                limit: PAGE_SIZE
+            })
+            if (getState(sessionId).olderGeneration !== generation) {
+                return { kind: 'stopped', reason: 'invalidated' }
+            }
             const current = getState(sessionId)
-            markMessageWindowForLatestReset(sessionId, current.messages)
-            await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
-            return { kind: 'stopped', reason: 'epoch-reset' }
+            if (current.epoch !== null && nextResponse.page.epoch < current.epoch) {
+                if (
+                    epochMismatchExplainedByAdoption(current, requestEpoch, nextResponse.page.epoch)
+                    && current.adoptedEpoch !== retriedAdoption
+                ) {
+                    retriedAdoption = current.adoptedEpoch
+                    requestEpoch = current.epoch
+                    continue
+                }
+                markMessageWindowForLatestReset(sessionId, current.messages)
+                await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+                return { kind: 'stopped', reason: 'epoch-reset' }
+            }
+            if (requestEpoch !== null && nextResponse.page.epoch !== requestEpoch) {
+                if (!epochMismatchExplainedByAdoption(current, requestEpoch, nextResponse.page.epoch)) {
+                    // The history changed under us; the same authoritative refresh
+                    // the older path uses also releases the search lock.
+                    markMessageWindowForLatestReset(sessionId, current.messages)
+                    await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+                    return { kind: 'stopped', reason: 'epoch-reset' }
+                }
+            }
+            response = nextResponse
+            break
         }
 
         const retained = response.messages.filter(shouldRetainWindowMessage)
@@ -2215,6 +2485,20 @@ export function markMessagesDispatching(sessionId: string, localIds: string[]): 
     markUnconfirmedDelivery(sessionId, localIds, true)
 }
 
+export function setAgySteerPlacement(sessionId: string, messageId?: string, placed = false): void {
+    updateState(sessionId, (previous) => {
+        let changed = false
+        const messages = previous.messages.map(message => {
+            if (messageId && message.id !== messageId) return message
+            const active = placed && message.invokedAt === null && message.deliveryPending === true
+            if (active === Boolean(message.agySteerPlaced)) return message
+            changed = true
+            return { ...message, agySteerPlaced: active ? true as const : undefined }
+        })
+        return changed ? buildState(previous, { messages }) : previous
+    }, true)
+}
+
 function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatching: boolean): void {
     if (localIds.length === 0) return
     const idSet = new Set(localIds)
@@ -2224,7 +2508,7 @@ function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatch
             if (!message.localId || !idSet.has(message.localId) || typeof message.invokedAt === 'number'
                 || (message.deliveryState === 'indeterminate' && Boolean(message.deliveryPending) === dispatching)) return message
             changed = true
-            const { deliveryPending: _deliveryPending, ...unconfirmed } = message
+            const { deliveryPending: _deliveryPending, agySteerPlaced: _placement, ...unconfirmed } = message
             return { ...unconfirmed, deliveryState: 'indeterminate' as const, ...(dispatching ? { deliveryPending: true as const } : {}) }
         })
         return changed ? buildState(previous, { messages }) : previous
@@ -2248,6 +2532,7 @@ export function markMessagesRequeued(sessionId: string, localIds: string[]): voi
             const {
                 deliveryState: _deliveryState,
                 deliveryPending: _deliveryPending,
+                agySteerPlaced: _placement,
                 queueDismissed: _queueDismissed,
                 ...requeued
             } = message
@@ -2261,7 +2546,9 @@ export function markMessagesConsumed(
     sessionId: string,
     localIds: string[],
     invokedAt: number,
-    steered?: boolean
+    steered?: boolean,
+    epoch?: number,
+    previousEpoch?: number
 ): void {
     if (localIds.length === 0) return
     const idSet = new Set(localIds)
@@ -2278,7 +2565,8 @@ export function markMessagesConsumed(
             if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearDismiss) return message
             changed = true
             const { deliveryState: _deliveryState,
-                deliveryPending: _deliveryPending, queueDismissed: _queueDismissed, ...withoutClientHold } = message
+                deliveryPending: _deliveryPending, agySteerPlaced: _placement,
+                queueDismissed: _queueDismissed, ...withoutClientHold } = message
             return {
                 ...withoutClientHold,
                 ...(needsStatus ? { status: 'sent' as MessageStatus } : {}),
@@ -2286,10 +2574,28 @@ export function markMessagesConsumed(
                 ...(needsSteered ? { steered: true } : {})
             }
         })
-        if (!changed) return previous
+        // A steered confirmation that bumped the server epoch carries the
+        // exact transition (`previousEpoch` → `epoch`). Adopt it in place so
+        // the next page read answers under the new epoch instead of an
+        // epoch-mismatch reset that discards loaded older history. Adopt
+        // only the transition the window actually observed: a mismatching
+        // `previousEpoch` marks a stale or out-of-order event (the global
+        // and session SSE streams deliver independently), and a window that
+        // missed an intermediate bump keeps the epoch-mismatch reset as its
+        // safety net.
+        const adoptEpoch = typeof epoch === 'number'
+            && typeof previousEpoch === 'number'
+            && previous.epoch === previousEpoch
+        if (!changed && !adoptEpoch) return previous
         return buildState(previous, {
-            messages: mergeMessages([], updated),
-            tailRevision: previous.tailRevision + 1
+            messages: changed ? mergeMessages([], updated) : previous.messages,
+            // The tail revision signals row changes to scroll/boundary
+            // consumers; an epoch-only adoption changes no row.
+            ...(changed ? { tailRevision: previous.tailRevision + 1 } : {}),
+            ...(adoptEpoch ? {
+                epoch,
+                adoptedEpoch: { from: previousEpoch, to: epoch }
+            } : {})
         })
     })
 }

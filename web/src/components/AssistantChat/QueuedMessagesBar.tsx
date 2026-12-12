@@ -538,7 +538,9 @@ export function QueuedMessagesBar({
                                     ) : null}
                                     {msg.deliveryState === 'indeterminate' ? (
                                         <div className={`mt-1 text-xs ${waitingForCompaction ? 'text-[var(--app-hint)]' : 'text-[var(--app-warning-text)]'}`}>
-                                            {t(waitingForCompaction ? 'queuedMessages.compactionPending' : deliveryPending ? 'queuedMessages.deliveryPending' : 'queuedMessages.steerOutcomeUnknown')}
+                                            {t(waitingForCompaction ? 'queuedMessages.compactionPending'
+                                                : deliveryPending ? (msg.agySteerPlaced ? 'queuedMessages.steerPlaced' : 'queuedMessages.deliveryPending')
+                                                : 'queuedMessages.steerOutcomeUnknown')}
                                         </div>
                                     ) : null}
                                     {hasAttachments ? (

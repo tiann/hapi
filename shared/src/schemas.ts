@@ -1110,13 +1110,28 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         localIds: z.array(z.string()),
         invokedAt: z.number(),
         // True when messages were steered into an active turn (not a normal queue drain).
-        steered: z.boolean().optional()
+        steered: z.boolean().optional(),
+        // Present only on a steered event whose placed position bumped the
+        // message epoch: `epoch` is the post-bump value and `previousEpoch`
+        // the value the transition started from, so a client adopts it only
+        // when its cached epoch still equals `previousEpoch` (stale or
+        // out-of-order events never regress a newer cached epoch).
+        epoch: z.number().int().min(0).optional(),
+        previousEpoch: z.number().int().min(0).optional()
+    }),
+    SessionChangedSchema.extend({
+        type: z.literal('agy-steer-placement'),
+        localId: z.string(),
+        messageId: z.string(),
+        dispatchId: z.string(),
+        placed: z.boolean()
     }),
     SessionChangedSchema.extend({
         type: z.literal('messages-indeterminate'),
         localIds: z.array(z.string()),
         // Older clients conservatively retain the unresolved row.
-        dispatching: z.literal(true).optional()
+        dispatching: z.literal(true).optional(),
+        dispatchId: z.string().optional()
     }),
     SessionChangedSchema.extend({
         type: z.literal('messages-requeued'),

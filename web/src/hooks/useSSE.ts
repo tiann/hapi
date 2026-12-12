@@ -27,7 +27,7 @@ import type {
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
-import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
+import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, setAgySteerPlacement, updateMessageStatus } from '@/lib/message-window-store'
 import {
     applySessionDetailPatch,
     isNewerVersionedPatch,
@@ -359,6 +359,12 @@ export function useSSE(options: {
         const eventSource = new EventSource(url)
         let disconnectNotified = false
         let reconnectRequested = false
+        const placementSession = scope === 'full' && !subscription.all ? subscription.sessionId : undefined
+        const observedDispatches = new Map<string, { token: string; messageId: string }>()
+        const clearPlacements = () => {
+            observedDispatches.clear()
+            if (placementSession) setAgySteerPlacement(placementSession)
+        }
         eventSourceRef.current = eventSource
         lastActivityAtRef.current = Date.now()
 
@@ -400,6 +406,7 @@ export function useSSE(options: {
                 return
             }
             disconnectNotified = true
+            clearPlacements()
             onDisconnectRef.current?.(reason)
         }
 
@@ -895,6 +902,26 @@ export function useSSE(options: {
                 if (event.data) options.hubClock?.observe(event.data.timestamp)
                 return
             }
+            if (event.type === 'agy-steer-placement') {
+                if (event.sessionId !== placementSession) return
+                const seen = observedDispatches.get(event.localId)
+                if (seen?.token !== event.dispatchId || seen.messageId !== event.messageId) return
+                const current = getMessageWindowState(event.sessionId).messages.find(message => message.id === event.messageId)
+                if (current?.localId !== event.localId || current.deliveryPending !== true) return
+                setAgySteerPlacement(event.sessionId, event.messageId, event.placed)
+                return
+            }
+            if ('sessionId' in event && event.sessionId === placementSession) {
+                if ('localIds' in event) {
+                    for (const id of event.localIds) observedDispatches.delete(id)
+                } else if (event.type === 'message-cancelled') {
+                    for (const [id, seen] of observedDispatches) {
+                        if (seen.messageId === event.messageId || id === event.localId) observedDispatches.delete(id)
+                    }
+                } else if (event.type === 'session-ended' || event.type === 'messages-invalidated') {
+                    clearPlacements()
+                }
+            }
 
             if (event.type === 'connection-changed') {
                 const data = event.data
@@ -940,7 +967,7 @@ export function useSSE(options: {
                 // reconnect gaps or while another session is selected, only the global
                 // connection may be alive — still clear the queued bar / optimistic rows.
                 if (event.type === 'messages-consumed') {
-                    markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
+                    markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered, event.epoch, event.previousEpoch)
                 }
                 if (event.type === 'messages-indeterminate') {
                     event.dispatching
@@ -958,13 +985,22 @@ export function useSSE(options: {
             }
 
             if (event.type === 'messages-consumed') {
-                markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
+                markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered, event.epoch, event.previousEpoch)
             }
 
             if (event.type === 'messages-indeterminate') {
                 event.dispatching
                         ? markMessagesDispatching(event.sessionId, event.localIds)
                         : markMessagesIndeterminate(event.sessionId, event.localIds)
+                if (event.sessionId === placementSession && event.dispatching && event.localIds.length === 1) {
+                    const localId = event.localIds[0]
+                    const row = getMessageWindowState(event.sessionId).messages.find(message => message.localId === localId)
+                    if (row && row.id !== localId) {
+                        if (row.agySteerPlaced) setAgySteerPlacement(event.sessionId, row.id)
+                        const current = getMessageWindowState(event.sessionId).messages.find(message => message.id === row.id)
+                        if (event.dispatchId && current?.deliveryPending) observedDispatches.set(localId, { token: event.dispatchId, messageId: row.id })
+                    }
+                }
             }
 
             if (event.type === 'messages-requeued') {
@@ -1164,6 +1200,7 @@ export function useSSE(options: {
         document.addEventListener('visibilitychange', onVisibilityChange)
 
         return () => {
+            clearPlacements()
             clearInterval(watchdogTimer)
             clearTimeout(connectDeadlineTimer)
             document.removeEventListener('visibilitychange', onVisibilityChange)

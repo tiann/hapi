@@ -19,6 +19,15 @@ import { cliMetadataWaitingValid } from '../../../sync/waitingMetadataPolicy'
 
 export { cliMetadataWaitingValid }
 
+/**
+ * Last-resort bound for a steer dispatch the CLI never settles and whose
+ * socket never drops. Normal lifetime ends at settlement (consumed,
+ * indeterminate, requeue) or connection loss; it must not follow
+ * `HAPI_SESSION_IDLE_TIMEOUT_MS`, which a short idle setting would turn into
+ * an expiry while the steered turn is still running.
+ */
+const STEER_DISPATCH_ORPHAN_TTL_MS = 24 * 60 * 60 * 1000
+
 function gateExternalRefs(metadata: unknown): unknown {
     let awarenessEnabled = false
     try {
@@ -143,6 +152,33 @@ export type SessionHandlersDeps = {
 
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
     const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed, onPromptDelivered, onMaintenanceTurn } = deps
+    const dispatches = new Map<string, {
+        sid: string; localId: string; dispatchId: string; messageId: string
+        expiresAt: number; timer: ReturnType<typeof setTimeout>; at?: number
+    }>()
+    const liveTimeFloors = new Map<string, number>()
+    const forgetDispatch = (key: string, notify = true) => {
+        const dispatch = dispatches.get(key)
+        if (!dispatch) return
+        dispatches.delete(key)
+        clearTimeout(dispatch.timer)
+        const { sid, localId, dispatchId, messageId, at } = dispatch
+        if (store.messages.liveSteerDispatches.get(key) === dispatch) store.messages.liveSteerDispatches.delete(key)
+        if (notify && at !== undefined) {
+            onWebappEvent?.({ type: 'agy-steer-placement', sessionId: sid, localId, dispatchId, messageId, placed: false })
+        }
+    }
+    const activeDispatchRow = (key: string, dispatchId: unknown) => {
+        const dispatch = dispatches.get(key)
+        if (!dispatch || dispatch.dispatchId !== dispatchId || dispatch.expiresAt <= Date.now()
+            || store.messages.liveSteerDispatches.get(key) !== dispatch) return null
+        const row = store.messages.getMessageById(dispatch.sid, dispatch.messageId)
+        return row?.localId === dispatch.localId && row.invokedAt === null && row.deliveryPending ? row : null
+    }
+    socket.on('disconnect', () => {
+        for (const key of dispatches.keys()) forgetDispatch(key)
+        liveTimeFloors.clear()
+    })
 
     socket.on('native-queue-message', data => {
         const parsed = z.object({ sid: z.string(), localId: z.string().min(1), text: z.string().nullable() }).safeParse(data)
@@ -215,9 +251,12 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // that re-emit by message id, harmlessly: only user rows reach a
         // consumer there (onUserMessage), agent rows do not.
         const callId = getToolCallId(content)
+        const floor = liveTimeFloors.get(sid)
+        if (floor !== undefined && Date.now() >= floor) liveTimeFloors.delete(sid)
+        const liveFloor = !localId && createdAt === undefined ? floor : undefined
         const stored = callId !== null && !wasStored
-            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt)
-            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt)
+            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt, liveFloor)
+            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt, liveFloor)
         const msg = stored.message
         // A merged row keeps its first snapshot's createdAt for stable
         // ordering, but derived todo/team versions must strictly advance
@@ -498,7 +537,29 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         onSessionReady?.(data)
     })
 
-    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean }) => {
+    socket.on('agy-steer-placement', data => {
+        if (!data || typeof data.sid !== 'string' || typeof data.localId !== 'string'
+            || typeof data.dispatchId !== 'string' || typeof data.placed !== 'boolean') return
+        const access = resolveSessionAccess(data.sid, { fresh: true })
+        if (!access.ok || (access.value.metadata as Metadata | null)?.flavor !== 'agy') return
+        const key = JSON.stringify([data.sid, data.localId])
+        const dispatch = dispatches.get(key)
+        if (!dispatch || dispatch.dispatchId !== data.dispatchId) return
+        if (!data.placed) {
+            forgetDispatch(key)
+            return
+        }
+        const row = activeDispatchRow(key, data.dispatchId)
+        if (!row || dispatch.at !== undefined) return
+        const before = store.messages.getNewestMessagePosition(data.sid, true)
+        const at = Math.max(Date.now(), before ? before.at + Number(row.seq <= before.seq) : 0)
+        dispatch.at = at
+        liveTimeFloors.set(data.sid, Math.max(liveTimeFloors.get(data.sid) ?? 0, at))
+        onWebappEvent?.({ type: 'agy-steer-placement', sessionId: data.sid, localId: data.localId,
+            dispatchId: data.dispatchId, messageId: row.id, placed: true })
+    })
+
+    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean; dispatchId?: string }) => {
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
@@ -511,19 +572,32 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        const invokedAt = Date.now()
-        let sessionUpdatedAt: number
+        const key = JSON.stringify([data.sid, localIds[0]])
+        const dispatch = data.steered && localIds.length === 1 ? dispatches.get(key) : undefined
+        const row = dispatch?.at === undefined ? null : activeDispatchRow(key, data.dispatchId)
+        const invokedAt = row && dispatch?.at !== undefined ? dispatch.at : Date.now()
+        // Cursor readers paginate from the full head, including queued rows.
+        // A placed confirmation that lands at the head (equal position, the
+        // steer itself unchanged) also invalidates: readers already past that
+        // position get an empty incremental page and would keep the row
+        // queued, so only the epoch bump's reset verdict re-delivers it.
+        // A confirmation placed strictly beyond the head needs no bump —
+        // forward readers encounter the row on their next page.
+        const head = row ? store.messages.getNewestMessagePosition(data.sid) : null
+        const invalidate = Boolean(row && head && (invokedAt < head.at || (invokedAt === head.at && row.seq <= head.seq)))
+        let consumed: { sessionUpdatedAt: number; messageEpoch: number; previousEpoch?: number; consumed: number }
         // Only rows that were still uninvoked count as newly delivered. A
         // replayed acknowledgement after the turn already finished blocked,
         // and one naming unknown local ids, consume nothing — clearing on
         // those erased a blocker the agent genuinely reported (#1717).
         let newlyDelivered = false
         try {
-            const consumedResult = store.recordMessagesConsumed(
+            consumed = store.recordMessagesConsumed(
                 data.sid,
                 localIds,
                 invokedAt,
                 sessionAccess.value.namespace,
+                invalidate,
                 // Persist the disposition, not just the live decision below:
                 // the backfill, rewind and merge paths re-derive "was this
                 // answered?" from the transcript long afterwards, and
@@ -531,15 +605,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 // answer the agent never received (#1717).
                 { agentDelivered: data.clearQueuedThinkingGrace !== true && data.maintenance !== true }
             )
-            sessionUpdatedAt = consumedResult.updatedAt
-            newlyDelivered = consumedResult.consumed > 0
+            newlyDelivered = consumed.consumed > 0
         } catch (err) {
             console.error('recordMessagesConsumed failed', err)
             return
         }
 
         try {
-            onSessionActivity?.(data.sid, sessionUpdatedAt)
+            onSessionActivity?.(data.sid, consumed.sessionUpdatedAt)
         } catch (err) {
             console.error('onSessionActivity failed', err)
         }
@@ -598,7 +671,28 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // batch contract, so preserve its original timestamp even when IDs are
         // heterogeneous, replayed, or unknown. `steered` is a live-only signal
         // (never persisted) that marks mid-turn delivery for the web badge.
-        onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
+        for (const id of localIds) forgetDispatch(JSON.stringify([data.sid, id]), false)
+        // A repeat may have lost its in-memory slot, but the first stored timestamp wins.
+        const stored = data.steered && data.dispatchId && localIds.length === 1
+            ? store.messages.lookupQueuedMessage(data.sid, localIds[0]) : null
+        const publishedAt = stored?.status === 'invoked' ? stored.message.invokedAt ?? invokedAt : invokedAt
+        // A steered late confirmation reorders already-delivered rows: carry
+        // the exact epoch transition the transaction made so an open client
+        // adopts the new epoch in place instead of rediscovering it through
+        // an epoch-mismatched page read, which resets the window and
+        // discards its loaded older history. Clients that miss the event
+        // keep the epoch-mismatch reset as the safety net.
+        const steerEpoch = data.steered === true && consumed.previousEpoch !== undefined
+            ? { epoch: consumed.messageEpoch, previousEpoch: consumed.previousEpoch }
+            : {}
+        onWebappEvent?.({
+            type: 'messages-consumed',
+            sessionId: data.sid,
+            localIds,
+            invokedAt: publishedAt,
+            ...(data.steered === true ? { steered: true } : {}),
+            ...steerEpoch
+        })
     })
 
     socket.on('messages-indeterminate', (data: { sid: string; localIds: string[] }) => {
@@ -618,11 +712,12 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             console.error('recordMessagesIndeterminate failed', err)
             return
         }
+        for (const id of localIds) forgetDispatch(JSON.stringify([data.sid, id]), false)
         onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds })
     })
 
     socket.on('messages-steer-state', (
-        data: { sid: string; localIds: string[]; state: 'queued' | 'dispatching' },
+        data: Parameters<ClientToServerEvents['messages-steer-state']>[0],
         ack?: (response: { ok: boolean }) => void
     ) => {
         const reply = typeof ack === 'function' ? ack : () => {}
@@ -649,12 +744,29 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 data.state,
                 sessionAccess.value.namespace
             )
-            reply({ ok })
             if (ok) {
+                for (const id of localIds) forgetDispatch(JSON.stringify([data.sid, id]), false)
+                let dispatchId: string | undefined
+                if (data.state === 'dispatching' && localIds.length === 1 && typeof data.dispatchId === 'string'
+                    && data.dispatchId.length <= 64 && data.dispatchId
+                    && (sessionAccess.value.metadata as Metadata | null)?.flavor === 'agy') {
+                    const localId = localIds[0]
+                    const lookup = store.messages.lookupQueuedMessage(data.sid, localId)
+                    if (lookup.status === 'dispatching' && lookup.localId === localId) {
+                        const key = JSON.stringify([data.sid, localId])
+                        const timer = setTimeout(() => forgetDispatch(key), STEER_DISPATCH_ORPHAN_TTL_MS)
+                        timer.unref()
+                        dispatchId = data.dispatchId
+                        const dispatch = { sid: data.sid, localId, dispatchId, messageId: lookup.resolvedId, timer, expiresAt: Date.now() + STEER_DISPATCH_ORPHAN_TTL_MS }
+                        dispatches.set(key, dispatch)
+                        store.messages.liveSteerDispatches.set(key, dispatch)
+                    }
+                }
+                reply({ ok })
                 onWebappEvent?.(data.state === 'queued'
                     ? { type: 'messages-requeued', sessionId: data.sid, localIds }
-                    : { type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true })
-            }
+                    : { type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true, ...(dispatchId && { dispatchId }) })
+            } else reply({ ok })
         } catch (err) {
             console.error('recordSteerDeliveryState failed', err)
             reply({ ok: false })
@@ -699,6 +811,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             }
         }
 
+        for (const [key, dispatch] of dispatches) {
+            if (dispatch.sid === data.sid) forgetDispatch(key)
+        }
         onSessionEnd?.(data)
     })
 }

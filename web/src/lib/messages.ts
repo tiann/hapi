@@ -87,6 +87,18 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
             ) {
                 preserved.queueDismissed = true
             }
+            // The hub emits the steer placement once per dispatch, so a
+            // refreshed copy of the same still-pending row (invokedAt null,
+            // awaiting confirmation) must keep the live badge. Settlement
+            // clears the flag on the row itself, and a pending copy never
+            // re-arms a badge that was already cleared.
+            if (
+                existing.agySteerPlaced
+                && msg.invokedAt === null
+                && msg.deliveryPending === true
+            ) {
+                preserved.agySteerPlaced = true
+            }
             byId.set(msg.id, Object.keys(preserved).length > 0 ? { ...msg, ...preserved } : msg)
         } else {
             byId.set(msg.id, msg)

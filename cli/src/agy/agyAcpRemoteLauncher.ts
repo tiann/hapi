@@ -269,6 +269,8 @@ function promptTextForEcho(prompt: PromptContent[]): string {
         .join(' ');
 }
 
+type AgyPromptRequest = { answered?: boolean; failed?: boolean; interruptedBy?: () => ((flush: () => void) => void) | undefined };
+
 type AgyTurn = {
     modeHash: string;
     steerConfigKey: string;
@@ -318,6 +320,9 @@ type AgyTurn = {
     mainAnswered: Promise<void>;
     answerMain: () => void;
     steerAnswers: Promise<void>[];
+    openRequest?: AgyPromptRequest;
+    requestChain: AgyPromptRequest[];
+    revokePlacement?: () => void;
     // agy echoes the prompt first, and that echo may contain a steer's text.
     promptEcho: { text: string; echo: string; done: boolean };
     unechoedSteers: Array<{ text: string; echo: string; accept: () => void }>;
@@ -1375,6 +1380,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             mainAnswered,
             answerMain,
             steerAnswers: [],
+            requestChain: [],
             promptEcho: { text: normalizeEcho(message), echo: '', done: false },
             unechoedSteers: [],
             answeredSteers: [],
@@ -1490,6 +1496,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
             try {
+                const request: AgyPromptRequest = {};
+                turn.openRequest = request;
+                turn.requestChain.push(request);
                 await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     ...(live ? { beforeHandlerSwap: beginWindow } : {}),
                     timing: {
@@ -1502,8 +1511,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             if (!turn.aborted) turn.acknowledge();
                         },
                         onAnswered: () => {
+                            request.answered = true;
                             turn.answeredAt = Date.now();
                             turn.answerMain();
+                        },
+                        onAnswerBoundary: (succeeded, stopReason) => {
+                            request.answered = true;
+                            // Only the documented `end_turn` answer of the
+                            // interrupted request places a steer: any other
+                            // result proves nothing about the interruption.
+                            return succeeded && stopReason === 'end_turn' ? request.interruptedBy?.() : undefined;
                         }
                     }
                 });
@@ -1740,7 +1757,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (!session.queue.beginReservationDispatch(taken)) {
             return { steered: false, error: 'Steer cancelled' };
         }
-        if (!await session.client.setSteerDeliveryState([localId], 'dispatching')) {
+        const dispatchId = randomUUID();
+        if (!await session.client.setSteerDeliveryState([localId], 'dispatching', dispatchId)) {
             session.queue.markReservationIndeterminate(taken);
             session.client.emitSteerIndeterminate([localId]);
             return { steered: false, error: 'Steer state is indeterminate' };
@@ -1748,6 +1766,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         let resolved = false;
         let steerCounted = false;
         let forgetEcho = () => {};
+        let revokePlacement: (() => void) | undefined;
         const markIndeterminate = () => {
             if (resolved) return;
             resolved = true;
@@ -1759,6 +1778,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const restoreQueued = async (): Promise<void> => {
             if (resolved) return;
             resolved = true;
+            revokePlacement?.();
             forgetEcho();
             if (steerCounted) {
                 steerCounted = false;
@@ -1810,6 +1830,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             return { steered: false, error: 'Antigravity is waiting for your approval or answer; respond to it, then steer' };
         }
 
+        const interrupted = turn.openRequest;
+        const request: AgyPromptRequest = {};
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
             steer = backend.beginSoftSteerPrompt(
@@ -1821,6 +1843,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         // out, and a second one would read as another turn.
                         if (this.turn !== turn) return;
                         turn.usage = addAgyUsage(turn.usage, usage);
+                    },
+                    onAnswerBoundary: (succeeded, stopReason) => {
+                        request.answered = true;
+                        if (!succeeded) request.failed = true;
+                        // Same evidence rule as the main prompt's boundary:
+                        // placement follows only an `end_turn` answer.
+                        return succeeded && stopReason === 'end_turn' ? request.interruptedBy?.() : undefined;
                     }
                 }
             );
@@ -1834,12 +1863,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             await restoreQueued();
             return { steered: false, error: 'Failed to steer into the active turn' };
         }
+        turn.openRequest = request;
+        turn.requestChain.push(request);
         // Register before awaiting dispatch so the turn cannot end in between.
         const settled = Promise.all([steer.dispatched, steer.completed]).then(() => {}, () => {});
         turn.steers.push(settled);
         turn.steersTaken += 1;
         steerCounted = true;
         turn.steerAnswers.push(steer.answered.then(() => {
+            request.answered = true;
             if (this.turn === turn) {
                 turn.answeredAt = Date.now();
             }
@@ -1847,26 +1879,56 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // agy echoes a steer (user_message_chunk) when it folds it into the
         // turn, which is the moment it belongs in the transcript; the request
         // itself is only answered when the turn ends.
+        let placed = false;
         const accept = () => {
             if (resolved) return;
             resolved = true;
             forgetEcho();
             session.queue.commitReservation(taken);
             this.messageBuffer.addMessage(taken.item.message, 'user');
-            session.client.emitMessagesConsumed([localId], { steered: true });
+            session.client.emitMessagesConsumed([localId], { steered: true, ...(placed && { dispatchId }) });
         };
         forgetEcho = () => {
             turn.unechoedSteers = turn.unechoedSteers.filter((entry) => entry.accept !== accept);
         };
+        let written = false;
+        // An initial echo still missing its rest is ambiguous: its next chunk
+        // may be the prompt's remainder or this steer's text. Once the initial
+        // echo is complete (or never started), the lone written steer can be
+        // placed at the interrupted answer without that ambiguity.
+        const promptEchoPartial = !turn.promptEcho.done && !!turn.promptEcho.echo;
+        if (interrupted && !interrupted.answered && turn.unechoedSteers.length === 0 && !promptEchoPartial) {
+            interrupted.interruptedBy = () => request.answered ? undefined : (flush) => {
+                if (!written || resolved || request.failed || turn.unechoedSteers.length !== 1
+                    || (!turn.promptEcho.done && turn.promptEcho.echo)
+                    || this.turn !== turn || turn.aborted || this.backendLost) return;
+                flush();
+                placed = true;
+                session.client.emitAgySteerPlacement(localId, dispatchId, true);
+                revokePlacement = () => session.client.emitAgySteerPlacement(localId, dispatchId, false);
+                turn.revokePlacement = revokePlacement;
+            };
+        }
         turn.unechoedSteers.push({ text: normalizeEcho(promptTextForEcho(steerPrompt)), echo: '', accept });
         turn.abandonSteers.push(markIndeterminate);
 
         try {
             await steer.dispatched;
+            written = true;
         } catch (error) {
             if (isAcpIndeterminateError(error)) {
                 markIndeterminate();
                 return { steered: false, error: 'Steer outcome is being reconciled' };
+            }
+            if (this.turn === turn && turn.openRequest === request) {
+                let restored: AgyPromptRequest | undefined;
+                for (let i = turn.requestChain.length - 1; i >= 0; i--) {
+                    const candidate = turn.requestChain[i];
+                    if (candidate === request || candidate.answered) continue;
+                    restored = candidate;
+                    break;
+                }
+                turn.openRequest = restored;
             }
             await restoreQueued();
             return { steered: false, error: 'Failed to steer into the active turn' };
@@ -1891,7 +1953,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 markIndeterminate();
                 return;
             }
-            // An explicit JSON-RPC error: agy never took the message.
+            // An explicit JSON-RPC error: agy never took the message, so the
+            // request the steer replaced is still open. A rejected request
+            // must not keep pointing the turn at it: restore the nearest
+            // still-open predecessor from the turn's request chain, or clear
+            // it when none remains.
+            if (this.turn === turn && turn.openRequest === request) {
+                let restored: AgyPromptRequest | undefined;
+                for (let i = turn.requestChain.length - 1; i >= 0; i--) {
+                    const candidate = turn.requestChain[i];
+                    if (candidate === request || candidate.answered) continue;
+                    restored = candidate;
+                    break;
+                }
+                turn.openRequest = restored;
+            }
             void restoreQueued();
         });
         return { steered: true };
@@ -2399,6 +2475,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
         if (turn) {
             turn.aborted = true;
+            turn.revokePlacement?.();
             this.session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
         }
         if ((turn || wakeupAbort) && this.usesLiveWakeupRendering()) this.discardingStoppedStarts = true;

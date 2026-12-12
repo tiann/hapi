@@ -991,6 +991,7 @@ export default {
   'queuedMessages.steerFailed': '插入失败，消息仍在队列中',
   'queuedMessages.steerRequesting': '正在请求发送…',
   'queuedMessages.deliveryPending': '等待代理确认接收',
+  'queuedMessages.steerPlaced': '已送达，等待确认',
   'queuedMessages.steerOutcomeUnknown': '发送结果未知，请明确重试或取消',
   'queuedMessages.compactionPending': '正在压缩上下文，等待消息接收确认',
   'queuedMessages.retryOutcome': '重试不确定的消息发送',

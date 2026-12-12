@@ -993,6 +993,7 @@ export default {
   'queuedMessages.steerFailed': 'Steer failed — message stays queued',
   'queuedMessages.steerRequesting': 'Requesting delivery…',
   'queuedMessages.deliveryPending': 'Waiting for agent confirmation',
+  'queuedMessages.steerPlaced': 'Delivered, awaiting confirmation',
   'queuedMessages.steerOutcomeUnknown': 'Delivery outcome unknown — retry or cancel explicitly',
   'queuedMessages.compactionPending': 'Compacting context — waiting for message acceptance',
   'queuedMessages.retryOutcome': 'Retry uncertain delivery',

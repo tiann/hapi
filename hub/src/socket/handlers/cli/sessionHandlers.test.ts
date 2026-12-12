@@ -1,6 +1,12 @@
 import { describe, expect, it, mock } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Server } from 'socket.io'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store, type StoredSession } from '../../../store'
+import { MessageService } from '../../../sync/messageService'
+import type { EventPublisher } from '../../../sync/eventPublisher'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import type { CliSocketWithData } from '../../socketTypes'
 import { registerSessionHandlers } from './sessionHandlers'
@@ -26,6 +32,349 @@ class FakeSocket {
         this.handlers.get(event)?.(data, ack)
     }
 }
+
+it.each(['confirmed', 'disconnect', 'restart', 'stop', 'retry'] as const)(
+    'handles the same-clock Antigravity boundary through %s', (outcome) => {
+        const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-'))
+        const path = join(folder, 'hub.db')
+        const events: SyncEvent[] = []
+        let store = new Store(path)
+        let now = Date.now()
+        const originalNow = Date.now
+        Date.now = () => now
+        const sid = store.sessions.getOrCreateSession('agy-boundary', { flavor: 'agy' }, null, 'default').id
+        const sockets: FakeSocket[] = []
+        const connect = () => {
+            const socket = new FakeSocket()
+            sockets.push(socket)
+            registerSessionHandlers(socket as unknown as CliSocketWithData, {
+                store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+                emitAccessError() {}, onWebappEvent: event => events.push(event)
+            })
+            return socket
+        }
+        const page = () => new MessageService(store, {} as Server, {} as EventPublisher)
+        let socket = connect()
+        const steer = { sid, localId: 'steer', dispatchId: 'dispatch', placed: true }
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        const output = (text: string) => socket.trigger('message', { sid, message: { role: 'agent', text } })
+        const text = (content: unknown) => (content as { text: string }).text
+        try {
+            const row = store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+            output('before')
+            socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+            socket.trigger('agy-steer-placement', steer)
+            output('reply')
+            const latest = page().getMessagesPage(sid, { limit: 20 })
+            expect(store.messages.getMessageById(sid, row.id)?.invokedAt).toBeNull()
+
+            if (outcome === 'stop') socket.trigger('agy-steer-placement', { ...steer, placed: false })
+            if (outcome === 'retry') {
+                store.messages.setMessagesDeliveryState(sid, ['steer'], 'indeterminate')
+                store.messages.claimIndeterminateMessage(sid, row.id)
+            }
+            if (outcome === 'disconnect' || outcome === 'restart') {
+                if (outcome === 'disconnect') socket.trigger('disconnect', undefined)
+                else {
+                    store.close()
+                    store = new Store(path)
+                }
+                socket = connect()
+                socket.trigger('agy-steer-placement', steer)
+            }
+            const boundary = now + 1
+            if (outcome !== 'confirmed') now += 10
+            const epochBefore = latest.page.epoch
+            socket.trigger('messages-consumed', ack)
+            const confirmedAt = outcome === 'confirmed' ? boundary : now
+            const epochAfter = store.messages.getMessageEpoch(sid)
+            expect(store.messages.getMessageById(sid, row.id)?.invokedAt).toBe(confirmedAt)
+            expect(events.filter(event => event.type === ('agy-steer-placement' as string) && 'placed' in event && event.placed))
+                .toEqual([{ type: 'agy-steer-placement', sessionId: sid, localId: 'steer', dispatchId: 'dispatch', messageId: row.id, placed: true }])
+            // A reordering confirmation carries the exact epoch transition it
+            // made; a confirmation at the head emits none.
+            expect(events).toContainEqual({
+                type: 'messages-consumed', sessionId: sid, localIds: ['steer'], invokedAt: confirmedAt, steered: true,
+                ...(epochAfter > epochBefore ? { epoch: epochAfter, previousEpoch: epochBefore } : {})
+            })
+            if (outcome === 'confirmed') {
+                output('same-tick tail')
+                const cursor = { at: latest.page.snapshotHeadAt!, seq: latest.page.snapshotHeadSeq! }
+                const refreshed = page().getMessagesPage(sid, { limit: 20, after: cursor, epoch: latest.page.epoch })
+                expect(refreshed.page.epoch).toBeGreaterThan(latest.page.epoch)
+                expect(refreshed.messages.map(message => text(message.content))).toEqual(['before', 'steer', 'reply', 'same-tick tail'])
+                store.close()
+                store = new Store(path)
+            }
+            const reloaded = page().getMessagesPage(sid, { limit: 20 })
+            expect(reloaded.messages.map(message => text(message.content)))
+                .toEqual(outcome === 'confirmed' ? ['before', 'steer', 'reply', 'same-tick tail'] : ['before', 'reply', 'steer'])
+            expect(reloaded.messages.find(message => message.id === row.id)?.seq).toBe(row.seq)
+        } finally {
+            for (const connected of sockets) connected.trigger('disconnect', undefined)
+            store.close()
+            Date.now = originalNow
+            rmSync(folder, { recursive: true, force: true })
+        }
+    }
+)
+
+it('keeps a steer dispatch past a short session idle timeout until settlement or disconnect', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-idle-'))
+    const events: SyncEvent[] = []
+    const store = new Store(join(folder, 'hub.db'))
+    const sid = store.sessions.getOrCreateSession('agy-idle-timeout', { flavor: 'agy' }, null, 'default').id
+    const socket = new FakeSocket()
+    const previousIdle = process.env.HAPI_SESSION_IDLE_TIMEOUT_MS
+    process.env.HAPI_SESSION_IDLE_TIMEOUT_MS = '10'
+    try {
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+            emitAccessError() {}, onWebappEvent: event => events.push(event)
+        })
+        const row = store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'reply' } })
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        const beforePlacement = Date.now()
+        socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer', dispatchId: 'dispatch', placed: true })
+
+        // The turn keeps running well past the short idle setting; the
+        // dispatch must not expire behind the running tool.
+        await new Promise((resolve) => setTimeout(resolve, 80))
+        expect(events.filter(event => event.type === 'agy-steer-placement' && event.placed === false)).toEqual([])
+
+        socket.trigger('messages-consumed', ack)
+        const invokedAt = store.messages.getMessageById(sid, row.id)?.invokedAt
+        // Confirmed at the placement stamp (first write wins), not re-stamped
+        // at the late confirmation time.
+        expect(invokedAt).toBeGreaterThanOrEqual(beforePlacement)
+        expect(events).toContainEqual({ type: 'messages-consumed', sessionId: sid, localIds: ['steer'], invokedAt: invokedAt!, steered: true })
+
+        // Connection loss still settles a live dispatch.
+        const second = { sid, localIds: ['steer-2'], dispatchId: 'dispatch-2', steered: true }
+        store.messages.addMessage(sid, { role: 'user', text: 'steer-2' }, 'steer-2')
+        socket.trigger('messages-steer-state', { ...second, state: 'dispatching' })
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer-2', dispatchId: 'dispatch-2', placed: true })
+        socket.trigger('disconnect', undefined)
+        expect(events.filter(event => event.type === 'agy-steer-placement' && event.placed === false)).toEqual([
+            { type: 'agy-steer-placement', sessionId: sid, localId: 'steer-2', dispatchId: 'dispatch-2', messageId: expect.any(String), placed: false }
+        ])
+    } finally {
+        if (previousIdle === undefined) delete process.env.HAPI_SESSION_IDLE_TIMEOUT_MS
+        else process.env.HAPI_SESSION_IDLE_TIMEOUT_MS = previousIdle
+        socket.trigger('disconnect', undefined)
+        store.close()
+        rmSync(folder, { recursive: true, force: true })
+    }
+})
+
+it('reconciles a late steered confirmation through the epoch bump without an invalidation push', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-noinvalidate-'))
+    const events: SyncEvent[] = []
+    const store = new Store(join(folder, 'hub.db'))
+    let now = Date.now()
+    const originalNow = Date.now
+    Date.now = () => now
+    const sid = store.sessions.getOrCreateSession('agy-late-confirm', { flavor: 'agy' }, null, 'default').id
+    const socket = new FakeSocket()
+    const page = () => new MessageService(store, {} as Server, {} as EventPublisher)
+    const text = (content: unknown) => (content as { text: string }).text
+    try {
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+            emitAccessError() {}, onWebappEvent: event => events.push(event)
+        })
+        const row = store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'before' } })
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer', dispatchId: 'dispatch', placed: true })
+        const placedAt = now + 1
+        // Reply output reaches the hub before the CLI confirms: the placed
+        // position already sits behind the newest row.
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'reply' } })
+        const latest = page().getMessagesPage(sid, { limit: 20 })
+
+        now += 50
+        socket.trigger('messages-consumed', ack)
+
+        // Confirmed at the placed position, not re-stamped at the late
+        // confirmation time.
+        expect(store.messages.getMessageById(sid, row.id)?.invokedAt).toBe(placedAt)
+        expect(events).toContainEqual({
+            type: 'messages-consumed', sessionId: sid, localIds: ['steer'], invokedAt: placedAt, steered: true,
+            epoch: store.messages.getMessageEpoch(sid), previousEpoch: latest.page.epoch
+        })
+        // The reorder reconciles through the epoch bump alone: page readers
+        // get the reset verdict, open clients re-sort on the consumed event.
+        expect(events.some(event => event.type === 'messages-invalidated')).toBe(false)
+        const cursor = { at: latest.page.snapshotHeadAt!, seq: latest.page.snapshotHeadSeq! }
+        const refreshed = page().getMessagesPage(sid, { limit: 20, after: cursor, epoch: latest.page.epoch })
+        expect(refreshed.page.epoch).toBeGreaterThan(latest.page.epoch)
+        expect(refreshed.messages.map(message => text(message.content))).toEqual(['before', 'steer', 'reply'])
+    } finally {
+        socket.trigger('disconnect', undefined)
+        store.close()
+        Date.now = originalNow
+        rmSync(folder, { recursive: true, force: true })
+    }
+})
+
+it('bumps the epoch when a newer queued row is the cursor head at steer confirmation', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-queued-head-'))
+    const store = new Store(join(folder, 'hub.db'))
+    let now = Date.now()
+    const originalNow = Date.now
+    Date.now = () => now
+    const sid = store.sessions.getOrCreateSession('agy-queued-head', { flavor: 'agy' }, null, 'default').id
+    const socket = new FakeSocket()
+    const page = () => new MessageService(store, {} as Server, {} as EventPublisher)
+    try {
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+            emitAccessError() {}, onWebappEvent() {}
+        })
+        store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'before' } })
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer', dispatchId: 'dispatch', placed: true })
+
+        now += 1
+        const queued = store.messages.addMessage(sid, { role: 'user', text: 'queued after placement' }, 'queued-after')
+        const latest = page().getMessagesPage(sid, { limit: 20 })
+        expect(latest.page.snapshotHeadAt).toBe(queued.createdAt)
+        expect(latest.page.snapshotHeadSeq).toBe(queued.seq)
+
+        now += 50
+        socket.trigger('messages-consumed', ack)
+
+        const cursor = { at: latest.page.snapshotHeadAt!, seq: latest.page.snapshotHeadSeq! }
+        const refreshed = page().getMessagesPage(sid, { limit: 20, after: cursor, epoch: latest.page.epoch })
+        expect(refreshed.page.reset).toBe(true)
+        expect(refreshed.page.epoch).toBeGreaterThan(latest.page.epoch)
+    } finally {
+        socket.trigger('disconnect', undefined)
+        store.close()
+        Date.now = originalNow
+        rmSync(folder, { recursive: true, force: true })
+    }
+})
+
+it('carries the bumped epoch on a steered late consumed event and omits it when the epoch does not bump', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-epoch-'))
+    const store = new Store(join(folder, 'hub.db'))
+    let now = Date.now()
+    const originalNow = Date.now
+    Date.now = () => now
+    const sid = store.sessions.getOrCreateSession('agy-steer-epoch', { flavor: 'agy' }, null, 'default').id
+    const socket = new FakeSocket()
+    const events: SyncEvent[] = []
+    const page = () => new MessageService(store, {} as Server, {} as EventPublisher)
+    try {
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+            emitAccessError() {}, onWebappEvent: event => events.push(event)
+        })
+        store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'before' } })
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer', dispatchId: 'dispatch', placed: true })
+
+        // A newer row becomes the cursor head after the placement, so the
+        // late confirmation reorders already-delivered rows and the
+        // transaction bumps the message epoch.
+        now += 1
+        store.messages.addMessage(sid, { role: 'user', text: 'queued after placement' }, 'queued-after')
+        const epochBefore = store.messages.getMessageEpoch(sid)
+
+        now += 50
+        socket.trigger('messages-consumed', ack)
+
+        const epochAfter = store.messages.getMessageEpoch(sid)
+        expect(epochAfter).toBe(epochBefore + 1)
+        expect(page().getMessagesPage(sid, { limit: 20 }).page.epoch).toBe(epochAfter)
+        expect(events.find(event => event.type === 'messages-consumed')).toEqual({
+            type: 'messages-consumed',
+            sessionId: sid,
+            localIds: ['steer'],
+            invokedAt: expect.any(Number),
+            steered: true,
+            epoch: epochAfter,
+            previousEpoch: epochBefore
+        })
+
+        // A consume that does not reorder delivered rows emits no epoch.
+        now += 1
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'tail' } })
+        now += 50
+        socket.trigger('messages-consumed', { sid, localIds: ['queued-after'] })
+        const plain = events.filter(event => event.type === 'messages-consumed').at(-1)
+        expect(plain).not.toHaveProperty('epoch')
+        expect(plain).not.toHaveProperty('previousEpoch')
+    } finally {
+        socket.trigger('disconnect', undefined)
+        store.close()
+        Date.now = originalNow
+        rmSync(folder, { recursive: true, force: true })
+    }
+})
+
+it('bumps the epoch when a placed confirmation lands on the snapshot head', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-head-'))
+    const store = new Store(join(folder, 'hub.db'))
+    let now = Date.now()
+    const originalNow = Date.now
+    Date.now = () => now
+    const sid = store.sessions.getOrCreateSession('agy-steer-head', { flavor: 'agy' }, null, 'default').id
+    const socket = new FakeSocket()
+    const events: SyncEvent[] = []
+    const page = () => new MessageService(store, {} as Server, {} as EventPublisher)
+    try {
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+            emitAccessError() {}, onWebappEvent: event => events.push(event)
+        })
+        socket.trigger('message', { sid, message: { role: 'agent', text: 'before' } })
+        now += 10
+        const row = store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+        // Placement in the enqueue millisecond of the newest row: the placed
+        // position equals the steer's own position, the snapshot head.
+        socket.trigger('agy-steer-placement', { sid, localId: 'steer', dispatchId: 'dispatch', placed: true })
+
+        const latest = page().getMessagesPage(sid, { limit: 20 })
+        expect(latest.page.snapshotHeadAt).toBe(row.createdAt)
+        expect(latest.page.snapshotHeadSeq).toBe(row.seq)
+
+        // Confirmation in a later millisecond: the row does not move, so a
+        // cursor reader already at the head would never re-receive it and
+        // would keep showing it queued.
+        now += 50
+        socket.trigger('messages-consumed', ack)
+
+        expect(store.messages.getMessageById(sid, row.id)?.invokedAt).toBe(row.createdAt)
+        const epochBefore = latest.page.epoch
+        expect(store.messages.getMessageEpoch(sid)).toBe(epochBefore + 1)
+        const consumed = events.find(event => event.type === 'messages-consumed')
+        expect(consumed).toMatchObject({ epoch: epochBefore + 1, previousEpoch: epochBefore })
+        const reader = page().getMessagesPage(sid, {
+            limit: 20,
+            after: { at: latest.page.snapshotHeadAt!, seq: latest.page.snapshotHeadSeq! },
+            epoch: epochBefore
+        })
+        expect(reader.page.reset).toBe(true)
+        expect(reader.messages.map(message => (message.content as { text?: string }).text)).toContain('steer')
+    } finally {
+        socket.trigger('disconnect', undefined)
+        store.close()
+        Date.now = originalNow
+        rmSync(folder, { recursive: true, force: true })
+    }
+})
 
 it('does not rebroadcast stored messages and retains repeated consumption acknowledgements', () => {
     const store = new Store(':memory:')

@@ -1422,7 +1422,7 @@ if (isReconnect) {
 
     emitMessagesConsumed(
         localIds: string[],
-        options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean }
+        options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean; dispatchId?: string }
     ): void {
         if (localIds.length === 0) return
         // `clearQueuedThinkingGrace` is an opt-in signal for the hub to drop
@@ -1440,6 +1440,7 @@ if (isReconnect) {
             clearQueuedThinkingGrace?: boolean
             steered?: boolean
             maintenance?: boolean
+            dispatchId?: string
         } = {
             sid: this.sessionId,
             localIds
@@ -1453,17 +1454,25 @@ if (isReconnect) {
         if (options?.maintenance) {
             payload.maintenance = true
         }
+        if (options?.dispatchId) payload.dispatchId = options.dispatchId
         this.emitOrQueue(() => this.socket.emit('messages-consumed', payload))
     }
 
+    emitAgySteerPlacement(localId: string, dispatchId: string, placed: boolean): void {
+        if (this.state === 'active' && this.socket.connected) {
+            this.socket.emit('agy-steer-placement', { sid: this.sessionId, localId, dispatchId, placed })
+        }
+    }
+
     /** Persist the durable pre-dispatch/restore state with a hub ACK. */
-    async setSteerDeliveryState(localIds: string[], state: 'queued' | 'dispatching'): Promise<boolean> {
+    async setSteerDeliveryState(localIds: string[], state: 'queued' | 'dispatching', dispatchId?: string): Promise<boolean> {
         if (localIds.length === 0 || this.state !== 'active') return false
         try {
             const response = await this.socket.timeout(5_000).emitWithAck('messages-steer-state', {
                 sid: this.sessionId,
                 localIds,
-                state
+                state,
+                ...(dispatchId && { dispatchId })
             })
             return response?.ok === true
         } catch (error) {
