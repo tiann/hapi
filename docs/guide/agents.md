@@ -496,6 +496,9 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   If **Stop** interrupts `spawn_peer` after the hub creates a session, the
   parent chat shows a link to that session and the delivery status of its
   first message. Check the child session before retrying.
+  If the hub accepts a `ping_peer` message before cancellation takes effect,
+  the parent chat shows its message ID and a link to the peer. Check the peer
+  chat before retrying, since the message may still arrive.
   A wakeup's approval stays open while the previous reply finishes displaying
   and while HAPI reattaches to the wakeup. HAPI waits for a running bridge
   tool to finish before sending a continuation prompt. A queued user message

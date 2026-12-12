@@ -8,6 +8,7 @@ import { hashObject } from '@/utils/deterministicJson';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentMessage, PermissionRequest, PromptContent } from '@/agent/types';
 import { AcpSdkBackend } from '@/agent/backends/acp';
+import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import { RPC_METHODS } from '@hapi/protocol';
 import { AgySession } from './session';
 import type { AgyMode } from './types';
@@ -5082,6 +5083,46 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             expect(byCall('call-a3#')?.taskId).toBeUndefined();
             expect(byCall('call-b3#')?.taskId).toBe(`${acp}/task-8`);
             await h.finish();
+        });
+
+        it('keeps the live wakeup cursor and handler when a bridge call starts during pre-prompt drain', async () => {
+            const acp = 'conv-live-bridge-drain';
+            const harness = startLive(acp, () => { turnRows(acp); }, { reactiveToolParkMs: 40 });
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => { release = resolve; });
+            try {
+                harness.queue.push('start', { permissionMode: 'always-proceed' }, 'initial');
+                await harness.ready();
+                harness.client.sendSessionEvent.mockClear();
+                const flush = harness.backend.flushPendingMessageBuffers.bind(harness.backend);
+                const drain = vi.spyOn(harness.backend, 'flushPendingMessageBuffers').mockImplementationOnce(async () => {
+                    await gate;
+                    await flush();
+                });
+                harness.append(wakeup(2, 'bridge', [{
+                    step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE',
+                    tool_calls: [{ name: 'call_mcp_tool', args: { ServerName: '"hapi"', ToolName: '"ping_peer"' } }]
+                }], false));
+                await vi.waitFor(() => expect(drain).toHaveBeenCalledOnce());
+                const authorize = vi.mocked(buildHapiMcpBridge).mock.calls.at(-1)![1]!.authorizeToolCall!;
+                let finish!: () => void;
+                await expect(authorize('ping_peer', { message: 'work' }, {
+                    onSettled: (callback) => { finish = callback; }
+                })).resolves.toEqual({ approved: true });
+                release();
+                await new Promise((resolve) => setTimeout(resolve, 120));
+                expect(harness.requests.filter((method) => method === 'session/prompt')).toHaveLength(1);
+                expect(harness.client.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'ready' });
+                finish();
+                harness.notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Peer done.' } });
+                harness.append([{ step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Peer done.' }]);
+                await harness.ready();
+                expect(harness.texts().filter((text) => text === 'Peer done.')).toHaveLength(1);
+                expect(harness.requests.filter((method) => method === 'session/prompt')).toHaveLength(1);
+            } finally {
+                release();
+                await harness.finish();
+            }
         });
 
         it('keeps a parked wakeup command and the command approved after reattach apart', async () => {

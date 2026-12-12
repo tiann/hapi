@@ -4405,7 +4405,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await run;
     });
 
-    it('keeps a card opened during internal wakeup setup actionable across reattachment', async () => {
+    it.each(['pending', 'approved'])('defers reattachment when a bridge call is %s during wakeup setup', async (stage) => {
         const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-reattach-'));
         const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
         mkdirSync(logsDir, { recursive: true });
@@ -4426,17 +4426,26 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             ].join('\n') + '\n');
             await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
             const { ping, pending, answer } = bridgeApprovals(client);
-            const wakeup = ping('during setup');
+            const { authorizeToolCall } = mcpBridgeHarness.calls[0]!.options as { authorizeToolCall: HapiMcpToolAuthorizer };
+            let finish!: () => void;
+            const wakeup = authorizeToolCall('ping_peer', { message: 'during setup' }, {
+                onSettled: (callback) => { finish = callback; }
+            });
             const [requestId] = pending();
             expect(requestId).toBeDefined();
+            if (stage === 'approved') await answer(requestId!, 'approved_for_session');
             finishSetup();
-            await vi.waitFor(() => {
-                expect(backend.prompts).toHaveLength(1);
-                expect(sessionEvents(client)).toContainEqual({ type: 'ready' });
-            });
-            expect(pending()).toEqual([requestId]);
-            await answer(requestId!, 'approved_for_session');
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            expect(backend.prompts).toHaveLength(0);
+            expect(sessionEvents(client)).not.toContainEqual({ type: 'ready' });
+            if (stage === 'pending') {
+                expect(pending()).toEqual([requestId]);
+                await answer(requestId!, 'approved_for_session');
+            }
             await expect(wakeup).resolves.toEqual({ approved: true });
+            finish();
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(backend.prompts).toHaveLength(1);
             await expect(ping('same wakeup')).resolves.toEqual({ approved: true });
             queue.push('first prompt', REVIEW, 'first');
             await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));

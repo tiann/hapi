@@ -40,11 +40,13 @@ export type PingPeerErrorCode =
 
 export class PingPeerError extends Error {
     readonly code: PingPeerErrorCode
+    readonly accepted?: Pick<PingPeerResult, 'sessionId' | 'localId'>
 
-    constructor(code: PingPeerErrorCode, message: string) {
+    constructor(code: PingPeerErrorCode, message: string, accepted?: PingPeerError['accepted']) {
         super(message)
         this.name = 'PingPeerError'
         this.code = code
+        this.accepted = accepted
     }
 }
 
@@ -508,7 +510,8 @@ async function sendMessage(
             throw new PingPeerError(
                 'send_failed',
                 `Message accepted (localId=${localId}), but steer was not confirmed: ${detail}. ` +
-                'It may remain queued or already be consumed; inspect the target before retrying. Do not resend automatically.'
+                'It may remain queued or already be consumed; inspect the target before retrying. Do not resend automatically.',
+                { sessionId, localId }
             )
         }
     }

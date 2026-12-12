@@ -411,6 +411,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly reactiveTimings: AgyReactiveTimingConfig;
     private happyServer: HapiMcpBridge['server'] | null = null;
     private bridgeState: { calls: Map<object, AgyTurn | null>; requests: AbortController } | null = null;
+    private bridgeCallSequence = 0;
     private stoppedBackendRetirement: Promise<boolean> | null = null;
     private exposedHapiMcpTools: readonly HapiMcpToolName[] = getDefaultAgyHapiMcpTools();
     private acpMcpServers: McpServerStdio[] = [];
@@ -688,6 +689,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             getToolCallSignal: () => bridge.requests.signal,
             authorizeToolCall: async (toolName, args, context) => {
                 if (bridge !== this.bridgeState) return { approved: false, reason: 'Antigravity bridge stopped' };
+                this.bridgeCallSequence++;
                 const owner = this.bridgeApprovalOwner();
                 if (context.onSettled) {
                     bridge.calls.set(context, owner);
@@ -1003,6 +1005,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         };
     }
 
+    private hasBridgeActivity(): boolean {
+        return Boolean(this.bridgeState?.calls.size || this.permissionHandler?.hasPendingBridgeApprovals());
+    }
+
     private bridgeApprovalOwner(): AgyTurn | null {
         const turn = this.turn;
         if (!turn || turn.sentAt === null) return null;
@@ -1246,7 +1252,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     return;
                 }
 
-                if (this.bridgeState?.calls.size || this.permissionHandler?.hasPendingBridgeApprovals()) {
+                if (this.hasBridgeActivity()) {
                     lastProgressAtMs = nowMs;
                     await this.waitWakeupTick(acpSessionId, pollIntervalMs, abortController.signal);
                     continue;
@@ -1266,16 +1272,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
                 if (inspection.state === 'parked_on_tool') {
                     this.pausedWakeupStepIndex = null;
-                    if (this.reactiveWakeupAbort === abortController) {
-                        this.reactiveWakeupAbort = null;
-                    }
                     const replayAfterStepIndex = this.lastTranscriptStepIndex;
                     const mode = this.currentWakeupMode();
                     const modeHash = session.queue.modeHasher(mode);
-                    await this.runTurn(AGY_WAKEUP_CONTINUE_PROMPT, mode, modeHash, [], {
+                    const outcome = await this.runTurn(AGY_WAKEUP_CONTINUE_PROMPT, mode, modeHash, [], {
                         internalWakeup: true,
+                        parkedAtStepIndex: inspection.latestStepIndex,
                         replayAfterStepIndex
                     });
+                    if (outcome === 'deferred' && !abortController.signal.aborted) {
+                        lastProgressAtMs = Date.now();
+                        continue;
+                    }
                     return;
                 }
 
@@ -1636,9 +1644,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         mode: AgyMode,
         modeHash: string,
         localIds: string[],
-        opts: { internalWakeup?: boolean; replayAfterStepIndex?: number } = {}
-    ): Promise<void> {
+        opts: { internalWakeup?: boolean; replayAfterStepIndex?: number; parkedAtStepIndex?: number } = {}
+    ): Promise<void | 'deferred'> {
         const internalWakeup = opts.internalWakeup === true;
+        const initialBridgeSequence = this.bridgeCallSequence;
+        let deferred = false;
         const swarmBoardCommand = !internalWakeup ? parseAgySwarmBoardCommand(message) : null;
         const session = this.session;
         const userDispatch = internalWakeup ? null : {
@@ -1759,6 +1769,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 restoreIfUserTurn();
                 return;
             }
+            const wakeupProgressed = () => internalWakeup && (
+                this.hasBridgeActivity() || initialBridgeSequence !== this.bridgeCallSequence || session.queue.size() > 0
+                || (opts.parkedAtStepIndex !== undefined
+                    && readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId) > opts.parkedAtStepIndex)
+            );
+            if (wakeupProgressed()) {
+                deferred = true;
+                return 'deferred';
+            }
             let turnStartStepIndex = this.lastTranscriptStepIndex;
             let commandWindowAfterStepIndex = turnStartStepIndex;
             // Live agy does not replay a preempted wakeup into this prompt: it
@@ -1766,7 +1785,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // The boundary is taken once the pre-prompt drain is done, right before the
             // handler swap, so a command the wakeup starts during that wait is settled too.
             const live = this.usesLiveWakeupRendering();
-            const beginWindow = async (): Promise<void> => {
+            const beginWindow = (): void => {
                 const preSyncStepIndex = this.lastTranscriptStepIndex;
                 this.syncTranscriptCursor();
                 turnStartStepIndex = this.lastTranscriptStepIndex;
@@ -1786,7 +1805,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (live) {
                     // A reattached wakeup is the same wakeup: its commands count as this turn's, so a Stop retires them too.
                     if (internalWakeup && this.handlerOwnerTurn) turn.commandCallIds.push(...this.handlerOwnerTurn.commandCallIds);
-                    await (turn.aborted ? this.discardStoppedWakeup() : this.settleLiveWakeup());
+                    this.finishDrainedWakeup();
                 }
                 if (firstWakeupStep) {
                     commandWindowAfterStepIndex = Math.max(baseAfterStep, firstWakeupStep.step_index - 1);
@@ -1812,15 +1831,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 restoreIfUserTurn();
                 return;
             }
-            if (!live) await beginWindow();
             if (!internalWakeup) {
                 this.messageBuffer.addMessage(message, 'user');
             }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
             try {
                 const sent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
-                    ...(live ? { beforeHandlerSwap: beginWindow } : {}),
-                    shouldSend: () => !turn.aborted && !this.shouldExit && !this.backendLost,
+                    ...(live ? { beforeHandlerSwap: () => turn.aborted || this.discardingStoppedStarts
+                        ? this.discardStoppedWakeup() : backend.flushPendingMessageBuffers() } : {}),
+                    shouldSend: () => {
+                        if (turn.aborted || this.shouldExit || this.backendLost) return false;
+                        deferred = wakeupProgressed();
+                        if (deferred) return false;
+                        beginWindow();
+                        return true;
+                    },
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
@@ -1841,6 +1866,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     }
                 });
                 if (sent === false) {
+                    if (deferred) return 'deferred';
                     restoreIfUserTurn();
                     return;
                 }
@@ -1879,7 +1905,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 await this.discardStoppedWakeup(turn);
                 this.syncTranscriptCursor();
             }
-            this.questionLabels.clear();
+            if (!deferred || turn.aborted) this.questionLabels.clear();
             // After a Stop or a lost agy process, agy may have dropped a steer
             // it had not echoed yet.
             const endedCleanly = !turn.aborted && !this.backendLost;
@@ -1906,10 +1932,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const generationMs = turn.generation.generationMs(turn.sentAt, turn.answeredAt);
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
             }
-            session.onThinkingChange(false);
-            await this.permissionHandler?.cancelAll('Prompt finished', { bridgeOwner: turn });
-            if (session.queue.size() === 0 && !this.shouldExit && !this.stoppedBackendRetirement) {
-                session.sendSessionEvent({ type: 'ready' });
+            if (!deferred || turn.aborted) {
+                session.onThinkingChange(false);
+                await this.permissionHandler?.cancelAll('Prompt finished', { bridgeOwner: turn });
+                if (session.queue.size() === 0 && !this.shouldExit && !this.stoppedBackendRetirement) {
+                    session.sendSessionEvent({ type: 'ready' });
+                }
             }
         }
     }
@@ -1979,6 +2007,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private async settleLiveWakeup(): Promise<void> {
         if (this.discardingStoppedStarts) return this.discardStoppedWakeup();
         await this.backend?.flushPendingMessageBuffers();
+        this.finishDrainedWakeup();
+    }
+
+    private finishDrainedWakeup(): void {
         const turn = this.handlerOwnerTurn;
         this.handlerOwnerTurn = null;
         if (!turn) return;
@@ -2884,8 +2916,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (this.retryTurnAfterWakeupAbort) this.restoreWakeupRetry = true;
         const hadTurn = !this.stoppedBackendRetirement && (this.turn !== null
             || this.reactiveWakeupAbort !== null
-            || Boolean(this.bridgeState?.calls.size)
-            || this.permissionHandler?.hasPendingBridgeApprovals() === true);
+            || this.hasBridgeActivity());
         const controller = this.abortController;
         const cancellation = this.cancelActiveTurn();
         this.clearBackgroundTasksSnapshot();

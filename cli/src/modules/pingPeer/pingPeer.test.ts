@@ -860,9 +860,13 @@ describe('pingPeer delivery modes', () => {
         ])('preserves the single submission when steer is unconfirmed: %j', async (failure) => {
             const { http, options } = setup(active, failure)
             if (deliveryMode === 'steer') {
-                await expect(pingPeer({ ...options, deliveryMode })).rejects.toThrow(
+                const submission = pingPeer({ ...options, deliveryMode })
+                await expect(submission).rejects.toThrow(
                     /Message accepted \(localId=ping-peer-.+\), but steer was not confirmed: .*Do not resend automatically/
                 )
+                await expect(submission).rejects.toMatchObject({
+                    accepted: { sessionId, localId: (http.post.mock.calls[1]![1] as { localId: string }).localId }
+                })
             } else {
                 expect((await pingPeer({ ...options, deliveryMode })).delivery).toBe('accepted')
             }

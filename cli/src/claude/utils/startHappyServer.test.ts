@@ -1779,13 +1779,13 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         client = null
         await call
         expect(forward).not.toHaveBeenCalled()
-        if (tool === 'spawn_peer') {
-            await vi.waitFor(() => expect(sessionClient.sendAgentMessage).toHaveBeenCalledWith({
-                type: 'message', message: expect.stringMatching(/\/sessions\/peer-id\).*was delivered/)
-            }))
-        } else {
-            expect(sessionClient.sendAgentMessage).not.toHaveBeenCalled()
-        }
+        await vi.waitFor(() => expect(sessionClient.sendAgentMessage).toHaveBeenCalledOnce())
+        expect(sessionClient.sendAgentMessage).toHaveBeenCalledWith({
+            type: 'message',
+            message: expect.stringMatching(tool === 'spawn_peer'
+                ? /\/sessions\/peer-id\).*was delivered/
+                : /accepted.*msg-id.*\/sessions\/peer-id\)/i)
+        })
     })
 
     it('aborts pending approval and skips tool execution when the HTTP caller disconnects mid-approval', async () => {
