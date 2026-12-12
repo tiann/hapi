@@ -427,3 +427,19 @@ P1-P4 让内容跑通;§8 让壳长得像桌面。
   - **SessionStatusPanel**:subagents section 条件 `|| subagentDigest!==null`,内部加摘要行 "N running · M ended · K child sessions"。
 - **steer test 挂起修复**(Chain-1 guard 副作用):launcher cleanup() 新增 waitTurnIdleForCleanup(Chain-1 guard,2026-12-12 interruption forensics)→ steer test mock `isTurnActive=(endTurn!==null)`,prompt resolve 后 endTurn 仍非 null → cleanup 每 test 等 120s(5 个 steer test 全 5s timeout 挂起)。修复:mock prompt resolve 后置 `harness.endTurn = null`(turn 真结束)。
 - 验证:steer **33/33** ✓、sessionStatus **6/6** ✓(F4 digest 携带 test)、Panel fixture 修(subagentDigest:null)、web tsc 0 ✓、cli tsc 0 ✓。
+
+### 9.9 F4 E2E 终验:作者会话 probe 结构性自锁 → 专用 fresh 会话通过(2026-12-12 16:5x-17:2x)
+
+**authoring-session probe 三连挂(不可行定案)**:
+- probe3(16:54)/probe4(16:58)打 hub 3a978c6a(tag `zcode-resume:sess_18054d6e`):runner 与作者桌面共享同一原生会话(attach 设计 = resident desktop session)。probe own-turn **排队在作者活动 turn 之后**——MessageQueue2 16:58:49 收批后 `backend.prompt` 不返回,turnDone=0 持续 25min+,hub maxseq 以 ~2.75/s 爬升(46600→49075)全为作者 turn 事件经 mirror 反映。
+- 且该会话已 ~1.05M tokens > strata 1,048,576 窗口:probe3 模型调用连续 `litellm.BadRequestError: request exceeds the context window`(1070995→1050175 auto-compaction 收敛不破窗),app-server 不发 turn_failed → post-turn finally(launcher:529-547)不执行 → recordSubagentDigest(:544)不触发。
+- 定案:**对作者会话的 own-turn E2E probe 结构性自锁,永远改打专用会话**。
+
+**通过路径(零新建逻辑,两处 sed)**:
+- 复制 `~/.local/bin/zcode-attach.mjs` → `/tmp/p6probe/zcode-attach-fresh4.mjs`:① spawn 参数去 `'--resume', RESUME_ID`(fresh native 会话路径,F1 tag=undefined→randomUUID 新 hub 会话);② CMD/TRANSCRIPT/STATUS 换 `cmd-fresh4.txt` / `fresh4-…`(隔离主 runner 的 300ms 控制通道,防 race)。
+- 独立 runner(pid 141988)→ 新 hub 会话 **4638d9d1-771c-4b07-bbb1-8cbbc617fc6a**(存 fresh4-sid.txt)→ probe_f4.js sed 换 session id → probe5 POST → own-turn ~5min 完成 → **hub seq 524 `subagents_updated` keys=thread_id,running,ended,childSessionIds running:0 ended:1 childSessionIds:["sess_subagent_agent_b9e9bec0-…"]**(真实非空:probe turn 期间模型自行 spawn 了一个子代理)。
+- **F4 全链 E2E ✓**:own-turn → finally recordSubagentDigest → getSubagents(`session/subagents` RPC)→ diff-gate(首次 "0|1|sess_…"≠null)→ sendAgentMessage → hub 入库。
+
+**行为教训(assistant 自身,可复用)**:等待后台条件**禁止 turn 内轮询空转**——本次 17:0x 出现 ~35 轮 "Yield" echo 空转:每次响应都带工具调用 → 工具结果即刻恢复会话 → turn 从未真正结束 → "yield" 语义落空,须用户手动中断。规则:①后台条件用脱离式 watcher(run_in_background until-loop)+ 完成通知唤醒;②当前 turn 以纯文本结束(无工具调用)才是真 yield;③probe 类验证与作者 turn 状态解耦(专用会话),不存在 yield-工作两难。
+
+**环境余留**:主 runner(pid 32602)own-turn 队列被 probe4 挂起(mirror loop 不受影响)→ 重启清除;fresh probe runner 已停,hub 会话 4638d9d1 + seq 524 留作验证工件。
