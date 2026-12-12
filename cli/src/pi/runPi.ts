@@ -446,6 +446,7 @@ export async function runPi(opts: {
     let historyPumpDeferred = false;
     let agentLifecycleStarted = false;
     let nextOutboundSequence = 0;
+    let turnEndPending = false;
 
     const setPromptCommandInFlight = (value: boolean): void => {
         promptCommandInFlight = value;
@@ -483,22 +484,8 @@ export async function runPi(opts: {
         setPromptCommandInFlight(false);
         activePromptLocalId = undefined;
         agentLifecycleStarted = false;
-        pumpPromptQueueOrPostReady();
-    };
-
-    // Like the other launchers, post `ready` once a turn ends with nothing left
-    // to run: caller-side peer replies (`waitForReply`) wait for it.
-    const pumpPromptQueueOrPostReady = (): void => {
+        turnEndPending = true;
         pumpPromptQueue();
-        if (
-            cleanupInitiated
-            || promptCommandInFlight
-            || piSpecialCommandInFlight
-            || abortInFlight
-            || promptQueue.size > 0
-            || steerDispatcher?.hasPending
-        ) return;
-        piSession.sendSessionEvent({ type: 'ready' });
     };
 
     const createAbortGuard = (deadlineAt: number): { guard: ActiveAbortGuard; promise: Promise<void> } => {
@@ -537,7 +524,32 @@ export async function runPi(opts: {
         return { guard, promise };
     };
 
+    // Like the other launchers, post `ready` once a turn has ended and nothing
+    // is left to run: caller-side peer replies (`waitForReply`) wait for it.
+    // Every pump rechecks, so work that outlived the turn (a queued built-in
+    // command, a preparing attachment, a pending steer) defers it, not drops it.
+    const postReadyIfIdle = (): void => {
+        if (
+            !turnEndPending
+            || cleanupInitiated
+            || promptCommandInFlight
+            || piSpecialCommandInFlight
+            || abortInFlight
+            || piSession.piIsStreaming
+            || promptQueue.size > 0
+            || preparingLocalIds.size > 0
+            || steerDispatcher?.hasPending
+        ) return;
+        turnEndPending = false;
+        piSession.sendSessionEvent({ type: 'ready' });
+    };
+
     const pumpPromptQueue = (): void => {
+        dispatchNextPrompt();
+        postReadyIfIdle();
+    };
+
+    const dispatchNextPrompt = (): void => {
         if (cleanupInitiated) return;
         if (piSession.isHistoryTransactionActive) {
             if (!historyPumpDeferred) {
@@ -1246,6 +1258,7 @@ export async function runPi(opts: {
             // preparation failure) lands here. A stale entry could misroute a
             // later reuse of the same localId.
             if (localId) steerPendingWhilePreparing.delete(localId);
+            postReadyIfIdle();
         });
     });
 
@@ -1445,7 +1458,9 @@ export async function runPi(opts: {
             if (!streamingInvalidatedUnderLock) piSession.updateThinkingState(false);
             setPromptCommandInFlight(false);
             abortInFlight = false;
-            pumpPromptQueueOrPostReady();
+            // An abort with nothing running ends no turn.
+            if (hadNativeWork) turnEndPending = true;
+            pumpPromptQueue();
             return result;
         }).finally(() => { abortPromise = null; });
         return await abortPromise;
