@@ -121,11 +121,16 @@ describe('resolvePeerSpawnConfig', () => {
         expect(resolvePeerSpawnConfig({ agent: 'pi' }).permissionMode).toBe('default')
         expect(resolvePeerSpawnConfig({ agent: 'pi' }, mergePeerSpawnDefaults({ agent: 'codex', permissionMode: 'yolo' })).permissionMode).toBe('default')
         expect(resolvePeerSpawnConfig({}, mergePeerSpawnDefaults({ agent: 'pi' })).permissionMode).toBe('default')
-        expect(resolvePeerSpawnConfig({}, mergePeerSpawnDefaults({ agent: 'pi', permissionMode: 'yolo' })).permissionMode).toBe('yolo')
+        // A saved Pi + yolo record (e.g. left by switching the default agent on the base version) stays default.
+        expect(mergePeerSpawnDefaults({ agent: 'pi', permissionMode: 'yolo' }).permissionMode).toBe('default')
+        expect(resolvePeerSpawnConfig({}, { agent: 'pi', permissionMode: 'yolo' }).permissionMode).toBe('default')
+        // Pi's yolo does not cross to another agent either.
+        expect(resolvePeerSpawnConfig({ agent: 'codex' }, { agent: 'pi', permissionMode: 'yolo' }).permissionMode).toBe('default')
         expect(resolvePeerSpawnConfig({ agent: 'pi', permissionMode: 'yolo' }, mergePeerSpawnDefaults(null)).permissionMode).toBe('yolo')
         expect(resolvePermissionModeForFlavor('bypassPermissions', 'pi')).toBe('default')
         expect(resolvePermissionModeForAgentSwitch('yolo', 'codex', 'pi')).toBe('default')
-        expect(resolvePermissionModeForAgentSwitch('yolo', 'pi', 'pi')).toBe('yolo')
+        expect(resolvePermissionModeForAgentSwitch('yolo', 'pi', 'pi')).toBe('default')
+        expect(resolvePermissionModeForAgentSwitch('yolo', 'pi', 'codex')).toBe('default')
         expect(resolvePermissionModeForAgentSwitch('bypassPermissions', 'claude', 'codex')).toBe('yolo')
     })
 

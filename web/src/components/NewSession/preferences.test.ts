@@ -100,7 +100,8 @@ describe('NewSession preferences', () => {
         expect(resolvePreferredLaunchSettings('pi', null, 'yolo').permissionMode).toBe('default')
         expect(resolvePreferredLaunchSettings('pi', null, 'bypassPermissions').permissionMode).toBe('default')
         expect(resolvePreferredLaunchSettings('pi', null, 'yolo', 'codex').permissionMode).toBe('default')
-        expect(resolvePreferredLaunchSettings('pi', null, 'yolo', 'pi').permissionMode).toBe('yolo')
+        expect(resolvePreferredLaunchSettings('pi', null, 'yolo', 'pi').permissionMode).toBe('default')
+        expect(resolvePreferredLaunchSettings('codex', null, 'yolo', 'pi').permissionMode).toBe('default')
         expect(resolvePreferredLaunchSettings('dsh', null, 'yolo').permissionMode).toBeUndefined()
     })
 

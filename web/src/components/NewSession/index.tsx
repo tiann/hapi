@@ -2137,7 +2137,8 @@ export function NewSession(props: {
                 const result = await props.api.importPiSessions({
                     sessionIds: [selectedPiImportSession.id],
                     cwd: selectedPiImportSession.cwd ?? trimmedDirectory,
-                    machineId: piImport.machineId ?? machineId
+                    machineId: piImport.machineId ?? machineId,
+                    permissionMode: nativePermissionMode
                 })
                 const imported = result.results.find((item) => item.piSessionId === selectedPiImportSession.id)
                 if (imported?.error) {
