@@ -257,6 +257,102 @@ describe('SessionCache answered request inputs', () => {
         }
     })
 
+    it('releases a retained input index when an inactive refresh has no copied inputs', () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('index-inactive-without-inputs', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        store.messages.addMessage(stored.id, claudeCall('call-inactive', question))
+        store.messages.getToolCallInputIndex(stored.id)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+            expect(cache.refreshSession(stored.id, { deferInputCompaction: true })?.active).toBe(false)
+
+            store.messages.getToolCallInputIndex(stored.id)
+
+            expect(transcriptReads).toHaveBeenCalledTimes(1)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it('releases the input index after a merge compacts the last copied input into an inactive target', async () => {
+        const store = new Store(':memory:')
+        const source = store.sessions.getOrCreateSession('index-merge-source', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const target = store.sessions.getOrCreateSession('index-merge-target', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        store.messages.addMessage(source.id, claudeCall('call-merged', question))
+        const db = (store as unknown as { db: RawDb }).db
+        db.run(
+            'UPDATE sessions SET agent_state = ? WHERE id = ?',
+            JSON.stringify({
+                requests: {},
+                completedRequests: {
+                    'call-merged': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }),
+            source.id
+        )
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        try {
+            await cache.mergeSessionHistory(source.id, target.id, 'default')
+
+            expect(store.sessions.getSession(target.id)?.active).toBe(false)
+            expect(cache.getSession(target.id)?.active).toBe(false)
+            expect(store.sessions.getSession(target.id)?.agentState).toMatchObject({
+                completedRequests: { 'call-merged': { arguments: null } }
+            })
+            const readsAfterMerge = transcriptReads.mock.calls.length
+            store.messages.getToolCallInputIndex(target.id)
+            expect(transcriptReads).toHaveBeenCalledTimes(readsAfterMerge + 1)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
+    it('reads the target transcript once across successive completions in a cache-active session', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        const target = cache.getOrCreateSession('index-cache-active-target', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        cache.markSessionActive(target.id)
+        expect(cache.getSession(target.id)?.active).toBe(true)
+        expect(store.sessions.getSession(target.id)?.active).toBe(false)
+        const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+        const targetTranscriptReads = () => transcriptReads.mock.calls.filter(([, sessionId]) => sessionId === target.id).length
+        const completedRequests: Record<string, unknown> = {}
+        try {
+            for (let step = 0; step < 3; step += 1) {
+                const callId = `call-cache-${step}`
+                const requestId = `request-cache-${step}`
+                const question = { questions: [{ question: `Pick ${step}`, options: [{ label: 'A' }] }] }
+                store.messages.addMessage(target.id, claudeCall(callId, question))
+                completedRequests[requestId] = {
+                    tool: 'AskUserQuestion', toolCallId: callId, arguments: question,
+                    createdAt: step * 2 + 1, completedAt: step * 2 + 2, status: 'approved'
+                }
+                const written = store.sessions.updateSessionAgentState(target.id, {
+                    requests: {}, completedRequests
+                }, store.sessions.getSession(target.id)?.agentStateVersion ?? 0, 'default')
+                expect(written.result).toBe('success')
+                expect(store.sessions.getSession(target.id)?.agentState).toMatchObject({
+                    completedRequests: { [requestId]: { arguments: null } }
+                })
+                cache.refreshSession(target.id)
+                expect(cache.getSession(target.id)?.active).toBe(true)
+            }
+
+            expect(targetTranscriptReads()).toBe(1)
+            store.messages.getToolCallInputIndex(target.id)
+            expect(targetTranscriptReads()).toBe(1)
+        } finally {
+            transcriptReads.mockRestore()
+            store.close()
+        }
+    })
+
     it('serves every copied input of a legacy agy session that has no matching call', () => {
         const store = new Store(':memory:')
         const stored = store.sessions.getOrCreateSession('legacy-answered-agy', { path: '/tmp', host: 'h', flavor: 'agy' }, null, 'default')

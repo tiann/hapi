@@ -9,7 +9,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
-import { copiedInputNeedsVerification, evictToolCallInputIndex, getToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
+import { copiedInputNeedsVerification, evictToolCallInputIndex, getToolCallInputIndex, invalidateToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
 export const EMPTY_CALL_INDEX: ToolCallInputIndex = new Map()
@@ -385,9 +385,10 @@ export function getOrCreateSession(
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
     // Entries supplied with the row are new to it: clear a copied input only
     // when the transcript already proves it duplicated.
-    const compactedAgentState = agentState === null || agentState === undefined
-        ? null
-        : compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id))
+    const shouldVerifyCopiedInputs = hasCopiedInputs(agentState)
+    const compactedAgentState = shouldVerifyCopiedInputs
+        ? compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id))
+        : agentState ?? null
     const agentStateJson = compactedAgentState === null ? null : JSON.stringify(compactedAgentState)
 
     prepareCached(db, `
@@ -430,6 +431,7 @@ export function getOrCreateSession(
     if (!row) {
         throw new Error('Failed to create session')
     }
+    if (shouldVerifyCopiedInputs) invalidateToolCallInputIndex(db, id)
     return row
 }
 
@@ -533,9 +535,10 @@ export function adoptPreallocatedSession(
         // preallocation paths create it with null), so every supplied entry
         // is new to the row: clear a copied input only when the transcript
         // already proves it duplicated.
-        const compactedAgentState = agentState === null || agentState === undefined
-            ? null
-            : compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id))
+        const shouldVerifyCopiedInputs = hasCopiedInputs(agentState)
+        const compactedAgentState = shouldVerifyCopiedInputs
+            ? compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id))
+            : agentState ?? null
         const agentStateJson = compactedAgentState === null ? null : JSON.stringify(compactedAgentState)
         const stubTag = machineSpawnPreallocTag(id)
 
@@ -574,6 +577,7 @@ export function adoptPreallocatedSession(
         if (!updated) {
             throw new Error('Failed to adopt preallocated session')
         }
+        if (shouldVerifyCopiedInputs) invalidateToolCallInputIndex(db, id)
         return updated
     })()
 }

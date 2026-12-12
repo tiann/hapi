@@ -514,7 +514,7 @@ export class SessionCache {
                     ? this.store.messages.getToolCallInputIndex(sessionId)
                     : EMPTY_CALL_INDEX
             ))
-            if (shouldVerifyCopiedInputs && !(existing?.active ?? stored.active)) {
+            if (!(existing?.active ?? stored.active)) {
                 this.store.messages.releaseToolCallInputIndex(sessionId)
             }
             return parsed.success ? parsed.data : null

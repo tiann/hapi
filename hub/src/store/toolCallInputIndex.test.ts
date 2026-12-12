@@ -297,6 +297,90 @@ describe('tool call input index', () => {
         }
     })
 
+    for (const kind of ['creation', 'adoption'] as const) {
+        it(`releases an input index built by session ${kind}`, () => {
+            const store = new Store(':memory:')
+            const id = `index-inactive-${kind}`
+            const input = { command: `echo ${kind}` }
+            if (kind === 'adoption') {
+                store.sessions.getOrCreateSession(
+                    `machine-spawn:${id}`, { path: '/tmp' }, null, 'default',
+                    undefined, undefined, undefined, id
+                )
+                store.messages.addMessage(id, acpCall('call-write', input))
+                store.messages.releaseToolCallInputIndex(id)
+            }
+            const agentState = {
+                requests: {},
+                completedRequests: {
+                    'request-write': {
+                        tool: 'shell', toolCallId: 'call-write', arguments: input,
+                        createdAt: 1, completedAt: 2, status: 'approved'
+                    }
+                }
+            }
+            const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+            try {
+                const written = kind === 'creation'
+                    ? store.sessions.getOrCreateSession(
+                        'index-create-with-input', { path: '/tmp' }, agentState, 'default',
+                        undefined, undefined, undefined, id
+                    )
+                    : store.sessions.adoptPreallocatedSession(
+                        id, 'index-adopt-with-input', { path: '/tmp' }, agentState, 'default'
+                    )
+                expect(written.id).toBe(id)
+                expect(transcriptReads).toHaveBeenCalledTimes(1)
+
+                store.messages.getToolCallInputIndex(id)
+
+                expect(transcriptReads).toHaveBeenCalledTimes(2)
+            } finally {
+                transcriptReads.mockRestore()
+                store.close()
+            }
+        })
+
+        it(`does not build an input index during ${kind} without copied inputs`, () => {
+            const store = new Store(':memory:')
+            const id = `index-no-copies-${kind}`
+            if (kind === 'adoption') {
+                store.sessions.getOrCreateSession(
+                    `machine-spawn:${id}`, { path: '/tmp' }, null, 'default',
+                    undefined, undefined, undefined, id
+                )
+                store.messages.releaseToolCallInputIndex(id)
+            }
+            const agentState = {
+                requests: {},
+                completedRequests: {
+                    'request-compacted': {
+                        tool: 'shell', toolCallId: 'call-write', arguments: null,
+                        createdAt: 1, completedAt: 2, status: 'approved'
+                    }
+                }
+            }
+            const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+            try {
+                if (kind === 'creation') {
+                    store.sessions.getOrCreateSession(
+                        'index-create-without-copies', { path: '/tmp' }, agentState, 'default',
+                        undefined, undefined, undefined, id
+                    )
+                } else {
+                    store.sessions.adoptPreallocatedSession(
+                        id, 'index-adopt-without-copies', { path: '/tmp' }, agentState, 'default'
+                    )
+                }
+
+                expect(transcriptReads).toHaveBeenCalledTimes(0)
+            } finally {
+                transcriptReads.mockRestore()
+                store.close()
+            }
+        })
+    }
+
     it('does not reuse a deleted session\'s cached index when a session is recreated with the same head and epoch', () => {
         const store = new Store(':memory:')
         const question = { questions: [{ question: 'Pick one' }] }
