@@ -17,6 +17,7 @@ export type HermesMode = {
      * - string: concrete model id (e.g. `openrouter:anthropic/claude-sonnet-4`)
      */
     model?: string | null
+    modelRevision?: number
     imageAttachments?: HermesImageAttachment[]
 }
 

@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest'
+import { RPC_METHODS } from '@hapi/protocol'
 import type { UserMessage } from '@/api/types'
 import { bootstrapSession } from '@/agent/sessionFactory'
 import { runHermes } from './runHermes'
@@ -14,20 +15,26 @@ vi.mock('@/agent/runnerLifecycle', () => ({
         cleanupAndExit: stopKeepAlive
     })
 }))
-const turns: string[] = []
+const launch = vi.fn<(session: HermesSession, options: {
+    onModelRollback: (model: string | null, revision?: number) => void
+}) => Promise<void>>()
 vi.mock('./hermesRemoteLauncher', () => ({
     HermesRemoteLauncher: class {
-        constructor(private readonly session: HermesSession) {}
+        constructor(private readonly session: HermesSession, private readonly options: Parameters<typeof launch>[1]) {}
         async launch() {
-            while (this.session.queue.size()) {
-                const batch = await this.session.queue.waitForMessagesAndGetAsString()
-                if (batch) turns.push(batch.message)
-            }
+            await launch(this.session, this.options)
         }
     }
 }))
 
 it('keeps slash commands and their local IDs separate between ordinary Hermes turns', async () => {
+    const turns: string[] = []
+    launch.mockImplementationOnce(async session => {
+        while (session.queue.size()) {
+            const batch = await session.queue.waitForMessagesAndGetAsString()
+            if (batch) turns.push(batch.message)
+        }
+    })
     const consumed = vi.fn()
     const client = {
         keepAlive: vi.fn(),
@@ -44,4 +51,37 @@ it('keeps slash commands and their local IDs separate between ordinary Hermes tu
     await runHermes()
     expect(turns).toEqual(['first\nsecond', '/version', 'next'])
     expect(consumed.mock.calls).toEqual([[['first', 'second']], [['/version']], [['next']]])
+})
+
+it('ignores a stale model rollback while still rolling back the current selection', async () => {
+    let enqueue!: (message: UserMessage, localId: string) => void
+    let setConfig!: (config: { model: string }) => Promise<unknown>
+    const client = {
+        keepAlive: vi.fn(),
+        emitMessagesConsumed: vi.fn(),
+        rpcHandlerManager: {
+            registerHandler(method: string, handler: typeof setConfig) {
+                if (method === RPC_METHODS.SetSessionConfig) setConfig = handler
+            }
+        },
+        onCancelQueuedMessage: vi.fn(),
+        onUserMessage(handler: typeof enqueue) { enqueue = handler }
+    }
+    vi.mocked(bootstrapSession).mockResolvedValue({ session: client, sessionInfo: {} } as never)
+    launch.mockImplementationOnce(async (session, options) => {
+        const next = async (text: string) => {
+            enqueue({ role: 'user', content: { type: 'text', text } }, text)
+            return (await session.queue.waitForMessagesAndGetAsString())!.mode
+        }
+        await setConfig({ model: 'first' })
+        const first = await next('one')
+        await setConfig({ model: 'second' })
+        options.onModelRollback('fallback', first.modelRevision)
+        expect(session.getModel()).toBe('second')
+        const second = await next('two')
+        expect(second.model).toBe('second')
+        options.onModelRollback('fallback', second.modelRevision)
+        expect(session.getModel()).toBe('fallback')
+    })
+    await runHermes()
 })

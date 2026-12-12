@@ -54,6 +54,7 @@ export async function runHermes(opts: {
     const sessionRef: { current: HermesSession | null } = { current: null }
     let currentPermissionMode: HermesPermissionMode = initialPermissionMode
     let currentModel: string | null | undefined = opts.model
+    let modelRevision = 0
 
     const syncSessionMode = () => {
         const active = sessionRef.current
@@ -67,6 +68,7 @@ export async function runHermes(opts: {
         const text = formatHermesUserMessage(message.content.text, message.content.attachments)
         const mode = {
             ...hermesModeForPreference(currentPermissionMode, currentModel),
+            modelRevision,
             ...hermesImageAttachmentsFor(message.content.attachments)
         }
         if (text.trimStart().startsWith('/')) {
@@ -85,7 +87,10 @@ export async function runHermes(opts: {
         effortMode: 'ignore',
         onApply: (config) => {
             if (config.permissionMode !== undefined) currentPermissionMode = config.permissionMode
-            if (config.model !== undefined) currentModel = config.model
+            if (config.model !== undefined) {
+                currentModel = config.model
+                modelRevision++
+            }
         },
         onAfterApply: syncSessionMode
     })
@@ -114,11 +119,13 @@ export async function runHermes(opts: {
     })
     const launcher = new HermesRemoteLauncher(hermesSession, {
         model: opts.model,
-        onModelRollback: (model) => {
+        onModelRollback: (model, revision) => {
+            if (modelRevision !== revision) return
             currentModel = model ?? undefined
             syncSessionMode()
         },
         onConfigDiscovered: (model) => {
+            if (modelRevision !== 0) return
             currentModel = model ?? undefined
             syncSessionMode()
         }

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol'
+import { getBuiltinSlashCommands } from '@hapi/protocol/slashCommands'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { hashObject } from '@/utils/deterministicJson'
 import { AcpEmptyLoadResultError, AcpSdkBackend } from '@/agent/backends/acp'
@@ -183,6 +184,7 @@ describe('HermesRemoteLauncher', () => {
             currentModelId: 'openrouter:anthropic/claude-sonnet-4'
         })
 
+        session.setPermissionMode('yolo')
         session.queue.push('hi hermes', {
             permissionMode: 'yolo',
             model: 'openrouter:openai/gpt-5'
@@ -209,6 +211,63 @@ describe('HermesRemoteLauncher', () => {
         await expect(new HermesRemoteLauncher(session as unknown as HermesSession).launch()).rejects.toThrow('session/load timed out')
         expect(backend.newSession).not.toHaveBeenCalled()
         expect(session.sessionId).toBe('old-id')
+    })
+
+    it('omits steer from both the fallback and negotiated Hermes commands', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        try {
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+            backendMockState.instances[0].emitCommands('hermes-new-1', [{ name: 'steer' }, { name: 'live' }])
+            const result = await session.getRpcHandler(RPC_METHODS.ListSlashCommands)!() as { commands: { name: string }[] }
+            expect(result.commands.map(command => command.name)).toContain('live')
+            expect(result.commands.map(command => command.name)).not.toContain('steer')
+            expect(getBuiltinSlashCommands('hermes').map(command => command.name)).not.toContain('steer')
+            const update = session.client.updateMetadata.mock.calls.at(-1)![0]
+            expect(update({}).slashCommands).toEqual(['live'])
+        } finally {
+            await session.kill()
+            await running
+        }
+    })
+
+    it('uses the current permissions for a turn queued before a downgrade', async () => {
+        const session = createFakeSession({ permissionMode: 'yolo' })
+        session.queue.push('queued', { permissionMode: 'yolo' }, 'queued')
+        session.setPermissionMode('default')
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        try {
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['queued']))
+            const backend = backendMockState.instances[0]
+            expect(backend.setMode.mock.calls).toEqual([['hermes-new-1', 'default']])
+        } finally {
+            await session.kill()
+            await running
+        }
+    })
+
+    it('rechecks a downgrade at dispatch without losing or duplicating the queued prompt', async () => {
+        const session = createFakeSession({ permissionMode: 'yolo' })
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        try {
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+            const backend = backendMockState.instances[0]
+            const sentModes: unknown[] = []
+            backend.prompt.mockImplementation(async (_id, _content, _update, options) => {
+                session.setPermissionMode('default')
+                if (!options?.shouldSend?.()) return false
+                sentModes.push(backend.setMode.mock.lastCall)
+                options.timing?.onSent?.()
+                return true
+            })
+            session.queue.push('queued', { permissionMode: 'yolo' }, 'queued')
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['queued']))
+            expect(sentModes).toEqual([['hermes-new-1', 'default']])
+            expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
+        } finally {
+            await session.kill()
+            await running
+        }
     })
 
     it('holds the queued turn until Hermes accepts the downgrade from yolo', async () => {
@@ -253,6 +312,30 @@ describe('HermesRemoteLauncher', () => {
             expect(recovered.prompt).toHaveBeenCalledOnce()
             expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce()
         } finally {
+            await session.kill()
+            await running
+        }
+    })
+
+    it('settles a turn stopped during a model switch and dispatches only the next turn', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        const switching = Promise.withResolvers<void>()
+        try {
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+            const backend = backendMockState.instances[0]
+            backend.setModel.mockReturnValueOnce(switching.promise)
+            session.queue.push('stop me', { permissionMode: 'default', model: 'new' }, 'stopped')
+            await vi.waitFor(() => expect(backend.setModel).toHaveBeenCalledOnce())
+            session.queue.push('later', { permissionMode: 'default', model: 'new' }, 'later')
+            await session.getRpcHandler(RPC_METHODS.Abort)!()
+            switching.resolve()
+            await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalled())
+            expect(backend.prompt.mock.calls.map(call => call[1])).toEqual([[{ type: 'text', text: 'later' }]])
+            expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['stopped'])
+            expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['later'])
+        } finally {
+            switching.resolve()
             await session.kill()
             await running
         }

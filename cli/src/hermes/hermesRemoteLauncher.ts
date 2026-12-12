@@ -68,7 +68,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         private readonly session: HermesSession,
         private readonly opts: {
             model?: string
-            onModelRollback?: (model: string | null) => void
+            onModelRollback?: (model: string | null, revision: number) => void
             onConfigDiscovered?: (model: string | null) => void
         } = {}
     ) {
@@ -151,10 +151,11 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
 
     private recordAvailableCommands(commands: AcpAvailableCommand[]): void {
         this.hasReceivedAvailableCommands = true
-        this.cachedAvailableCommands = commands.map((command) => ({ ...command }))
+        const supported = commands.filter(command => command.name.toLowerCase() !== 'steer')
+        this.cachedAvailableCommands = supported.map((command) => ({ ...command }))
         this.session.client.updateMetadata((metadata) => ({
             ...metadata,
-            slashCommands: commands.map((command) => command.name)
+            slashCommands: supported.map((command) => command.name)
         }))
         for (const resolve of this.availableCommandsWaiters.splice(0)) {
             resolve()
@@ -331,7 +332,8 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         backend: AcpSdkBackend,
         acpSessionId: string,
         targetModel: string,
-        fallbackModel: string | null
+        fallbackModel: string | null,
+        revision = 0
     ): Promise<string | null> {
         try {
             await backend.setModel(acpSessionId, targetModel, { flavor: 'hermes' })
@@ -345,7 +347,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     ? `Failed to switch Hermes model to ${targetModel}. Continuing with ${fallbackModel}.`
                     : `Failed to switch Hermes model to ${targetModel}.`
             })
-            this.opts.onModelRollback?.(fallbackModel)
+            this.opts.onModelRollback?.(fallbackModel, revision)
             return fallbackModel
         }
     }
@@ -425,6 +427,10 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             session.sendSessionEvent({ type: 'ready' })
         }
 
+        const requestedPermissionMode = (): HermesPermissionMode => {
+            const mode = session.getPermissionMode()
+            return mode === 'yolo' || mode === 'acceptEdits' ? mode : 'default'
+        }
         let retryDelayMs = 0
         while (!this.shouldExit) {
             await this.waitForAbortBarrier()
@@ -444,18 +450,20 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
 
             const generationAtDequeue = this.abortGeneration
             const canSend = () => !this.shouldExit && !waitSignal.aborted && generationAtDequeue === this.abortGeneration
-            let preparing = true
+            let retry = false
+            let dispatched = false
 
             try {
                 if (!canSend()) continue
                 let operation = 'reconnect'
+                let mode: HermesPermissionMode
                 try {
                     if (!this.backend || !this.acpSessionId || !this.backend.isTransportAlive()) {
                         await this.respawnBackend()
                         if (!canSend()) continue
                     }
                     if (!this.backend || !this.acpSessionId) throw new Error('Hermes session is not available')
-                    const mode = batch.mode.permissionMode
+                    mode = requestedPermissionMode()
                     if (mode !== this.currentBackendPermissionMode) {
                         operation = `switch to ${mode}`
                         this.currentBackendPermissionMode = null
@@ -472,6 +480,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                         messageBuffer.addMessage(message, 'status')
                     }
                     retryDelayMs = retryDelayMs === 0 ? 1000 : Math.min(retryDelayMs * 2, 30_000)
+                    retry = true
                     continue
                 }
 
@@ -485,7 +494,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     : batch.mode.model
                 if (targetModel && targetModel !== this.currentBackendModel) {
                     const previousModel = this.currentBackendModel
-                    const effectiveModel = await this.applyModelSwitch(backend, acpSessionId, targetModel, previousModel)
+                    const effectiveModel = await this.applyModelSwitch(backend, acpSessionId, targetModel, previousModel, batch.mode.modelRevision)
                     batch.mode.model = effectiveModel
                     if (!canSend()) continue
                 }
@@ -503,25 +512,24 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     }
                 )
                 if (!canSend()) continue
-                preparing = false
-                let dispatched = false
                 session.onThinkingChange(true)
 
                 try {
                     const sent = await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                         this.handleAgentMessage(message)
                     }, {
-                        shouldSend: canSend,
+                        shouldSend: () => canSend() && requestedPermissionMode() === mode,
                         timing: {
                             onSent: () => {
                                 dispatched = true
-                                if (canSend()) this.activePermissionMode = batch.mode.permissionMode
+                                if (canSend()) this.activePermissionMode = mode
                                 session.queue.commitBatch(batch)
                                 messageBuffer.addMessage(batch.message, 'user')
                             }
                         }
                     })
                     if (sent) void backend.refreshSessionInfo(acpSessionId, session.path)
+                    else retry = canSend()
                 } catch (error) {
                     if (this.shouldExit) break
                     const errorMessage = error instanceof Error ? error.message : String(error)
@@ -539,22 +547,22 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     messageBuffer.addMessage(`Hermes prompt failed: ${errorMessage}`, 'status')
                 } finally {
                     this.activePermissionMode = 'default'
-                    if (!dispatched) {
+                    session.onThinkingChange(false)
+                    await this.permissionHandler?.cancelAll('Prompt finished')
+                    if (!retry && session.queue.size() === 0 && !this.shouldExit) {
+                        sendReady()
+                    }
+                }
+            } finally {
+                if (!dispatched) {
+                    if (retry && canSend() && !session.queue.isClosed()) {
+                        session.queue.unshiftBatch(batch)
+                    } else {
                         session.queue.releaseBatch(batch)
                         if (!this.shouldExit) {
                             session.client.emitSteerIndeterminate(batch.items.flatMap(item => item.localId ? [item.localId] : []))
                         }
                     }
-                    session.onThinkingChange(false)
-                    await this.permissionHandler?.cancelAll('Prompt finished')
-                    if (session.queue.size() === 0 && !this.shouldExit) {
-                        sendReady()
-                    }
-                }
-            } finally {
-                if (preparing) {
-                    if (this.shouldExit || session.queue.isClosed()) session.queue.releaseBatch(batch)
-                    else session.queue.unshiftBatch(batch)
                 }
             }
         }
