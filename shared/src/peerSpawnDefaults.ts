@@ -46,7 +46,6 @@ export const STOCK_PEER_SPAWN_DEFAULTS: ResolvedPeerSpawnDefaults = {
     }
 }
 
-
 const YOLO_EQUIVALENTS: readonly PermissionMode[] = [
     'yolo',
     'always-proceed',
@@ -65,7 +64,7 @@ export function resolvePermissionModeForFlavor(
     // Remap any auto-approval equivalent onto a launchable mode for the target
     // flavor — hub GET returns already-resolved Claude bypassPermissions, and
     // Kimi safe-yolo must not inherit onto Codex (launch catalog excludes it).
-    if (flavor !== 'pi' && (mode === 'safe-yolo' || (YOLO_EQUIVALENTS as readonly PermissionMode[]).includes(mode))) {
+    if (mode === 'safe-yolo' || (YOLO_EQUIVALENTS as readonly PermissionMode[]).includes(mode)) {
         const equivalent = YOLO_EQUIVALENTS.find((candidate) =>
             launchModes.includes(candidate)
         )
@@ -74,7 +73,7 @@ export function resolvePermissionModeForFlavor(
         }
     }
     if (launchModes.length === 0) {
-        // DSH: caller must omit permissionMode on the wire.
+        // Pi/DSH: caller must omit permissionMode on the wire.
         return 'default'
     }
     if (flavor === 'agy' && launchModes.includes('request-review')) {
@@ -84,21 +83,6 @@ export function resolvePermissionModeForFlavor(
         return 'default'
     }
     return launchModes[0]!
-}
-
-/**
- * Carry a permission mode chosen for `sourceAgent` over to `targetAgent`.
- * Pi's yolo only turns off its HAPI peer-tool confirmation (#2901), so modes
- * never cross the Pi boundary in either direction, and hub/stock defaults never
- * enable it: Pi yolo is chosen per session (New Session, spawn, live switch).
- */
-export function resolvePermissionModeForAgentSwitch(
-    mode: PermissionMode,
-    sourceAgent: AgentFlavor | undefined,
-    targetAgent: AgentFlavor
-): PermissionMode {
-    if (targetAgent === 'pi' || sourceAgent === 'pi') return resolvePermissionModeForFlavor('default', targetAgent)
-    return resolvePermissionModeForFlavor(mode, targetAgent)
 }
 
 export function mergePeerSpawnDefaults(
@@ -119,7 +103,7 @@ export function mergePeerSpawnDefaults(
     const rawPermissionMode = stored?.permissionMode ?? STOCK_PEER_SPAWN_DEFAULTS.permissionMode
     return {
         agent,
-        permissionMode: resolvePermissionModeForAgentSwitch(rawPermissionMode, agent, agent),
+        permissionMode: resolvePermissionModeForFlavor(rawPermissionMode, agent),
         models
     }
 }
@@ -148,13 +132,10 @@ export function resolvePeerSpawnConfig(
 ): ResolvedPeerSpawnConfig {
     const stored = hubDefaults ?? {}
     const agent = overrides.agent ?? stored.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
-    const permissionMode = overrides.permissionMode !== undefined
-        ? resolvePermissionModeForFlavor(overrides.permissionMode, agent)
-        : resolvePermissionModeForAgentSwitch(
-            stored.permissionMode ?? STOCK_PEER_SPAWN_DEFAULTS.permissionMode,
-            stored.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent,
-            agent
-        )
+    const rawPermissionMode = overrides.permissionMode
+        ?? stored.permissionMode
+        ?? STOCK_PEER_SPAWN_DEFAULTS.permissionMode
+    const permissionMode = resolvePermissionModeForFlavor(rawPermissionMode, agent)
     const models: PeerSpawnModels = {
         ...STOCK_PEER_SPAWN_DEFAULTS.models,
         ...stored.models

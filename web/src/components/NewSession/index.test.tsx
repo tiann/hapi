@@ -1373,8 +1373,7 @@ describe('NewSession launch preferences', () => {
         expect(piApi.importPiSessions).toHaveBeenCalledWith({
             sessionIds: ['pi-native-1'],
             cwd: 'C:\\repo',
-            machineId: 'machine-1',
-            permissionMode: 'default'
+            machineId: 'machine-1'
         })
         expect(piApi.reopenSession).toHaveBeenCalledWith('hapi-imported-1')
         expect(mocks.spawnSession).not.toHaveBeenCalled()
@@ -1508,8 +1507,7 @@ describe('NewSession launch preferences', () => {
         expect(piApi.importPiSessions).toHaveBeenCalledWith({
             sessionIds: ['pi-machine-b'],
             cwd: 'C:\\repo',
-            machineId: machineB.id,
-            permissionMode: 'default'
+            machineId: machineB.id
         })
     })
 

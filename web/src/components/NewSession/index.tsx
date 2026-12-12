@@ -83,7 +83,7 @@ import {
     seedNewSessionFromPeerSpawnDefaults,
     isYoloStylePermissionMode,
 } from './preferences'
-import { resolvePermissionModeForAgentSwitch, resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
+import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import { SessionTypeSelector } from './SessionTypeSelector'
 import { PermissionField } from './PermissionField'
 import { CodexSessionSyncDialog } from '@/components/CodexSessionSyncDialog'
@@ -146,8 +146,6 @@ export function NewSession(props: {
     // late getHubSettings resolve does not re-run the effect and wipe edits.
     const hubPermissionModeRef = useRef(hubPeerSpawnDefaults?.permissionMode)
     hubPermissionModeRef.current = hubPeerSpawnDefaults?.permissionMode
-    const hubAgentRef = useRef(hubPeerSpawnDefaults?.agent)
-    hubAgentRef.current = hubPeerSpawnDefaults?.agent
     const hubModelsRef = useRef(hubPeerSpawnDefaults?.models)
     hubModelsRef.current = hubPeerSpawnDefaults?.models
 
@@ -391,9 +389,8 @@ export function NewSession(props: {
             setAgent(seeded.agent)
         }
         const targetAgent: AgentType = applyHubAgent ? seeded.agent : agent
-        const remappedPermission = resolvePermissionModeForAgentSwitch(
+        const remappedPermission = resolvePermissionModeForFlavor(
             hubPeerSpawnDefaults.permissionMode,
-            hubPeerSpawnDefaults.agent,
             targetAgent
         )
         if (!editedPermissionRef.current) {
@@ -1123,8 +1120,7 @@ export function NewSession(props: {
         const preferred = resolvePreferredLaunchSettings(
             agent,
             savedLaunch,
-            hubPermissionModeRef.current,
-            hubAgentRef.current
+            hubPermissionModeRef.current
         )
 
         // Model always seeds from the hub flavor default (Settings → Agents), never last-used.
@@ -2137,8 +2133,7 @@ export function NewSession(props: {
                 const result = await props.api.importPiSessions({
                     sessionIds: [selectedPiImportSession.id],
                     cwd: selectedPiImportSession.cwd ?? trimmedDirectory,
-                    machineId: piImport.machineId ?? machineId,
-                    permissionMode: nativePermissionMode
+                    machineId: piImport.machineId ?? machineId
                 })
                 const imported = result.results.find((item) => item.piSessionId === selectedPiImportSession.id)
                 if (imported?.error) {

@@ -6,7 +6,6 @@ import {
     type PermissionMode
 } from '@hapi/protocol'
 import {
-    resolvePermissionModeForAgentSwitch,
     resolvePermissionModeForFlavor,
     type ResolvedPeerSpawnDefaults
 } from '@hapi/protocol/peerSpawnDefaults'
@@ -183,9 +182,7 @@ function resolvePreferredOptionValue(
 export function resolvePreferredLaunchSettings(
     agent: AgentType,
     preferred: PreferredLaunchSettings | null,
-    hubPermissionMode?: PermissionMode,
-    /** Agent the hub permission mode was chosen for. */
-    hubAgent?: AgentFlavor
+    hubPermissionMode?: PermissionMode
 ): ResolvedLaunchSettings {
     const effort = agent === 'claude'
         ? resolvePreferredOptionValue(
@@ -205,7 +202,7 @@ export function resolvePreferredLaunchSettings(
         : (preferred?.modelReasoningEffort ?? 'default')
     const fallbackPermissionMode = resolvePermissionModeForFlavor('default', agent as AgentFlavor)
     const hubMode = hubPermissionMode
-        ? resolvePermissionModeForAgentSwitch(hubPermissionMode, hubAgent, agent as AgentFlavor)
+        ? resolvePermissionModeForFlavor(hubPermissionMode, agent as AgentFlavor)
         : undefined
     const permissionMode = usesSharedPermissionModeState(agent)
         ? hubMode && getPermissionModesForFlavor(agent).includes(hubMode) ? hubMode : fallbackPermissionMode

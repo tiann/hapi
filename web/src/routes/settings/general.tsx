@@ -8,7 +8,7 @@ import {
     type PermissionMode
 } from '@hapi/protocol'
 import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
-import { resolvePermissionModeForAgentSwitch, type ResolvedPeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
+import type { ResolvedPeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { CompanionPairing } from '@/components/settings/CompanionPairing'
@@ -72,10 +72,7 @@ export default function SettingsGeneralPage() {
 
     const peerDefaults = hubSettingsQuery.data?.peerSpawnDefaults
     const agentOptions = CREATABLE_AGENT_FLAVORS.map((value) => ({ value, label: value }))
-    // Hub defaults never enable Pi yolo (#2901); it is chosen per session.
-    const permissionOptions = getPermissionModesForFlavor(peerDefaults?.agent)
-        .filter((mode) => peerDefaults?.agent !== 'pi' || mode === 'default')
-        .map((mode) => ({
+    const permissionOptions = getPermissionModesForFlavor(peerDefaults?.agent).map((mode) => ({
         value: mode,
         label: getPermissionModeLabel(mode)
     }))
@@ -214,12 +211,7 @@ export default function SettingsGeneralPage() {
                                 onChange={(agent) => {
                                     updatePeerSpawnDefaults({
                                         ...peerDefaults,
-                                        agent: agent as AgentFlavor,
-                                        permissionMode: resolvePermissionModeForAgentSwitch(
-                                            peerDefaults.permissionMode,
-                                            peerDefaults.agent,
-                                            agent as AgentFlavor
-                                        )
+                                        agent: agent as AgentFlavor
                                     })
                                 }}
                             />
