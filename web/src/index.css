@@ -479,6 +479,89 @@ html:has(.chat-scroll-y) #root {
     --app-hint: color-mix(in srgb, var(--app-fg) 75%, var(--app-bg));
 }
 
+/* Session-row width budget: title and age on the first line; path, todos,
+   and the pull-request chip on the metadata line. Group summary stays below. */
+.session-list-row {
+    container-type: inline-size;
+    container-name: session-row;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+}
+.session-list-row > .session-row-control {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    width: 100%;
+}
+.session-row-title {
+    flex-basis: 55%;
+    /* Soft floor so a full stop/import age can stay untruncated; title yields.
+       Avoid container-query units: SessionRowSummary also mounts in the
+       composer mention portal outside .session-list-row. */
+    min-width: 4ch;
+}
+.session-row-refs {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+}
+.session-list-row > .session-row-refs {
+    /* Pin to the metadata line below the title-line Archive/Unpin hit box
+       (top-1.5 + h-7 ends at 2.125rem). Keep the chip inside the control
+       so it cannot cover the group fold control on grid-row 2. Cap width so
+       a long glyph profile cannot own the whole metadata line. Leave overflow
+       visible so HoverTooltip can paint below the chip; the chip link itself
+       truncates under max-width. */
+    grid-column: 1;
+    grid-row: 1;
+    position: absolute;
+    top: 2.25rem;
+    right: 0.5rem;
+    z-index: 2;
+    margin: 0;
+    max-width: 40%;
+    min-width: 0;
+}
+.session-list-row > .session-row-refs [data-hover-tooltip-anchor],
+.session-list-row > .session-row-refs [data-testid="session-pr-chip"] {
+    min-width: 0;
+    max-width: 100%;
+}
+.session-list-row > [data-testid="session-group-summary"] {
+    grid-column: 1;
+    grid-row: 2;
+    /* Stay under the PR refs stacking context so HoverTooltip (z-30 inside
+       refs) can paint over the fold label; the chip itself stays on the
+       right and does not cover the fold control hit box. */
+    position: relative;
+    z-index: 0;
+}
+.session-row-meta {
+    /* Later flat-mode parent chip: 1.75rem (SESSION_ROW_PARENT_AFFORDANCE_REM).
+       Recorded budget only. Do not apply it as width or padding until that
+       chip exists, or the empty slot takes space from the title. */
+    --session-row-parent-affordance: 1.75rem;
+    min-height: 1.25rem;
+    flex-wrap: nowrap;
+    padding-right: var(--session-row-ref-reserve, 0px);
+}
+@container session-row (max-width: 32rem) {
+    .session-row-control {
+        min-width: 0;
+        width: 100%;
+    }
+    .session-row-title-cluster {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .session-row-title {
+        flex: 1 1 auto;
+        min-width: 4ch;
+        max-width: 100%;
+    }
+}
+
 /* Row quick actions (unpin, archive): replace the time/progress cluster on
    hover, and on keyboard focus (not a click or tap) so they stay reachable
    without a mouse. Touch devices keep the long-press menu instead.
@@ -495,6 +578,7 @@ html:has(.chat-scroll-y) #root {
 }
 .session-row-quick-action {
     display: none;
+    z-index: 2;
 }
 .session-list-row:has(:focus-visible) .session-row-quick-action,
 .session-list-row[data-quick-action-pending] .session-row-quick-action {
@@ -507,7 +591,11 @@ html:has(.chat-scroll-y) #root {
 }
 .session-list-row:has(:focus-visible) .session-row-header,
 .session-list-row[data-quick-action-pending] .session-row-header {
-    grid-template-columns: minmax(min(9rem, calc(100% - var(--session-row-action-span, 0px))), 1fr) minmax(0, max-content);
+    /* Keep the hidden age cluster on the title line. Wrapping it adds a
+       second header line and grows the row when archive actions appear.
+       Trailing min-width is the only action-width reserve — do not also
+       pad the title or a pinned row loses nearly all visible title text. */
+    flex-wrap: nowrap;
 }
 @media (hover: hover) and (pointer: fine) {
     .session-list-row:hover .session-row-quick-action {
@@ -518,7 +606,9 @@ html:has(.chat-scroll-y) #root {
         min-width: var(--session-row-action-reserve, 0px);
     }
     .session-list-row:hover .session-row-header {
-        grid-template-columns: minmax(min(9rem, calc(100% - var(--session-row-action-span, 0px))), 1fr) minmax(0, max-content);
+        /* Keep the hidden age cluster on the title line. Wrapping it adds a
+           second header line and grows the row when archive actions appear. */
+        flex-wrap: nowrap;
     }
 }
 

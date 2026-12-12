@@ -49,6 +49,8 @@ export function SessionAttentionIndicator(props: {
     tooltipId: string
     target?: ReactNode
     pendingRequestId?: string
+    /** When false, row keyboard focus does not reveal this bubble. */
+    keyboardReveal?: boolean
 }) {
     const { t } = useTranslation()
     const kind = props.attention.kind
@@ -67,7 +69,7 @@ export function SessionAttentionIndicator(props: {
             side="bottom"
             align={kind === 'background' ? 'start' : 'end'}
             className="shrink-0"
-            revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
+            revealOnParentFocusClass={props.keyboardReveal === false ? undefined : SESSION_ROW_TOOLTIP_FOCUS_CLASS}
         >
             <AttentionTooltipBody
                 attention={props.attention}
@@ -79,7 +81,7 @@ export function SessionAttentionIndicator(props: {
     )
 }
 
-function AttentionTooltipBody(props: {
+export function AttentionTooltipBody(props: {
     attention: SessionAttention
     summary: SessionSummary
     label: string

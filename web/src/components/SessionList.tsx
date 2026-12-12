@@ -1975,7 +1975,7 @@ function GroupSummaryLine(props: {
     )
     // Indented past the agent icon (row padding + icon + gap) to the title column.
     return (
-        <div className="-mt-1.5 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
+        <div className="mt-0 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
             {summary.open === null ? (
                 <span className="flex min-w-0 items-center gap-1 text-xs text-[var(--app-hint)]">
                     {content}
@@ -2041,6 +2041,25 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const pendingRequestPressedRef = useRef(false)
     const rowRef = useRef<HTMLDivElement>(null)
     const rowButtonRef = useRef<HTMLButtonElement>(null)
+    useLayoutEffect(() => {
+        const row = rowRef.current
+        if (!row) return
+        const refs = row.querySelector<HTMLElement>(':scope > .session-row-refs')
+        const apply = () => {
+            const width = refs ? Math.ceil(refs.getBoundingClientRect().width) : 0
+            // Cap the reserved padding so a wide glyph+number chip cannot
+            // claim the entire metadata line and sit on top of the todo count.
+            const capped = width > 0
+                ? Math.min(width + 8, Math.max(48, Math.floor(row.clientWidth * 0.4)))
+                : 0
+            row.style.setProperty('--session-row-ref-reserve', capped > 0 ? `${capped}px` : '0px')
+        }
+        apply()
+        if (!refs || typeof ResizeObserver === 'undefined') return
+        const observer = new ResizeObserver(apply)
+        observer.observe(refs)
+        return () => observer.disconnect()
+    })
     const quickUnpinFocusRef = useContext(QuickUnpinFocusContext)
     const panelOpen = useContext(CollapsiblePanelOpenContext)
     const requestUnblockDialog = useContext(UnblockDialogRequestContext)
@@ -2314,16 +2333,23 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         return () => clearTimeout(timer)
     }, [blockedAt, blockedStale])
     const hasScheduleTooltip = showDetailedStatus && s.futureScheduledMessageCount > 0
-    const { attentionId, scheduleId, describedBy } = useSessionRowTooltipIds(
+    const { attentionId, scheduleId, describedBy: ownedDescribedBy } = useSessionRowTooltipIds(
         Boolean(attention),
         hasScheduleTooltip
     )
+    const urgentAttention = attention !== null
+        && (attention.kind === 'permission' || attention.kind === 'input')
+    const combinedTooltipId = urgentAttention && hasScheduleTooltip && attentionId
+        ? `${attentionId}-combined`
+        : undefined
+    const describedBy = combinedTooltipId ?? ownedDescribedBy
     return (
         <>
             <div
                 ref={rowRef}
-                className={`session-list-row relative flex w-full items-start rounded-lg transition-colors${groupSummary ? ' flex-wrap' : ''}`}
+                className="session-list-row relative w-full rounded-lg transition-colors"
                 data-session-row-id={s.id}
+                data-ref-chips={githubPrAwarenessEnabled && primaryPrRef ? 'pr' : undefined}
                 data-quick-action-count={quickActionCount > 0 ? quickActionCount : undefined}
                 data-quick-action-pending={quickArchivePending || quickUnpinPending ? '' : undefined}
             >
@@ -2345,7 +2371,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         // Selection highlight now lives in CSS, keyed off
                         // aria-current on this element (upstream), so no inline
                         // selected/bg class or duplicate transition-colors here.
-                        'session-list-item group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg',
+                        'session-list-item session-row-control group/session-row flex min-w-0 flex-1 flex-col gap-1 py-2 pl-2 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] select-none rounded-lg',
                         // Reserve the rail width on every row so blocked rows do
                         // not shift their neighbours when the flag appears.
                         'border-l-2',
@@ -2371,6 +2397,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         attentionTooltipId={attentionId}
                         lastSeenVersion={lastSeenVersion}
                         scheduleTooltipId={scheduleId}
+                        combinedTooltipId={combinedTooltipId}
                         githubPrAwarenessEnabled={githubPrAwarenessEnabled}
                         showPrChip={!(githubPrAwarenessEnabled && primaryPrRef)}
                         prChipDisplay={prChipDisplay}
@@ -2387,10 +2414,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
                         data-testid="session-pr-chip-wrap"
-                        className="flex shrink-0 items-center self-start py-2 pr-2"
-                        style={hasQuickAction
-                            ? { paddingRight: 'calc(var(--session-row-action-span, 2rem) + 0.5rem)' }
-                            : undefined}
+                        className="session-row-refs flex min-w-0 max-w-[40%] items-center overflow-visible pr-2"
                     >
                         <SessionPrChip
                             refs={s.metadata?.externalRefs}
@@ -3993,6 +4017,9 @@ export function SessionList(props: {
         const leaderMachineId = leader.metadata?.machineId ?? null
         // The leader row carries the count and the toggle; members indent
         // under its title so they read as nested.
+        // A later flat mode replaces this indent with a parent chip on
+        // .session-row-meta, budgeted at SESSION_ROW_PARENT_AFFORDANCE_REM
+        // (1.75rem). Do not reserve that width until the chip exists.
         return (
             <div className="pl-[2.125rem]" data-testid="session-group-members">
                 <CollapsiblePanel open={open}>
