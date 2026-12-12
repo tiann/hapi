@@ -292,6 +292,29 @@ P1-P4 让内容跑通;§8 让壳长得像桌面。
 - send fill `rounded-r-[20px]` squircle vs 桌面圆
 - content-max-w 960/1200 vs 桌面 576-900(仅宽屏)
 
+### 8.6 Batch 4 精修落地(2026-12-12 18:0x,commit 3a05539 + 9fff42e)
+
+§8.5 Batch4 候选 8 项全落 + 全量套件 gate 顺带修 2 个**预存**失败(非 F5 引入):
+
+| 项 | 改动 | 文件 |
+|---|---|---|
+| chip 换行 jagged | `aui-md-code` +`[overflow-wrap:anywhere]`(长 token 任意断行) | assistant-ui/markdown-text.tsx:493 |
+| header 动作折叠 | doc/list(Files/Outline)`useNarrowViewport`(≤640px)shed 进 kebab;title `min-w-[5rem]`;SessionActionMenu 加 onToggleFiles/onToggleOutline `menuitemcheckbox` | SessionHeader.tsx + SessionActionMenu.tsx |
+| composer overflow | 窄视口 More 菜单(radix Popover)shed fast/switch/voiceMic(共享 render helper,row/menu 同一定义);图标行 gutter `px-2`→`px-3`(+4px side) | AssistantChat/ComposerButtons.tsx |
+| tool 卡状态列 | 右缘 `min-w-[5rem] justify-end`(DetailsIcon 跨卡对齐) | ToolCard/ToolCard.tsx |
+| 会话状态卡顶 clip | details `shrink-0`(flex 列首卡压缩 clip 守卫) | SessionStatusPanel.tsx |
+| send squircle→圆 | fill 模式 `rounded-none rounded-r-[20px]`→`rounded-full`(桌面圆) | ComposerButtons.tsx:114 + test:227 |
+| content-max-w | 960/1200→**900**(桌面 576-900 上限):tailwind `maxWidth.content` fallback + index.css 1280px media | tailwind.config.ts:17 + index.css:381,578 |
+| 橙 FUE tab→dot(**余留**) | rich-composer-mentions FueDot 已存在(锚输入框角);精确归位需桌面视觉参照,carried follow-up | — |
+
+**预存修复(9fff42e)**:
+- **AgentFlavorIcon zcode logo**:zcode flavor 落 "Un" badge(`LOGO_FLAVORS` 测试遍历非 pi flavor 期望 SVG,但 FLAVOR_LOGOS 无 zcode)→ 加 `ZcodeLogo`(桌面 tile 斜体 Z,strata vision 描 icon_512x512.png;glyph-only currentColor 同 PiLogo)+ zcode 特例分支。
+- **modes.json fixture regen**:catalog stale vs `buildModesCatalog()`(上游 f19bab0 #2831 权限模式 drift)→ 从 source of truth 重生成(6335B)。
+
+**验证**:typecheck 0 ✓、全量 **429/429 files · 5215 passed + 1 expected fail** ✓(modelEffortButtons "fast toggle on narrow" 测试改经 More 菜单断言)、build PWA v1.2.0 precache 133 ✓、dist CSS/JS grep 确认 `900px`/`overflow-wrap:anywhere`/`5rem`/`zcode`/`More actions` 全吸收 ✓。
+
+**余留**:hub 从磁盘 serve dist 即部署,但 PWA service worker 缓存旧 build → 手机验证前 unregister SW + 清 caches + reload;橙 FUE dot 精确归位(Batch4 唯一未落地半项)。
+
 ## 9. 功能对齐(2026-12-12 00:0x-,"主要是功能对齐")
 
 视觉(§8)落地后转向**功能 parity**。矩阵复审(§3 判决≠齐的行)+ 活体探针定 gap:
