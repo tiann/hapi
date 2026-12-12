@@ -271,8 +271,17 @@ export function anchorMessageIdFromAnchor(anchor: ScrollAnchor | null): string |
     return parts.length > 1 ? parts[1]! : null
 }
 
-export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null {
+export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string | null): ScrollAnchor | null {
     const viewportRect = viewport.getBoundingClientRect()
+    const preferred = preferredId ? document.getElementById(preferredId) : null
+    if (preferred && viewport.contains(preferred) && preferred.matches(MESSAGE_ANCHOR_SELECTOR)) {
+        const rect = preferred.getBoundingClientRect()
+        // Message roots are non-overlapping flex-column rows. A row spanning
+        // the viewport's top edge is therefore still the first visible row.
+        if (rect.top <= viewportRect.top && rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
+            return { id: preferred.id, topOffset: rect.top - viewportRect.top }
+        }
+    }
     const messages = Array.from(viewport.querySelectorAll<HTMLElement>(MESSAGE_ANCHOR_SELECTOR))
     for (const message of messages) {
         const rect = message.getBoundingClientRect()
@@ -2628,9 +2637,9 @@ export function HappyThread(props: {
         // Besides the pixel offset, keep how far into the anchored message the
         // viewport top sits: the message itself rewraps too, so a reader deep
         // inside a long reply must land at the same relative spot in it.
-        const captureReadingAnchor = (): (ScrollAnchor & { height: number }) | null => {
+        const captureReadingAnchor = (preferredId?: string | null): (ScrollAnchor & { height: number }) | null => {
             if (isFollowingTail()) return null
-            const captured = captureScrollAnchor(viewport)
+            const captured = captureScrollAnchor(viewport, preferredId)
             const element = captured ? document.getElementById(captured.id) : null
             return captured && element ? { ...captured, height: element.getBoundingClientRect().height } : null
         }
@@ -2644,7 +2653,7 @@ export function HappyThread(props: {
                 // Mid-drag, the width may already have changed again: leave the
                 // pre-reflow anchor for the observer to restore first.
                 if (content.getBoundingClientRect().width !== lastWidth) return
-                anchor = captureReadingAnchor()
+                anchor = captureReadingAnchor(anchor?.id)
             })
         }
         viewport.addEventListener('scroll', handleScroll, { passive: true })
@@ -2663,7 +2672,7 @@ export function HappyThread(props: {
                     : anchor.topOffset
                 restoreScrollAnchor(viewport, { id: anchor.id, topOffset })
             }
-            anchor = captureReadingAnchor()
+            anchor = captureReadingAnchor(anchor?.id)
         })
         observer.observe(content)
         return () => {
