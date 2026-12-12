@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getExtensionUiCleanupTimeout, PiExtensionUiHandler } from './extensionUiHandler';
 
 type PermissionHandler = (response: unknown) => Promise<void>;
@@ -216,7 +216,9 @@ describe('PiExtensionUiHandler', () => {
 describe('PiExtensionUiHandler status and widgets', () => {
     const status = (h: ReturnType<typeof createHarness>, statusKey: string, statusText?: string) =>
         h.handler.handle({ type: 'extension_ui_request', id: 's', method: 'setStatus', statusKey, statusText });
-    const ui = (h: ReturnType<typeof createHarness>) => h.state().piExtensionUi;
+    const ui = (h: ReturnType<typeof createHarness>) => { vi.advanceTimersByTime(300); return h.state().piExtensionUi; };
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
 
     it('sets, overwrites and clears status by key; empty state drops the field', () => {
         const h = createHarness();
@@ -226,6 +228,7 @@ describe('PiExtensionUiHandler status and widgets', () => {
         expect(ui(h)).toEqual({ status: { a: 'uno', b: 'two' } });
         status(h, 'a');
         status(h, 'b', '');
+        ui(h);
         expect('piExtensionUi' in h.state()).toBe(false);
     });
 
@@ -243,13 +246,33 @@ describe('PiExtensionUiHandler status and widgets', () => {
         const widgets = (ui(h) as { widgets: Record<string, { lines: string[]; placement: string }> }).widgets;
         expect(widgets.w.lines).toHaveLength(10);
         expect(widgets.w.placement).toBe('belowEditor');
+        ui(h);
         const calls = h.session.updateAgentState.mock.calls.length;
         h.handler.handle({ type: 'extension_ui_request', id: 'w', method: 'setWidget', widgetKey: 'w', widgetLines: widgets.w.lines, widgetPlacement: 'belowEditor' });
         expect(h.session.updateAgentState.mock.calls.length).toBe(calls);
         h.handler.handle({ type: 'extension_ui_request', id: 'w', method: 'setWidget', widgetKey: 'w' });
+        ui(h);
         expect('piExtensionUi' in h.state()).toBe(false);
         for (let i = 0; i < 20; i++) status(h, `k${i}`, 'v');
         expect(Object.keys((ui(h) as { status: object }).status)).toHaveLength(16);
+    });
+
+    it('coalesces rapid updates into one state write', () => {
+        const h = createHarness();
+        for (let i = 0; i < 50; i++) status(h, 'p', `step ${i}`);
+        expect(h.session.updateAgentState).not.toHaveBeenCalled();
+        expect(ui(h)).toEqual({ status: { p: 'step 49' } });
+        expect(h.session.updateAgentState).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps long keys distinct instead of truncating, and preserves widget indentation', () => {
+        const h = createHarness();
+        const prefix = 'k'.repeat(64);
+        status(h, prefix + 'a', 'x');
+        status(h, prefix, 'y');
+        expect(ui(h)).toEqual({ status: { [prefix]: 'y' } });
+        h.handler.handle({ type: 'extension_ui_request', id: 'w', method: 'setWidget', widgetKey: 'w', widgetLines: ['head', '  child  '] });
+        expect((ui(h) as { widgets: { w: { lines: string[] } } }).widgets.w.lines).toEqual(['head', '  child']);
     });
 
     it('does not touch state when no extension publishes anything', () => {
@@ -267,6 +290,7 @@ describe('PiExtensionUiHandler status and widgets', () => {
             getAgentStateSnapshot: vi.fn(() => state),
         };
         new PiExtensionUiHandler({ session: session as never, sendResponse: vi.fn() });
+        vi.advanceTimersByTime(300);
         expect(state).toEqual({ requests: {} });
     });
 });

@@ -74,9 +74,21 @@ const EXT_UI_MAX_WIDGET_LINES = 10;
 const ANSI_SEQUENCE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-?]*[ -/]*[@-~]|\u001b[@-Z\\-_]/g;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]+/g;
 
-function sanitizeLine(value: string, max: number): string {
-    return value.replace(ANSI_SEQUENCE, '').replace(CONTROL_CHARS, ' ').trim().slice(0, max);
+function sanitizeLine(value: string, max: number, keepIndent = false): string {
+    const clean = value.replace(ANSI_SEQUENCE, '').replace(CONTROL_CHARS, ' ');
+    return (keepIndent ? clean.trimEnd() : clean.trim()).slice(0, max);
 }
+
+// Keys identify entries, so an over-long key is rejected rather than truncated
+// (truncation could merge two different keys).
+function sanitizeKey(value: string): string {
+    const key = sanitizeLine(value, Infinity);
+    return key.length <= EXT_UI_MAX_KEY ? key : '';
+}
+
+// Display updates can arrive faster than the hub acknowledges writes, and the
+// agent-state lock is shared with dialog requests. Coalesce them.
+const EXT_UI_PUBLISH_DELAY_MS = 250;
 
 function requestToolName(request: PendingExtensionRequest): string {
     return request.method === 'confirm' ? 'PiExtensionConfirm' : 'request_user_input';
@@ -155,6 +167,7 @@ export class PiExtensionUiHandler {
     private readonly pending = new Map<string, PendingEntry>();
     private readonly tombstonedIds = new Set<string>();
     private ui: PiExtensionUiState = {};
+    private publishTimer: ReturnType<typeof setTimeout> | null = null;
 
     constructor(private readonly options: PiExtensionUiHandlerOptions) {
         // A new handler means a new Pi process: drop status/widgets the previous
@@ -204,7 +217,7 @@ export class PiExtensionUiHandler {
     }
 
     private setStatus(rawKey: string, rawText: string | undefined): void {
-        const key = sanitizeLine(rawKey, EXT_UI_MAX_KEY);
+        const key = sanitizeKey(rawKey);
         if (!key) return;
         const text = rawText === undefined ? '' : sanitizeLine(rawText, EXT_UI_MAX_LINE);
         const status = { ...this.ui.status };
@@ -220,12 +233,12 @@ export class PiExtensionUiHandler {
     }
 
     private setWidget(rawKey: string, rawLines: string[] | undefined, placement: PiWidgetPlacement = 'aboveEditor'): void {
-        const key = sanitizeLine(rawKey, EXT_UI_MAX_KEY);
+        const key = sanitizeKey(rawKey);
         if (!key) return;
-        const lines = (rawLines ?? []).slice(0, EXT_UI_MAX_WIDGET_LINES).map((line) => sanitizeLine(line, EXT_UI_MAX_LINE));
+        const lines = (rawLines ?? []).slice(0, EXT_UI_MAX_WIDGET_LINES).map((line) => sanitizeLine(line, EXT_UI_MAX_LINE, true));
         const widgets = { ...this.ui.widgets };
         const prev = widgets[key];
-        if (lines.every((line) => !line)) {
+        if (lines.every((line) => !line.trim())) {
             if (!prev) return;
             delete widgets[key];
         } else {
@@ -241,11 +254,16 @@ export class PiExtensionUiHandler {
         const status = next.status && Object.keys(next.status).length ? next.status : undefined;
         const widgets = next.widgets && Object.keys(next.widgets).length ? next.widgets : undefined;
         this.ui = { status, widgets };
-        const value = status || widgets ? this.ui : undefined;
-        this.options.session.updateAgentState((currentState) => {
-            const { piExtensionUi: _old, ...rest } = currentState;
-            return (value ? { ...rest, piExtensionUi: value } : rest) satisfies AgentState;
-        });
+        if (this.publishTimer) return;
+        this.publishTimer = setTimeout(() => {
+            this.publishTimer = null;
+            const value = this.ui.status || this.ui.widgets ? this.ui : undefined;
+            this.options.session.updateAgentState((currentState) => {
+                const { piExtensionUi: _old, ...rest } = currentState;
+                return (value ? { ...rest, piExtensionUi: value } : rest) satisfies AgentState;
+            });
+        }, EXT_UI_PUBLISH_DELAY_MS);
+        this.publishTimer.unref?.();
     }
 
     cancelAll(reason: string, options: { sendResponse?: boolean } = {}): void {
