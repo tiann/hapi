@@ -499,6 +499,99 @@ describe('Pi abort queue boundary', () => {
         await running;
     });
 
+    const readyCount = () => harness.session.sendSessionEvent.mock.calls
+        .filter(([event]) => (event as { type?: string }).type === 'ready').length;
+    const entriesAnswerer = () => {
+        const answered = new Set<string>();
+        const answerNow = () => {
+            for (const item of harness.sent) {
+                const command = item as { type?: string; id?: string };
+                if (command.type !== 'get_entries' || !command.id || answered.has(command.id)) continue;
+                answered.add(command.id);
+                harness.onEvent!({ type: 'response', id: command.id, command: 'get_entries', success: true, data: { entries: [], leafId: null } });
+            }
+        };
+        answerNow();
+        return async () => {
+            for (let i = 0; i < 5; i += 1) {
+                answerNow();
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+        };
+    };
+
+    it('posts one ready when a settled turn leaves the queue empty, none mid tool loop or with prompts queued', async () => {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
+        await completeHistoryInitialization();
+        const answerEntries = entriesAnswerer();
+
+        const userMessage = (text: string) => ({ role: 'user', content: { type: 'text', text } });
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: ReturnType<typeof userMessage>, localId: string) => void;
+        onUserMessage(userMessage('first'), 'first-id');
+        onUserMessage(userMessage('second'), 'second-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'first' })));
+        const prompts = () => harness.sent.filter((item) => (item as { type?: string }).type === 'prompt') as Array<{ id: string }>;
+        harness.onEvent!({ type: 'response', id: prompts()[0].id, command: 'prompt', success: true });
+        harness.onEvent!({ type: 'agent_start' });
+        harness.onEvent!({ type: 'turn_start' });
+        harness.onEvent!({ type: 'turn_end' });
+        harness.onEvent!({ type: 'turn_start' });
+        harness.onEvent!({ type: 'turn_end' });
+        await answerEntries();
+        expect(readyCount()).toBe(0);
+
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        await answerEntries();
+        await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+        expect(readyCount()).toBe(0);
+
+        harness.onEvent!({ type: 'response', id: prompts()[1].id, command: 'prompt', success: true });
+        harness.onEvent!({ type: 'agent_start' });
+        harness.onEvent!({ type: 'turn_start' });
+        harness.onEvent!({ type: 'turn_end' });
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        await answerEntries();
+        await vi.waitFor(() => expect(readyCount()).toBe(1));
+        await answerEntries();
+        expect(readyCount()).toBe(1);
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('does not post ready for a settlement made stale by a newer lifecycle', async () => {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
+        await completeHistoryInitialization();
+        const answerEntries = entriesAnswerer();
+
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: unknown, localId: string) => void;
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'only' } }, 'only-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'only' })));
+        const prompt = harness.sent.find((item) => (item as { type?: string }).type === 'prompt') as { id: string };
+        harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: true });
+        harness.onEvent!({ type: 'agent_start' });
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        // Pi continues on its own before the settlement's history sync returns.
+        harness.onEvent!({ type: 'agent_start' });
+        await answerEntries();
+        expect(readyCount()).toBe(0);
+
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        await answerEntries();
+        await vi.waitFor(() => expect(readyCount()).toBe(1));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
     it('does not pump the next prompt when cleanup rejects a pending settlement sync', async () => {
         const running = runPi({ workingDirectory: '/work' });
         await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());

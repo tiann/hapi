@@ -483,7 +483,22 @@ export async function runPi(opts: {
         setPromptCommandInFlight(false);
         activePromptLocalId = undefined;
         agentLifecycleStarted = false;
+        pumpPromptQueueOrPostReady();
+    };
+
+    // Like the other launchers, post `ready` once a turn ends with nothing left
+    // to run: caller-side peer replies (`waitForReply`) wait for it.
+    const pumpPromptQueueOrPostReady = (): void => {
         pumpPromptQueue();
+        if (
+            cleanupInitiated
+            || promptCommandInFlight
+            || piSpecialCommandInFlight
+            || abortInFlight
+            || promptQueue.size > 0
+            || steerDispatcher?.hasPending
+        ) return;
+        piSession.sendSessionEvent({ type: 'ready' });
     };
 
     const createAbortGuard = (deadlineAt: number): { guard: ActiveAbortGuard; promise: Promise<void> } => {
@@ -1430,7 +1445,7 @@ export async function runPi(opts: {
             if (!streamingInvalidatedUnderLock) piSession.updateThinkingState(false);
             setPromptCommandInFlight(false);
             abortInFlight = false;
-            pumpPromptQueue();
+            pumpPromptQueueOrPostReady();
             return result;
         }).finally(() => { abortPromise = null; });
         return await abortPromise;

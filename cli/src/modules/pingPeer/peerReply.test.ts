@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AxiosInstance } from 'axios'
-import { forwardPeerReply } from './pingPeer'
+import { forwardPeerReply, supportsPeerReply } from './pingPeer'
 
 const peer = { id: 'peer-1', active: true, metadata: { name: 'Peer' } }
 
@@ -74,6 +74,12 @@ async function forwarded(polls: Poll[], scheduled?: string, canceled?: boolean, 
     await forwardPeerReply({ ...auth, peerSessionId: 'peer-1', taskLocalId: 'task-1', callerSessionId: 'caller', sleep: async () => {} })
     return posts.filter((p) => p.url.endsWith('/sessions/caller/messages')).map((p) => p.body.text)
 }
+
+describe('supportsPeerReply', () => {
+    it('includes Pi, whose launcher posts ready at turn end', () => {
+        expect(supportsPeerReply('pi')).toBe(true)
+    })
+})
 
 describe('forwardPeerReply', () => {
     const done = (reply?: string): Poll => ({ thinking: false, invoked: true, reply, ready: true })

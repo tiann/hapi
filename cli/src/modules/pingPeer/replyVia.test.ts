@@ -149,10 +149,10 @@ describe('settlePeerReply', () => {
         expect(ok.forward).toHaveBeenCalledTimes(1)
         expect(ok.registerReceipt).not.toHaveBeenCalled()
 
-        const nope = harness({ via: 'caller', flavorSupported: false, task: { sessionId: 'c', localId: 'l', flavor: 'pi' } })
+        const nope = harness({ via: 'caller', flavorSupported: false, task: { sessionId: 'c', localId: 'l', flavor: 'gemini' } })
         const r = await settlePeerReply(nope.base)
         expect(r.mode).toBe('unsupported')
-        expect(r.note).toBe('; pi peers do not report turn ends, so check the reply with inspect_peer')
+        expect(r.note).toBe('; gemini peers do not report turn ends, so check the reply with inspect_peer')
         expect(nope.forward).not.toHaveBeenCalled()
     })
 
