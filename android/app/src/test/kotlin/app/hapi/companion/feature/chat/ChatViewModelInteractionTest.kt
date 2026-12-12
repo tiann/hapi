@@ -78,6 +78,7 @@ import app.hapi.protocol.wire.SlashCommand
 import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
 import app.hapi.protocol.wire.SyncEvent
+import app.hapi.protocol.wire.SyncEvents
 import app.hapi.protocol.wire.UploadFileResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -237,8 +238,9 @@ private class RecordingChatApi : ChatSessionApi {
             ),
         )
 
+    var queuedState: (suspend () -> QueuedStateResponse)? = null
     override suspend fun getQueuedState(sessionId: String, localIds: List<String>): QueuedStateResponse =
-        QueuedStateResponse(queuedLocalIds = localIds, invokedLocalMessages = emptyList())
+        queuedState?.invoke() ?: QueuedStateResponse(queuedLocalIds = localIds, invokedLocalMessages = emptyList())
 
     override suspend fun getMessageContext(sessionId: String, messageId: String): MessageContextResponse? = null
 
@@ -1230,6 +1232,53 @@ class ChatViewModelInteractionTest {
                 }
             },
         )
+
+    @Test
+    fun `Hermes offers retry only after live delivery becomes unknown`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "hermes", thinking = true))
+        harness.viewModel.start()
+        testScheduler.runCurrent()
+        val window = harness.window()
+        window.ingestSseMessages(listOf(app.hapi.protocol.window.WindowMessage(queuedServerRow("srv-1", "l-1", "hello"))))
+        val pendingEvent = """{"type":"messages-indeterminate","sessionId":"$IX_SESSION","localIds":["l-1"],"dispatching":true}"""
+        window.onMessageEvent(SyncEvents.parse(pendingEvent))
+        window.updateStatus("l-1", MessageStatus.Queued)
+        testScheduler.runCurrent()
+        val pending = harness.viewModel.queuedRows.value.single()
+        assertFalse(pending.indeterminate)
+        assertFalse(pending.canAct)
+        assertFalse(pending.canSteer)
+        window.onMessageEvent(SyncEvents.parse("""{"type":"messages-indeterminate","sessionId":"$IX_SESSION","localIds":["l-1"]}"""))
+        testScheduler.runCurrent()
+        val unknown = harness.viewModel.queuedRows.value.single()
+        assertTrue(unknown.indeterminate && unknown.canAct)
+        window.markConsumed(listOf("l-1"), 900)
+        testScheduler.runCurrent()
+        assertTrue(harness.viewModel.queuedRows.value.isEmpty())
+    }
+
+    @Test
+    fun `reconnect restores pending delivery without overwriting a newer receipt`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "hermes", thinking = true))
+        harness.viewModel.start()
+        testScheduler.runCurrent()
+        val window = harness.window()
+        window.ingestSseMessages(listOf(app.hapi.protocol.window.WindowMessage(queuedServerRow("srv-1", "l-1", "hello"))))
+        val snapshot = HapiJson.decodeFromString<QueuedStateResponse>(
+            """{"queuedLocalIds":[],"invokedLocalMessages":[],"indeterminateLocalIds":["l-1"],"dispatchingLocalIds":["l-1"]}""",
+        )
+        harness.api.queuedState = { snapshot }
+        window.reconcileQueuedState()
+        assertEquals(MessageStatus.Dispatching, window.state.value.messages.single().status)
+        window.markRequeued(listOf("l-1"))
+        assertEquals(MessageStatus.Queued, window.state.value.messages.single().status)
+        harness.api.queuedState = {
+            window.markConsumed(listOf("l-1"), 900)
+            snapshot
+        }
+        window.reconcileQueuedState()
+        assertEquals(MessageStatus.Sent, window.state.value.messages.single().status)
+    }
 
     @Test
     fun `queued cancel invoked-race ingests the authoritative row as sent`() = runTest {
@@ -2589,6 +2638,34 @@ class ChatViewModelInteractionTest {
     // ------------------------------------------------------ slash commands --
 
     @Test
+    fun `open slash menu drops cached commands when Hermes reconnects without a catalog`() = runTest {
+        val metadata = SessionMetadata(
+            path = "/repo/app", host = "devbox", flavor = "hermes",
+            slashCommands = listOf("old-only"), hermesCatalogRevision = "first",
+        )
+        val harness = InteractionHarness(this, detail().copy(metadata = metadata))
+        harness.api.slashCommandsResult = SlashCommandsResponse(
+            success = true, commands = listOf(SlashCommand(name = "old-only", description = "Old", source = "builtin")),
+        )
+        harness.viewModel.start()
+        testScheduler.runCurrent()
+        harness.viewModel.setComposerText("/")
+        harness.viewModel.slashSuggestions.first { it.singleOrNull()?.description == "Old" }
+        val replacement = metadata.copy(slashCommands = emptyList(), hermesCatalogRevision = "replacement")
+        harness.sessionStore.setDetail(detail().copy(metadata = replacement))
+        testScheduler.runCurrent()
+        assertEquals("replacement", harness.sessionStore.currentDetail(IX_SESSION)?.metadata?.hermesCatalogRevision)
+        assertTrue(harness.viewModel.slashSuggestions.value.isEmpty())
+        harness.api.slashCommandsResult = SlashCommandsResponse(
+            success = true, commands = listOf(SlashCommand(name = "help", source = "builtin")),
+        )
+        harness.viewModel.setComposerText("")
+        harness.viewModel.setComposerText("/")
+        testScheduler.runCurrent()
+        assertEquals(listOf("help"), harness.viewModel.slashSuggestions.value.map { it.name })
+    }
+
+    @Test
     fun `slash mode merges metadata names with the RPC list and filters while typing`() = runTest {
         val metadata = SessionMetadata(
             path = "/repo/app",
@@ -3909,10 +3986,19 @@ class ChatViewModelInteractionTest {
         // Review 2026-11-04: the resolver used to hand back null for dsh, so an
         // inactive DSH session with loaded history was refused before POST
         // /resume although the hub resolves metadata.dshSessionId.
-        val dsh = detail(flavor = "dsh", active = false, permissionMode = "acceptEdits").copy(
-            metadata = SessionMetadata(path = "/repo/app", host = "devbox", flavor = "dsh", dshSessionId = "dsh-1"),
+        assertResumeWithHistory(SessionMetadata(path = "/repo/app", host = "devbox", flavor = "dsh", dshSessionId = "dsh-1"))
+    }
+
+    @Test
+    fun `session_inactive send on a Hermes session with history resumes through its hermesSessionId`() = runTest {
+        assertResumeWithHistory(SessionMetadata(path = "/repo/app", host = "devbox", flavor = "hermes", hermesSessionId = "hermes-1"))
+    }
+
+    private suspend fun TestScope.assertResumeWithHistory(metadata: SessionMetadata) {
+        val harness = InteractionHarness(
+            this,
+            detail(flavor = requireNotNull(metadata.flavor), active = false, permissionMode = "acceptEdits").copy(metadata = metadata),
         )
-        val harness = InteractionHarness(this, dsh)
         harness.api.sendFailures += ApiError(409, code = "session_inactive")
         harness.api.resumeResult = ResumeSessionResponse(sessionId = IX_SESSION)
         harness.viewModel.start()
@@ -3929,11 +4015,12 @@ class ChatViewModelInteractionTest {
         harness.viewModel.setComposerText("wake up")
         harness.viewModel.sendMessage()
 
-        harness.window().state.first { state ->
-            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        val completed = harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && (it.status == MessageStatus.Sent || it.status == MessageStatus.Failed) }
         }
         assertEquals(listOf(IX_SESSION to "acceptEdits"), harness.api.resumeCalls.value)
         assertEquals(2, harness.api.sendCalls.value.size)
+        assertEquals(MessageStatus.Sent, completed.messages.first { it.localId == "local-1" }.status)
     }
 
     @Test

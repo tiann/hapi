@@ -60,6 +60,9 @@ function getAgentConfigDir(flavor?: string): string {
         case 'dsh':
             // DSH resolves its harness home from $DSH_HOME, then ~/.dsh.
             return process.env.DSH_HOME || join(getHomeDirectory(), '.dsh');
+        case 'hermes':
+            // Hermes resolves its home from $HERMES_HOME, then ~/.hermes.
+            return process.env.HERMES_HOME || join(getHomeDirectory(), '.hermes');
         case 'agy':
             return join(getHomeDirectory(), '.gemini', 'config');
         default:
@@ -85,6 +88,9 @@ function getUserSkillsRoots(flavor?: string): string[] {
             break;
         case 'dsh':
             // Mirrors DSH's own skill-filesystem provider: $DSH_HOME/skills.
+            roots.push(join(getAgentConfigDir(flavor), 'skills'));
+            break;
+        case 'hermes':
             roots.push(join(getAgentConfigDir(flavor), 'skills'));
             break;
         case 'agy':
@@ -118,6 +124,9 @@ function getProjectSkillsRoots(directory: string, flavor?: string): string[] {
         case 'dsh':
             // Mirrors DSH's own skill-filesystem provider: <project>/.dsh/skills.
             roots.push(join(directory, '.dsh', 'skills'));
+            break;
+        case 'hermes':
+            roots.push(join(directory, '.hermes', 'skills'));
             break;
         case 'agy':
             roots.push(join(directory, '.agent', 'skills'));

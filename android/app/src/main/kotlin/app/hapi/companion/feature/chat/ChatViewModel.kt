@@ -887,7 +887,7 @@ class ChatViewModel(
     private sealed interface SlashFetch {
         data object Idle : SlashFetch
         data object Loading : SlashFetch
-        data class Loaded(val commands: List<SlashCommand>) : SlashFetch
+        data class Loaded(val commands: List<SlashCommand>, val revision: String?) : SlashFetch
         data object Failed : SlashFetch
     }
 
@@ -1076,7 +1076,7 @@ class ChatViewModel(
         .filterNotNull()
         .flatMapLatest { store ->
             combine(store.state, queuedOpPending, sessionStateFlow()) { window, opPending, session ->
-                buildQueuedRows(window, opPending, session.thinking)
+                buildQueuedRows(window, opPending, session)
             }
         }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -1160,7 +1160,8 @@ class ChatViewModel(
         sessionStore.sessionDetail(sessionId),
     ) { draft, fetch, detail ->
         val query = SlashCommands.queryOf(draft.text) ?: return@combine emptyList()
-        val fetched = (fetch as? SlashFetch.Loaded)?.commands
+        val fetched = (fetch as? SlashFetch.Loaded)
+            ?.takeIf { it.revision == detail?.metadata?.hermesCatalogRevision }?.commands
         SlashCommands.filter(SlashCommands.merge(detail?.metadata?.slashCommands, fetched), query)
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -2188,13 +2189,15 @@ class ChatViewModel(
      * still populate the menu, like the web's builtin fallback.
      */
     private fun loadSlashCommands() {
-        if (slashFetch.value is SlashFetch.Loading || slashFetch.value is SlashFetch.Loaded) return
+        val revision = currentDetail()?.metadata?.hermesCatalogRevision
+        val fetch = slashFetch.value
+        if (fetch is SlashFetch.Loading || (fetch is SlashFetch.Loaded && fetch.revision == revision)) return
         slashFetch.value = SlashFetch.Loading
         scope.launch {
             slashFetch.value = try {
                 val response = api.getSlashCommands(sessionId)
                 val commands = response.commands
-                if (response.success && commands != null) SlashFetch.Loaded(commands) else SlashFetch.Failed
+                if (response.success && commands != null) SlashFetch.Loaded(commands, revision) else SlashFetch.Failed
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Exception) {
@@ -2971,7 +2974,7 @@ class ChatViewModel(
     private fun buildQueuedRows(
         window: MessageWindowState,
         opPending: Boolean,
-        thinking: Boolean,
+        session: SessionLiveState,
     ): List<QueuedRowUi> {
         val queued = window.messages.filter { it.isQueuedForInvocation }
         // Web `sortQueuedMessages`: immediate first (submission order), then
@@ -2983,7 +2986,10 @@ class ChatViewModel(
         return sorted.map { row ->
             val preview = queuedPreview(row)
             val hasServerEcho = row.localId == null || row.id != row.localId
-            val canAct = hasServerEcho && !opPending
+            val dispatching = row.status == MessageStatus.Dispatching
+            val pending = dispatching && session.active && session.thinking
+            val indeterminate = row.status == MessageStatus.Indeterminate || (dispatching && !pending)
+            val canAct = hasServerEcho && !opPending && !pending
             QueuedRowUi(
                 id = row.id,
                 localId = row.localId,
@@ -2991,9 +2997,8 @@ class ChatViewModel(
                 attachmentNames = preview.attachmentNames,
                 scheduledAt = row.wire.scheduledAt,
                 canAct = canAct,
-                canSteer = canAct && thinking && row.wire.scheduledAt == null
-                    && row.status != MessageStatus.Indeterminate,
-                indeterminate = row.status == MessageStatus.Indeterminate,
+                canSteer = canAct && session.thinking && row.wire.scheduledAt == null && !indeterminate,
+                indeterminate = indeterminate,
             )
         }
     }

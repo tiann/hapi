@@ -810,6 +810,27 @@ struct ChatInteractorTests {
         #expect(harness.interactor.directSendLocalIds.isEmpty)
     }
 
+    @Test func hermesOffersRetryOnlyAfterLiveDeliveryBecomesUnknown() async throws {
+        let harness = try await ChatInteractionHarness(detail: chatDetail(flavor: "hermes", thinking: true), activate: false)
+        let window = await harness.window()
+        await window.ingestSSEMessages([WindowMessage(wire: queuedServerRow(id: "srv-1", localId: "l-1", text: "hello"))])
+        await harness.performer.gate("POST", pathSuffix: "/messages/queued-state")
+        harness.interactor.activate()
+        #expect(await eventually { await harness.performer.count("POST", pathSuffix: "/messages/queued-state") == 1 })
+        let pending = #"{"type":"messages-indeterminate","sessionId":"sess-1","localIds":["l-1"],"dispatching":true}"#
+        await window.onMessageEvent(try decodeSyncEvent(pending))
+        await harness.performer.openGates()
+        #expect(await harness.row(localId: "l-1")?.status == .dispatching)
+        #expect(await eventually {
+            harness.interactor.queuedRows.contains { !$0.indeterminate && !$0.canAct && !$0.canSteer }
+        })
+        let unknown = #"{"type":"messages-indeterminate","sessionId":"sess-1","localIds":["l-1"]}"#
+        await window.onMessageEvent(try decodeSyncEvent(unknown))
+        #expect(await eventually { harness.interactor.queuedRows.contains { $0.indeterminate && $0.canAct } })
+        await window.markConsumed(localIds: ["l-1"], invokedAt: 900)
+        #expect(await eventually { harness.interactor.queuedRows.isEmpty })
+    }
+
     @Test func queuedCancelInvokedRaceIngestsTheAuthoritativeRowAsSent() async throws {
         let harness = try await ChatInteractionHarness()
         await harness.window().ingestSSEMessages([
@@ -1440,6 +1461,31 @@ struct ChatInteractorTests {
     }
 
     // MARK: Slash commands
+
+    @Test func openSlashMenuDropsCommandsFromPreviousHermesChild() async throws {
+        var detail = chatDetail(flavor: "hermes")
+        detail.metadata?.hermesCatalogRevision = "first"
+        detail.metadata?.slashCommands = ["old-only"]
+        let harness = try await ChatInteractionHarness(detail: detail)
+        await harness.performer.serve(
+            "GET", "/api/sessions/sess-1/slash-commands",
+            json: #"{"success":true,"commands":[{"name":"old-only","description":"Old","source":"builtin"}]}"#
+        )
+        harness.interactor.setComposerText("/")
+        #expect(await eventually { harness.interactor.slashSuggestions.first?.description == "Old" })
+        harness.store.updateDetailLocal(chatSessionID) {
+            $0.metadata?.hermesCatalogRevision = "replacement"
+            $0.metadata?.slashCommands = []
+        }
+        #expect(harness.interactor.slashSuggestions.isEmpty)
+        await harness.performer.serve(
+            "GET", "/api/sessions/sess-1/slash-commands",
+            json: #"{"success":true,"commands":[{"name":"help","source":"builtin"}]}"#
+        )
+        harness.interactor.setComposerText("")
+        harness.interactor.setComposerText("/")
+        #expect(await eventually { harness.interactor.slashSuggestions.map(\.name) == ["help"] })
+    }
 
     @Test func slashSuggestionsLoadOnceWhenEnteringSlashMode() async throws {
         var detail = chatDetail()

@@ -126,6 +126,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     /// Loopback MCP URL when the session's CLI happy server is running.
     public var hapiMcpUrl: String?
     public var slashCommands: [String]?
+    public var hermesCatalogRevision: String?
     public var tools: [String]?
     // Per-flavor agent session ids (`MetadataSchema`) — the resume handle for
     // each CLI. Needed by the `SessionSummary.agentSessionId` projection
@@ -136,6 +137,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     public var geminiSessionId: String?
     public var opencodeSessionId: String?
     public var grokSessionId: String?
+    public var hermesSessionId: String?
     public var agySessionId: String?
     public var cursorSessionId: String?
     public var kimiSessionId: String?
@@ -173,6 +175,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         geminiSessionId: String? = nil,
         opencodeSessionId: String? = nil,
         grokSessionId: String? = nil,
+        hermesSessionId: String? = nil,
         agySessionId: String? = nil,
         cursorSessionId: String? = nil,
         kimiSessionId: String? = nil,
@@ -205,6 +208,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.geminiSessionId = geminiSessionId
         self.opencodeSessionId = opencodeSessionId
         self.grokSessionId = grokSessionId
+        self.hermesSessionId = hermesSessionId
         self.agySessionId = agySessionId
         self.cursorSessionId = cursorSessionId
         self.kimiSessionId = kimiSessionId

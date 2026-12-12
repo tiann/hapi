@@ -51,6 +51,12 @@ type AcpUsageUpdate = {
     contextWindow: number | undefined;
 };
 
+export class AcpEmptyLoadResultError extends Error {
+    constructor() {
+        super('ACP session/load returned empty result (session not found)');
+    }
+}
+
 export type AcpModelDescriptor = {
     modelId: string;
     name?: string;
@@ -552,7 +558,10 @@ export class AcpSdkBackend implements AgentBackend {
         return sessionId;
     }
 
-    async loadSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
+    async loadSession(
+        config: AgentSessionConfig & { sessionId: string },
+        options?: { rejectEmptyResult?: boolean; signal?: AbortSignal }
+    ): Promise<string> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -566,12 +575,19 @@ export class AcpSdkBackend implements AgentBackend {
             }),
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
+                ...(options?.signal ? { signal: options.signal } : {}),
+                ...(options?.rejectEmptyResult ? { shouldRetry: isAcpIndeterminateError } : {}),
                 onRetry: (error, attempt, nextDelayMs) => {
                     logger.debug(`[ACP] session/load attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
                 }
             }
         );
 
+        if (options?.rejectEmptyResult) {
+            if (response === null) throw new AcpEmptyLoadResultError();
+            if (!isObject(response) || Array.isArray(response)) throw new Error('Invalid ACP session/load result');
+            if (Object.keys(response).length === 0) throw new AcpEmptyLoadResultError();
+        }
         const loadedSessionId = isObject(response) ? asString(response.sessionId) : null;
         const sessionId = loadedSessionId ?? config.sessionId;
         this.setActiveSessionId(sessionId);
@@ -694,9 +710,9 @@ export class AcpSdkBackend implements AgentBackend {
 
         if (usedConfigOption) {
             this.captureSessionMetadata(sessionId, response);
-        } else if (opts?.flavor === 'opencode' || opts?.flavor === 'grok') {
-            // OpenCode's set_model response only carries an opaque `_meta` block,
-            // not `availableModels`/`currentModelId`. Optimistically update the
+        } else if (opts?.flavor === 'opencode' || opts?.flavor === 'grok' || opts?.flavor === 'hermes') {
+            // OpenCode / Grok / Hermes set_model responses do not echo back
+            // `availableModels`/`currentModelId`. Optimistically update the
             // cached currentModelId (the call succeeded, so the agent has switched)
             // while preserving the availableModels list captured from session/new.
             this.updateCurrentModelOptimistic(sessionId, modelId);

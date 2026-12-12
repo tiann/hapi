@@ -78,6 +78,7 @@ import {
     type RpcListOpencodeModelVariantsResponse,
     type RpcListGrokModelsResponse,
     type RpcListDshModelsResponse,
+    type RpcListHermesModelsResponse,
     type RpcListCopilotModelsResponse,
     type RpcListKimiModelsResponse,
     type RpcListGrokReasoningEffortOptionsResponse,
@@ -149,6 +150,7 @@ export type {
     RpcListOpencodeModelVariantsResponse,
     RpcListGrokModelsResponse,
     RpcListDshModelsResponse,
+    RpcListHermesModelsResponse,
     RpcListCopilotModelsResponse,
     RpcListKimiModelsResponse,
     RpcListGrokReasoningEffortOptionsResponse,
@@ -2137,7 +2139,7 @@ export class SyncEngine {
 
     private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
         const current = after?.metadata
-        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude')
+        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude' && before?.flavor !== 'hermes')
             || current?.flavor !== before.flavor) return
         // Steer admission closes before an existing request finishes draining.
         // Only replacement of the owning worker ends its confirmation lease.
@@ -2150,7 +2152,7 @@ export class SyncEngine {
     private markSteerDispatchesUncertain(session: Session | undefined): void {
         // These launchers own confirmation through a single worker. Shared-client
         // runtimes have separate delivery ownership and are not fenced here.
-        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude') return
+        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude' && session?.metadata?.flavor !== 'hermes') return
         const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
         if (localIds.length > 0) {
             this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
@@ -6188,6 +6190,7 @@ export class SyncEngine {
         if (flavor === 'agy') return metadata.agySessionId ?? null
         if (flavor === 'cursor') return metadata.cursorSessionId ?? null
         if (flavor === 'kimi') return metadata.kimiSessionId ?? null
+        if (flavor === 'hermes') return metadata.hermesSessionId ?? null
         if (flavor === 'copilot') return metadata.copilotSessionId ?? null
         if (flavor === 'pi') return metadata.piSessionId ?? null
         // Current DSH ACP profiles resume persisted sessions through their
@@ -6719,6 +6722,9 @@ export class SyncEngine {
             initialSession = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? initialSession
         }
         if (initialSession.active) {
+            if (initialSession.metadata?.flavor === 'hermes' && !this.sessionReadyIds.has(access.sessionId)) {
+                return { type: 'error', message: 'Hermes startup is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
+            }
             return { type: 'success', sessionId: access.sessionId }
         }
 
@@ -6758,7 +6764,7 @@ export class SyncEngine {
             namespace,
             {
                 strictMachineId: flavor === 'cursor'
-                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh' || flavor === 'hermes') && resumeToken !== undefined)
             }
         )
         if (!targetMachine) {
@@ -6882,6 +6888,7 @@ export class SyncEngine {
                 }
             }
 
+            if (flavor === 'hermes') this.sessionReadyIds.delete(access.sessionId)
             if (flavor === 'codex' && resumeToken) {
                 this.sessionReadyIds.delete(access.sessionId)
                 this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
@@ -6978,6 +6985,7 @@ export class SyncEngine {
 
             const needsReadyBeforeSuccess = resumedStartingMode === 'pty'
                 || requiresPiNativeReady
+                || flavor === 'hermes'
                 || (
                     spawnResult.sessionId !== access.sessionId
                     && flavor === 'cursor'
@@ -6986,7 +6994,7 @@ export class SyncEngine {
             if (needsReadyBeforeSuccess) {
                 const readyResult = await this.waitForSessionReady(spawnResult.sessionId)
                 if (readyResult !== 'ready') {
-                    if (resumedStartingMode === 'pty' && readyResult === 'timeout') {
+                    if ((resumedStartingMode === 'pty' || flavor === 'hermes') && readyResult === 'timeout') {
                         let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
                         try {
                             status = await this.rpcGateway.stopRunnerSession(
@@ -7007,6 +7015,9 @@ export class SyncEngine {
                             inactive = await this.waitForSessionInactive(spawnResult.sessionId)
                         }
                         if (!inactive) {
+                            if (flavor === 'hermes') {
+                                return { type: 'error', message: 'Hermes resume timed out and the child is still active', code: 'resume_failed', rollbackSafe: false }
+                            }
                             this.ptyResumeQuarantinedIds.add(access.sessionId)
                             try {
                                 const existingAttempt = this.sessionCache.getSession(access.sessionId)
@@ -7064,7 +7075,7 @@ export class SyncEngine {
                                 ? 'Session ended before the agent PTY became ready'
                                 : 'Session failed to become ready'
                         : readyResult === 'ended'
-                            ? 'Session ended before Cursor ACP load completed'
+                            ? `Session ended before ${flavor === 'hermes' ? 'Hermes' : 'Cursor'} ACP load completed`
                             : 'Session failed to become ready'
                     return { type: 'error', message, code: 'resume_failed' }
                 }
@@ -7198,7 +7209,7 @@ export class SyncEngine {
         }
 
         let session = access.session
-        if (session.metadata?.codexResumePending) {
+        if (session.metadata?.codexResumePending || (session.active && session.metadata?.flavor === 'hermes' && !this.sessionReadyIds.has(session.id))) {
             const result = await this.resumeSessionUnlocked(sessionId, namespace)
             return result.type === 'error' ? result : { type: 'success', sessionId: result.sessionId, resumed: true }
         }
@@ -7529,6 +7540,7 @@ export class SyncEngine {
             && (prev?.cursorSessionId ?? null) === (next.cursorSessionId ?? null)
             && (prev?.piSessionId ?? null) === (next.piSessionId ?? null)
             && (prev?.kimiSessionId ?? null) === (next.kimiSessionId ?? null)
+            && (prev?.hermesSessionId ?? null) === (next.hermesSessionId ?? null)
             && (prev?.agySessionId ?? null) === (next.agySessionId ?? null)
             && (prev?.copilotSessionId ?? null) === (next.copilotSessionId ?? null)
     }
@@ -8017,7 +8029,8 @@ export class SyncEngine {
         return await this.slashCommandsEnumeration.get(
             `${sessionId}|${agent}`,
             () => this.rpcGateway.listSlashCommands(sessionId, agent),
-            (result) => result.success === true && Array.isArray(result.commands)
+            (result) => result.success === true && Array.isArray(result.commands),
+            agent === 'hermes' ? this.getSession(sessionId)?.metadata?.hermesCatalogRevision : undefined
         )
     }
 
@@ -8156,6 +8169,15 @@ export class SyncEngine {
             () => this.rpcGateway.listDshModelsForSession(sessionId),
             SyncEngine.modelListCacheable
         ) as RpcListDshModelsResponse
+    }
+
+    async listHermesModelsForSession(sessionId: string): Promise<RpcListHermesModelsResponse> {
+        return await this.modelListCache.get(
+            `${sessionId}|hermes-models`,
+            () => this.rpcGateway.listHermesModelsForSession(sessionId),
+            SyncEngine.modelListCacheable,
+            this.getSession(sessionId)?.metadata?.hermesCatalogRevision
+        ) as RpcListHermesModelsResponse
     }
 
     async listGrokReasoningEffortOptionsForSession(sessionId: string): Promise<RpcListGrokReasoningEffortOptionsResponse> {

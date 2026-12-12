@@ -20,6 +20,8 @@ object SessionListFilters {
     fun getSessionDedupKey(session: SessionSummary): String? {
         val agentId = session.metadata?.agentSessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val flavor = session.metadata?.flavor?.takeIf { it.isNotEmpty() } ?: "unknown"
+        val machineId = session.metadata?.machineId
+        if (flavor == "hermes" && !machineId.isNullOrEmpty()) return "$flavor:$machineId:$agentId"
         return "$flavor:$agentId"
     }
 

@@ -10,6 +10,7 @@ public struct AgentStateRequest: Codable, Equatable, Sendable {
     public var tool: String
     /// Correlates a native tool call; approval still uses the request dictionary key.
     public var toolCallId: String?
+    public var approvalOptions: [String]?
     /// Free-form tool arguments (`z.unknown()` on the wire).
     public var arguments: JSONValue?
     /// Epoch ms when the request was raised; older CLIs omit it.

@@ -75,7 +75,7 @@ public final class ChatInteractor {
     public private(set) var agentEfforts: ReasoningEffortOptionsResponse?
     /// `GET /slash-commands` result: nil until loaded; a failure retries on
     /// the next `/`.
-    private var slashCommandsFetched: [SlashCommand]?
+    private var slashCommandsFetched: (revision: String?, commands: [SlashCommand])?
     private var slashCommandsLoading = false
     /// One config POST at a time (compare-and-set, like the Android
     /// `configOpPending`); exposed so the sheet can render a busy state.
@@ -346,9 +346,10 @@ public final class ChatInteractor {
     public var slashSuggestions: [SlashCommand] {
         guard composerDestination == .chat,
               let query = SlashCommandSuggestions.query(of: composerText) else { return [] }
-        let names = sessionStore.detail(for: sessionId)?.metadata?.slashCommands
+        let metadata = sessionStore.detail(for: sessionId)?.metadata
+        let fetched = slashCommandsFetched?.revision == metadata?.hermesCatalogRevision ? slashCommandsFetched?.commands : nil
         return SlashCommandSuggestions.filter(
-            SlashCommandSuggestions.merge(metadataNames: names, fetched: slashCommandsFetched),
+            SlashCommandSuggestions.merge(metadataNames: metadata?.slashCommands, fetched: fetched),
             query: query
         )
     }
@@ -686,7 +687,7 @@ public final class ChatInteractor {
     /// first in submission order, then scheduled by fire time.
     public var queuedRows: [QueuedMessageRow] {
         guard let windowState else { return [] }
-        let thinking = currentSessionState().thinking
+        let session = currentSessionState()
         let queued = windowState.messages.filter {
             $0.isQueuedForInvocation && $0.localId.map(directSendLocalIds.contains) != true
         }
@@ -701,7 +702,9 @@ public final class ChatInteractor {
         }.map(\.element)
         return sorted.map { row in
             let preview = Self.queuedPreview(row)
-            let canAct = Self.hasServerEcho(row) && !queuedOpPending
+            let pending = row.status == .dispatching && session.active && session.thinking
+            let indeterminate = row.status == .indeterminate || (row.status == .dispatching && !pending)
+            let canAct = Self.hasServerEcho(row) && !queuedOpPending && !pending
             return QueuedMessageRow(
                 id: row.id,
                 localId: row.localId,
@@ -709,8 +712,8 @@ public final class ChatInteractor {
                 attachmentNames: preview.attachmentNames,
                 scheduledAt: row.scheduledAt,
                 canAct: canAct,
-                canSteer: canAct && thinking && row.scheduledAt == nil && row.status != .indeterminate,
-                indeterminate: row.status == .indeterminate
+                canSteer: canAct && session.thinking && row.scheduledAt == nil && !indeterminate,
+                indeterminate: indeterminate
             )
         }
     }
@@ -1178,17 +1181,17 @@ public final class ChatInteractor {
 
     // MARK: - Slash commands
 
-    /// Once per screen (near-static list); RPC failure is silent — the
-    /// metadata names still populate the menu.
     private func loadSlashCommands() {
-        guard slashCommandsFetched == nil, !slashCommandsLoading else { return }
+        let revision = sessionStore.detail(for: sessionId)?.metadata?.hermesCatalogRevision
+        guard !slashCommandsLoading else { return }
+        if let fetched = slashCommandsFetched, fetched.revision == revision { return }
         slashCommandsLoading = true
         Task { [weak self] in
             guard let self else { return }
             defer { self.slashCommandsLoading = false }
             guard let response = try? await self.api.slashCommands(sessionId: self.sessionId),
                   response.success, let commands = response.commands else { return }
-            self.slashCommandsFetched = commands
+            self.slashCommandsFetched = (revision, commands)
         }
     }
 

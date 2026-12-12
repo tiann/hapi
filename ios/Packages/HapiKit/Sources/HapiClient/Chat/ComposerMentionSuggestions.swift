@@ -102,7 +102,9 @@ public enum ComposerMentionSuggestions {
         for session in sessions {
             let agentId = session.metadata?.agentSessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if agentId.isEmpty { candidates.append(session); continue }
-            let key = "\(session.metadata?.flavor ?? "unknown"):\(agentId)"
+            let flavor = session.metadata?.flavor ?? "unknown"
+            let machine = flavor == "hermes" ? session.metadata?.machineId : nil
+            let key = "\(flavor):\(machine ?? ""):\(agentId)"
             if let index = keys[key] {
                 if preferred(session, to: candidates[index]) { candidates[index] = session }
             } else {

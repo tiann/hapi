@@ -25,18 +25,19 @@ function levenshteinDistance(a: string, b: string): number {
 export function useSlashCommands(
     api: ApiClient | null,
     sessionId: string | null,
-    agentType: string = 'claude'
+    agentType: string = 'claude',
+    catalogRevision?: string
 ): {
     commands: SlashCommand[]
     isLoading: boolean
     error: string | null
     getSuggestions: (query: string) => Promise<Suggestion[]>
 } {
-    const resolvedSessionId = sessionId ?? 'unknown'
+    const key = queryKeys.slashCommands(sessionId ?? 'unknown')
 
     // Fetch user-defined commands from the CLI (requires active session)
     const query = useQuery({
-        queryKey: queryKeys.slashCommands(resolvedSessionId),
+        queryKey: catalogRevision ? [...key, catalogRevision] : key,
         queryFn: async () => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')

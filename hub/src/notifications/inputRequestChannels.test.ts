@@ -12,6 +12,7 @@ import type { PushPayload } from '../push/pushService'
 import { ServerChanChannel } from '../serverchan/channel'
 import { createNotificationKeyboard, formatSessionNotification } from '../telegram/sessionView'
 import { composeInputRequestNotification } from './inputRequest'
+import { NativeNotificationComposer } from './nativeNotificationComposer'
 
 const session: Session = {
     id: 'session-input', namespace: 'default', active: true,
@@ -30,6 +31,27 @@ const session: Session = {
 const expected = composeInputRequestNotification(session)!
 
 describe('input-request notification channels', () => {
+    it('opens chat unless Hermes offers both one-time approval and rejection', () => {
+        const hermes: Session = {
+            ...session,
+            metadata: { ...session.metadata!, flavor: 'hermes' },
+            agentState: { requests: { approval: { tool: 'Bash', arguments: {}, approvalOptions: ['approved_for_session', 'denied'] } } }
+        }
+        const composer = new NativeNotificationComposer()
+        const buttons = () => createNotificationKeyboard(hermes, 'https://hapi.example.com').inline_keyboard.flat().map(button => button.text)
+        expect(composer.composePermissionRequest(hermes)).toMatchObject({
+            type: 'input-request', requestId: 'approval', url: `/sessions/${hermes.id}`
+        })
+        expect(buttons()).toEqual(['Open Session'])
+        expect(formatSessionNotification(hermes)).toContain('review this permission')
+        hermes.agentState!.requests!.approval.approvalOptions = ['approved']
+        expect(composer.composePermissionRequest(hermes).type).toBe('input-request')
+        expect(buttons()).toEqual(['Open Session'])
+        hermes.agentState!.requests!.approval.approvalOptions = ['approved', 'denied']
+        expect(composer.composePermissionRequest(hermes).type).toBe('permission-request')
+        expect(buttons()).toEqual(['Allow', 'Deny', 'Details'])
+    })
+
     it.each(['ios', 'android'] as const)('preserves the summary, type and routing through encrypted %s delivery', async (platform) => {
         const store = new Store(':memory:')
         try {

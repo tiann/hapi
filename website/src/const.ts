@@ -17,7 +17,7 @@ export const DOCS = {
     privacy: "/docs/privacy",
 };
 
-export type AgentFlavor = "claude" | "codex" | "cursor" | "grok" | "opencode" | "kimi" | "copilot" | "agy" | "pi" | "dsh";
+export type AgentFlavor = "claude" | "codex" | "cursor" | "grok" | "hermes" | "opencode" | "kimi" | "copilot" | "agy" | "pi" | "dsh";
 
 // Display names and flavor ids (shared/src/modes.ts) of the agents HAPI supports.
 export const AGENTS: { name: string; flavor: AgentFlavor }[] = [
@@ -31,6 +31,7 @@ export const AGENTS: { name: string; flavor: AgentFlavor }[] = [
     { name: "Antigravity", flavor: "agy" },
     { name: "Pi", flavor: "pi" },
     { name: "DeepSeek Harness", flavor: "dsh" },
+    { name: "Hermes", flavor: "hermes" },
 ];
 
 export const SUPPORTED_AGENTS = AGENTS.map((agent) => agent.name);

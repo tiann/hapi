@@ -1458,18 +1458,29 @@ if (isReconnect) {
 
     /** Persist the durable pre-dispatch/restore state with a hub ACK. */
     async setSteerDeliveryState(localIds: string[], state: 'queued' | 'dispatching'): Promise<boolean> {
-        if (localIds.length === 0 || this.state !== 'active') return false
+        return (await this.setMessageDeliveryState(localIds, state))?.ok === true
+    }
+
+    async setMessageDeliveryState(
+        localIds: string[], state: 'queued' | 'dispatching', claimId?: string
+    ): Promise<{ ok: boolean; queuedLocalIds?: string[] } | null> {
+        if (localIds.length === 0 || this.state !== 'active' || (claimId && !this.socket.connected)) return null
         try {
-            const response = await this.socket.timeout(5_000).emitWithAck('messages-steer-state', {
+            return await this.socket.timeout(claimId ? 1500 : 5_000).emitWithAck('messages-steer-state', {
                 sid: this.sessionId,
                 localIds,
-                state
+                state,
+                ...(claimId ? { claimId } : {})
             })
-            return response?.ok === true
         } catch (error) {
-            logger.debug('[API] Failed to persist steer delivery state', error)
-            return false
+            logger.debug('[API] Failed to persist message delivery state', error)
+            return null
         }
+    }
+
+    emitMessagesNotDispatched(localIds: string[], action: 'cancel' | 'hold', claimId?: string): void {
+        if (localIds.length === 0) return
+        this.emitOrQueue(() => this.socket.emit('messages-not-dispatched', { sid: this.sessionId, localIds, action, claimId }))
     }
 
     /** Persist a steer whose transport completed ambiguously; no consumed ACK. */
