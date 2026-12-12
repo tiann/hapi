@@ -162,7 +162,7 @@ describe('tool call input index', () => {
                         ? { 'request-pending': { tool: 'AskUserQuestion', arguments: { questions: [] }, createdAt: 3 } }
                         : {},
                     completedRequests: { 'request-old': completed }
-                }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+                }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default', { cacheInputIndex: true })
                 expect(written.result).toBe('success')
                 expect(completedMap(ackedState(written))['request-old']?.arguments).toEqual(copiedInput)
             }
@@ -193,7 +193,7 @@ describe('tool call input index', () => {
         try {
             const initial = store.sessions.updateSessionAgentState(session.id, {
                 requests: {}, completedRequests: { 'request-old': older }
-            }, session.agentStateVersion, 'default')
+            }, session.agentStateVersion, 'default', { cacheInputIndex: true })
             expect(initial.result).toBe('success')
             const built = store.messages.getToolCallInputIndex(session.id)
             expect(built.get('call-1')?.input).toEqual(first)
@@ -204,7 +204,7 @@ describe('tool call input index', () => {
             expect(store.messages.upsertToolCallMessage(session.id, statusTick, 'call-1').updated).toBe(true)
             const statusWrite = store.sessions.updateSessionAgentState(session.id, {
                 requests: {}, completedRequests: { 'request-old': older }
-            }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+            }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default', { cacheInputIndex: true })
             expect(statusWrite.result).toBe('success')
 
             // The same live row keeps its seq and epoch when a later tick
@@ -217,7 +217,7 @@ describe('tool call input index', () => {
                     'request-first': firstAnswer,
                     'request-second': secondAnswer
                 }
-            }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+            }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default', { cacheInputIndex: true })
             expect(written.result).toBe('success')
             const completed = completedMap(ackedState(written))
             expect(completed['request-old']?.arguments).toEqual(older.arguments)
@@ -279,7 +279,7 @@ describe('tool call input index', () => {
                             createdAt: step * 2 + 1, completedAt: step * 2 + 2, status: 'approved'
                         }
                     }
-                }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default')
+                }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default', { cacheInputIndex: true })
                 expect(written.result).toBe('success')
                 expect(completedMap(ackedState(written))[requestId]?.arguments).toBeNull()
             }
@@ -297,8 +297,40 @@ describe('tool call input index', () => {
         }
     })
 
+    for (const cacheInputIndex of [undefined, false] as const) {
+        it(`does not retain an input index across agent-state writes when caching is ${cacheInputIndex === undefined ? 'omitted' : 'false'}`, () => {
+            const store = new Store(':memory:')
+            const mode = cacheInputIndex === undefined ? 'omitted' : 'false'
+            const session = store.sessions.getOrCreateSession(`index-transient-${mode}`, { path: '/tmp' }, null, 'default')
+            const input = { command: 'echo transient' }
+            const completed = {
+                tool: 'shell', toolCallId: 'call-transient', arguments: input,
+                createdAt: 1, completedAt: 2, status: 'approved'
+            }
+            store.messages.addMessage(session.id, acpCall('call-transient', input))
+            const options = cacheInputIndex === undefined ? undefined : { cacheInputIndex }
+            const transcriptReads = spyOn(messageFunctions, 'getAllMessages')
+            try {
+                for (let step = 0; step < 2; step += 1) {
+                    const written = store.sessions.updateSessionAgentState(session.id, {
+                        requests: {}, completedRequests: { 'request-transient': completed }
+                    }, store.sessions.getSession(session.id)?.agentStateVersion ?? 0, 'default', options)
+                    expect(written.result).toBe('success')
+                    expect(completedMap(ackedState(written))['request-transient']?.arguments).toBeNull()
+                    expect(transcriptReads).toHaveBeenCalledTimes(step + 1)
+                }
+
+                store.messages.getToolCallInputIndex(session.id)
+                expect(transcriptReads).toHaveBeenCalledTimes(3)
+            } finally {
+                transcriptReads.mockRestore()
+                store.close()
+            }
+        })
+    }
+
     for (const kind of ['creation', 'adoption'] as const) {
-        it(`releases an input index built by session ${kind}`, () => {
+        it(`does not retain an input index built by session ${kind}`, () => {
             const store = new Store(':memory:')
             const id = `index-inactive-${kind}`
             const input = { command: `echo ${kind}` }

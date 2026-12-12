@@ -142,7 +142,7 @@ export class MessageStore {
     }
 
     getToolCallInputIndex(sessionId: string): ToolCallInputIndex {
-        return getToolCallInputIndex(this.db, sessionId)
+        return getToolCallInputIndex(this.db, sessionId, { cache: true })
     }
 
     releaseToolCallInputIndex(sessionId: string): void {

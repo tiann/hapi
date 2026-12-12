@@ -10,7 +10,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
-import { copiedInputNeedsVerification, evictToolCallInputIndex, getToolCallInputIndex, invalidateToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
+import { copiedInputNeedsVerification, evictToolCallInputIndex, getToolCallInputIndex, transcriptCarriesInput, type ToolCallInputIndex } from './toolCallInputIndex'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
 export const EMPTY_CALL_INDEX: ToolCallInputIndex = new Map()
@@ -388,7 +388,7 @@ export function getOrCreateSession(
     // when the transcript already proves it duplicated.
     const shouldVerifyCopiedInputs = hasCopiedInputs(agentState)
     const compactedAgentState = shouldVerifyCopiedInputs
-        ? compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id))
+        ? compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id, { cache: false }))
         : agentState ?? null
     const agentStateJson = compactedAgentState === null ? null : JSON.stringify(compactedAgentState)
 
@@ -432,7 +432,6 @@ export function getOrCreateSession(
     if (!row) {
         throw new Error('Failed to create session')
     }
-    if (shouldVerifyCopiedInputs) invalidateToolCallInputIndex(db, id)
     return row
 }
 
@@ -550,7 +549,7 @@ export function adoptPreallocatedSession(
         // already proves it duplicated.
         const shouldVerifyCopiedInputs = hasCopiedInputs(agentState)
         const compactedAgentState = shouldVerifyCopiedInputs
-            ? compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id))
+            ? compactAnsweredRequestInputs(agentState, getToolCallInputIndex(db, id, { cache: false }))
             : agentState ?? null
         const agentStateJson = compactedAgentState === null ? null : JSON.stringify(compactedAgentState)
         const stubTag = machineSpawnPreallocTag(id)
@@ -590,7 +589,6 @@ export function adoptPreallocatedSession(
         if (!updated) {
             throw new Error('Failed to adopt preallocated session')
         }
-        if (shouldVerifyCopiedInputs) invalidateToolCallInputIndex(db, id)
         return updated
     })()
 }
@@ -716,7 +714,8 @@ export function updateSessionAgentState(
     id: string,
     agentState: unknown,
     expectedVersion: number,
-    namespace: string
+    namespace: string,
+    options?: { cacheInputIndex?: boolean }
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
     const prior = prepareCached(db, 'SELECT agent_state, metadata FROM sessions WHERE id = ? AND namespace = ?')
@@ -726,7 +725,7 @@ export function updateSessionAgentState(
     // The map is memoized and extended from appended rows. Skip it when no
     // completed input could need verification on either side of the merge.
     const index = hasCopiedInputs(agentState) || hasCopiedInputs(storedState)
-        ? getToolCallInputIndex(db, id)
+        ? getToolCallInputIndex(db, id, { cache: options?.cacheInputIndex === true })
         : EMPTY_CALL_INDEX
     const normalized = mergeStoredCompletedRequests(agentState ?? null, storedCompleted, index)
 

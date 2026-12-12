@@ -3078,7 +3078,8 @@ export class SessionCache {
                     newSessionId,
                     mergedAgentState,
                     latest.agentStateVersion,
-                    namespace
+                    namespace,
+                    { cacheInputIndex: this.sessions.get(newSessionId)?.active === true }
                 )
                 if (result.result !== 'version-mismatch') break
                 // version-mismatch: retry with fresh snapshot

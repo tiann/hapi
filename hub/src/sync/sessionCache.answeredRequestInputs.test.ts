@@ -335,7 +335,7 @@ describe('SessionCache answered request inputs', () => {
                 }
                 const written = store.sessions.updateSessionAgentState(target.id, {
                     requests: {}, completedRequests
-                }, store.sessions.getSession(target.id)?.agentStateVersion ?? 0, 'default')
+                }, store.sessions.getSession(target.id)?.agentStateVersion ?? 0, 'default', { cacheInputIndex: true })
                 expect(written.result).toBe('success')
                 expect(store.sessions.getSession(target.id)?.agentState).toMatchObject({
                     completedRequests: { [requestId]: { arguments: null } }

@@ -1662,6 +1662,10 @@ export class SyncEngine {
         return this.store.messages.minFutureScheduledAtBySessionIds(sessionIds, now)
     }
 
+    isSessionActive(sessionId: string): boolean {
+        return this.sessionCache.getSession(sessionId)?.active === true
+    }
+
     getSession(sessionId: string): Session | undefined {
         return this.sessionCache.getSession(sessionId) ?? this.sessionCache.refreshSession(sessionId) ?? undefined
     }
