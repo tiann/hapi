@@ -119,18 +119,15 @@ export async function runHermes(opts: {
         onModeChange: () => {},
         startedBy
     })
+    const syncModel = (model: string | null, revision = 0) => {
+        if (modelRevision !== revision) return
+        currentModel = model ?? undefined
+        syncSessionMode()
+    }
     const launcher = new HermesRemoteLauncher(hermesSession, {
         model: opts.model,
-        onModelRollback: (model, revision) => {
-            if (modelRevision !== revision) return
-            currentModel = model ?? undefined
-            syncSessionMode()
-        },
-        onConfigDiscovered: (model) => {
-            if (modelRevision !== 0) return
-            currentModel = model ?? undefined
-            syncSessionMode()
-        }
+        onModelRollback: syncModel,
+        onConfigDiscovered: syncModel
     })
     sessionRef.current = hermesSession
 
