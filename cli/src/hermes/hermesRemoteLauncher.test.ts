@@ -252,6 +252,34 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
+    it('drops negotiated commands when the replacement child has no catalog', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        try {
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+            const previous = backendMockState.instances[0]
+            previous.emitCommands('hermes-new-1', [{ name: 'old-only' }])
+            previous.markDead()
+            const replacement = createFakeBackend()
+            replacement.getAvailableCommands.mockReturnValue([])
+            vi.mocked(createHermesBackend).mockReturnValueOnce(replacement as never)
+            session.queue.push('next', { permissionMode: 'default' }, 'next')
+            await vi.waitFor(() => expect(replacement.prompt).toHaveBeenCalledOnce())
+            const list = session.getRpcHandler(RPC_METHODS.ListSlashCommands)!
+            const result = await list() as { commands: { name: string }[] }
+            expect(result.commands.map(command => command.name)).toContain('help')
+            expect(result.commands.map(command => command.name)).not.toContain('old-only')
+            previous.emitCommands('hermes-new-1', [{ name: 'late' }])
+            const update = session.client.updateMetadata.mock.calls.at(-1)![0]
+            expect(update({ slashCommands: ['old-only'] }).slashCommands).toEqual([])
+            replacement.emitCommands('hermes-new-1', [{ name: 'new-only' }])
+            expect(await list()).toMatchObject({ commands: expect.arrayContaining([expect.objectContaining({ name: 'new-only' })]) })
+        } finally {
+            await session.kill()
+            await running
+        }
+    })
+
     it('uses the current permissions for a turn queued before a downgrade', async () => {
         const session = createFakeSession({ permissionMode: 'yolo' })
         session.queue.push('queued', { permissionMode: 'yolo' }, 'queued')

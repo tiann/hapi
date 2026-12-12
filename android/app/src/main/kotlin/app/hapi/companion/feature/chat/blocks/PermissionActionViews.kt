@@ -98,7 +98,8 @@ private val HIDE_ALLOW_FOR_SESSION = EDIT_TOOLS +
 
 internal class PermissionActionOptions(flavor: String?, toolName: String, approvals: List<String>?) {
     private val codex = isCodexUx(flavor, toolName)
-    val abort = codex || approvals != null
+    val abortInMenu = approvals?.contains("denied") == true
+    val abort = !abortInMenu && (codex || approvals != null)
     val canAllow = approvals?.contains("approved") != false
     val canAllowForSession = approvals?.contains("approved_for_session") ?: (codex || toolName !in HIDE_ALLOW_FOR_SESSION)
     val canAllowAllEdits = flavor == "claude" && toolName in EDIT_TOOLS
@@ -149,7 +150,7 @@ private fun PermissionActionsRow(
         ) {
             Text(stringResource(if (options.abort) R.string.chat_perm_abort else R.string.chat_perm_deny))
         }
-        if (options.canAllowForSession || options.canAllowAllEdits) {
+        if (options.canAllowForSession || options.canAllowAllEdits || options.abortInMenu) {
             Box {
                 IconButton(onClick = { overflowOpen = true }, enabled = !resolving) {
                     Icon(
@@ -174,6 +175,15 @@ private fun PermissionActionsRow(
                             onClick = {
                                 overflowOpen = false
                                 onAction(requestId, PermissionAction.AllowAllEdits)
+                            },
+                        )
+                    }
+                    if (options.abortInMenu) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_perm_abort)) },
+                            onClick = {
+                                overflowOpen = false
+                                onAction(requestId, PermissionAction.Abort)
                             },
                         )
                     }

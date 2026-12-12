@@ -56,8 +56,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     private disconnectPromise: Promise<void> | undefined
     private acpSessionId: string | null = null
     private modelsReadiness: HermesModelsReadiness | null = null
-    private cachedAvailableCommands: AcpAvailableCommand[] = []
-    private hasReceivedAvailableCommands = false
+    private cachedAvailableCommands: AcpAvailableCommand[] | null = null
     private availableCommandsWaiters: Array<() => void> = []
     private currentBackendModel: string | null = null
     private initialBackendModel: string | null = null
@@ -190,7 +189,6 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     }
 
     private recordAvailableCommands(commands: AcpAvailableCommand[]): void {
-        this.hasReceivedAvailableCommands = true
         const supported = commands.filter(command => command.name.toLowerCase() !== 'steer')
         this.cachedAvailableCommands = supported.map((command) => ({ ...command }))
         this.session.client.updateMetadata((metadata) => ({
@@ -206,7 +204,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         if (this.modelsReadiness) {
             await this.modelsReadiness.promise.catch(() => {})
         }
-        if (!this.hasReceivedAvailableCommands && this.backend) {
+        if (!this.cachedAvailableCommands && this.backend) {
             const existing = this.backend.getAvailableCommands(this.acpSessionId)
             if (existing.length > 0) {
                 this.recordAvailableCommands(existing)
@@ -228,7 +226,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         }
         const baseCommands = await listSlashCommands('hermes', this.session.path)
             .catch(() => getBuiltinSlashCommands('hermes'))
-        const negotiated: SlashCommand[] = this.cachedAvailableCommands.map((command) => ({
+        const negotiated: SlashCommand[] = (this.cachedAvailableCommands ?? []).map((command) => ({
             name: command.name,
             description: command.description,
             source: 'builtin'
@@ -245,7 +243,10 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         const backend = createHermesBackend(process.env, { spawnCwd: session.path })
         this.backend = backend
         this.disconnectPromise = undefined
-        this.hasReceivedAvailableCommands = false
+        this.cachedAvailableCommands = null
+        if (opts.respawn || session.client.getMetadata()?.slashCommands?.length) {
+            session.client.updateMetadata(metadata => ({ ...metadata, slashCommands: [] }))
+        }
 
         if (this.titleSync) {
             registerAcpSessionTitleSync(backend, session.client, this.titleSync)
@@ -254,7 +255,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             this.handleAgentMessage(message)
         })
         backend.setAvailableCommandsUpdateListener((_sessionId, commands) => {
-            this.recordAvailableCommands(commands)
+            if (this.backend === backend) this.recordAvailableCommands(commands)
         })
         backend.onStderrError((error) => {
             logger.debug('[hermes-remote] stderr error', error)

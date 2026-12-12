@@ -254,13 +254,6 @@ export function PermissionFooter(props: {
                                 onClick={() => approveDecision('approved_for_session')}
                             />
                         )}
-                        <PermissionRowButton
-                            label={t('tool.abortLabel')}
-                            tone="deny"
-                            loading={loading === 'abort'}
-                            disabled={props.disabled || loading !== null || loadingForSession}
-                            onClick={abortDecision}
-                        />
                     </>
                 ) : (
                     <>
@@ -289,14 +282,25 @@ export function PermissionFooter(props: {
                                 onClick={approveAllEdits}
                             />
                         ) : null}
-                        <PermissionRowButton
-                            label={t('tool.deny')}
-                            tone="deny"
-                            loading={loading === 'deny'}
-                            disabled={props.disabled || loading !== null || loadingAllEdits || loadingForSession}
-                            onClick={deny}
-                        />
                     </>
+                )}
+                {(!decision || permission.approvalOptions?.includes('denied')) && (
+                    <PermissionRowButton
+                        label={t('tool.deny')}
+                        tone="deny"
+                        loading={loading === 'deny'}
+                        disabled={props.disabled || loading !== null || loadingAllEdits || loadingForSession}
+                        onClick={deny}
+                    />
+                )}
+                {decision && (
+                    <PermissionRowButton
+                        label={t('tool.abortLabel')}
+                        tone="deny"
+                        loading={loading === 'abort'}
+                        disabled={props.disabled || loading !== null || loadingForSession}
+                        onClick={abortDecision}
+                    />
                 )}
             </div>
         </div>

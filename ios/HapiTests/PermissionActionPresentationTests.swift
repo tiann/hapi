@@ -159,9 +159,13 @@ final class PermissionActionPresentationTests: XCTestCase {
         XCTAssertTrue(once.canAllow)
         XCTAssertFalse(once.canAllowForSession)
         XCTAssertEqual(once.denyAction, .abort)
-        let session = try options(#"["approved_for_session"]"#)
+        XCTAssertFalse(once.abortInMenu)
+        let session = try options(#"["approved_for_session","denied"]"#)
         XCTAssertFalse(session.canAllow)
         XCTAssertTrue(session.canAllowForSession)
+        XCTAssertEqual(session.denyAction, .deny)
+        XCTAssertTrue(session.abortInMenu)
+        XCTAssertTrue(try options(#"["denied"]"#).hasMore)
         XCTAssertFalse(try options("[]").canAllow)
     }
 

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
-import type { ChatToolCall } from '@/chat/types'
+import type { ChatToolCall, ToolPermission } from '@/chat/types'
 import type { SessionMetadataSummary } from '@/types/api'
 
 vi.mock('@/hooks/usePlatform', () => ({
@@ -34,7 +34,7 @@ function makeTool(name = 'Bash', input: unknown = { command: 'ls -la' }): ChatTo
 
 function renderFooter(options: {
     flavor?: string | null
-    approvalOptions?: ('approved' | 'approved_for_session')[]
+    approvalOptions?: ToolPermission['approvalOptions']
     metadata?: SessionMetadataSummary | null
     name?: string
     input?: unknown
@@ -71,6 +71,13 @@ describe('PermissionFooter', () => {
             session.unmount()
             renderFooter({ flavor: 'hermes', approvalOptions: ['approved'] })
             expect(buttonLabels()).toEqual(['tool.yes', 'tool.abortLabel'])
+        })
+
+        it('lets Hermes reject a tool without aborting the turn', () => {
+            const { denyPermission } = renderFooter({ flavor: 'hermes', approvalOptions: ['approved_for_session', 'denied'] })
+            expect(buttonLabels()).toEqual(['tool.yesForSession', 'tool.deny', 'tool.abortLabel'])
+            fireEvent.click(screen.getByRole('button', { name: 'tool.deny' }))
+            expect(denyPermission).toHaveBeenCalledWith('session-1', 'permission-1')
         })
 
         it.each(['codex', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode'])(

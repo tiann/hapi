@@ -99,15 +99,17 @@ struct PermissionApprovalView: View {
 /// UI projection of the existing flavor/tool gates, not a new permission policy.
 struct PermissionActionOptions: Equatable {
     let denyAction: PermissionAction
+    let abortInMenu: Bool
     let canAllow: Bool
     let canAllowForSession: Bool
     let canAllowAllEdits: Bool
 
-    var hasMore: Bool { canAllowForSession || canAllowAllEdits }
+    var hasMore: Bool { canAllowForSession || canAllowAllEdits || abortInMenu }
 
     init(flavor: String?, toolName: String, approvals: [String]? = nil) {
         let codex = isCodexPermissionUX(flavor: flavor, toolName: toolName)
-        denyAction = codex || approvals != nil ? .abort : .deny
+        abortInMenu = approvals?.contains("denied") == true
+        denyAction = !abortInMenu && (codex || approvals != nil) ? .abort : .deny
         canAllow = approvals?.contains("approved") ?? true
         canAllowForSession = approvals?.contains("approved_for_session") ?? (codex || !PermissionGates.hideAllowForSession.contains(toolName))
         canAllowAllEdits = flavor == "claude" && PermissionGates.editTools.contains(toolName)
@@ -171,6 +173,12 @@ struct PermissionActionsRow: View {
                     Button("Allow all edits") {
                         HapiHaptics.success()
                         submit(.allowAllEdits)
+                    }
+                }
+                if options.abortInMenu {
+                    Button("Abort", role: .destructive) {
+                        HapiHaptics.warning()
+                        submit(.abort)
                     }
                 }
             } label: {
