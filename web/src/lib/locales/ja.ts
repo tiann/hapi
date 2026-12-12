@@ -1095,7 +1095,6 @@ export default {
   'settings.general.peerSpawn.permissionMode': 'デフォルトの権限モード',
   'settings.general.peerSpawn.permissionMode.desc': '新規セッションとピア起動のデフォルトの権限モード（yolo は各フレーバーの自動承認相当にマップされます）。',
   'settings.general.peerSpawn.model': 'デフォルトのモデル',
-  'settings.general.peerSpawn.model.desc': '選択した Agent のデフォルトのモデル ID（フレーバーごと。フォーカスを外すと保存）。model が省略された場合に、新規セッションとピア起動で使用されます。',
   'settings.general.sessionSummary.title': 'セッションのステータスサマリー',
   'settings.general.sessionSummary.description': '対応するエージェントがステータスサマリーを出力するか、チャットに表示するかを選択します。',
   'settings.general.sessionSummaryContract': 'ステータスサマリーを出力',
