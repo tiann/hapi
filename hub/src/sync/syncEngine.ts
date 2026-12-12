@@ -7006,8 +7006,9 @@ export class SyncEngine {
     }
 
     async listSlashCommands(sessionId: string, agent: string): Promise<SlashCommandsResponse> {
+        const revision = agent === 'hermes' ? this.getSession(sessionId)?.metadata?.hermesCatalogRevision : undefined
         return await this.slashCommandsEnumeration.get(
-            `${sessionId}|${agent}`,
+            revision ? `${sessionId}|${agent}|${revision}` : `${sessionId}|${agent}`,
             () => this.rpcGateway.listSlashCommands(sessionId, agent),
             (result) => result.success === true && Array.isArray(result.commands)
         )
@@ -7151,7 +7152,7 @@ export class SyncEngine {
     }
 
     async listHermesModelsForSession(sessionId: string): Promise<RpcListHermesModelsResponse> {
-        const revision = this.getSession(sessionId)?.metadata?.hermesModelsRevision
+        const revision = this.getSession(sessionId)?.metadata?.hermesCatalogRevision
         return await this.modelListCache.get(
             `${sessionId}|hermes-models|${revision ?? ''}`,
             () => this.rpcGateway.listHermesModelsForSession(sessionId),

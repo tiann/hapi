@@ -36,7 +36,7 @@ export class HermesSession extends AgentSessionBase<HermesMode> {
             applySessionIdToMetadata: (metadata, sessionId) => ({
                 ...metadata,
                 hermesSessionId: sessionId,
-                hermesModelsRevision: randomUUID()
+                hermesCatalogRevision: randomUUID()
             })
         })
         this.startedBy = opts.startedBy

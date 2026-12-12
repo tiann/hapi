@@ -802,7 +802,7 @@ function SessionPage() {
     const {
         commands: slashCommands,
         getSuggestions: getSlashSuggestions,
-    } = useSlashCommands(api, sessionId, agentType)
+    } = useSlashCommands(api, sessionId, agentType, session?.metadata?.hermesCatalogRevision)
     const {
         skills,
         getSuggestions: getSkillSuggestions,

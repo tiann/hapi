@@ -33,6 +33,7 @@ data class SessionMetadata(
     /** Loopback MCP URL when the session's CLI happy server is running. */
     val hapiMcpUrl: String? = null,
     val slashCommands: List<String>? = null,
+    val hermesCatalogRevision: String? = null,
     val tools: List<String>? = null,
     // Per-flavor agent session ids (`MetadataSchema`) — the resume handle for
     // each CLI. Needed by the `SessionSummary.agentSessionId` projection

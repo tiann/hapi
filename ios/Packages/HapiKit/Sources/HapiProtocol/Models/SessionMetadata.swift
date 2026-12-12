@@ -126,6 +126,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     /// Loopback MCP URL when the session's CLI happy server is running.
     public var hapiMcpUrl: String?
     public var slashCommands: [String]?
+    public var hermesCatalogRevision: String?
     public var tools: [String]?
     // Per-flavor agent session ids (`MetadataSchema`) — the resume handle for
     // each CLI. Needed by the `SessionSummary.agentSessionId` projection

@@ -110,7 +110,8 @@ function createFakeSession(opts: {
     permissionMode?: HermesPermissionMode
 } = {}) {
     const queue = new MessageQueue2<HermesMode>((mode) => hashObject(mode))
-    queue.onBatchConsumed = vi.fn()
+    const emitMessagesConsumed = vi.fn()
+    queue.onBatchConsumed = emitMessagesConsumed
     const rpcHandlers = new Map<string, (params?: unknown) => Promise<unknown> | unknown>()
     let permissionMode: HermesPermissionMode = opts.permissionMode ?? 'default'
     let killHandler: (() => void | Promise<void>) | null = null
@@ -123,6 +124,7 @@ function createFakeSession(opts: {
         queue,
         client: {
             sessionId: 'hapi-session-1',
+            emitMessagesConsumed,
             emitSessionReady: vi.fn(),
             onReconnect: vi.fn(),
             setMessageDeliveryState: vi.fn(async (_ids: string[], _state: string, _claimId: string):
@@ -511,7 +513,8 @@ describe('HermesRemoteLauncher', () => {
             expect(backend.setModel).toHaveBeenCalledOnce()
             expect(backend.prompt).toHaveBeenCalledOnce()
             expect(backend.prompt.mock.calls[0][1]).toEqual([{ type: 'text', text: 'next' }])
-            expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['switch'])
+            expect(session.client.emitMessagesConsumed.mock.calls).toEqual([[['switch']], [['next']]])
+            expect(session.onThinkingChange).toHaveBeenNthCalledWith(1, true)
             expect(onConfigDiscovered).toHaveBeenLastCalledWith(model, 3)
             await expect(session.getRpcHandler(RPC_METHODS.ListHermesModels)!()).resolves.toMatchObject({ currentModelId: model })
             backend.emitUsage({ type: 'usage', inputTokens: 1, outputTokens: 2 })
@@ -533,7 +536,11 @@ describe('HermesRemoteLauncher', () => {
                 return { ok: true }
             })
             session.queue.pushIsolated('/model new', { permissionMode: 'default' }, 'switch')
-            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['switch']), { timeout: 3000 })
+            await vi.waitFor(() => expect(session.client.emitMessagesConsumed).toHaveBeenCalledOnce(), { timeout: 3000 })
+            expect(session.client.emitMessagesConsumed).toHaveBeenCalledWith(['switch'], { clearQueuedThinkingGrace: true })
+            expect(session.onThinkingChange).toHaveBeenCalledWith(false)
+            expect(session.client.emitMessagesConsumed).toHaveBeenCalledBefore(session.onThinkingChange)
+            expect(session.queue.hasQueuedOrInFlight('switch')).toBe(false)
             expect(original.setModel).not.toHaveBeenCalled()
             expect(backendMockState.instances[1].setModel).toHaveBeenCalledOnce()
             expect(session.client.setMessageDeliveryState.mock.calls.map(call => call[1])).toEqual(['dispatching', 'queued', 'dispatching'])
@@ -554,7 +561,7 @@ describe('HermesRemoteLauncher', () => {
             backend.setModel.mockRejectedValueOnce(new Error('unknown model'))
             const mode: HermesMode = { permissionMode: 'default', model: 'web', modelRevision: 1 }
             session.queue.pushIsolated('/model invalid', mode, 'switch')
-            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['switch']))
+            await vi.waitFor(() => expect(session.client.emitMessagesConsumed).toHaveBeenCalledWith(['switch'], { clearQueuedThinkingGrace: true }))
             expect(onModelRollback).not.toHaveBeenCalled()
             session.queue.push('next', mode, 'next')
             await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledOnce())
@@ -602,7 +609,7 @@ describe('HermesRemoteLauncher', () => {
             const stopping = session.getRpcHandler(RPC_METHODS.Abort)!()
             if (result === 'confirmed') {
                 switching.resolve()
-                await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['switch']))
+                await vi.waitFor(() => expect(session.client.emitMessagesConsumed).toHaveBeenCalledWith(['switch'], { clearQueuedThinkingGrace: true }))
                 expect(onConfigDiscovered).toHaveBeenLastCalledWith('new', 1)
             } else {
                 switching.reject(Object.assign(new Error('timed out'), { [ACP_INDETERMINATE_SYMBOL]: true }))

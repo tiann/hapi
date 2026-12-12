@@ -2492,6 +2492,34 @@ class ChatViewModelInteractionTest {
     // ------------------------------------------------------ slash commands --
 
     @Test
+    fun `open slash menu drops cached commands when Hermes reconnects without a catalog`() = runTest {
+        val metadata = SessionMetadata(
+            path = "/repo/app", host = "devbox", flavor = "hermes",
+            slashCommands = listOf("old-only"), hermesCatalogRevision = "first",
+        )
+        val harness = InteractionHarness(this, detail().copy(metadata = metadata))
+        harness.api.slashCommandsResult = SlashCommandsResponse(
+            success = true, commands = listOf(SlashCommand(name = "old-only", description = "Old", source = "builtin")),
+        )
+        harness.viewModel.start()
+        testScheduler.runCurrent()
+        harness.viewModel.setComposerText("/")
+        harness.viewModel.slashSuggestions.first { it.singleOrNull()?.description == "Old" }
+        val replacement = metadata.copy(slashCommands = emptyList(), hermesCatalogRevision = "replacement")
+        harness.sessionStore.setDetail(detail().copy(metadata = replacement))
+        testScheduler.runCurrent()
+        assertEquals("replacement", harness.sessionStore.currentDetail(IX_SESSION)?.metadata?.hermesCatalogRevision)
+        assertTrue(harness.viewModel.slashSuggestions.value.isEmpty())
+        harness.api.slashCommandsResult = SlashCommandsResponse(
+            success = true, commands = listOf(SlashCommand(name = "help", source = "builtin")),
+        )
+        harness.viewModel.setComposerText("")
+        harness.viewModel.setComposerText("/")
+        testScheduler.runCurrent()
+        assertEquals(listOf("help"), harness.viewModel.slashSuggestions.value.map { it.name })
+    }
+
+    @Test
     fun `slash mode merges metadata names with the RPC list and filters while typing`() = runTest {
         val metadata = SessionMetadata(
             path = "/repo/app",

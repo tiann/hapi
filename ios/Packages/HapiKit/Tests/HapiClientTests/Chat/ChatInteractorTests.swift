@@ -1441,6 +1441,31 @@ struct ChatInteractorTests {
 
     // MARK: Slash commands
 
+    @Test func openSlashMenuDropsCommandsFromPreviousHermesChild() async throws {
+        var detail = chatDetail(flavor: "hermes")
+        detail.metadata?.hermesCatalogRevision = "first"
+        detail.metadata?.slashCommands = ["old-only"]
+        let harness = try await ChatInteractionHarness(detail: detail)
+        await harness.performer.serve(
+            "GET", "/api/sessions/sess-1/slash-commands",
+            json: #"{"success":true,"commands":[{"name":"old-only","description":"Old","source":"builtin"}]}"#
+        )
+        harness.interactor.setComposerText("/")
+        #expect(await eventually { harness.interactor.slashSuggestions.first?.description == "Old" })
+        harness.store.updateDetailLocal(chatSessionID) {
+            $0.metadata?.hermesCatalogRevision = "replacement"
+            $0.metadata?.slashCommands = []
+        }
+        #expect(harness.interactor.slashSuggestions.isEmpty)
+        await harness.performer.serve(
+            "GET", "/api/sessions/sess-1/slash-commands",
+            json: #"{"success":true,"commands":[{"name":"help","source":"builtin"}]}"#
+        )
+        harness.interactor.setComposerText("")
+        harness.interactor.setComposerText("/")
+        #expect(await eventually { harness.interactor.slashSuggestions.map(\.name) == ["help"] })
+    }
+
     @Test func slashSuggestionsLoadOnceWhenEnteringSlashMode() async throws {
         var detail = chatDetail()
         detail.metadata?.slashCommands = ["deploy"]

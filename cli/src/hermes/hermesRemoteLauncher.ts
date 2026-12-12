@@ -611,8 +611,14 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                         session.sendSessionEvent({ type: 'message', message: `Hermes model switched to ${commandModel}.` })
                     }
                     settled = true
-                    session.queue.commitBatch(batch)
-                    if (session.queue.size() === 0 && !this.shouldExit) sendReady()
+                    if (session.queue.size() === 0 && !this.shouldExit) {
+                        session.queue.releaseBatch(batch)
+                        session.client.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true })
+                        session.onThinkingChange(false)
+                        sendReady()
+                    } else {
+                        session.queue.commitBatch(batch)
+                    }
                     continue
                 }
 

@@ -75,7 +75,7 @@ public final class ChatInteractor {
     public private(set) var agentEfforts: ReasoningEffortOptionsResponse?
     /// `GET /slash-commands` result: nil until loaded; a failure retries on
     /// the next `/`.
-    private var slashCommandsFetched: [SlashCommand]?
+    private var slashCommandsFetched: (revision: String?, commands: [SlashCommand])?
     private var slashCommandsLoading = false
     /// One config POST at a time (compare-and-set, like the Android
     /// `configOpPending`); exposed so the sheet can render a busy state.
@@ -346,9 +346,10 @@ public final class ChatInteractor {
     public var slashSuggestions: [SlashCommand] {
         guard composerDestination == .chat,
               let query = SlashCommandSuggestions.query(of: composerText) else { return [] }
-        let names = sessionStore.detail(for: sessionId)?.metadata?.slashCommands
+        let metadata = sessionStore.detail(for: sessionId)?.metadata
+        let fetched = slashCommandsFetched?.revision == metadata?.hermesCatalogRevision ? slashCommandsFetched?.commands : nil
         return SlashCommandSuggestions.filter(
-            SlashCommandSuggestions.merge(metadataNames: names, fetched: slashCommandsFetched),
+            SlashCommandSuggestions.merge(metadataNames: metadata?.slashCommands, fetched: fetched),
             query: query
         )
     }
@@ -1178,17 +1179,17 @@ public final class ChatInteractor {
 
     // MARK: - Slash commands
 
-    /// Once per screen (near-static list); RPC failure is silent — the
-    /// metadata names still populate the menu.
     private func loadSlashCommands() {
-        guard slashCommandsFetched == nil, !slashCommandsLoading else { return }
+        let revision = sessionStore.detail(for: sessionId)?.metadata?.hermesCatalogRevision
+        guard !slashCommandsLoading else { return }
+        if let fetched = slashCommandsFetched, fetched.revision == revision { return }
         slashCommandsLoading = true
         Task { [weak self] in
             guard let self else { return }
             defer { self.slashCommandsLoading = false }
             guard let response = try? await self.api.slashCommands(sessionId: self.sessionId),
                   response.success, let commands = response.commands else { return }
-            self.slashCommandsFetched = commands
+            self.slashCommandsFetched = (revision, commands)
         }
     }
 

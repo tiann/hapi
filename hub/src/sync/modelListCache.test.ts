@@ -70,11 +70,16 @@ describe('SyncEngine model-list cache', () => {
         const gateway = engine as unknown as { rpcGateway: RpcGateway }
         let revision = 'first'
         let calls = 0
-        engine.getSession = () => ({ metadata: { hermesModelsRevision: revision } }) as never
+        engine.getSession = () => ({ metadata: { hermesCatalogRevision: revision } }) as never
         gateway.rpcGateway.listHermesModelsForSession = async () => {
             calls++
             return { success: true, availableModels: [{ modelId: revision }] }
         }
+        gateway.rpcGateway.listSlashCommands = async () => ({
+            success: true,
+            commands: revision === 'first' ? [{ name: 'old-only', source: 'builtin' }] : []
+        })
+        expect((await engine.listSlashCommands('same', 'hermes')).commands?.[0]?.name).toBe('old-only')
         await engine.listHermesModelsForSession('same')
         await engine.listHermesModelsForSession('same')
         expect(calls).toBe(1)
@@ -82,6 +87,7 @@ describe('SyncEngine model-list cache', () => {
         const next = await engine.listHermesModelsForSession('same')
         expect(next.availableModels).toEqual([{ modelId: 'replacement' }])
         expect(calls).toBe(2)
+        expect((await engine.listSlashCommands('same', 'hermes')).commands).toEqual([])
         engine.stop()
     })
 
