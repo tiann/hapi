@@ -104,6 +104,28 @@ describe('TranscriptionProviderOnboard', () => {
         expect(update).not.toHaveBeenCalled()
     })
 
+    it('rejects a scheme-less base URL inline and does not call the hub', async () => {
+        const update = setup(fresh())
+        const baseUrl = screen.getByPlaceholderText('http://127.0.0.1:8000/v1') as HTMLInputElement
+        await waitFor(() => expect(baseUrl.disabled).toBe(false))
+        fireEvent.change(baseUrl, { target: { value: '127.0.0.1:8000/v1' } })
+        fireEvent.change(screen.getByPlaceholderText('whisper-large-v3'), { target: { value: 'whisper-large-v3' } })
+        await clickSave()
+        expect(await screen.findByText('Base URL must be an absolute http:// or https:// address.')).toBeTruthy()
+        expect(screen.queryByText('Saved. Provider list updated.')).toBeNull()
+        expect(update).not.toHaveBeenCalled()
+    })
+
+    it('accepts https base URLs and an empty API key', async () => {
+        const update = setup(fresh())
+        const baseUrl = screen.getByPlaceholderText('http://127.0.0.1:8000/v1') as HTMLInputElement
+        await waitFor(() => expect(baseUrl.disabled).toBe(false))
+        fireEvent.change(baseUrl, { target: { value: 'https://stt.example.com/v1' } })
+        fireEvent.change(screen.getByPlaceholderText('whisper-large-v3'), { target: { value: 'whisper-large-v3' } })
+        await clickSave()
+        await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+    })
+
     it('names both fields when the endpoint is empty', async () => {
         const update = setup(fresh())
         await clickSave()

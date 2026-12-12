@@ -61,6 +61,15 @@ function statusForProvider(
     return status[provider]
 }
 
+function isAbsoluteHttpUrl(value: string): boolean {
+    try {
+        const url = new URL(value)
+        return url.protocol === 'http:' || url.protocol === 'https:'
+    } catch {
+        return false
+    }
+}
+
 function errorMessage(err: unknown, fallback: string): string {
     if (err instanceof ApiError && err.body) {
         try {
@@ -196,6 +205,10 @@ export function TranscriptionProviderOnboard(props: {
             if (!effectiveModel) missing.push(t('settings.voice.credentials.model'))
             if (missing.length > 0) {
                 setError(t('settings.voice.credentials.endpointIncomplete', { fields: missing.join(', ') }))
+                return
+            }
+            if (!isAbsoluteHttpUrl(effectiveBaseUrl)) {
+                setError(t('settings.voice.credentials.baseUrlInvalid'))
                 return
             }
         }
