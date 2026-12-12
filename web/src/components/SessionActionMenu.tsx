@@ -80,6 +80,11 @@ type SessionActionMenuProps = {
     /** Present only when the hub has a translation provider configured. */
     onToggleTranslateInput?: () => void
     translateInputEnabled?: boolean
+    /** View toggles surfaced in the kebab when the header hides them on narrow viewports (F5 §8.5). */
+    onToggleFiles?: () => void
+    filesActive?: boolean
+    onToggleOutline?: () => void
+    outlineActive?: boolean
     onForkSession?: () => void
     forkDisabledReason?: string
     onSyncCodex?: () => void
@@ -112,6 +117,50 @@ function EditIcon(props: { className?: string }) {
         >
             <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
             <path d="m15 5 4 4" />
+        </svg>
+    )
+}
+
+function FilesIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+        >
+            <path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+            <path d="M14 2v6h6" />
+        </svg>
+    )
+}
+
+function OutlineIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+        >
+            <path d="M8 6h13" />
+            <path d="M8 12h13" />
+            <path d="M8 18h13" />
+            <path d="M3 6h.01" />
+            <path d="M3 12h.01" />
+            <path d="M3 18h.01" />
         </svg>
     )
 }
@@ -284,6 +333,10 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         readTarget,
         onToggleTranslateInput,
         translateInputEnabled = false,
+        onToggleFiles,
+        filesActive = false,
+        onToggleOutline,
+        outlineActive = false,
         onForkSession,
         forkDisabledReason,
         onSyncCodex,
@@ -350,6 +403,16 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
     const handleToggleTranslateInput = () => {
         onClose()
         onToggleTranslateInput?.()
+    }
+
+    const handleToggleFiles = () => {
+        onClose()
+        onToggleFiles?.()
+    }
+
+    const handleToggleOutline = () => {
+        onClose()
+        onToggleOutline?.()
     }
 
     const handleForkSession = () => {
@@ -489,6 +552,32 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
 
                 {readTarget ? <ReadAction session={readTarget} onClose={onClose}
                     className={`${baseItemClassName} hover:bg-[var(--app-subtle-bg)]`} /> : null}
+
+                {onToggleFiles ? (
+                    <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={filesActive}
+                        className={`${baseItemClassName} hover:bg-[var(--app-subtle-bg)]`}
+                        onClick={handleToggleFiles}
+                    >
+                        <FilesIcon className={filesActive ? 'text-[var(--app-link)]' : 'text-[var(--app-hint)]'} />
+                        {t(filesActive ? 'session.view.returnToChat' : 'session.title')}
+                    </button>
+                ) : null}
+
+                {onToggleOutline ? (
+                    <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={outlineActive}
+                        className={`${baseItemClassName} hover:bg-[var(--app-subtle-bg)]`}
+                        onClick={handleToggleOutline}
+                    >
+                        <OutlineIcon className={outlineActive ? 'text-[var(--app-link)]' : 'text-[var(--app-hint)]'} />
+                        {t(outlineActive ? 'session.outline.close' : 'session.outline.open')}
+                    </button>
+                ) : null}
 
                 {onToggleTranslateInput ? (
                     <button

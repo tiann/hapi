@@ -270,10 +270,13 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(onServiceTierChange).toHaveBeenCalledWith('fast')
     })
 
-    it('offers the fast toggle on narrow screens and turns fast off', () => {
+    it('offers the fast toggle on narrow screens (via the More overflow menu) and turns fast off', () => {
         runtime.narrowViewport = true
         const onServiceTierChange = vi.fn()
         renderComposer('codex', { serviceTier: 'fast', onServiceTierChange })
+        // F5 §8.5: on narrow viewports fast/switch/voiceMic shed from the toolbar
+        // row into the More overflow menu, so the fast toggle is reached through it.
+        fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
         const fast = screen.getByRole('button', { name: 'Fast Mode' })
         expect(fast).toHaveAttribute('aria-pressed', 'true')
         fireEvent.click(fast)

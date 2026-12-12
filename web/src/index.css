@@ -378,7 +378,7 @@ html:has(.chat-scroll-y) #root {
 .file-preview-scroll-content {
     position: relative;
     width: calc(100% + var(--file-preview-scrollbar-compensation, 0px));
-    max-width: calc(var(--content-max-w, 960px) + var(--file-preview-scrollbar-compensation, 0px));
+    max-width: calc(var(--content-max-w, 900px) + var(--file-preview-scrollbar-compensation, 0px));
     left: var(--file-preview-scroll-content-offset, 0px);
 }
 
@@ -575,7 +575,7 @@ html:has(.chat-scroll-y) #root {
  * container (the chat pane, the sidebar), so it would inset every one of them. */
 @media (min-width: 1280px) {
     :root {
-        --content-max-w: 1200px;
+        --content-max-w: 900px;
     }
 }
 

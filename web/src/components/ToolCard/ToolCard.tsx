@@ -535,7 +535,9 @@ function ToolCardInner(props: ToolCardProps) {
             </div>
 
             <div className={cn(
-                'flex shrink-0 items-center gap-2 self-center text-[var(--app-hint)]',
+                // Fixed-width status column so the trailing DetailsIcon aligns
+                // across cards regardless of timing/model badge width (F5 §8.5).
+                'flex min-w-[5rem] shrink-0 items-center justify-end gap-2 self-center text-[var(--app-hint)]',
                 subtitle ? '-translate-y-0.5' : null
             )}>
                 <ToolCardTimingSummary tool={props.block.tool} />

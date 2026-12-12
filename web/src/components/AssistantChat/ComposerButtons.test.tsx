@@ -224,7 +224,7 @@ describe('UnifiedButton — fill-height primary (voice ↔ send)', () => {
         })).toBe(true)
         expect(unifiedButtonSizeClass(true)).toContain('h-full')
         expect(unifiedButtonSizeClass(true)).toContain('w-16')
-        expect(unifiedButtonSizeClass(true)).toContain('rounded-r-[20px]')
+        expect(unifiedButtonSizeClass(true)).toContain('rounded-full')
 
         renderInProviders(
             <UnifiedButton
