@@ -280,7 +280,10 @@ describe('startHappyServer skill_lookup', () => {
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
             }) as ToolResult
             expect(result.isError).toBe(false)
-            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false, signal: expect.any(AbortSignal) })
+            expect(ping).toHaveBeenCalledWith({
+                sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false,
+                signal: expect.any(AbortSignal), onResumeRequested: expect.any(Function)
+            })
             expect(result.content?.[0]?.text).toBe(delivery === 'accepted'
                 ? 'Accepted for peer-id (Peer) localId=ping-peer-test — delivery shows in the recipient chat when its runtime consumes it'
                 : `${delivery} to peer-id (Peer) localId=ping-peer-test`)
@@ -329,7 +332,8 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(ping).toHaveBeenCalledWith({
-                sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true, signal: expect.any(AbortSignal)
+                sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true,
+                signal: expect.any(AbortSignal), onResumeRequested: expect.any(Function)
             })
             expect(result.content?.[0]?.text).toContain('(resumed)')
         } finally {
@@ -1841,6 +1845,69 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         expect(notice.message).toContain('acceptance is unknown')
         expect(notice.message).toContain(sends[0]![1].localId)
         expect(notice.message).toContain(`](/sessions/${peerId})`)
+    })
+
+    it.each(['auto', 'steer', 'resume'] as const)('interrupts a stalled %s request without losing peer status', async (stage) => {
+        const peerId = 'dddddddd-1111-1111-1111-111111111111'
+        const turn = new AbortController()
+        const session = {
+            id: peerId, active: stage !== 'resume', thinking: true, metadata: { flavor: 'codex' },
+            agentState: { steeringActive: true }
+        }
+        const get = vi.fn(async () => ({ status: 200, data: { session } }))
+        let release!: () => void
+        const post = vi.fn(async (url: string, body: { localId?: string }, config: { signal?: AbortSignal }) => {
+            if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+            if (url.endsWith('/messages') && body.localId) return { status: 200, data: { ok: true } }
+            if (!url.endsWith(stage === 'resume' ? '/resume' : '/steer')) throw new Error(`unexpected POST ${url}`)
+            return new Promise<never>((_resolve, reject) => {
+                release = () => reject(new Error('request interrupted'))
+                config.signal?.addEventListener('abort', release, { once: true })
+            })
+        })
+        const ping = peerMessages.pingPeer
+        vi.spyOn(peerMessages, 'pingPeer').mockImplementation((options) => ping({
+            ...options, sessionId: peerId, http: { post, get } as never, accessToken: 'tok', apiUrl: 'http://hub.test'
+        }))
+        const forward = vi.spyOn(peerMessages, 'forwardPeerReply').mockResolvedValue()
+        const sendAgentMessage = vi.fn()
+        const sessionClient = {
+            sessionId: 'agy-session', getMetadata: () => ({ path: '/repo' }), updateMetadata: vi.fn(), sendAgentMessage
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableLinkPr: false, authorizeToolCall: () => ({ approved: true }), getToolCallSignal: () => turn.signal
+        })
+        stopServer = server.stop
+        client = new Client({ name: 'ping-stop-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(authenticatedTransport(server))
+        const call = client.callTool({
+            name: 'ping_peer',
+            arguments: {
+                sessionIdPrefix: peerId, message: 'work', replyVia: 'caller',
+                deliveryMode: stage === 'resume' ? 'queue' : stage, wake: stage === 'resume'
+            }
+        })
+        await vi.waitFor(() => expect(release).toBeDefined())
+        turn.abort()
+        try {
+            await vi.waitFor(() => expect(sendAgentMessage).toHaveBeenCalledOnce(), { timeout: 500 })
+        } finally {
+            release()
+        }
+        expect(await call).toMatchObject({ isError: true, content: [{ text: 'Turn aborted' }] })
+        expect(forward).not.toHaveBeenCalled()
+        expect(post).toHaveBeenCalledTimes(stage === 'resume' ? 2 : 3)
+        const notice = sendAgentMessage.mock.calls[0]![0]
+        expect(notice).toMatchObject({ type: 'message', source: 'hapi-peer-status' })
+        expect(notice.message).toContain(`](/sessions/${peerId})`)
+        if (stage === 'resume') {
+            expect(notice.message).toContain('may have resumed')
+            expect(notice.message).toContain('No message was sent')
+        } else {
+            expect(notice.message).toContain('hub accepted')
+            expect(notice.message).toContain(post.mock.calls[1]![1].localId)
+            expect(notice.message).toContain('steer outcome is unknown')
+        }
     })
 
     it.each(['ping_peer', 'spawn_peer'] as const)('does not start reply forwarding for cancelled %s', async (tool) => {

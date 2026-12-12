@@ -753,12 +753,13 @@ function createHapiMcpServer(
             inputSchema: pingPeerInputSchema,
         }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }, extra?: PeerToolContext) => {
             logger.debug('[hapiMCP] ping_peer:', args.sessionIdPrefix);
-            const recordSubmission = ({ sessionId, localId, acceptance }: NonNullable<PingPeerError['submission']>) => {
+            const recordSubmission = ({ sessionId, localId, acceptance, steerUnconfirmed }: NonNullable<PingPeerError['submission']>) => {
                 const peer = `[the peer](/sessions/${encodeURIComponent(sessionId)})`;
                 const status = acceptance === 'confirmed'
                     ? `The hub accepted message \`${localId}\` for ${peer}.`
                     : `Hub acceptance is unknown for message \`${localId}\` to ${peer}.`;
-                extra?.setCancellationNotice?.(`${status} Check the peer chat before retrying.`);
+                const steer = steerUnconfirmed ? ' The steer outcome is unknown.' : '';
+                extra?.setCancellationNotice?.(`${status}${steer} Check the peer chat before retrying.`);
             };
             try {
                 const result = await pingPeer({
@@ -767,6 +768,11 @@ function createHapiMcpServer(
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
                     signal: extra?.signal,
+                    onResumeRequested: (sessionId) => {
+                        extra?.setCancellationNotice?.(
+                            `The hub may have resumed [the peer](/sessions/${encodeURIComponent(sessionId)}). No message was sent.`
+                        );
+                    },
                 });
                 recordSubmission({ ...result, acceptance: 'confirmed' });
                 const replyNote = await settleReply(args, result, extra?.signal);

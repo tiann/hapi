@@ -502,6 +502,9 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   HAPI warns that a peer may already exist. Check the session list before retrying.
   If **Stop** interrupts a `ping_peer` submission, the parent chat shows the
   message ID, a link to the peer, and whether the hub confirmed acceptance.
+  If the hub accepted the message but the **Steer** response was lost, the
+  chat reports the steer outcome as unknown. Stopping a wake request can
+  leave the peer running even when HAPI never sent the message.
   Check the peer chat before retrying, since the message may still arrive
   even if the connection dropped. HAPI excludes these status notices from
   replies forwarded to other sessions.

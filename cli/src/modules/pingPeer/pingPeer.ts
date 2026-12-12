@@ -40,7 +40,7 @@ export type PingPeerErrorCode =
 
 export class PingPeerError extends Error {
     readonly code: PingPeerErrorCode
-    readonly submission?: Pick<PingPeerResult, 'sessionId' | 'localId'> & { acceptance: 'confirmed' | 'unknown' }
+    readonly submission?: Pick<PingPeerResult, 'sessionId' | 'localId' | 'steerUnconfirmed'> & { acceptance: 'confirmed' | 'unknown' }
 
     constructor(code: PingPeerErrorCode, message: string, submission?: PingPeerError['submission']) {
         super(message)
@@ -110,6 +110,7 @@ export type PingPeerOptions = {
     sleep?: (ms: number) => Promise<void>
     now?: () => number
     onProgress?: (message: string) => void
+    onResumeRequested?: (sessionId: string) => void
 }
 
 export type PingPeerResult = {
@@ -123,6 +124,7 @@ export type PingPeerResult = {
      * unconfirmed. The accepted message itself is never resent.
      */
     steerNote?: string
+    steerUnconfirmed?: true
     /**
      * Known client submit identity for the peer row (`ping-peer-` prefix).
      * The recipient runtime's consumption ACK is the only delivery proof;
@@ -365,21 +367,25 @@ async function resumeSession(
     apiUrl: string,
     jwt: string,
     sessionId: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    signal?: AbortSignal
 ): Promise<void> {
     // Transport errors (e.g. the 30s timeout) carry no phase; name it and say nothing was sent.
     const response = await http.post(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/resume`,
         {},
         {
+            signal,
             headers: authHeaders(jwt),
             timeout: 30_000,
             validateStatus: () => true
         }
     ).catch((error: unknown) => {
+        signal?.throwIfAborted()
         const detail = error instanceof Error ? error.message : String(error)
         throw new PingPeerError('resume_failed', `resume request failed (${detail}); no message sent, safe to retry`)
     })
+    signal?.throwIfAborted()
     if (response.data?.type === 'success') {
         return
     }
@@ -447,7 +453,7 @@ async function sendMessage(
     autoSteerFallback = false,
     onProgress?: (message: string) => void,
     signal?: AbortSignal
-): Promise<{ delivery: PingPeerResult['delivery']; steerNote?: string }> {
+): Promise<Pick<PingPeerResult, 'delivery' | 'steerNote' | 'steerUnconfirmed'>> {
     // The existing queued-message steer action accepts localId as well as id.
     // Both modes retain the peer identity so only runtime ACKs prove delivery.
     const response = await http.post(
@@ -473,7 +479,7 @@ async function sendMessage(
             const steer = await http.post(
                 `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(localId)}/steer`,
                 {},
-                { headers: authHeaders(jwt), timeout: 30_000, validateStatus: () => true }
+                { signal, headers: authHeaders(jwt), timeout: 30_000, validateStatus: () => true }
             )
             if (steer.status >= 200 && steer.status < 300) {
                 if (steer.data?.status === 'steered') return { delivery: 'steered' }
@@ -493,6 +499,7 @@ async function sendMessage(
             throw new Error(rejection)
         } catch (error) {
             const detail = error instanceof Error ? error.message : String(error)
+            const uncertainty = hubRejection === null ? { steerUnconfirmed: true as const } : {}
             // POST acceptance already owns one row; never resend after a failed or uncertain steer.
             // Auto keeps the queued receipt but reports why the steer did not happen.
             if (autoSteerFallback) {
@@ -502,13 +509,13 @@ async function sendMessage(
                 onProgress?.(hubRejection !== null
                     ? `${steerNote}; message stays queued as ${localId}`
                     : `${steerNote}; message accepted as ${localId}`)
-                return { delivery: 'accepted', steerNote }
+                return { delivery: 'accepted', steerNote, ...uncertainty }
             }
             throw new PingPeerError(
                 'send_failed',
                 `Message accepted (localId=${localId}), but steer was not confirmed: ${detail}. ` +
                 'It may remain queued or already be consumed; inspect the target before retrying. Do not resend automatically.',
-                { sessionId, localId, acceptance: 'confirmed' }
+                { sessionId, localId, acceptance: 'confirmed', ...uncertainty }
             )
         }
     }
@@ -770,7 +777,8 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
         }
         onProgress?.(progressMessage)
         options.signal?.throwIfAborted()
-        await resumeSession(apiUrl, jwt, matched.id, http)
+        options.onResumeRequested?.(matched.id)
+        await resumeSession(apiUrl, jwt, matched.id, http, signal)
         resumed = true
         await waitForPeerReadiness('active', readSession, waitActiveSecs, options)
         onProgress?.('session active')
@@ -827,7 +835,7 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
         name,
         resumed,
         localId,
-        delivery: sent.delivery,
+        ...sent,
         flavor: live.metadata?.flavor ?? null,
         ...(steerNote ? { steerNote } : {})
     }
