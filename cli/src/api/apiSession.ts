@@ -1428,7 +1428,7 @@ if (isReconnect) {
     ): Promise<{ ok: boolean; queuedLocalIds?: string[] } | null> {
         if (localIds.length === 0 || this.state !== 'active' || (claimId && !this.socket.connected)) return null
         try {
-            return await this.socket.timeout(5_000).emitWithAck('messages-steer-state', {
+            return await this.socket.timeout(claimId ? 1500 : 5_000).emitWithAck('messages-steer-state', {
                 sid: this.sessionId,
                 localIds,
                 state,

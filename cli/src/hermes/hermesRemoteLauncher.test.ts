@@ -493,6 +493,28 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
+    it('reclaims a model command on the replacement child when the original dies during the Hub claim', async () => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        try {
+            await vi.waitFor(() => expect(session.client.emitSessionReady).toHaveBeenCalledOnce())
+            const original = backendMockState.instances[0]
+            session.client.setMessageDeliveryState.mockImplementationOnce(async () => {
+                original.markDead()
+                return { ok: true }
+            })
+            session.queue.pushIsolated('/model new', { permissionMode: 'default' }, 'switch')
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['switch']), { timeout: 3000 })
+            expect(original.setModel).not.toHaveBeenCalled()
+            expect(backendMockState.instances[1].setModel).toHaveBeenCalledOnce()
+            expect(session.client.setMessageDeliveryState.mock.calls.map(call => call[1])).toEqual(['dispatching', 'queued', 'dispatching'])
+            expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
+        } finally {
+            await session.kill()
+            await running
+        }
+    })
+
     it('keeps a pending web model preference when Hermes rejects a /model command', async () => {
         const session = createFakeSession()
         const onModelRollback = vi.fn()
@@ -636,6 +658,39 @@ describe('HermesRemoteLauncher', () => {
             await running
         }
     })
+
+    it.each([true, false])('releases an unsent claim at shutdown with a bounded wait (ack=%s)', async responds => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        await vi.waitFor(() => expect(session.client.emitSessionReady).toHaveBeenCalledOnce())
+        const backend = backendMockState.instances[0]
+        const drain = Promise.withResolvers<void>()
+        backend.prompt.mockImplementationOnce(async (_id, _content, _update, options) => {
+            await drain.promise
+            return options?.shouldSend?.() ?? true
+        })
+        backend.disconnect.mockImplementationOnce(async () => { drain.resolve() })
+        const release = Promise.withResolvers<{ ok: boolean }>()
+        session.client.setMessageDeliveryState.mockResolvedValueOnce({ ok: true }).mockReturnValueOnce(release.promise)
+        session.queue.push('keep on reopen', { permissionMode: 'default' }, 'queued')
+        try {
+            await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledOnce())
+            const closing = session.kill()
+            const claim = session.client.setMessageDeliveryState.mock.calls[0][2]
+            await vi.waitFor(() => expect(session.client.setMessageDeliveryState).toHaveBeenCalledWith(['queued'], 'queued', claim))
+            if (responds) release.resolve({ ok: true })
+            await closing
+            await running
+            expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
+            expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
+            expect(session.client.emitMessagesNotDispatched).not.toHaveBeenCalled()
+        } finally {
+            drain.resolve()
+            release.resolve({ ok: true })
+            await session.kill()
+            await running
+        }
+    }, 3500)
 
     it('retries an unconfirmed Hub claim without prompting or acknowledging prematurely', async () => {
         const session = createFakeSession()

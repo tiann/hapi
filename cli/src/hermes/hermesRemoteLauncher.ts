@@ -562,7 +562,10 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                         this.currentBackendPermissionMode = mode
                     }
                     if (!canSend()) continue
-                    if (commandModel && !await claimDispatch()) continue
+                    if (commandModel) {
+                        if (!await claimDispatch()) continue
+                        if (!this.backend.isTransportAlive()) throw new Error('Hermes exited while claiming the model command')
+                    }
                     const preference = commandModelRevision !== undefined && commandModelRevision === batch.mode.modelRevision
                         ? this.currentBackendModel
                         : batch.mode.model
@@ -682,7 +685,16 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             } finally {
-                if (!settled && reserved && !dispatchStarted && !waitSignal.aborted) await persistDelivery('queued')
+                if (!settled && reserved && !dispatchStarted) {
+                    if (this.shouldExit) {
+                        await Promise.race([
+                            session.client.setMessageDeliveryState(localIds, 'queued', claimId),
+                            delay(1000, undefined, { ref: false })
+                        ])
+                    } else if (!waitSignal.aborted) {
+                        await persistDelivery('queued')
+                    }
+                }
                 if (!settled) {
                     if (retry && canSend() && !session.queue.isClosed()) {
                         session.queue.unshiftBatch(batch)
