@@ -159,7 +159,7 @@ export class PiExtensionUiHandler {
     constructor(private readonly options: PiExtensionUiHandlerOptions) {
         // A new handler means a new Pi process: drop status/widgets the previous
         // one left in the persisted state. Only touches state when stale data exists.
-        if (options.session.getAgentStateSnapshot()?.piExtensionUi) this.publish({});
+        if (options.session.getAgentStateSnapshot?.()?.piExtensionUi) this.publish({});
         options.session.rpcHandlerManager.registerHandler<unknown, void>(RPC_METHODS.Permission, async (rawResponse) => {
             const parsed = PiPermissionResponseSchema.safeParse(rawResponse);
             if (!parsed.success) {
