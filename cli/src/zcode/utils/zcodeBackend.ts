@@ -657,6 +657,29 @@ export class ZCodeSdkBackend implements AgentBackend {
     }
 
     /**
+     * Live context-window usage from the session projection (session/read).
+     * `contextUsed` is stamped by usage events in the live app-server instance
+     * (a fresh resume reports 0 — it is not recomputed from the message log),
+     * and `contextWindow` is the model's max window (probe-verified: 200000).
+     * The turn-summary usage carries no context fields, so the launcher reads
+     * the projection at turn end to feed the web context bar.
+     */
+    async readContextUsage(sessionId: string): Promise<{ contextUsed: number | null; contextWindow: number | null }> {
+        try {
+            const res = await this.transport.request<{ projection?: { contextUsed?: number; contextWindow?: number } }>(
+                'session/read', { sessionId },
+            )
+            const projection = res?.projection
+            return {
+                contextUsed: typeof projection?.contextUsed === 'number' ? projection.contextUsed : null,
+                contextWindow: typeof projection?.contextWindow === 'number' ? projection.contextWindow : null,
+            }
+        } catch {
+            return { contextUsed: null, contextWindow: null }
+        }
+    }
+
+    /**
      * Cross-session usage aggregation (sessionStore-backed): totals/turnTotals/
      * toolTotals/models/tools for a range ('1d'|'7d'|'30d'|'90d'|'all') and
      * time zone. The web settings/usage page integration is a follow-up (the

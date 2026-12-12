@@ -127,6 +127,15 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         cacheReadTokens: number;
         cacheCreationTokens: number;
     } | null = null;
+    /**
+     * Latest context-window usage (F2), read from the session projection
+     * (session/read) at turn end. The web context bar falls back to cumulative
+     * inputTokens when a token_count emit carries no contextTokens, so "ctx"
+     * would read the whole-session total (e.g. 20.7M) instead of the live
+     * context size. Forwarded on the recordTurnUsage emit.
+     */
+    private latestContextTokens: number | null = null;
+    private latestContextWindow: number | null = null;
     /** Last emitted goal JSON, for diff-based thread_goal_updated emits. */
     private lastGoalEmitJson: string | null = null;
     /** Last applied native title, for dedupe. */
@@ -737,6 +746,11 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage('Tool result received', 'result');
                 break;
             case 'usage':
+                // F2 fallback: turn-summary usage may carry context fields on some
+                // providers. recordTurnUsage's session/read projection is the primary
+                // source; this only fills the fields when the summary does.
+                if (typeof message.contextTokens === 'number') this.latestContextTokens = message.contextTokens;
+                if (typeof message.contextWindow === 'number') this.latestContextWindow = message.contextWindow;
                 break;
             case 'plan':
                 this.messageBuffer.addMessage('Plan updated', 'status');
@@ -1192,10 +1206,26 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                     }
                     : total;
                 this.lastUsageSnapshot = total;
+                // F2: live context-window usage from the session projection
+                // (session/read). contextUsed is stamped by usage events in the
+                // live app-server (a fresh resume reports 0); guard >0 so a stale
+                // 0 falls back to the web's cumulative-input heuristic instead of
+                // pinning the context bar at zero.
+                const ctx = await backend.readContextUsage(sessionId);
+                if (ctx.contextUsed !== null && ctx.contextUsed > 0) this.latestContextTokens = ctx.contextUsed;
+                if (ctx.contextWindow !== null && ctx.contextWindow > 0) this.latestContextWindow = ctx.contextWindow;
                 this.session.client.sendAgentMessage(
                     {
                         type: 'token_count',
-                        info: { total, last },
+                        info: {
+                            total,
+                            last,
+                            // F2: forward the live context-window usage read from the
+                            // session projection so the web context bar shows the
+                            // context size (not cumulative inputTokens).
+                            ...(this.latestContextTokens !== null ? { contextTokens: this.latestContextTokens } : {}),
+                            ...(this.latestContextWindow !== null ? { modelContextWindow: this.latestContextWindow } : {}),
+                        },
                         // Self-describing input semantics (hapi.usage.v1): ZCode
                         // reports the cache-INCLUSIVE Anthropic shape — session/usage
                         // totalTokens === inputTokens + outputTokens exactly (cacheRead

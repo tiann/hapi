@@ -133,6 +133,12 @@ function makeBackend() {
                 inputTokens: 40, outputTokens: 30, cacheReadTokens: 25, cacheCreationTokens: 5,
             }
         },
+        async readContextUsage(_sessionId: string): Promise<{ contextUsed: number | null; contextWindow: number | null }> {
+            // F2: live context-window projection (session/read). Probe-verified
+            // shape — contextUsed stamped by usage events in the live app-server,
+            // contextWindow the model max (200000).
+            return { contextUsed: 1200, contextWindow: 200000 }
+        },
         async forkSession(sessionId: string, target?: unknown): Promise<unknown> {
             harness.forkCalls.push(sessionId)
             harness.forkTargets.push(target)
@@ -471,6 +477,10 @@ describe('zcodeRemoteLauncher fork/compact/usage', () => {
                     info: {
                         total: { inputTokens: 40, outputTokens: 30, cacheReadTokens: 25, cacheCreationTokens: 5 },
                         last: { inputTokens: 40, outputTokens: 30, cacheReadTokens: 25, cacheCreationTokens: 5 },
+                        // F2: forwarded from the session/read projection so the web
+                        // context bar shows the live context size, not cumulative input.
+                        contextTokens: 1200,
+                        modelContextWindow: 200000,
                     },
                     usageSchema: 'hapi.usage.v1',
                     inputTokenSemantics: 'includes-cache',

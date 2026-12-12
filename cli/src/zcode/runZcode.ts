@@ -55,6 +55,12 @@ export async function runZcode(opts: {
             agentState: initialState,
             model: opts.model,
             reservedSessionId: opts.reservedSessionId,
+            // F1: stable tag so a `--resume` relaunch reuses the same hub session
+            // instead of minting a new one per launch. getOrCreateSession matches
+            // on tag+namespace (codex precedent: codex/shared/attached.ts
+            // `codex-desktop:${seed}`). Without it every runner restart created a
+            // fresh hub row (773e2ca5→f54e3440→d7909301→2f5de6d0→3a978c6a).
+            tag: opts.resumeSessionId ? `zcode-resume:${opts.resumeSessionId}` : undefined,
         });
     const { api, session } = bootstrap;
 
