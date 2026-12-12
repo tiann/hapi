@@ -403,3 +403,13 @@ P1-P4 让内容跑通;§8 让壳长得像桌面。
 - **F6 重启重发射重复**(新发现):user 消息 "继续全面对其" 在 hub 出现 **3 副本**(seq 8072 NULL 原始 / 16273 NULL F1+F2 重启 / 26674 msg_ F3 重启)——`mirrorCursorMessageId` 纯内存不持久化(launcher:157)+ backfillCursor 跨 restart 未完全阻止重发射。每次 runner 重启重 pull user 消息 → PWA 显示重复。需查 backfillCursor findIndex / resume snapshot 语义 / mirror 去重跨实例。**预存问题(非 F3 独有)**。
 - **F4** C8 subagents 结构化(session/subagents → StatusPanel;free-ride 已工作,增强项)。
 - **F5** Batch 4 cosmetic(§8.5)。
+
+### 9.7 F6 重启重发射重复 — 根因 + 修复 + E2E(2026-12-12 13:0x-13:3x)
+
+**F6 — backfillCursor 被 MetadataSchema 剥离**:
+- 症状(§9.6):user 消息 "继续全面对其" hub 3 副本(seq 8072 NULL 原始 / 16273 NULL F1+F2 重启 / 26674 msg_ F3 重启),每次 runner 重启全量重发射 resume snapshot。
+- 根因:`backfillCursor` 是 launcher 专属 metadata 字段里**唯一**没在 MetadataSchema(shared/src/schemas.ts:186)声明的(conversationHistoryPoints:368 / zcodeSessionId / startingMode / capabilities / homeDir 等 8 个都在)。hub `SessionCache.refreshSession`(sessionCache.ts:441)+ CLI `CreateSessionResponseSchema`→`SessionSchema.metadata`(apiTypes.ts:669 `MetadataSchema.nullable()`)**双重 `MetadataSchema.safeParse` 剥离 unknown key**(#1404)→ 重启 `getMetadata().backfillCursor=undefined` → emitBackfill `start=0` → 全量重发射(2527-2573 条)→ 重复。
+- 诊断:emitBackfill 加 `logger.info backfill: total/cursor/cursorIdx/start/emit`。F6-deploy 重启(13:09)仍 `cursor=undefined`(hub sessionCache 陈旧 transient,13:09 写入 msg_mxjyf1jt 刷新);metaKeys 重启(13:34)`cursor=msg_mxjyf1jt cursorIdx=2556 start=2557 emit=16`(只发射增量)。
+- 修复:schemas.ts 声明 `backfillCursor: z.string().optional()`。@hapi/protocol→symlink→shared(main=src/index.ts,无 dist)→ hub `bun src/index.ts hub` 加载 source → 重启 hub + runner 生效。cli tsc 0 ✓ steer 33/33 ✓。
+- **E2E** ✓:13:34 重启 backfill `emit=16`(不再全量 2573),backfillCursor 跨 restart 保留。
+- 余留:hub 既有 3 副本是历史重发射产物,F6 阻止未来重复;存量可清(DB delete)或留(PWA 显示重复)。

@@ -585,10 +585,12 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         const messages = convertRecordsToWire(backend.getResumeRecords());
         let start = 0;
         const cursor = (session.client.getMetadata() as { backfillCursor?: unknown } | null)?.backfillCursor;
-        if (typeof cursor === 'string' && cursor) {
-            const idx = messages.findIndex(m => m.messageId === cursor);
-            if (idx >= 0) start = idx + 1;
-        }
+        const cursorIdx = typeof cursor === 'string' ? messages.findIndex(m => m.messageId === cursor) : -2;
+        if (cursorIdx >= 0) start = cursorIdx + 1;
+        // shortcut: backfill cursor-resolution trace (total/cursor/start/emit) —
+        // cheap once-per-launch line that makes a re-emit duplicate regression
+        // (F6) visible in the log; drop if it ever gets noisy.
+        logger.info(`[zcode-remote] backfill: total=${messages.length} cursor=${typeof cursor === 'string' ? cursor.slice(0, 24) : String(cursor)} cursorIdx=${cursorIdx} start=${start} emit=${messages.length - start}`);
         for (let i = start; i < messages.length; i += BACKFILL_CHUNK_SIZE) {
             for (const m of messages.slice(i, i + BACKFILL_CHUNK_SIZE)) {
                 this.emitWireMessage(session, m);
