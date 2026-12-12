@@ -138,6 +138,29 @@ class QuestionToolPresentationTest {
         assertTrue(failed.showResult)
     }
 
+    @Test fun askMissingInputRendersAllAnswerGroupsInOrder() {
+        val details = questionToolDetails(tool("AskUserQuestion", "null",
+            """{"1":["Second answer"],"0":["First answer"]}"""))
+        assertEquals(2, details.questions.size)
+        assertEquals(listOf(listOf("First answer"), listOf("Second answer")), details.questions.map { it.otherAnswers })
+        assertFalse(details.showResult)
+    }
+
+    @Test fun askMissingInputOrdersNumericKeysBeforeOtherKeys() {
+        val details = questionToolDetails(tool("AskUserQuestion", "null",
+            """{"beta":["Beta"],"10":["Ten"],"alpha":["Alpha"],"2":["Two"]}"""))
+        assertEquals(listOf(listOf("Two"), listOf("Ten"), listOf("Alpha"), listOf("Beta")),
+            details.questions.map { it.otherAnswers })
+        assertFalse(details.showResult)
+    }
+
+    @Test fun askMissingInputWithOnlyBlankAnswersShowsResult() {
+        val details = questionToolDetails(tool("AskUserQuestion", "null",
+            """{"0":[" ","\n"],"1":[],"2":{"answers":["\t"]}}"""))
+        assertTrue(details.questions.isEmpty())
+        assertTrue(details.showResult)
+    }
+
     @Test fun malformedInputAndAnswersRetainFallbackAndAsyncStaysOnLegacyPath() {
         for (input in listOf("null", "[]", """{"questions":[null,{},3]}""")) {
             val details = questionToolDetails(tool("AskUserQuestion", input))
