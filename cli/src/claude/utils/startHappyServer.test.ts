@@ -1470,6 +1470,31 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         expect(settled.mock.calls).toEqual([['inspect_peer'], ['link_pr'], ['inspect_peer']])
     })
 
+    it('discards an approval that outlives its request scope and settles the call once', async () => {
+        const inspect = vi.spyOn(peerMessages, 'inspectPeer')
+        const settled = vi.fn()
+        const turn = new AbortController()
+        let current = true
+        const server = await startHappyServer({
+            sessionId: 'agy-session', getMetadata: () => ({}), updateMetadata: vi.fn()
+        } as unknown as ApiSessionClient, {
+            enableLinkPr: false,
+            captureToolCallScope: () => ({ signal: turn.signal, isCurrent: () => current }),
+            authorizeToolCall: (_name, _args, { onSettled }) => {
+                onSettled?.(settled)
+                current = false
+                return { approved: true }
+            }
+        })
+        stopServer = server.stop
+        client = new Client({ name: 'superseded-approval', version: '1.0.0' })
+        await client.connect(authenticatedTransport(server))
+        const result = await client.callTool({ name: 'inspect_peer', arguments: { sessionIdPrefix: 'peer-1234' } })
+        expect(result.isError).toBe(true)
+        expect(inspect).not.toHaveBeenCalled()
+        expect(settled).toHaveBeenCalledOnce()
+    })
+
     it('aborts the authorizer signal when the server stops while approval is pending', async () => {
         let observedSignal: AbortSignal | undefined
         let enteredAuth!: () => void
@@ -1733,7 +1758,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         } as unknown as ApiSessionClient, {
             enableLinkPr: false,
             authorizeToolCall: () => ({ approved: true }),
-            getToolCallSignal: () => turn.signal
+            captureToolCallScope: () => ({ signal: turn.signal })
         })
         stopServer = server.stop
         client = new Client({ name: 'job-stop', version: '1' })
@@ -1808,7 +1833,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
                 onSettled?.(settled)
                 return { approved: true }
             },
-            getToolCallSignal: () => turn.signal
+            captureToolCallScope: () => ({ signal: turn.signal })
         })
         stopServer = server.stop
         client = new Client({ name: 'pr-upsert-test', version: '1.0.0' })
@@ -1898,7 +1923,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
             sessionId: 'agy-session', getMetadata: () => ({ path: '/repo' }), updateMetadata: vi.fn(), sendAgentMessage
         } as unknown as ApiSessionClient
         const server = await startHappyServer(sessionClient, {
-            enableLinkPr: false, authorizeToolCall: () => ({ approved: true }), getToolCallSignal: () => turn.signal
+            enableLinkPr: false, authorizeToolCall: () => ({ approved: true }), captureToolCallScope: () => ({ signal: turn.signal })
         })
         stopServer = server.stop
         client = new Client({ name: 'ping-lost-test', version: '1.0.0' }, { capabilities: {} })
@@ -1954,7 +1979,7 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
             sessionId: 'agy-session', getMetadata: () => ({ path: '/repo' }), updateMetadata: vi.fn(), sendAgentMessage
         } as unknown as ApiSessionClient
         const server = await startHappyServer(sessionClient, {
-            enableLinkPr: false, authorizeToolCall: () => ({ approved: true }), getToolCallSignal: () => turn.signal
+            enableLinkPr: false, authorizeToolCall: () => ({ approved: true }), captureToolCallScope: () => ({ signal: turn.signal })
         })
         stopServer = server.stop
         client = new Client({ name: 'ping-stop-test', version: '1.0.0' }, { capabilities: {} })

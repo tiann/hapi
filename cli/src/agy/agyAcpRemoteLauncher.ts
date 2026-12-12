@@ -438,6 +438,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }> = [];
     // Background `run_command` entries awaiting completion across turns.
     private readonly backgroundCommands: AgyOpenBackgroundCommand[] = [];
+    private readonly openCommandCards = new Set<string>();
     // The hub's background-task indicator state: the commands agy left
     // running, keyed by ACP call id, mirrored to the hub as a full
     // system/background_tasks_changed snapshot on every membership change.
@@ -467,6 +468,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private currentModelId: string | null = null;
     private turnPermissionMode: PermissionMode | undefined = undefined;
     private lastUserDispatch: AgyUserDispatch | null = null;
+    private dispatchRevision = 0;
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
@@ -680,7 +682,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             onChangeTitle: () => titleSync.markManualTitle(),
             workingDirectory: session.path,
             skillLookup: { workingDirectory: session.path, flavor: 'agy' },
-            getToolCallSignal: () => bridge.requests.signal,
+            captureToolCallScope: () => {
+                const revision = this.dispatchRevision;
+                const { grantScope } = this.bridgePolicy();
+                return {
+                    signal: bridge.requests.signal,
+                    isCurrent: (name) => isSafeAgyHapiMcpTool(name)
+                        || (revision === this.dispatchRevision && grantScope === this.bridgePolicy().grantScope)
+                };
+            },
             authorizeToolCall: async (toolName, args, context) => {
                 if (bridge !== this.bridgeState) return { approved: false, reason: 'Antigravity bridge stopped' };
                 this.bridgeCallSequence++;
@@ -999,6 +1009,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private recordUserDispatch(dispatch: AgyUserDispatch | null): void {
+        this.dispatchRevision++;
         this.lastUserDispatch = dispatch;
         this.permissionHandler?.cancelBridgeApprovals('Prompt preempted wakeup');
     }
@@ -1613,7 +1624,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 await handler?.cancelAll('Antigravity stopped');
             } finally {
                 await this.disconnectBackend(backend);
-                for (const { callId } of this.backgroundCommands) {
+                const unsettled = new Set(this.openCommandCards);
+                for (const { callId } of this.backgroundCommands) unsettled.add(callId);
+                for (const callId of unsettled) {
                     this.forwardAgentMessage({
                         type: 'tool_result',
                         id: callId,
@@ -1907,8 +1920,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // ends only when every open request has settled. Steers sent
             // during this wait extend it.
             await this.waitForSteers(turn);
-            this.flushDeferredLiveCommandCalls(turn);
             if (!turn.aborted && !this.backendLost) {
+                this.flushDeferredLiveCommandCalls(turn);
                 this.syncTurnTranscriptCursor(turn, turnStartStepIndex, internalWakeup ? commandWindowAfterStepIndex : undefined);
             }
             this.closeBackgroundCommands(turn, commandWindowAfterStepIndex, false, internalWakeup);
@@ -2732,6 +2745,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private clearBackendCommands(): void {
         this.backgroundCommands.length = 0;
+        this.openCommandCards.clear();
         this.retainedAmbiguousCompletions.length = 0;
         this.nativeToolNames.clear();
         this.syntheticCallAliases.clear();
@@ -2755,6 +2769,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(message.text, 'assistant');
                 break;
             case 'tool_call':
+                if (message.nativeName === 'run_command' && message.status === 'in_progress') {
+                    this.openCommandCards.add(message.id);
+                }
                 if (message.status === 'pending' || message.status === 'in_progress') {
                     this.messageBuffer.addMessage(`Tool: ${message.title ?? message.name}`, 'tool');
                 }
@@ -2762,10 +2779,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             case 'error':
                 this.messageBuffer.addMessage(message.message, 'status');
                 break;
+            case 'tool_result':
+                this.openCommandCards.delete(message.id);
+                break;
             case 'generated_image':
             case 'usage':
             case 'reasoning':
-            case 'tool_result':
             case 'plan':
             case 'turn_complete':
             case 'round_summary':

@@ -8,6 +8,7 @@
 import {
     startHappyServer,
     type HapiMcpToolAuthorizer,
+    type HapiMcpToolCallScope,
     type HapiMcpToolName
 } from '@/claude/utils/startHappyServer';
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
@@ -67,7 +68,7 @@ export interface HapiMcpBridgeOptions {
     enabledTools?: readonly HapiMcpToolName[];
     /** Optional server-side authorization gate evaluated before executing a tool call. */
     authorizeToolCall?: HapiMcpToolAuthorizer;
-    getToolCallSignal?: () => AbortSignal;
+    captureToolCallScope?: () => HapiMcpToolCallScope;
 }
 
 /**
@@ -103,7 +104,7 @@ export async function buildHapiMcpBridge(
         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
         skillLookup: options.skillLookup,
         ...(options.enabledTools ? { enabledTools: options.enabledTools } : {}),
-        ...(options.getToolCallSignal ? { getToolCallSignal: options.getToolCallSignal } : {}),
+        ...(options.captureToolCallScope ? { captureToolCallScope: options.captureToolCallScope } : {}),
         ...(options.authorizeToolCall ? { authorizeToolCall: options.authorizeToolCall } : {})
     });
     // Stamp the hub row id so orphanReap can find MCP helpers after the agent

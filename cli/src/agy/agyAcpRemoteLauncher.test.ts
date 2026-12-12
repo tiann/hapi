@@ -4004,6 +4004,55 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         }
     });
 
+    it.each(['request-review', 'always-proceed'] as const)('rejects a delayed %s wakeup request after a new dispatch', async (permissionMode) => {
+        const { session, queue, client } = makeSession();
+        session.setPermissionMode(permissionMode);
+        const backend = new FakeAgyBackend();
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const awareness = vi.spyOn(prAwareness, 'fetchGithubPrAwarenessEnabled').mockResolvedValue(false);
+        const inspect = vi.spyOn(peerMessages, 'inspectPeer').mockResolvedValue({} as never);
+        const format = vi.spyOn(peerMessages, 'formatInspectPeerReport').mockReturnValue('Peer report');
+        let server!: Awaited<ReturnType<typeof startHappyServer>>;
+        const { run } = launch(session, [backend], {
+            buildMcpBridge: async (api, options) => {
+                server = await startHappyServer(api, { ...options, awarenessPollMs: 0 });
+                return { server, mcpServers: {} };
+            }
+        });
+        const mcp = new Client({ name: 'agy-dispatch-test', version: '1' });
+        try {
+            queue.push('first', { permissionMode }, 'first');
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+                requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } }
+            }));
+            await mcp.listTools();
+            const delayed = vi.fn(async () => { await gate; return false; });
+            awareness.mockImplementationOnce(delayed);
+            const read = { name: 'inspect_peer', arguments: { sessionIdPrefix: 'peer-1234' } };
+            const wakeup = mcp.callTool(read);
+            await vi.waitFor(() => expect(delayed).toHaveBeenCalledOnce());
+            session.setPermissionMode('always-proceed');
+            queue.push('second', { permissionMode: 'always-proceed' }, 'second');
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+            release();
+            await expect(wakeup).resolves.toMatchObject({ isError: true });
+            expect(inspect).not.toHaveBeenCalled();
+            expect(Object.keys(agentState(client).requests ?? {})).toHaveLength(0);
+            await expect(mcp.callTool(read)).resolves.toMatchObject({ isError: false });
+            expect(inspect).toHaveBeenCalledOnce();
+        } finally {
+            release();
+            await mcp.close();
+            queue.close();
+            await run;
+            format.mockRestore();
+            inspect.mockRestore();
+            awareness.mockRestore();
+        }
+    });
+
     it.each(['approved_for_session', 'denied', 'abort'] as const)('records one independent bridge verdict for %s', async (decision) => {
         const { session, queue, client } = makeSession();
         const { run } = launch(session, [new FakeAgyBackend(), new FakeAgyBackend()]);

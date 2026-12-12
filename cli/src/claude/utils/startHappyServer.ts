@@ -109,6 +109,11 @@ export type HapiMcpToolApprovalResult =
     | { approved: true }
     | { approved: false; reason?: string };
 
+export type HapiMcpToolCallScope = {
+    signal: AbortSignal;
+    isCurrent?: (name: HapiMcpToolName) => boolean;
+};
+
 type CancellableToolContext = {
     signal?: AbortSignal;
     setCancellationNotice?: (message: string, correctionOnly?: boolean) => void;
@@ -165,7 +170,7 @@ type StartHappyServerOptions = {
      * may invoke MCP tools without sending an ACP permission request first.
      */
     authorizeToolCall?: HapiMcpToolAuthorizer;
-    getToolCallSignal?: () => AbortSignal;
+    captureToolCallScope?: () => HapiMcpToolCallScope;
 };
 
 /**
@@ -210,7 +215,7 @@ export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
 
 type LinkPrMode = boolean | 'dynamic'
 
-type McpRequestSignals = { disconnect: AbortSignal; turn?: AbortSignal };
+type McpRequestSignals = { disconnect: AbortSignal; turn?: HapiMcpToolCallScope };
 
 function createHapiMcpServer(
     client: ApiSessionClient,
@@ -239,12 +244,13 @@ function createHapiMcpServer(
         }
         return async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
             const request = requestAbortStorage?.getStore();
-            const signal = AbortSignal.any([serverAbortSignal, extra?.signal, request?.disconnect, request?.turn]
+            const signal = AbortSignal.any([serverAbortSignal, extra?.signal, request?.disconnect, request?.turn?.signal]
                 .filter((source): source is AbortSignal => source !== undefined));
+            const superseded = () => request?.turn?.isCurrent?.(name) === false;
             const cancelled = (reason?: string) => ({
                 content: [{
                     type: 'text' as const,
-                    text: reason?.trim() || (request?.turn?.aborted ? 'Turn aborted' : `Request cancelled for ${name}`)
+                    text: reason?.trim() || (request?.turn?.signal.aborted ? 'Turn aborted' : `Request cancelled for ${name}`)
                 }],
                 isError: true
             });
@@ -263,11 +269,13 @@ function createHapiMcpServer(
             try {
                 try {
                     if (signal.aborted) return cancelled();
+                    if (superseded()) return cancelled('Prompt superseded this request');
                     const decision = await authorizeToolCall(name, args ?? {}, {
                         signal,
                         onSettled: (callback) => { onSettled = callback; }
                     });
                     if (signal.aborted) return cancelled(decision.approved ? undefined : decision.reason);
+                    if (superseded()) return cancelled('Prompt superseded this request');
                     if (!decision.approved) {
                         return {
                             content: [{ type: 'text' as const, text: decision.reason?.trim() || `Permission denied for ${name}` }],
@@ -1176,7 +1184,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             }
         }
         const httpAbortController = new AbortController();
-        const signals = { disconnect: httpAbortController.signal, turn: options.getToolCallSignal?.() };
+        const signals = { disconnect: httpAbortController.signal, turn: options.captureToolCallScope?.() };
         const onResponseClose = () => {
             if (!res.writableEnded) {
                 httpAbortController.abort(new Error('HTTP client disconnected'));

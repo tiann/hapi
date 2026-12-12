@@ -173,15 +173,18 @@ describe('buildHapiMcpBridge skill lookup config', () => {
 
     it('forwards authorizeToolCall to startHappyServer and exposes registered toolNames', async () => {
         const authorizeToolCall = vi.fn(async () => ({ approved: true as const }))
+        const captureToolCallScope = () => ({ signal: new AbortController().signal })
         const bridge = await buildHapiMcpBridge(createClient(), {
             workingDirectory: '/repo',
             skillLookup: { workingDirectory: '/repo', flavor: 'agy' },
+            captureToolCallScope,
             authorizeToolCall
         })
 
         expect(harness.startOptions).toMatchObject({
             workingDirectory: '/repo',
             skillLookup: { workingDirectory: '/repo', flavor: 'agy' },
+            captureToolCallScope,
             authorizeToolCall
         })
         expect(bridge.server.toolNames).toContain('inspect_peer')
