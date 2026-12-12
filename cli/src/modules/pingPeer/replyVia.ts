@@ -69,7 +69,7 @@ export type SettlePeerReplyOptions = {
     flavorSupported: boolean
     /** Perform the in-process watch. Resolve when it has *started* (MCP) or *finished* (shell). */
     forward: (task: { peerSessionId: string; taskLocalId: string; callerSessionId: string }) => Promise<void>
-    registerReceipt: (childSessionId: string, receipt: { parentSessionId: string; taskLocalId: string }) => Promise<unknown>
+    registerReceipt: (childSessionId: string, receipt: { parentSessionId: string; taskLocalId: string; signal?: AbortSignal }) => Promise<unknown>
     signal?: AbortSignal
 }
 
@@ -105,13 +105,13 @@ export async function settlePeerReply(options: SettlePeerReplyOptions): Promise<
     }
 
     if (options.via === 'hub') {
-        const receipt = { parentSessionId: callerSessionId, taskLocalId: task.localId }
+        const receipt = { parentSessionId: callerSessionId, taskLocalId: task.localId, signal: options.signal }
         let refusal: unknown
         try {
             return registered(await options.registerReceipt(task.sessionId, receipt))
         } catch (error) {
             if (options.signal?.aborted) {
-                return isReceiptRejection(error) ? cancelled : {
+                return error === options.signal.reason || isReceiptRejection(error) ? cancelled : {
                     mode: 'unavailable', forwarded: false,
                     note: '; whether the hub will post its reply is unknown; check the peer with inspect_peer'
                 }

@@ -607,10 +607,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.stoppedBackendRetirement = Promise.resolve(true);
                     if (recoveryArrivals === 0 && !retriedQueuedRecovery && session.queue.size() > 0) {
                         retriedQueuedRecovery = true;
-                    } else if (recoveryArrivals === 0) {
-                        await waitForWake(this.abortController.signal, (wake) => { wakeRecovery = wake; });
+                    } else {
+                        while (!this.shouldExit && !session.queue.isClosed() && recoveryArrivals === 0) {
+                            await waitForWake(this.abortController.signal, (wake) => { wakeRecovery = wake; });
+                            wakeRecovery = null;
+                        }
                     }
-                    if (session.queue.isClosed()) break;
+                    if (this.shouldExit || session.queue.isClosed()) break;
                 } finally {
                     session.queue.setOnMessage(null);
                 }
@@ -986,7 +989,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (!owner && this.turn && !this.turn.internalWakeup && this.turn.sentAt === null && !this.turn.aborted) {
             this.retryTurnAfterWakeupAbort = this.turn;
         }
-        await this.cancelActiveTurn({ fromAutonomousBridgeAbort: !owner });
+        const cancellation = this.cancelActiveTurn({ fromAutonomousBridgeAbort: !owner });
+        if (!this.stoppedBackendRetirement) return cancellation;
+        void cancellation.catch((error) => logger.warn('[agy-acp] wakeup cancellation failed', error));
     }
 
     /**

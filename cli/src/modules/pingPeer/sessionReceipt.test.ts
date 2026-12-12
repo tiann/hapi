@@ -28,6 +28,17 @@ describe('registerSessionReceipt', () => {
         expect(http.post).not.toHaveBeenCalled()
     })
 
+    it('skips the receipt POST when cancelled during authentication', async () => {
+        const controller = new AbortController()
+        const http = createHttpMock((url) => {
+            if (url.endsWith('/api/auth')) controller.abort()
+            return { status: 200, data: { token: 'jwt' } }
+        })
+        await expect(registerSessionReceipt('child-1', { ...options, http: http as never, signal: controller.signal }))
+            .rejects.toBe(controller.signal.reason)
+        expect(http.post).toHaveBeenCalledOnce()
+    })
+
     it('posts a turn_end receipt for the delivered message into the session the reply goes to', async () => {
         const http = createHttpMock((url, body) => {
             if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }

@@ -4315,6 +4315,36 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await run;
     });
 
+    it('acknowledges a bridge Abort while recovery waits for confirmed process exit', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const replacement = new FakeAgyBackend();
+        let finishDisconnect!: () => void;
+        backend.disconnectGate = new Promise<void>((resolve) => { finishDisconnect = resolve; });
+        const { run } = launch(session, [backend, replacement]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        const { ping, pending, answer } = bridgeApprovals(client);
+        const wakeup = ping('wakeup');
+        const acknowledged = vi.fn();
+        const aborted = answer(pending()[0]!, 'abort').then(acknowledged);
+        try {
+            await vi.waitFor(() => expect(backend.disconnectOptions).toHaveLength(1));
+            await vi.waitFor(() => expect(acknowledged).toHaveBeenCalledOnce());
+            await expect(wakeup).resolves.toMatchObject({ approved: false });
+            await expect(ping('late')).resolves.toEqual({ approved: false, reason: 'Antigravity bridge stopped' });
+            expect(pending()).toHaveLength(0);
+            expect(replacement.calls).toHaveLength(0);
+            expect(mcpBridgeHarness.calls).toHaveLength(1);
+            finishDisconnect();
+            await vi.waitFor(() => expect(replacement.resumeCalls).toEqual(['agy-conv-new']));
+        } finally {
+            finishDisconnect();
+            await aborted;
+            queue.close();
+            await run;
+        }
+    });
+
     it('retires a quiet autonomous backend immediately after bridge Abort', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
@@ -4388,6 +4418,8 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         try {
             if (failures === 2) {
                 await vi.waitFor(() => expect(failed[1]!.disconnected).toBe(true));
+                await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
+                await new Promise<void>((resolve) => setImmediate(resolve));
                 expect(replacement.calls).toEqual([]);
                 expect(queue.peekByLocalId('next')?.message).toBe('next prompt');
                 queue.push('new work', REVIEW, 'later');
