@@ -272,7 +272,9 @@ describe('PiExtensionUiHandler status and widgets', () => {
         status(h, prefix, 'y');
         status(h, 'build', 'a');
         status(h, 'build ', 'b');
-        expect(ui(h)).toEqual({ status: { [prefix]: 'y', build: 'a', 'build ': 'b' } });
+        status(h, '__proto__', 'bad');
+        status(h, 'constructor', 'ok');
+        expect(ui(h)).toEqual({ status: { [prefix]: 'y', build: 'a', 'build ': 'b', constructor: 'ok' } });
         h.handler.handle({ type: 'extension_ui_request', id: 'w', method: 'setWidget', widgetKey: 'w', widgetLines: ['head', '  child  '] });
         expect((ui(h) as { widgets: { w: { lines: string[] } } }).widgets.w.lines).toEqual(['head', '  child']);
     });

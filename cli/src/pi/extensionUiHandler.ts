@@ -83,7 +83,7 @@ function sanitizeLine(value: string, max: number, keepIndent = false): string {
 // over-long key is rejected rather than truncated or normalized (either could
 // merge two different keys).
 function sanitizeKey(value: string): string {
-    return value.length <= EXT_UI_MAX_KEY ? value : '';
+    return value.length <= EXT_UI_MAX_KEY && value !== '__proto__' ? value : '';
 }
 
 // Display updates can arrive faster than the hub acknowledges writes, and the
@@ -222,11 +222,11 @@ export class PiExtensionUiHandler {
         const text = rawText === undefined ? '' : sanitizeLine(rawText, EXT_UI_MAX_LINE);
         const status = { ...this.ui.status };
         if (!text) {
-            if (!(key in status)) return;
+            if (!Object.hasOwn(status, key)) return;
             delete status[key];
         } else {
             if (status[key] === text) return;
-            if (!(key in status) && Object.keys(status).length >= EXT_UI_MAX_KEYS) return;
+            if (!Object.hasOwn(status, key) && Object.keys(status).length >= EXT_UI_MAX_KEYS) return;
             status[key] = text;
         }
         this.publish({ ...this.ui, status });
