@@ -159,7 +159,9 @@ describe('file RPC handlers', () => {
         { probe: 'stat', maxBytes: 1024 },
     ])('bounds a stalled optional candidate $probe before a later match with maxBytes=$maxBytes', async ({ probe, maxBytes }) => {
         const slowRoot = join(fixtureDir, 'slow-root')
-        await mkdir(slowRoot)
+        const slowTarget = join(fixtureDir, 'slow-target')
+        await mkdir(slowTarget)
+        await symlink(slowTarget, slowRoot, process.platform === 'win32' ? 'junction' : 'dir')
         await writeFile(join(readRoot, 'notes.md'), 'allowed')
         vi.stubEnv('HAPI_READ_ROOTS', [slowRoot, readRoot].join(delimiter))
         const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
@@ -168,6 +170,7 @@ describe('file RPC handlers', () => {
         const started = new Promise<void>(resolve => { markStarted = resolve })
         const slowCandidate = join(slowRoot, 'notes.md')
         await writeFile(slowCandidate, 'slow')
+        const slowCanonical = await realpath(slowCandidate)
         vi.mocked(realpath).mockImplementation((path, options) => {
             if (probe === 'realpath' && String(path) === slowCandidate) {
                 markStarted()
@@ -176,7 +179,7 @@ describe('file RPC handlers', () => {
             return fs.realpath(path, options)
         })
         vi.mocked(stat).mockImplementation((path, options) => {
-            if (probe === 'stat' && String(path) === slowCandidate) {
+            if (probe === 'stat' && String(path) === slowCanonical) {
                 markStarted()
                 return new Promise(() => {})
             }
@@ -187,10 +190,89 @@ describe('file RPC handlers', () => {
         await started
         await vi.advanceTimersByTimeAsync(5000)
         expect(await response).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
-        if (probe === 'realpath') finishSlow(slowCandidate)
+        if (probe === 'realpath') finishSlow(slowCanonical)
         await vi.advanceTimersByTimeAsync(0)
-        expect(readFile).not.toHaveBeenCalledWith(slowCandidate)
-        expect(open).not.toHaveBeenCalledWith(slowCandidate, expect.anything())
+        expect(readFile).not.toHaveBeenCalledWith(slowCanonical)
+        expect(open).not.toHaveBeenCalledWith(slowCanonical, expect.anything())
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each([
+        { probe: 'readFile', maxBytes: undefined },
+        { probe: 'open', maxBytes: 1024 },
+        { probe: 'read', maxBytes: 1024 },
+        { probe: 'final stat', maxBytes: 1024 },
+    ])('bounds a stalled optional candidate $probe after successful metadata with maxBytes=$maxBytes', async ({ probe, maxBytes }) => {
+        const slowRoot = join(fixtureDir, 'slow-root')
+        await mkdir(slowRoot)
+        const slowCandidate = join(slowRoot, 'notes.md')
+        await writeFile(slowCandidate, 'slow')
+        const slowCanonical = await realpath(slowCandidate)
+        const slowStats = await stat(slowCanonical)
+        await writeFile(join(readRoot, 'notes.md'), 'allowed')
+        vi.stubEnv('HAPI_READ_ROOTS', [slowRoot, readRoot].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let markStarted!: () => void
+        let finishSlow!: () => void
+        const started = new Promise<void>(resolve => { markStarted = resolve })
+        const slowHandle = probe === 'open' || probe === 'read' ? await fs.open(slowCanonical, 'r') : undefined
+        const originalClose = slowHandle?.close.bind(slowHandle)
+        let markClosed!: () => void
+        const closed = new Promise<void>(resolve => { markClosed = resolve })
+        const closeSlow = slowHandle && vi.spyOn(slowHandle, 'close').mockImplementation(async () => {
+            await originalClose!()
+            markClosed()
+        })
+        if (probe === 'read' && slowHandle) {
+            const originalRead = slowHandle.read
+            vi.spyOn(slowHandle, 'read').mockImplementation(async (...args) => {
+                markStarted()
+                await new Promise<void>(resolve => { finishSlow = resolve })
+                return Reflect.apply(originalRead, slowHandle, args)
+            })
+        }
+        vi.mocked(readFile).mockImplementation((path, options) => {
+            if (probe === 'readFile' && String(path) === slowCanonical) {
+                markStarted()
+                return new Promise(resolve => { finishSlow = () => resolve(Buffer.from('slow')) })
+            }
+            return fs.readFile(path, options)
+        })
+        vi.mocked(open).mockImplementation((path, flags, mode) => {
+            if (probe === 'open' && String(path) === slowCanonical) {
+                markStarted()
+                return new Promise(resolve => { finishSlow = () => resolve(slowHandle!) })
+            }
+            if (probe === 'read' && String(path) === slowCanonical) return Promise.resolve(slowHandle!)
+            return fs.open(path, flags, mode)
+        })
+        let fileStats = 0
+        vi.mocked(stat).mockImplementation((path, options) => {
+            if (String(path) === slowCanonical) {
+                fileStats++
+                if (probe === 'final stat' && fileStats === 2) {
+                    markStarted()
+                    return new Promise(resolve => { finishSlow = () => resolve(slowStats) })
+                }
+            }
+            return fs.stat(path, options)
+        })
+        vi.useFakeTimers()
+
+        const response = read('notes.md', maxBytes)
+        await started
+        await vi.advanceTimersByTimeAsync(4999)
+        expect(realpath).not.toHaveBeenCalledWith(readRoot)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await response).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+        if (slowHandle) expect(closeSlow).not.toHaveBeenCalled()
+        finishSlow()
+        if (slowHandle) {
+            await closed
+            expect(closeSlow).toHaveBeenCalledOnce()
+            expect(fileStats).toBe(1)
+        }
+        await vi.advanceTimersByTimeAsync(0)
         expect(vi.getTimerCount()).toBe(0)
     })
 
@@ -210,13 +292,21 @@ describe('file RPC handlers', () => {
         expect(await read(relativePath, maxBytes)).toMatchObject({ success: false, error: expect.stringContaining('resolved path is outside') })
     })
 
-    it.each([undefined, 1024])('bounds a stalled root before a healthy root alias with maxBytes=%s', async maxBytes => {
+    it.each([
+        { location: 'workspace', maxBytes: undefined },
+        { location: 'workspace', maxBytes: 1024 },
+        { location: 'optional', maxBytes: undefined },
+        { location: 'optional', maxBytes: 1024 },
+    ])('bounds a stalled root before a healthy root alias from $location with maxBytes=$maxBytes', async ({ location, maxBytes }) => {
         const slowRoot = join(fixtureDir, 'slow-root')
         const alias = join(fixtureDir, 'root-alias')
+        const candidateRoot = location === 'workspace' ? rootDir : join(fixtureDir, 'candidate-root')
+        if (location === 'optional') await mkdir(candidateRoot)
         await symlink(readRoot, alias, process.platform === 'win32' ? 'junction' : 'dir')
-        await symlink(readRoot, join(rootDir, 'linked-root'), process.platform === 'win32' ? 'junction' : 'dir')
+        await symlink(readRoot, join(candidateRoot, 'linked-root'), process.platform === 'win32' ? 'junction' : 'dir')
         await writeFile(join(readRoot, 'notes.md'), 'allowed')
-        vi.stubEnv('HAPI_READ_ROOTS', [slowRoot, alias].join(delimiter))
+        const extraRoots = location === 'workspace' ? [slowRoot, alias] : [candidateRoot, slowRoot, alias]
+        vi.stubEnv('HAPI_READ_ROOTS', extraRoots.join(delimiter))
         const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
         let markStarted!: () => void
         const started = new Promise<void>(resolve => { markStarted = resolve })
@@ -231,9 +321,9 @@ describe('file RPC handlers', () => {
 
         const response = read(join('linked-root', 'notes.md'), maxBytes)
         await started
-        await vi.advanceTimersByTimeAsync(4999)
+        await vi.advanceTimersByTimeAsync(Math.floor(10_000 / extraRoots.length) - 1)
         expect(realpath).not.toHaveBeenCalledWith(alias)
-        await vi.advanceTimersByTimeAsync(1)
+        await vi.advanceTimersByTimeAsync(2)
         expect(await response).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
         expect(vi.getTimerCount()).toBe(0)
     })

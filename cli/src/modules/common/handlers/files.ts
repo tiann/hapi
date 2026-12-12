@@ -89,19 +89,22 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         if (!lexicalRootAllowed) {
             throw fail('Access denied: path is outside the allowed read roots')
         }
-        const deadline = root === roots[0] ? undefined : Date.now() + OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
+        // Root authorization has its own probe budgets. Charge only this
+        // candidate's filesystem operations against its remaining time.
+        let remainingCandidateMs = root === roots[0] ? undefined : OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
         async function probeCandidate<T>(probe: () => Promise<T>): Promise<T> {
-            if (deadline === undefined) return probe()
-            const remaining = deadline - Date.now()
+            if (remainingCandidateMs === undefined) return probe()
             const timeoutError = () => Object.assign(new Error('Optional read candidate timed out (ETIMEDOUT)'), { code: 'ETIMEDOUT' })
-            if (remaining <= 0) throw timeoutError()
+            if (remainingCandidateMs <= 0) throw timeoutError()
+            const started = Date.now()
             let timer: ReturnType<typeof setTimeout> | undefined
             try {
                 return await Promise.race([
                     probe(),
-                    new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(timeoutError()), remaining) })
+                    new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(timeoutError()), remainingCandidateMs) })
                 ])
             } finally {
+                remainingCandidateMs -= Date.now() - started
                 clearTimeout(timer)
             }
         }
@@ -133,9 +136,9 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 continue
             }
             const buffer = maxBytes === undefined
-                ? await readFile(realPath)
-                : await readBoundedRegularFile(realPath, maxBytes)
-            const finalStats = maxBytes === undefined ? stats : await stat(realPath)
+                ? await probeCandidate(() => readFile(realPath))
+                : await probeCandidate(() => readBoundedRegularFile(realPath, maxBytes))
+            const finalStats = maxBytes === undefined ? stats : await probeCandidate(() => stat(realPath))
             return {
                 success: true,
                 content: buffer.toString('base64'),
