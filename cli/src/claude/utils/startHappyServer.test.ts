@@ -1777,7 +1777,66 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         client = null
         await call
         expect(mockUpsertSessionExternalRef).not.toHaveBeenCalled()
+        expect(sessionClient.sendAgentMessage).not.toHaveBeenCalled()
         mockFetchGithubPrAwarenessEnabled.mockReset().mockResolvedValue(false)
+    })
+
+    it.each([
+        ['Stop', 'confirmed'],
+        ['disconnect', 'confirmed'],
+        ['Stop', 'rejected'],
+        ['Stop', 'lost response'],
+        ['Stop', 'wrong role']
+    ] as const)('reports a PR link interrupted by %s during the upsert with a %s outcome', async (action, outcome) => {
+        const turn = new AbortController()
+        const sendAgentMessage = vi.fn()
+        const settled = vi.fn()
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        mockUpsertSessionExternalRef.mockReset().mockImplementationOnce(async (_sessionId, ref) => {
+            await gate
+            if (outcome === 'lost response') throw new Error('timeout')
+            if (outcome === 'rejected') return { ok: false, status: 403 }
+            if (outcome === 'wrong role') return { ok: true, status: 200, externalRefs: [{ ...ref, role: 'secondary' }] }
+            return { ok: true, status: 200, externalRefs: [ref] }
+        })
+        const server = await startHappyServer({
+            sessionId: 'agy-session', getMetadata: () => ({}), updateMetadata: vi.fn(), sendAgentMessage
+        } as unknown as ApiSessionClient, {
+            enableLinkPr: true,
+            authorizeToolCall: (_tool, _args, { onSettled }) => {
+                onSettled?.(settled)
+                return { approved: true }
+            },
+            getToolCallSignal: () => turn.signal
+        })
+        stopServer = server.stop
+        client = new Client({ name: 'pr-upsert-test', version: '1.0.0' })
+        await client.connect(authenticatedTransport(server))
+        const url = 'https://github.com/tiann/hapi/pull/2849'
+        const call = client.callTool({ name: 'link_pr', arguments: { url } }).catch(() => undefined)
+        try {
+            await vi.waitFor(() => expect(mockUpsertSessionExternalRef).toHaveBeenCalledOnce())
+            expect(sendAgentMessage).not.toHaveBeenCalled()
+            if (action === 'disconnect') await client.close()
+            else turn.abort()
+            await vi.waitFor(() => expect(sendAgentMessage).toHaveBeenCalledOnce())
+            expect(sendAgentMessage.mock.calls[0]![0]).toMatchObject({
+                type: 'message', source: 'hapi-peer-status', message: expect.stringContaining('unconfirmed')
+            })
+            expect(sendAgentMessage.mock.calls[0]![0].message).toContain(url)
+        } finally {
+            release()
+        }
+        const result = await call
+        if (action === 'Stop') expect(result).toMatchObject({ isError: true, content: [{ text: 'Turn aborted' }] })
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce())
+        expect(mockUpsertSessionExternalRef).toHaveBeenCalledOnce()
+        expect(sendAgentMessage).toHaveBeenCalledTimes(outcome === 'confirmed' || outcome === 'rejected' ? 2 : 1)
+        const notice = sendAgentMessage.mock.calls.at(-1)![0].message
+        expect(notice).toContain(url)
+        if (outcome === 'confirmed') expect(notice).toContain('confirmed the primary PR link')
+        if (outcome === 'rejected') expect(notice).toContain('rejected')
     })
 
     it('does not rename after cancellation during metadata refresh', async () => {

@@ -1613,6 +1613,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 await handler?.cancelAll('Antigravity stopped');
             } finally {
                 await this.disconnectBackend(backend);
+                for (const { callId } of this.backgroundCommands) {
+                    this.forwardAgentMessage({
+                        type: 'tool_result',
+                        id: callId,
+                        status: 'failed',
+                        output: { stderr: 'Antigravity stopped before reporting the command result.' }
+                    });
+                }
                 this.clearBackendCommands();
             }
         } catch (error) {

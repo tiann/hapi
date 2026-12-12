@@ -109,7 +109,7 @@ export type HapiMcpToolApprovalResult =
     | { approved: true }
     | { approved: false; reason?: string };
 
-type PeerToolContext = {
+type CancellableToolContext = {
     signal?: AbortSignal;
     setCancellationNotice?: (message: string, correctionOnly?: boolean) => void;
 };
@@ -257,7 +257,7 @@ function createHapiMcpServer(
                     client.sendAgentMessage({ type: 'message', source: PEER_STATUS_MESSAGE_SOURCE, message: cancellationNotice });
                     publishedNotice = cancellationNotice;
                 } catch (error) {
-                    logger.debug('[hapiMCP] Failed to report stopped peer request:', error);
+                    logger.debug(`[hapiMCP] Failed to report stopped ${name} request:`, error);
                 }
             };
             try {
@@ -566,7 +566,7 @@ function createHapiMcpServer(
             description: 'Attach the current HAPI session to a GitHub pull request. Call as soon as you open, adopt, or are handed a PR for this session\'s work. Requires hub githubPrAwareness. Self-session only.',
             title: 'Link Pull Request',
             inputSchema: linkPrInputSchema,
-        }, wrapWithAuthorizer('link_pr', async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }, extra?: { signal?: AbortSignal }) => {
+        }, wrapWithAuthorizer('link_pr', async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }, extra?: CancellableToolContext) => {
             if (enableLinkPr === 'dynamic') {
                 const awarenessEnabled = await fetchGithubPrAwarenessEnabled();
                 if (!awarenessEnabled) {
@@ -601,8 +601,13 @@ function createHapiMcpServer(
 
             try {
                 extra?.signal?.throwIfAborted()
+                const link = `${ref.role} PR link for [${ref.repo}#${ref.number}](${ref.url})`
+                extra?.setCancellationNotice?.(`The ${link} is unconfirmed. Check this session's PR links before retrying.`)
                 const response = await upsertSessionExternalRef(client.sessionId, ref)
                 if (!response.ok) {
+                    if ([400, 401, 403, 404, 409].includes(response.status)) {
+                        extra?.setCancellationNotice?.(`The hub rejected the ${link}.`)
+                    }
                     throw new Error(response.error ?? `HTTP ${response.status}`)
                 }
                 const persisted = response.externalRefs?.some((candidate) =>
@@ -612,6 +617,7 @@ function createHapiMcpServer(
                 if (!persisted) {
                     throw new Error('Hub did not persist the PR link (awareness may be disabled)')
                 }
+                extra?.setCancellationNotice?.(`The hub confirmed the ${link}.`)
                 return {
                     content: [{
                         type: 'text' as const,
@@ -763,7 +769,7 @@ function createHapiMcpServer(
             description: PING_PEER_TOOL_DESCRIPTION,
             title: 'Ping Peer Session',
             inputSchema: pingPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }, extra?: PeerToolContext) => {
+        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }, extra?: CancellableToolContext) => {
             logger.debug('[hapiMCP] ping_peer:', args.sessionIdPrefix);
             const recordSubmission = ({ sessionId, localId, acceptance, steerUnconfirmed }: PeerSubmissionStatus) => {
                 const peer = `[the peer](/sessions/${encodeURIComponent(sessionId)})`;
@@ -840,7 +846,7 @@ function createHapiMcpServer(
             permissionMode?: string
             waitForReply?: boolean
             replyVia?: PeerReplyVia
-        }, extra?: PeerToolContext) => {
+        }, extra?: CancellableToolContext) => {
             logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
             const recordChild = (child: SpawnPeerStatus, transcriptMatched = false) => {
                 if (!extra?.setCancellationNotice) return;
@@ -935,7 +941,7 @@ function createHapiMcpServer(
             description: INSPECT_PEER_TOOL_DESCRIPTION,
             title: 'Inspect Peer Session',
             inputSchema: inspectPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; messageLimit?: number }, extra?: PeerToolContext) => {
+        }, async (args: { sessionIdPrefix: string; messageLimit?: number }, extra?: CancellableToolContext) => {
             logger.debug('[hapiMCP] inspect_peer:', args.sessionIdPrefix);
             try {
                 const result = await inspectPeer({
@@ -975,7 +981,7 @@ function createHapiMcpServer(
             description: LIST_PEERS_TOOL_DESCRIPTION,
             title: 'List Peer Sessions',
             inputSchema: listPeersInputSchema,
-        }, async (args: { limit?: number; includeInactive?: boolean }, extra?: PeerToolContext) => {
+        }, async (args: { limit?: number; includeInactive?: boolean }, extra?: CancellableToolContext) => {
             logger.debug('[hapiMCP] list_peers');
             try {
                 const limit = args.limit ?? 30;

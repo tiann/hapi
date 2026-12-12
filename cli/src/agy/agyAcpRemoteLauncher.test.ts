@@ -4765,6 +4765,11 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         const snapshots = () => client.sendClaudeSessionMessage.mock.calls
             .filter(([event]) => event.subtype === 'background_tasks_changed')
             .map(([event]) => event.tasks.map((task: { task_id: string }) => task.task_id));
+        const results = () => client.sendAgentMessage.mock.calls
+            .map(([message]) => message)
+            .filter((message) => message.type === 'tool-call-result' && message.callId === 'previous');
+        let finishDisconnect!: () => void;
+        backend.disconnectGate = new Promise<void>((resolve) => { finishDisconnect = resolve; });
         const { run, launcher } = launch(session, [backend, replacement], { brainDir, reactivePollMs: 10, reactiveSettleMs: 20 });
         try {
             queue.push('start build', REVIEW, 'first');
@@ -4775,16 +4780,27 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             if (action === 'card Abort') await answer(pending()[0]!, 'abort');
             else await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
             await expect(wakeup).resolves.toMatchObject({ approved: false });
+            await vi.waitFor(() => expect(backend.disconnectOptions).toHaveLength(1));
+            expect(results()).toMatchObject([
+                { output: { stdout: expect.stringContaining('Running in the background') }, is_error: false }
+            ]);
+            finishDisconnect();
             await vi.waitFor(() => expect(replacement.resumeCalls).toEqual(['agy-conv-new']));
             expect(snapshots()).toEqual([['previous'], []]);
+            expect(results()).toMatchObject([
+                { is_error: false },
+                { output: { stderr: expect.stringContaining('Antigravity stopped') }, is_error: true }
+            ]);
             writeFileSync(join(logsDir, 'transcript.jsonl'), [
                 JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Wakeup' }),
                 JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' })
             ].join('\n') + '\n');
             await vi.waitFor(() => expect(replacement.resumeCalls).toHaveLength(2));
             expect(snapshots()).toEqual([['previous'], []]);
+            expect(results()).toHaveLength(2);
             expect(launcher['backgroundCommands']).toHaveLength(0);
         } finally {
+            finishDisconnect();
             queue.close();
             await run;
             rmSync(brainDir, { recursive: true, force: true });
