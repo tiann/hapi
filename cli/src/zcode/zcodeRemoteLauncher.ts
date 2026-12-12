@@ -136,6 +136,14 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
      */
     private latestContextTokens: number | null = null;
     private latestContextWindow: number | null = null;
+    /**
+     * F3: native messageIds of mirrored (desktop-origin) user messages awaiting
+     * a conversationHistoryPoints metadata write. Accumulated by emitWireMessage
+     * and flushed in one merged updateMetadata (the backfill merges into the
+     * launch write; the mirror loop flushes per batch) so separate writes don't
+     * race the client's metadata state.
+     */
+    private readonly pendingMirrorPoints = new Set<string>();
     /** Last emitted goal JSON, for diff-based thread_goal_updated emits. */
     private lastGoalEmitJson: string | null = null;
     /** Last applied native title, for dedupe. */
@@ -312,11 +320,20 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         // C14: publish conversation-history capabilities so the web thread
         // renders fork/rewind actions on user messages. The launcher handles
         // ForkConversation / PreviewForkBoundary / RewindConversation RPCs
-        // (rewind requires a mapped message boundary — own turns).
+        // (rewind requires a mapped message boundary — own turns + F3 mirror).
+        // F3: merge the backfill's mirrored user-message fork points here (the
+        // mirror loop flushes its own incrementally via flushMirrorPoints).
+        const mirrorPoints = this.pendingMirrorPoints.size > 0
+            ? Object.fromEntries([...this.pendingMirrorPoints].map((id) => [id, true as const]))
+            : null;
+        this.pendingMirrorPoints.clear();
         session.client.updateMetadata((metadata) => ({
             ...metadata,
             ...(projectPath ? { projectPath } : {}),
             ...(backfillLastMessageId ? { backfillCursor: backfillLastMessageId } : {}),
+            ...(mirrorPoints
+                ? { conversationHistoryPoints: { ...metadata?.conversationHistoryPoints, ...mirrorPoints } }
+                : {}),
             capabilities: {
                 ...metadata?.capabilities,
                 conversationHistory: {
@@ -595,11 +612,17 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         if (m.role === 'user') {
             const first = m.messages[0];
             if (first?.type === 'message') {
-                // Deliberately NO localId: the hub stamps invoked_at from the
-                // payload createdAt for localId-less rows, keeping the native
-                // chronology; a localId would defer invoked_at to the consume
-                // ack (= now) and override the message's display position.
-                session.client.sendUserMessage(first.message, undefined, undefined, m.createdAt);
+                // F3: emit with localId = the native messageId so desktop-origin
+                // turns get fork/rewind points. The web thread's lookup
+                // (conversationHistoryPoints[localId]) and the fork RPC
+                // (findBoundaryMessageId) then resolve via the mirror boundary
+                // index — no own-turn noteBoundarySend needed. Tradeoff: the hub
+                // defers invoked_at to the consume ack (= now) instead of stamping
+                // createdAt, but the mirror emits in native order so display
+                // position is preserved.
+                session.client.sendUserMessage(first.message, undefined, m.messageId, m.createdAt);
+                this.backend?.noteMirrorBoundary(m.messageId);
+                this.pendingMirrorPoints.add(m.messageId);
             }
             return;
         }
@@ -629,6 +652,22 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                     break;
             }
         }
+    }
+
+    /**
+     * F3: flush accumulated mirror user-message boundaries into the session's
+     * conversationHistoryPoints metadata (one merged write). The backfill's
+     * points merge into the launch updateMetadata; the mirror loop calls this
+     * per batch. Idempotent — pendingMirrorPoints is cleared on flush.
+     */
+    private flushMirrorPoints(session: ZcodeSession): void {
+        if (this.pendingMirrorPoints.size === 0) return;
+        const points = Object.fromEntries([...this.pendingMirrorPoints].map((id) => [id, true as const]));
+        this.pendingMirrorPoints.clear();
+        session.client.updateMetadata((metadata) => ({
+            ...metadata,
+            conversationHistoryPoints: { ...metadata?.conversationHistoryPoints, ...points },
+        }));
     }
 
     /**
@@ -676,6 +715,8 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                         this.emittedMessageIds.add(m.messageId);
                         emitted++;
                     }
+                    // F3: mark this batch's mirrored user-message fork points.
+                    this.flushMirrorPoints(session);
                     const events = await backend.pullEvents(sessionId, this.mirrorCursorSeq, 100);
                     for (const e of events) {
                         const seq = typeof e.seq === 'number' ? e.seq : undefined;

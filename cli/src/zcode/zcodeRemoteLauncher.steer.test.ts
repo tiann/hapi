@@ -24,6 +24,7 @@ const harness = vi.hoisted(() => ({
     usageCalls: [] as string[],
     subagentCalls: [] as string[],
     boundaryNotes: [] as string[][],
+    mirrorBoundaries: [] as string[],
     boundarySyncs: 0,
     boundaryMap: new Map<string, string>(),
     goalCalls: [] as Array<{ action: string; objective?: string }>,
@@ -153,6 +154,9 @@ function makeBackend() {
         noteBoundarySend(localIds: string[]): void {
             harness.boundaryNotes.push(localIds)
         },
+        noteMirrorBoundary(messageId: string): void {
+            harness.mirrorBoundaries.push(messageId)
+        },
         async syncTurnBoundaries(): Promise<void> {
             harness.boundarySyncs++
         },
@@ -267,6 +271,7 @@ async function startTurn(sessionId: string | null = null) {
     harness.usageCalls = []
     harness.subagentCalls = []
     harness.boundaryNotes = []
+    harness.mirrorBoundaries = []
     harness.boundarySyncs = 0
     harness.boundaryMap = new Map()
     harness.goalCalls = []
@@ -748,9 +753,12 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
         const { client, stop } = await startTurn('sess_native')
         try {
             expect((client.getMetadata().summary as { text?: string } | undefined)?.text).toBe('Hapi GitHub项目')
-            // User rows ride createdAt with NO localId (a localId would defer
-            // invoked_at to the consume ack and override the display position).
-            expect(client.sendUserMessage).toHaveBeenCalledWith('first prompt', undefined, undefined, 1700000000000)
+            // F3: user rows carry localId = the native messageId ('m1') so
+            // desktop-origin turns get fork/rewind points; the hub defers
+            // invoked_at to the consume ack, but the mirror emits in native
+            // order so display position is preserved.
+            expect(client.sendUserMessage).toHaveBeenCalledWith('first prompt', undefined, 'm1', 1700000000000)
+            expect(harness.mirrorBoundaries).toContain('m1')
             expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'first reply' }, undefined, 1700000000000)
             // The cursor persists for idempotent re-attach (handoff bounce).
             expect((client.getMetadata() as { backfillCursor?: string }).backfillCursor).toBe('m2')
@@ -863,9 +871,11 @@ describe('zcodeRemoteLauncher rewind + title (G2 batch)', () => {
         const { client, stop } = await startTurn('sess_native')
         try {
             await vi.waitFor(() => expect(client.sendAgentMessage).toHaveBeenCalledWith({ type: 'message', message: 'desktop reply' }, undefined, 1700000000003), { timeout: 8000 })
-            expect(client.sendUserMessage).toHaveBeenCalledWith('typed on desktop', undefined, undefined, 1700000000001)
+            expect(client.sendUserMessage).toHaveBeenCalledWith('typed on desktop', undefined, 'du1', 1700000000001)
+            // F3: the mirrored desktop user message is registered as its own fork boundary.
+            expect(harness.mirrorBoundaries).toContain('du1')
             // A phone-originated prompt already has a hub row — not mirrored.
-            expect(client.sendUserMessage).not.toHaveBeenCalledWith('typed on phone', undefined, undefined, 1700000000002)
+            expect(client.sendUserMessage).not.toHaveBeenCalledWith('typed on phone', undefined, 'cu1', 1700000000002)
             // Tick 3 pulls after the finalized cursor (s0 = last batch record).
             await vi.waitFor(() => expect(harness.pullMessageCalls.length).toBeGreaterThanOrEqual(3), { timeout: 8000 })
             expect(harness.pullMessageCalls[2].afterMessageId).toBe('s0')

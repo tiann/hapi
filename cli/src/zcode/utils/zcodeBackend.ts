@@ -593,6 +593,19 @@ export class ZCodeSdkBackend implements AgentBackend {
         return this.boundaryIndex.get(localId) ?? null
     }
 
+    /**
+     * F3: register a mirrored (desktop-origin) user message as its own fork
+     * boundary. The mirror emits it with `localId = messageId`, so the web
+     * thread's fork/rewind lookup (conversationHistoryPoints[localId]) and the
+     * fork RPC (findBoundaryMessageId) resolve without the own-turn
+     * noteBoundarySend/syncTurnBoundaries path. Idempotent via indexedMessageIds
+     * (backfill re-attaches must not double-register).
+     */
+    noteMirrorBoundary(messageId: string): void {
+        this.boundaryIndex.set(messageId, messageId)
+        this.indexedMessageIds.add(messageId)
+    }
+
     async cancelPrompt(sessionId: string): Promise<void> {
         await this.transport.request('session/stop', { sessionId })
     }
