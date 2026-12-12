@@ -671,6 +671,38 @@ describe('Pi abort queue boundary', () => {
         await running;
     });
 
+    it('posts ready for a turn that settled under a Stop Pi then rejects', async () => {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
+        await completeHistoryInitialization();
+        const answerEntries = entriesAnswerer();
+
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: unknown, localId: string) => void;
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'task' } }, 'task-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'task' })));
+        const prompt = harness.sent.find((item) => (item as { type?: string }).type === 'prompt') as { id: string };
+        harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: true });
+        harness.onEvent!({ type: 'agent_start' });
+
+        const abortPromise = harness.rpcHandlers.get(RPC_METHODS.Abort)!({});
+        void abortPromise.catch(() => {});
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'abort' })));
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        await answerEntries();
+        expect(readyCount()).toBe(0);
+
+        const abortRpc = harness.sent.find((item) => (item as { type?: string }).type === 'abort') as { id: string };
+        harness.onEvent!({ type: 'response', id: abortRpc.id, command: 'abort', success: false, error: 'No active agent to abort' });
+        await expect(abortPromise).rejects.toThrow('Pi abort failed');
+        await vi.waitFor(() => expect(readyCount()).toBe(1));
+        expect(harness.cleanupCount).toBe(0);
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
     it('does not post ready for a Stop with nothing running', async () => {
         const running = runPi({ workingDirectory: '/work' });
         await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());

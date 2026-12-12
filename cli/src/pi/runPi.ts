@@ -476,6 +476,9 @@ export async function runPi(opts: {
     };
 
     const markPromptBoundarySettled = (): void => {
+        // The turn ended even if a Stop owns the boundary; whichever way the
+        // Stop finishes, its final pump posts the ready.
+        turnEndPending = true;
         if (activeAbortGuard) {
             activeAbortGuard.settled = true;
             maybeResolveAbortGuard();
@@ -484,7 +487,6 @@ export async function runPi(opts: {
         setPromptCommandInFlight(false);
         activePromptLocalId = undefined;
         agentLifecycleStarted = false;
-        turnEndPending = true;
         pumpPromptQueue();
     };
 
