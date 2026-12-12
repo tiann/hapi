@@ -215,12 +215,23 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onSessionActivity: (sessionId, updatedAt) => syncEngine?.recordSessionActivity(sessionId, updatedAt),
         onAgentProgress: (sessionId, at) => syncEngine?.recordAgentProgress(sessionId, at),
         onSweepImmediateQueued: (sessionId, now) => syncEngine?.sweepImmediateQueuedOnSessionEnd(sessionId, now),
-        onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId)
+        onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId),
+        onPromptDelivered: (sessionId, deliveredAt) =>
+            syncEngine?.clearSessionLastNotifyOnDelivery(sessionId, deliveredAt),
+        onMaintenanceTurn: (sessionId) => syncEngine?.markMaintenanceTurn(sessionId)
     })
 
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
     // Accountable principal for A2A work-graph notify ingest (P3).
     syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
+    // #1717: hubs upgraded mid-flight would otherwise show no blocked chrome
+    // until every agent speaks again. Deferred off the startup path — it is a
+    // bounded catch-up scan, not something the first request should wait on.
+    setTimeout(() => {
+        syncEngine?.backfillRecentNotifySignals().catch((error) => {
+            console.error('[notify-backfill] failed', error)
+        })
+    }, 0)
     // Reconcile leftover name_once padlocks after an interrupted allow_rename switch (#2831).
     if (agentTitlePolicy === 'allow_rename') {
         const cleared = await clearNameOnceTitleLocks(
