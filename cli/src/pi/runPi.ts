@@ -447,6 +447,9 @@ export async function runPi(opts: {
     let agentLifecycleStarted = false;
     let nextOutboundSequence = 0;
     let turnEndPending = false;
+    // A prompt released by the lifecycle-missing guess may still start: the
+    // session-wide ready must not fire until some native lifecycle starts.
+    let unconfirmedPromptReleased = false;
 
     const setPromptCommandInFlight = (value: boolean): void => {
         promptCommandInFlight = value;
@@ -537,6 +540,7 @@ export async function runPi(opts: {
             || promptCommandInFlight
             || piSpecialCommandInFlight
             || abortInFlight
+            || unconfirmedPromptReleased
             // A native lifecycle (e.g. autonomous) awaiting its settlement
             // callback will post its own ready.
             || agentLifecycleStarted
@@ -650,6 +654,7 @@ export async function runPi(opts: {
         onAgentLifecycleStarted: () => {
             const wasStarted = agentLifecycleStarted;
             agentLifecycleStarted = true;
+            unconfirmedPromptReleased = false;
             const guard = activeAbortGuard;
             if (!guard || guard.lifecycleStartedAtRequest || wasStarted || guard.compensationStarted) return;
 
@@ -694,6 +699,7 @@ export async function runPi(opts: {
             }
             // Only a guess that the prompt was command-only: slow preflight can
             // still start the agent, whose own settlement then posts ready.
+            unconfirmedPromptReleased = true;
             markPromptBoundarySettled(false);
             return true;
         },
@@ -1336,6 +1342,9 @@ export async function runPi(opts: {
         const abortedLocalId = activePromptLocalId;
         const hadActivePrompt = promptCommandInFlight;
         const hadNativeWork = hadActivePrompt || piSession.piIsStreaming;
+        // Settled but still awaiting history sync: Stop invalidates the
+        // settlement callback, so it must carry that turn's ready itself.
+        const lifecycleUnsettled = agentLifecycleStarted;
         const abortBoundary = hadActivePrompt ? createAbortGuard(deadlineAt) : null;
         if (abortBoundary) {
             activeAbortGuard = abortBoundary.guard;
@@ -1472,7 +1481,7 @@ export async function runPi(opts: {
             setPromptCommandInFlight(false);
             abortInFlight = false;
             // An abort with nothing running ends no turn.
-            if (hadNativeWork) turnEndPending = true;
+            if (hadNativeWork || lifecycleUnsettled) turnEndPending = true;
             pumpPromptQueue();
             return result;
         }).finally(() => { abortPromise = null; });

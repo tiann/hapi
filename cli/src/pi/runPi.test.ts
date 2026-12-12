@@ -741,6 +741,60 @@ describe('Pi abort queue boundary', () => {
         await running;
     });
 
+    // Release a prompt through the lifecycle-missing fallback; `queued` is sent behind it.
+    async function releaseSlowPrompt(queued?: string) {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
+        await completeHistoryInitialization();
+        const answerEntries = entriesAnswerer();
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: unknown, localId: string) => void;
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'slow' } }, 'slow-id');
+        if (queued) onUserMessage({ role: 'user', content: { type: 'text', text: queued } }, 'queued-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'slow' })));
+        const prompts = () => harness.sent.filter((item) => (item as { type?: string }).type === 'prompt') as Array<{ id: string }>;
+        harness.onEvent!({ type: 'response', id: prompts()[0].id, command: 'prompt', success: true });
+        await new Promise((resolve) => setTimeout(resolve, 1_100));
+        await answerEntries();
+        await vi.waitFor(() => expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(['slow-id'], { clearQueuedThinkingGrace: true }));
+        return { running, answerEntries, prompts };
+    }
+
+    it('withholds ready on a later rejection while a released prompt may still start', async () => {
+        const { running, answerEntries, prompts } = await releaseSlowPrompt('rejected');
+        await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+        harness.onEvent!({ type: 'response', id: prompts()[1].id, command: 'prompt', success: false, error: 'rejected' });
+        await answerEntries();
+        expect(readyCount()).toBe(0);
+
+        harness.onEvent!({ type: 'agent_start' });
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        await answerEntries();
+        await vi.waitFor(() => expect(readyCount()).toBe(1));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('keeps the ready of a late turn stopped while its settlement syncs history', async () => {
+        const { running, answerEntries } = await releaseSlowPrompt();
+        const entriesBefore = harness.sent.filter((item) => (item as { type?: string }).type === 'get_entries').length;
+        harness.onEvent!({ type: 'agent_start' });
+        harness.onEvent!({ type: 'agent_end', messages: [], willRetry: false });
+        harness.onEvent!({ type: 'agent_settled' });
+        await vi.waitFor(() => expect(harness.sent.filter((item) => (item as { type?: string }).type === 'get_entries').length).toBeGreaterThan(entriesBefore));
+        expect(readyCount()).toBe(0);
+
+        await expect(harness.rpcHandlers.get(RPC_METHODS.Abort)!({})).resolves.toEqual({ success: true });
+        await vi.waitFor(() => expect(readyCount()).toBe(1));
+        await answerEntries();
+        expect(readyCount()).toBe(1);
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
     it('does not post ready for a Stop with nothing running', async () => {
         const running = runPi({ workingDirectory: '/work' });
         await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
