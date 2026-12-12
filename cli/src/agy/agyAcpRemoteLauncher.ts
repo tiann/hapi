@@ -356,7 +356,7 @@ type AgyTurn = {
     steerWaitReleased: Promise<void>;
 };
 
-function createIdleWakeupTurn(turnStartStepIndex: number, priorBackgroundCallIds: string[]): AgyTurn {
+function createIdleWakeupTurn(turnStartStepIndex: number): AgyTurn {
     return {
         internalWakeup: true,
         deliveryIndeterminate: false,
@@ -371,7 +371,7 @@ function createIdleWakeupTurn(turnStartStepIndex: number, priorBackgroundCallIds
         bgTaskDescriptions: new Map(),
         commandCallIds: [],
         commandArrivalOrder: [],
-        priorBackgroundCallIds: new Set(priorBackgroundCallIds),
+        priorBackgroundCallIds: new Set(),
         deferredLiveCommandCalls: new Map(),
         corroboratedSyntheticMatches: 0,
         turnStartStepIndex,
@@ -470,8 +470,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
-    private lastDispatchedTurn: AgyTurn | null = null;
-    private restoringIdleTurn: AgyTurn | null = null;
     private recoveringStoppedBackend = false;
     private retryTurnAfterWakeupAbort: AgyTurn | null = null;
     private restoreWakeupRetry = false;
@@ -589,14 +587,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.acpSessionId ??= session.sessionId;
                     this.syncTranscriptCursor();
                     await this.startMcpBridge(titleSync);
-                    this.restoringIdleTurn = this.lastDispatchedTurn
-                        ?? createIdleWakeupTurn(this.lastTranscriptStepIndex, this.backgroundCommands.map((entry) => entry.callId));
                     this.recoveringStoppedBackend = true;
                     try {
                         await this.relaunchBackend();
                         retriedQueuedRecovery = false;
                     } finally {
-                        this.restoringIdleTurn = null;
                         this.recoveringStoppedBackend = false;
                     }
                     this.sendReadyIfIdle();
@@ -1415,8 +1410,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             });
 
             await backend.initialize();
-            if (this.restoringIdleTurn && supportsAgyLiveIdleWakeups(backend.getAgentVersion())) {
-                const turn = this.restoringIdleTurn;
+            if (this.recoveringStoppedBackend && supportsAgyLiveIdleWakeups(backend.getAgentVersion())) {
+                const turn = createIdleWakeupTurn(this.lastTranscriptStepIndex);
                 backend.installIdleMessageHandler?.((update) => this.handleTurnUpdate(turn, update));
             }
             if (this.shouldExit || signal.aborted) {
@@ -1488,10 +1483,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (this.shouldExit || signal.aborted) {
                     throw new Error('ACP start aborted');
                 }
-                this.backgroundCommands.length = 0;
-                this.retainedAmbiguousCompletions.length = 0;
-                this.nativeToolNames.clear();
-                this.syntheticCallAliases.clear();
+                this.clearBackendCommands();
                 this.settledFromTranscript.length = 0;
                 this.stoppedWakeupCallIds.clear();
             }
@@ -1621,6 +1613,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 await handler?.cancelAll('Antigravity stopped');
             } finally {
                 await this.disconnectBackend(backend);
+                this.clearBackendCommands();
             }
         } catch (error) {
             if (requireSuccess) throw error;
@@ -1867,7 +1860,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             // an echo or first output leaves the message stuck
                             // in `Queued` while the model is thinking.
                             if (!turn.aborted) {
-                                this.lastDispatchedTurn = turn;
                                 if (userDispatch) this.recordUserDispatch(userDispatch);
                                 turn.acknowledge();
                             }
@@ -2728,6 +2720,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             changed = true;
         }
         if (changed) this.emitBackgroundTasksSnapshot();
+    }
+
+    private clearBackendCommands(): void {
+        this.backgroundCommands.length = 0;
+        this.retainedAmbiguousCompletions.length = 0;
+        this.nativeToolNames.clear();
+        this.syntheticCallAliases.clear();
+        this.clearBackgroundTasksSnapshot();
     }
 
     /** Abort and session end clear the indicator with an empty snapshot. */

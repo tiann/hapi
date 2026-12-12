@@ -4747,6 +4747,50 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await run;
     });
 
+    it.each(['card Abort', 'session Stop'])('clears earlier background commands after %s retires the process', async (action) => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-task-retirement-'));
+        const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const replacement = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            const args = { CommandLine: 'previous build' };
+            onUpdate({
+                type: 'tool_call', id: 'previous', name: 'previous build', input: args, status: 'in_progress',
+                kind: 'execute', nativeName: 'run_command', nativeArgs: args
+            });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        const snapshots = () => client.sendClaudeSessionMessage.mock.calls
+            .filter(([event]) => event.subtype === 'background_tasks_changed')
+            .map(([event]) => event.tasks.map((task: { task_id: string }) => task.task_id));
+        const { run, launcher } = launch(session, [backend, replacement], { brainDir, reactivePollMs: 10, reactiveSettleMs: 20 });
+        try {
+            queue.push('start build', REVIEW, 'first');
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(snapshots()).toEqual([['previous']]);
+            const { ping, pending, answer } = bridgeApprovals(client);
+            const wakeup = ping('wakeup');
+            if (action === 'card Abort') await answer(pending()[0]!, 'abort');
+            else await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
+            await expect(wakeup).resolves.toMatchObject({ approved: false });
+            await vi.waitFor(() => expect(replacement.resumeCalls).toEqual(['agy-conv-new']));
+            expect(snapshots()).toEqual([['previous'], []]);
+            writeFileSync(join(logsDir, 'transcript.jsonl'), [
+                JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Wakeup' }),
+                JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' })
+            ].join('\n') + '\n');
+            await vi.waitFor(() => expect(replacement.resumeCalls).toHaveLength(2));
+            expect(snapshots()).toEqual([['previous'], []]);
+            expect(launcher['backgroundCommands']).toHaveLength(0);
+        } finally {
+            queue.close();
+            await run;
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
+
     it.each(['card Abort', 'session Stop'])('acknowledges a %s while recovery waits for confirmed process exit', async (action) => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
