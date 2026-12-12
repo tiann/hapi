@@ -3549,6 +3549,105 @@ describe('optimistic and queued-message operations', () => {
         expect(getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')?.agySteerPlaced).toBeUndefined()
     })
 
+    it('keeps the live steer placement label when a latest replacement follows a search context', async () => {
+        const id = sessionId('steer-placement-context-latest-reset')
+        const pendingRow = (): DecryptedMessage => ({
+            id: 'stored-steer',
+            seq: 2,
+            localId: 'steer-1',
+            content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+            createdAt: 2_500,
+            invokedAt: null,
+            deliveryState: 'indeterminate',
+            deliveryPending: true
+        } as DecryptedMessage)
+        const reply = makeAgentMessage({ id: 'reply', seq: 3, at: 3_000 })
+        const older = makeAgentMessage({ id: 'older', seq: 1, at: 1_000 })
+
+        const getMessages = vi.fn(async () => latestResponse([pendingRow(), reply], { epoch: 7 }))
+        const getMessageContext = vi.fn(async () => contextResponse([older], {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 1_000,
+            nextBeforeSeq: 1,
+            snapshotHeadAt: 3_000,
+            snapshotHeadSeq: 3,
+            targetMessageId: 'older'
+        }))
+        const api = createApi(getMessages, getMessageContext)
+
+        await syncTailMessages(api, id)
+        setAgySteerPlacement(id, 'stored-steer', true)
+        expect(getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')?.agySteerPlaced).toBe(true)
+
+        // Open an older search result: the context keeps the queued row and
+        // marks the window for a latest reset when the user jumps back.
+        const loaded = await loadMessageContext(api, id, 'older')
+        expect(loaded).toBe(true)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(true)
+        expect(getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')?.agySteerPlaced).toBe(true)
+
+        // Jump back to the latest messages while the steer is still pending.
+        // The authoritative latest page contains the same pending row, but the
+        // hub never emits agySteerPlaced; the live label must survive.
+        await syncTailMessages(api, id)
+
+        const refreshed = getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')
+        expect(refreshed).toMatchObject({
+            invokedAt: null,
+            deliveryPending: true,
+            agySteerPlaced: true
+        })
+    })
+
+    it('does not keep a stale steer placement label when the authoritative replacement is settled', async () => {
+        const id = sessionId('steer-placement-settled-replacement')
+        const pendingRow = (): DecryptedMessage => ({
+            id: 'stored-steer',
+            seq: 2,
+            localId: 'steer-1',
+            content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+            createdAt: 2_500,
+            invokedAt: null,
+            deliveryState: 'indeterminate',
+            deliveryPending: true
+        } as DecryptedMessage)
+        const settledRow = (): DecryptedMessage => {
+            const { deliveryPending: _deliveryPending, deliveryState: _deliveryState, ...base } = pendingRow()
+            return {
+                ...base,
+                invokedAt: 2_800,
+                status: 'sent'
+            } as DecryptedMessage
+        }
+        const reply = makeAgentMessage({ id: 'reply', seq: 3, at: 3_000 })
+        const older = makeAgentMessage({ id: 'older', seq: 1, at: 1_000 })
+
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse([pendingRow(), reply], { epoch: 7 }))
+            .mockResolvedValueOnce(latestResponse([settledRow(), reply], { epoch: 7 }))
+        const getMessageContext = vi.fn(async () => contextResponse([older], {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 1_000,
+            nextBeforeSeq: 1,
+            snapshotHeadAt: 3_000,
+            snapshotHeadSeq: 3,
+            targetMessageId: 'older'
+        }))
+        const api = createApi(getMessages, getMessageContext)
+
+        await syncTailMessages(api, id)
+        setAgySteerPlacement(id, 'stored-steer', true)
+        await loadMessageContext(api, id, 'older')
+        await syncTailMessages(api, id)
+
+        const refreshed = getMessageWindowState(id).messages.find(message => message.id === 'stored-steer')
+        expect(refreshed).toMatchObject({ invokedAt: 2_800 })
+        expect(refreshed?.deliveryPending).not.toBe(true)
+        expect(refreshed?.agySteerPlaced).toBeUndefined()
+    })
+
     it('drops a steered row omitted by an authoritative rewind refresh', async () => {
         const id = sessionId('steered-rewind-refresh')
         const old = makeAgentMessage({ id: 'old', seq: 1, at: 1_000 })

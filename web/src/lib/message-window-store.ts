@@ -935,9 +935,10 @@ function applyLatestResponse(
     const preserved = options.replaceServerRows
         ? previous.messages.filter((message) => (
             optimisticMessage(message)
-            // The live-only badge merges onto the matching authoritative row.
+            // Live-only badges merge onto the matching authoritative row.
             // Cached rows absent from that page follow the replacement rules.
             || (message.steered === true && authoritativeResponseIds.has(message.id))
+            || (message.agySteerPlaced === true && authoritativeResponseIds.has(message.id))
             || options.requestBaseline.get(message.id) !== message
         ))
         : previous.messages
