@@ -493,6 +493,9 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   that requested it. On mobile, find **Abort** in the approval card's menu.
   The chat history records your decision separately from the tool's result.
   An approved tool can still fail or be stopped before it finishes.
+  If you stop `spawn_peer` or `ping_peer` while a request is still in
+  flight, the parent chat immediately shows what HAPI knows. If the hub's
+  response changes that status, a second notice reports the result.
   If **Stop** interrupts `spawn_peer` after the hub creates a session, the
   parent chat links to the session and shows the first message ID when
   available. It distinguishes an unsent message, unknown hub acceptance,
@@ -513,7 +516,8 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   tool to finish before sending a continuation prompt. A queued user message
   takes effect and cancels outstanding wakeup approvals when HAPI sends it to agy.
   Stopping a wakeup retires its agy process and restores the conversation
-  with a fresh bridge. If a message is already queued and the first resume
+  with a fresh bridge. HAPI waits for the conversation to resume before
+  showing **Ready**. If a message is already queued and the first resume
   fails, HAPI retries once before waiting for new input.
 
   System prompt instructions (`_meta.antigravity.systemPrompt.append`),

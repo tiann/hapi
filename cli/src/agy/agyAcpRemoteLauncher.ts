@@ -599,9 +599,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         this.restoringIdleTurn = null;
                         this.recoveringStoppedBackend = false;
                     }
-                    if (this.session.queue.size() === 0 && !this.shouldExit) {
-                        this.session.sendSessionEvent({ type: 'ready' });
-                    }
+                    this.sendReadyIfIdle();
                 } catch (error) {
                     this.backendLost = true;
                     this.stopMcpBridge();
@@ -1128,6 +1126,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private sendReadyIfIdle(signal?: AbortSignal): void {
+        if (signal?.aborted || this.shouldExit || this.stoppedBackendRetirement || this.session.queue.size() > 0) return;
+        this.session.sendSessionEvent({ type: 'ready' });
+    }
+
     private currentWakeupMode(): AgyMode {
         const sessionPerm = this.session.getPermissionMode() as PermissionMode | undefined;
         const dispatch = this.lastUserDispatch;
@@ -1183,9 +1186,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.syncTranscriptCursor();
                     if (!this.usesLiveWakeupRendering()) await this.advanceBackendCursor();
                     session.onThinkingChange(false);
-                    if (session.queue.size() === 0 && !this.shouldExit && !this.stoppedBackendRetirement) {
-                        session.sendSessionEvent({ type: 'ready' });
-                    }
+                    this.sendReadyIfIdle();
                     return;
                 }
                 if (session.queue.size() > 0) {
@@ -1260,9 +1261,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         );
                     }
                     session.onThinkingChange(false);
-                    if (session.queue.size() === 0 && !this.shouldExit) {
-                        session.sendSessionEvent({ type: 'ready' });
-                    }
+                    this.sendReadyIfIdle(abortController.signal);
                     return;
                 }
 
@@ -1278,9 +1277,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.pausedWakeupStepIndex = inspection.latestStepIndex;
                     if (this.usesLiveWakeupRendering()) await this.backend?.flushPendingMessageBuffers();
                     session.onThinkingChange(false);
-                    if (session.queue.size() === 0 && !this.shouldExit) {
-                        session.sendSessionEvent({ type: 'ready' });
-                    }
+                    this.sendReadyIfIdle(abortController.signal);
                     return;
                 }
 
@@ -1949,9 +1946,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (!deferred || turn.aborted) {
                 session.onThinkingChange(false);
                 await this.permissionHandler?.cancelAll('Prompt finished', { bridgeOwner: turn });
-                if (session.queue.size() === 0 && !this.shouldExit && !this.stoppedBackendRetirement) {
-                    session.sendSessionEvent({ type: 'ready' });
-                }
+                this.sendReadyIfIdle();
             }
         }
     }

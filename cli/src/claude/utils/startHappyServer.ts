@@ -44,7 +44,7 @@ import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
 import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
-import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, supportsPeerReply, type PeerSubmissionStatus } from "@/modules/pingPeer/pingPeer";
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
 import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
@@ -89,7 +89,7 @@ import {
     sessionWaitingInputSchema,
     type SessionWaitingToolArgs,
 } from "@/modules/sessionWaiting/sessionWaitingMcp";
-import { SpawnPeerError, spawnPeer } from "@/modules/spawnPeer/spawnPeer";
+import { SpawnPeerError, spawnPeer, type SpawnPeerStatus } from "@/modules/spawnPeer/spawnPeer";
 
 export type HapiMcpToolName =
     | 'change_title'
@@ -111,7 +111,7 @@ export type HapiMcpToolApprovalResult =
 
 type PeerToolContext = {
     signal?: AbortSignal;
-    setCancellationNotice?: (message: string) => void;
+    setCancellationNotice?: (message: string, correctionOnly?: boolean) => void;
 };
 
 export type HapiMcpToolAuthorizer = (
@@ -250,6 +250,16 @@ function createHapiMcpServer(
             });
             let onSettled: (() => void) | undefined;
             let cancellationNotice: string | undefined;
+            let publishedNotice: string | undefined;
+            const publishCancellationNotice = () => {
+                if (!cancellationNotice || cancellationNotice === publishedNotice) return;
+                try {
+                    client.sendAgentMessage({ type: 'message', source: PEER_STATUS_MESSAGE_SOURCE, message: cancellationNotice });
+                    publishedNotice = cancellationNotice;
+                } catch (error) {
+                    logger.debug('[hapiMCP] Failed to report stopped peer request:', error);
+                }
+            };
             try {
                 try {
                     if (signal.aborted) return cancelled();
@@ -272,19 +282,21 @@ function createHapiMcpServer(
                         isError: true,
                     };
                 }
+                signal.addEventListener('abort', publishCancellationNotice, { once: true });
                 const result = await toolHandler(args, {
                     ...extra, signal,
-                    setCancellationNotice: (message: string) => { cancellationNotice = message; }
+                    setCancellationNotice: (message: string, correctionOnly = false) => {
+                        cancellationNotice = correctionOnly && !publishedNotice ? undefined : message;
+                    }
                 });
                 return signal.aborted ? cancelled() : result;
             } catch (error) {
                 if (signal.aborted) return cancelled();
                 throw error;
             } finally {
+                signal.removeEventListener('abort', publishCancellationNotice);
                 onSettled?.();
-                if (signal.aborted && cancellationNotice) {
-                    client.sendAgentMessage({ type: 'message', source: PEER_STATUS_MESSAGE_SOURCE, message: cancellationNotice });
-                }
+                if (signal.aborted) publishCancellationNotice();
             }
         };
     };
@@ -753,8 +765,12 @@ function createHapiMcpServer(
             inputSchema: pingPeerInputSchema,
         }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }, extra?: PeerToolContext) => {
             logger.debug('[hapiMCP] ping_peer:', args.sessionIdPrefix);
-            const recordSubmission = ({ sessionId, localId, acceptance, steerUnconfirmed }: NonNullable<PingPeerError['submission']>) => {
+            const recordSubmission = ({ sessionId, localId, acceptance, steerUnconfirmed }: PeerSubmissionStatus) => {
                 const peer = `[the peer](/sessions/${encodeURIComponent(sessionId)})`;
+                if (acceptance === 'rejected') {
+                    extra?.setCancellationNotice?.(`The hub rejected message \`${localId}\` for ${peer}.`, true);
+                    return;
+                }
                 const status = acceptance === 'confirmed'
                     ? `The hub accepted message \`${localId}\` for ${peer}.`
                     : `Hub acceptance is unknown for message \`${localId}\` to ${peer}.`;
@@ -768,6 +784,7 @@ function createHapiMcpServer(
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
                     signal: extra?.signal,
+                    onSubmission: recordSubmission,
                     onResumeRequested: (sessionId) => {
                         extra?.setCancellationNotice?.(
                             `The hub may have resumed [the peer](/sessions/${encodeURIComponent(sessionId)}). No message was sent.`
@@ -825,8 +842,36 @@ function createHapiMcpServer(
             replyVia?: PeerReplyVia
         }, extra?: PeerToolContext) => {
             logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
-            let child: SpawnPeerError['child'];
-            let transcriptMatched = false;
+            const recordChild = (child: SpawnPeerStatus, transcriptMatched = false) => {
+                if (!extra?.setCancellationNotice) return;
+                if (child === 'rejected') {
+                    extra.setCancellationNotice('The hub refused the spawn request. No peer was created.', true);
+                    return;
+                }
+                if (child === 'unconfirmed') {
+                    extra.setCancellationNotice(
+                        'A peer may have been created. The first message was not sent. Check your session list before retrying.'
+                    );
+                    return;
+                }
+                let status: string;
+                if (child.remit === 'not-sent') {
+                    status = 'The first message was not sent.';
+                } else if (child.remit === 'accepted') {
+                    status = `The hub accepted the first message \`${child.localId}\`.`;
+                } else {
+                    const id = child.localId ? ` \`${child.localId}\`` : '';
+                    status = `Hub acceptance is unknown for the first message${id}.`;
+                }
+                if (transcriptMatched) {
+                    status += ' Matching text was found in the transcript.';
+                } else if (child.remit === 'accepted') {
+                    status += ' Its presence in the transcript is unverified.';
+                }
+                extra.setCancellationNotice(
+                    `Spawn stopped after creating [a peer](/sessions/${encodeURIComponent(child.sessionId)}). ${status} Inspect the peer before retrying.`
+                );
+            };
             try {
                 const metadata = client.getMetadata()
                 const summaryMeta = toSessionSummaryMetadata(metadata)
@@ -852,11 +897,11 @@ function createHapiMcpServer(
                     },
                     requireParent: true,
                     signal: extra?.signal,
+                    onChildStatus: recordChild,
                 });
-                transcriptMatched = true;
-                child = result.localId
+                recordChild(result.localId
                     ? { sessionId: result.sessionId, remit: 'accepted', localId: result.localId }
-                    : { sessionId: result.sessionId, remit: 'unconfirmed', localId: result.unconfirmedLocalId };
+                    : { sessionId: result.sessionId, remit: 'unconfirmed', localId: result.unconfirmedLocalId }, true);
                 return {
                     content: [
                         {
@@ -867,7 +912,7 @@ function createHapiMcpServer(
                     isError: false,
                 };
             } catch (error) {
-                if (error instanceof SpawnPeerError && error.child) child = error.child;
+                if (error instanceof SpawnPeerError && error.child) recordChild(error.child);
                 const message = error instanceof SpawnPeerError
                     ? error.message
                     : error instanceof Error
@@ -883,30 +928,6 @@ function createHapiMcpServer(
                     ],
                     isError: true,
                 };
-            } finally {
-                if (child === 'unconfirmed') {
-                    extra?.setCancellationNotice?.(
-                        'A peer may have been created. The first message was not sent. Check your session list before retrying.'
-                    );
-                } else if (extra?.setCancellationNotice && child) {
-                    let status: string;
-                    if (child.remit === 'not-sent') {
-                        status = 'The first message was not sent.';
-                    } else if (child.remit === 'accepted') {
-                        status = `The hub accepted the first message \`${child.localId}\`.`;
-                    } else {
-                        const id = child.localId ? ` \`${child.localId}\`` : '';
-                        status = `Hub acceptance is unknown for the first message${id}.`;
-                    }
-                    if (transcriptMatched) {
-                        status += ' Matching text was found in the transcript.';
-                    } else if (child.remit === 'accepted') {
-                        status += ' Its presence in the transcript is unverified.';
-                    }
-                    extra.setCancellationNotice(
-                        `Spawn stopped after creating [a peer](/sessions/${encodeURIComponent(child.sessionId)}). ${status} Inspect the peer before retrying.`
-                    );
-                }
             }
         });
 

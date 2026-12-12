@@ -86,6 +86,8 @@ function unconfirmedSpawnError(detail: string): SpawnPeerError {
     return new SpawnPeerError('spawn_failed', `Spawn not confirmed: ${detail}. Check sessions before retrying.`, 'unconfirmed')
 }
 
+export type SpawnPeerStatus = NonNullable<SpawnPeerError['child']> | 'rejected'
+
 export type SpawnPeerOptions = {
     directory: string
     message: string
@@ -137,6 +139,7 @@ export type SpawnPeerOptions = {
     sleep?: (ms: number) => Promise<void>
     now?: () => number
     onProgress?: (message: string) => void
+    onChildStatus?: (child: SpawnPeerStatus) => void
 }
 
 export type SpawnPeerResult = {
@@ -604,6 +607,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
 
     onProgress?.(`spawning agent=${resolved.agent} permission=${resolved.permissionMode} type=${sessionType} dir=${directory}`)
     options.signal?.throwIfAborted()
+    options.onChildStatus?.('unconfirmed')
     const spawnResponse = await http.post(
         `${apiUrl}/api/machines/${encodeURIComponent(machineId)}/spawn`,
         spawnBody,
@@ -639,8 +643,10 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             || spawnData?.code === 'runner_upgrade_required'
             || spawnData?.code === 'hub_spawn_defaults_unavailable'
         if (!rejected) throw unconfirmedSpawnError(detail)
+        options.onChildStatus?.('rejected')
         throw new SpawnPeerError('spawn_failed', `spawn failed: ${detail}`)
     }
+    options.onChildStatus?.({ sessionId, remit: 'not-sent' })
     onProgress?.(`spawned ${sessionId}`)
     const throwIfSpawnCancelled = () => {
         if (options.signal?.aborted) {
@@ -695,6 +701,10 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             sleep: options.sleep,
             now,
             onProgress,
+            onSubmission: ({ localId, acceptance }) => {
+                if (acceptance === 'rejected') options.onChildStatus?.({ sessionId, remit: 'not-sent' })
+                else options.onChildStatus?.({ sessionId, localId, remit: acceptance === 'confirmed' ? 'accepted' : 'unconfirmed' })
+            },
             signal: options.signal
         })
     } catch (error) {

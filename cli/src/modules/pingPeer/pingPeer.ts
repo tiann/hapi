@@ -40,7 +40,7 @@ export type PingPeerErrorCode =
 
 export class PingPeerError extends Error {
     readonly code: PingPeerErrorCode
-    readonly submission?: Pick<PingPeerResult, 'sessionId' | 'localId' | 'steerUnconfirmed'> & { acceptance: 'confirmed' | 'unknown' }
+    readonly submission?: PeerSubmissionStatus & { acceptance: 'confirmed' | 'unknown' }
 
     constructor(code: PingPeerErrorCode, message: string, submission?: PingPeerError['submission']) {
         super(message)
@@ -111,6 +111,11 @@ export type PingPeerOptions = {
     now?: () => number
     onProgress?: (message: string) => void
     onResumeRequested?: (sessionId: string) => void
+    onSubmission?: (status: PeerSubmissionStatus) => void
+}
+
+export type PeerSubmissionStatus = Pick<PingPeerResult, 'sessionId' | 'localId' | 'steerUnconfirmed'> & {
+    acceptance: 'confirmed' | 'unknown' | 'rejected'
 }
 
 export type PingPeerResult = {
@@ -451,11 +456,11 @@ async function sendMessage(
     /** `default` lets the Hub apply its follow-up default; an older Hub rejects it. */
     deliveryMode: MessageDeliveryMode | 'default',
     autoSteerFallback = false,
-    onProgress?: (message: string) => void,
-    signal?: AbortSignal
+    { onProgress, signal, onSubmission }: Pick<PingPeerOptions, 'onProgress' | 'signal' | 'onSubmission'> = {}
 ): Promise<Pick<PingPeerResult, 'delivery' | 'steerNote' | 'steerUnconfirmed'>> {
     // The existing queued-message steer action accepts localId as well as id.
     // Both modes retain the peer identity so only runtime ACKs prove delivery.
+    onSubmission?.({ sessionId, localId, acceptance: 'unknown' })
     const response = await http.post(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
         deliveryMode === 'default' ? { text: message, localId, deliveryMode } : { text: message, localId },
@@ -472,9 +477,11 @@ async function sendMessage(
     if (response.status >= 200 && response.status < 300 && response.data?.ok === true) {
         // HTTP success means hub-accepted, not proof the row is still queued:
         // the recipient runtime's consumption ACK may race this response.
+        onSubmission?.({ sessionId, localId, acceptance: 'confirmed' })
         if (deliveryMode !== 'steer') return { delivery: 'accepted' }
         if (signal?.aborted) return { delivery: 'accepted', steerNote: 'steer cancelled; message accepted' }
         let hubRejection: string | null = null
+        onSubmission?.({ sessionId, localId, acceptance: 'confirmed', steerUnconfirmed: true })
         try {
             const steer = await http.post(
                 `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(localId)}/steer`,
@@ -525,6 +532,7 @@ async function sendMessage(
             ? response.data.code
             : `HTTP ${response.status}`
     if (isPeerPostPreflightRejection(response.status)) {
+        onSubmission?.({ sessionId, localId, acceptance: 'rejected' })
         throw new PingPeerError('send_failed', `send failed: ${detail}`)
     }
     throw unconfirmedSendError(sessionId, localId, detail)
@@ -823,7 +831,7 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
     onProgress?.(`sending message (${message.length} chars, ${deliveryMode}${requestedDeliveryMode === 'auto' ? ' via auto' : ''})...`)
     const localId = createPeerMessageLocalId()
     options.signal?.throwIfAborted()
-    const sent = await sendMessage(apiUrl, jwt, matched.id, message, localId, http, deliveryMode, requestedDeliveryMode === 'auto', onProgress, options.signal)
+    const sent = await sendMessage(apiUrl, jwt, matched.id, message, localId, http, deliveryMode, requestedDeliveryMode === 'auto', options)
     // Auto queued without trying: say why, so a caller can tell it from a steer that failed.
     const steerNote = sent.steerNote ?? (requestedDeliveryMode === 'auto' && deliveryMode === 'queue'
         ? `steer not attempted: ${resumed ? 'target was just resumed' : !matched.active ? 'target was not active' : ineligibility ? AUTO_NOT_ATTEMPTED[ineligibility] : 'steering unavailable'}`

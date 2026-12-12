@@ -4523,6 +4523,48 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         }
     });
 
+    it.each(['success', 'failure'])('defers Ready when Stop interrupts wakeup cursor sync before recovery %s', async (outcome) => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-wakeup-sync-'));
+        const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const replacement = new FakeAgyBackend();
+        backend.resumeSessionGate = () => new Promise<void>((_resolve, reject) => {
+            backend.onDisconnect = () => reject(new Error('connection closed'));
+        });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        replacement.resumeSessionGate = () => gate;
+        if (outcome === 'failure') replacement.resumeError = new Error('resume rejected');
+        const { run } = launch(session, [backend, replacement], { brainDir, reactivePollMs: 10, reactiveSettleMs: 20 });
+        try {
+            await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+            writeFileSync(join(logsDir, 'transcript.jsonl'), [
+                JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Wakeup' }),
+                JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' })
+            ].join('\n') + '\n');
+            await vi.waitFor(() => expect(backend.resumeCalls).toEqual(['agy-conv-new']));
+            await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
+            await vi.waitFor(() => expect(replacement.resumeCalls).toEqual(['agy-conv-new']));
+            expect(sessionEvents(client)).not.toContainEqual({ type: 'ready' });
+            release();
+            if (outcome === 'failure') {
+                await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual(expect.objectContaining({ type: 'error' })));
+                expect(sessionEvents(client)).not.toContainEqual({ type: 'ready' });
+            } else {
+                await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+                expect(client.sendSessionEvent.mock.calls.filter(([event]) => event.type === 'ready')).toHaveLength(1);
+            }
+        } finally {
+            release();
+            queue.close();
+            await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)?.({});
+            await run;
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
+
     it.each(['new message', 'Stop'])('interrupts an idle wakeup approval immediately on %s', async (action) => {
         const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-approval-interrupt-'));
         const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
