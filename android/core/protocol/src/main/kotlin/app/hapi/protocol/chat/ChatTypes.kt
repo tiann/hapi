@@ -388,6 +388,7 @@ data class ToolPermission(
     val createdAt: Long? = null,
     val completedAt: Long? = null,
     val presence: Set<String>,
+    val approvalOptions: List<String>? = null,
 ) {
     /** `{ ...this, ...seed }`. */
     fun mergedWith(seed: ToolPermission): ToolPermission = ToolPermission(
@@ -401,6 +402,7 @@ data class ToolPermission(
         date = if ("date" in seed.presence) seed.date else date,
         createdAt = if ("createdAt" in seed.presence) seed.createdAt else createdAt,
         completedAt = if ("completedAt" in seed.presence) seed.completedAt else completedAt,
+        approvalOptions = seed.approvalOptions ?: approvalOptions,
         presence = presence + seed.presence,
     )
 

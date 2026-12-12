@@ -26,6 +26,7 @@ class SessionListFiltersTest {
         pinned: Boolean? = null,
         globalPinned: Boolean? = null,
         hasConversationContent: Boolean = true,
+        machineId: String? = null,
     ): SessionSummary = SessionSummary(
         id = id,
         active = active,
@@ -39,6 +40,7 @@ class SessionListFiltersTest {
             summary = summaryText?.let { SummaryText(it) },
             flavor = flavor,
             agentSessionId = agentSessionId,
+            machineId = machineId,
         ),
     )
 
@@ -52,6 +54,16 @@ class SessionListFiltersTest {
         // Blank agent id — even after trim — is not a dedup identity.
         assertNull(SessionListFilters.getSessionDedupKey(summary("s", agentSessionId = "   ")))
         assertNull(SessionListFilters.getSessionDedupKey(summary("s", agentSessionId = null)))
+    }
+
+    @Test
+    fun `Hermes duplicates collapse only on the same machine`() {
+        val rows = listOf(
+            summary("first", flavor = "hermes", agentSessionId = "copied", machineId = "one"),
+            summary("old", flavor = "hermes", agentSessionId = "copied", machineId = "two"),
+            summary("new", updatedAt = 10, flavor = "hermes", agentSessionId = "copied", machineId = "two"),
+        )
+        assertEquals(listOf("first", "new"), SessionListFilters.deduplicateSessionsByAgentId(rows).map { it.id })
     }
 
     @Test

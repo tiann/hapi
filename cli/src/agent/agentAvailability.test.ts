@@ -7,7 +7,7 @@ import { executableCandidates, getAgentLaunchCommand, resolveExecutable } from '
 import { getAgentAvailability } from './agentAvailability'
 
 async function makeExecutable(directory: string, name: string): Promise<string> {
-    const path = join(directory, name)
+    const path = join(directory, process.platform === 'win32' ? `${name}.EXE` : name)
     await writeFile(path, '#!/bin/sh\nexit 0\n')
     await chmod(path, 0o755)
     return path
@@ -113,6 +113,21 @@ describe('agent executable resolution', () => {
             HAPI_DSH_ACP_COMMAND: 'dsh-acp-demo',
             HAPI_DSH_ACP_CONFIG: config,
         })).toEqual({ agent: 'dsh', available: true })
+    })
+
+    it('resolves Hermes ACP command and rejects malformed HAPI_HERMES_ACP_ARGS_JSON', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
+        await makeExecutable(directory, 'hermes')
+        await makeExecutable(directory, 'hermes-acp')
+        expect(getAgentAvailability('hermes', { PATH: directory })).toEqual({ agent: 'hermes', available: true })
+        expect(getAgentAvailability('hermes', {
+            PATH: directory,
+            HAPI_HERMES_ACP_COMMAND: 'hermes-acp',
+        })).toEqual({ agent: 'hermes', available: true })
+        expect(getAgentAvailability('hermes', {
+            PATH: directory,
+            HAPI_HERMES_ACP_ARGS_JSON: 'not json',
+        }).reason).toBe('invalid_configuration')
     })
 
     it('accepts a macOS Codex app executable when the CLI is absent', async () => {

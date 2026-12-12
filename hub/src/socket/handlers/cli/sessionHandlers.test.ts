@@ -200,18 +200,17 @@ describe('blocked chrome through the real socket-to-ingestion path (#1717)', () 
         })}`
     }
 
-    async function wire(tag: string) {
+    async function wire(tag: string, flavor: 'claude' | 'hermes' = 'claude') {
         const { SyncEngine } = await import('../../../sync/syncEngine')
         const { RpcRegistry } = await import('../../rpcRegistry')
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
-        const session = engine.getOrCreateSession(tag, { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
-        const stored = store.sessions.getSessionByNamespace(session.id, 'default')!
+        const session = engine.getOrCreateSession(tag, { path: '/tmp', host: 'h', flavor }, null, 'default')
         const socket = new FakeSocket()
         registerSessionHandlers(socket as unknown as CliSocketWithData, {
             store,
-            resolveSessionAccess: () => ({ ok: true, value: stored }),
+            resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSessionByNamespace(session.id, 'default')! }),
             emitAccessError() {},
             onWebappEvent: (event) => engine.handleRealtimeEvent(event as SyncEvent),
             onPromptDelivered: (sid, at) => engine.clearSessionLastNotifyOnDelivery(sid, at)
@@ -239,6 +238,30 @@ describe('blocked chrome through the real socket-to-ingestion path (#1717)', () 
         })
         socket.trigger('messages-consumed', { sid, localIds: [localId] })
     }
+
+    it('orders a delayed Hermes receipt before its reply and keeps the newer blocker', async () => {
+        const { store, engine, session, socket } = await wire('hermes-receipt-order', 'hermes')
+        try {
+            Object.assign(socket, { handshake: { auth: { sessionId: session.id } } })
+            const claimId = crypto.randomUUID()
+            const localIds = ['prompt']
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'prompt')
+            store.messages.reconcileHermesDispatch(session.id, localIds, 'dispatching', claimId)
+            const dispatchedBy = Date.now()
+            await Bun.sleep(10)
+            store.messages.markDispatchingMessagesIndeterminate(session.id)
+            expect(store.messages.reconcileHermesDispatch(session.id, localIds, 'dispatching', claimId).ok).toBe(true)
+            sendFooter(socket, session.id, 'blocked', Date.now())
+            expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
+            socket.trigger('messages-consumed', { sid: session.id, localIds, claimId })
+            const [prompt] = store.messages.getLocalMessageStates(session.id, localIds)
+            expect(prompt?.invokedAt).toBeLessThanOrEqual(dispatchedBy)
+            expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
 
     it('shows a slow-clock runner blocked after the prompt that provoked it', async () => {
         // The runner is an hour behind, so its footer's author time predates
@@ -376,6 +399,120 @@ describe('cli session handlers', () => {
         socket.trigger('session-end', { sid: session.id, time: Date.now(), reason })
         expect(sweep).not.toHaveBeenCalled(); expect(end).toHaveBeenCalledTimes(1)
         expect(store.messages.getAllMessages(session.id)[0]).toMatchObject({ localId: 'pending', invokedAt: null })
+        store.close()
+    })
+    it('acknowledges a Hermes receipt after commit and ignores duplicate or superseded claims', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('receipt', { flavor: 'hermes' }, null, 'default')
+        const socket = Object.assign(new FakeSocket(), { handshake: { auth: { sessionId: session.id } } })
+        const events: SyncEvent[] = []
+        const delivered = mock(() => {})
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event), onPromptDelivered: delivered
+        })
+        const claimId = crypto.randomUUID()
+        const localIds = ['prompt', 'replacement']
+        for (const localId of localIds) {
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: localId } }, localId)
+        }
+        store.messages.reconcileHermesDispatch(session.id, localIds, 'dispatching', claimId)
+        store.messages.reconcileHermesDispatch(session.id, ['replacement'], 'queued', claimId)
+        store.messages.reconcileHermesDispatch(session.id, ['replacement'], 'dispatching', crypto.randomUUID())
+        const states = () => store.messages.getLocalMessageStates(session.id, localIds)
+        const atAck: (number | null)[][] = []
+        const ack = mock(() => { atAck.push(states().map(row => row.invokedAt)) })
+        const receipt = { sid: session.id, localIds, claimId }
+        const rejected = mock(() => {})
+        socket.trigger('messages-consumed', { ...receipt, claimId: 'invalid' }, rejected)
+        expect(rejected).toHaveBeenCalledWith({ ok: false })
+        expect(states().map(row => row.invokedAt)).toEqual([null, null])
+        socket.trigger('messages-consumed', receipt, ack)
+        socket.trigger('messages-consumed', receipt, ack)
+        expect(ack).toHaveBeenCalledTimes(2)
+        expect(ack).toHaveBeenCalledWith({ ok: true })
+        expect(atAck[0]).toEqual([expect.any(Number), null])
+        expect(atAck[1]).toEqual(atAck[0])
+        expect(delivered).toHaveBeenCalledTimes(1)
+        expect(events).toEqual([{ type: 'messages-consumed', sessionId: session.id, localIds: ['prompt'], invokedAt: atAck[0]![0]! }])
+        store.close()
+    })
+    it('claims a complete queued Hermes batch only once before delivery', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('batch', { flavor: 'hermes' }, null, 'default')
+        const socket = Object.assign(new FakeSocket(), { handshake: { auth: { sessionId: session.id } } })
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {}
+        })
+        const claim = (localIds: string[], claimId: string, expected: unknown) => {
+            const ack = mock(() => {})
+            socket.trigger('messages-steer-state', { sid: session.id, localIds, state: 'dispatching', claimId }, ack)
+            expect(ack).toHaveBeenCalledWith(expected)
+        }
+        const original = crypto.randomUUID()
+        const other = crypto.randomUUID()
+        for (const localId of ['first', 'next']) store.messages.addMessage(session.id, { text: localId }, localId)
+        claim(['first'], original, { ok: true })
+        claim(['first'], original, { ok: true })
+        expect(store.messages.getLocalMessageStates(session.id, ['first'])[0]?.deliveryState).toBe('dispatching')
+        claim(['first', 'next'], other, { ok: false, queuedLocalIds: ['next'] })
+        store.messages.markDispatchingMessagesIndeterminate(session.id)
+        expect(store.messages.lookupQueuedMessage(session.id, 'first').status).toBe('indeterminate')
+        claim(['first'], other, { ok: false, queuedLocalIds: [] })
+        claim(['first'], original, { ok: true })
+        store.messages.markMessagesIndeterminate(session.id, ['first'])
+        claim(['first'], original, { ok: false, queuedLocalIds: [] })
+        expect(store.messages.lookupQueuedMessage(session.id, 'next').status).toBe('queued')
+        claim(['next'], original, { ok: true })
+        const cancel = (claimId: string) => socket.trigger('messages-not-dispatched', {
+            sid: session.id, action: 'cancel', localIds: ['next'], claimId
+        })
+        cancel(other)
+        expect(store.messages.lookupQueuedMessage(session.id, 'next').status).toBe('dispatching')
+        cancel(original)
+        expect(store.messages.lookupQueuedMessage(session.id, 'next').status).toBe('absent')
+        store.close()
+    })
+
+    it('removes only confirmed unsent rows on their own session socket', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('stopped', { flavor: 'hermes' }, null, 'default')
+        const socket = Object.assign(new FakeSocket(), { handshake: { auth: { sessionId: session.id } } })
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event)
+        })
+        const stopped = store.messages.addMessage(session.id, { text: 'stopped' }, 'stopped')
+        const now = Date.now()
+        const due = store.messages.addMessage(session.id, { text: 'due' }, 'due', now - 1000)
+        store.messages.addMessage(session.id, { text: 'future' }, 'future', now + 60_000)
+        expect(store.messages.getMatureScheduledMessages(now).map(row => row.localId)).toEqual(['due'])
+        for (const localId of ['consumed', 'writing', 'unknown', 'later']) {
+            store.messages.addMessage(session.id, { text: localId }, localId)
+        }
+        store.messages.markMessagesInvoked(session.id, ['consumed'], Date.now())
+        store.messages.setMessagesDeliveryState(session.id, ['writing'], 'dispatching')
+        store.messages.setMessagesDeliveryState(session.id, ['unknown'], 'indeterminate')
+        const cancel = (localIds: string[]) => socket.trigger('messages-not-dispatched', { sid: session.id, localIds, action: 'cancel' })
+        socket.handshake.auth.sessionId = 'other'
+        cancel(['later'])
+        socket.handshake.auth.sessionId = session.id
+        cancel(['stopped', 'consumed', 'writing', 'unknown', 'stopped', 'due', 'future'])
+        expect(store.messages.getMatureScheduledMessages(now + 5000)).toEqual([])
+        expect(events).toEqual([
+            { type: 'message-cancelled', sessionId: session.id, messageId: stopped.id, localId: 'stopped' },
+            { type: 'message-cancelled', sessionId: session.id, messageId: due.id, localId: 'due' }
+        ])
+        expect(store.messages.getAllMessages(session.id).map(row => row.localId).sort()).toEqual(['consumed', 'future', 'later', 'unknown', 'writing'])
+        socket.trigger('messages-not-dispatched', {
+            sid: session.id, action: 'hold', localIds: ['later', 'future', 'consumed', 'writing', 'unknown']
+        })
+        expect(store.messages.lookupQueuedMessage(session.id, 'later').status).toBe('held')
+        expect(store.messages.lookupQueuedMessage(session.id, 'future').status).toBe('queued')
+        expect(store.messages.lookupQueuedMessage(session.id, 'consumed').status).toBe('invoked')
+        expect(store.messages.lookupQueuedMessage(session.id, 'unknown').status).toBe('indeterminate')
+        expect(store.messages.lookupQueuedMessage(session.id, 'writing').status).toBe('dispatching')
         store.close()
     })
     it('mirrors native queued edits/removal without overwriting or deleting a consumed row', () => {

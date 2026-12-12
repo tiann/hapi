@@ -297,6 +297,22 @@ const grok = defineFlavor({
     steering: null,
 })
 
+const hermes = defineFlavor({
+    label: 'Hermes',
+    supportsModelChange: true,
+    modelField: null,
+    settingsFields: [],
+    effort: null,
+    permissionReplyStyle: 'decision',
+    permissionModes: ['default', 'acceptEdits', 'yolo'],
+    launchPermissionModes: null,
+    decisionToolNamePrefix: null,
+    ownPermissionFormState: false,
+    migratesYoloToggle: false,
+    creatable: true,
+    steering: null,
+})
+
 const kimi = defineFlavor({
     label: 'Kimi',
     supportsModelChange: true,
@@ -350,7 +366,7 @@ const pi = defineFlavor({
 
 // One entry per flavor; the key is the flavor id stored in session metadata.
 export const Flavors = {
-    agy, claude, codex, dsh, copilot, cursor, gemini, grok, kimi, opencode, pi,
+    agy, claude, codex, dsh, copilot, cursor, gemini, grok, hermes, kimi, opencode, pi,
 } satisfies Record<string, FlavorTraits>
 
 export type AgentFlavor = keyof typeof Flavors

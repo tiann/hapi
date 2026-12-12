@@ -263,6 +263,8 @@ export const MetadataSchema = z.object({
     // tiann/hapi#873.
     cursorMigrationState: z.enum(['in_progress', 'ambiguous']).optional(),
     kimiSessionId: z.string().optional(),
+    hermesSessionId: z.string().optional(),
+    hermesCatalogRevision: z.string().optional(),
     copilotSessionId: z.string().optional(),
     piSessionId: z.string().optional(),
     // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
@@ -476,6 +478,7 @@ export type Metadata = z.infer<typeof MetadataSchema>
 
 export const AgentStateRequestSchema = z.object({
     tool: z.string(),
+    approvalOptions: z.array(z.enum(['approved', 'approved_for_session', 'denied'])).optional(),
     // Correlation only; replies use the request map key, never this tool id.
     toolCallId: z.string().optional(),
     arguments: z.unknown(),

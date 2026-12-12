@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.chat.composer
 
+import app.hapi.companion.feature.sessions.SessionListFilters
 import app.hapi.protocol.wire.FileSearchItem
 import app.hapi.protocol.wire.SessionSummary
 import java.text.BreakIterator
@@ -381,41 +382,6 @@ object Mentions {
         return session.id.take(8)
     }
 
-    /** Dedupe key `flavor:agentSessionId` (`getSessionDedupKey`); null = no key. */
-    private fun sessionDedupKey(session: SessionSummary): String? {
-        val agentId = session.metadata?.agentSessionId?.trim()
-        if (agentId.isNullOrEmpty()) return null
-        val flavor = session.metadata?.flavor ?: "unknown"
-        return "$flavor:$agentId"
-    }
-
-    /** Sidebar dedupe (`deduplicateSessionsByAgentId`): one representative per agent id. */
-    private fun deduplicateSessionsByAgentId(
-        sessions: List<SessionSummary>,
-        selectedSessionId: String?,
-    ): List<SessionSummary> {
-        val byAgentId = LinkedHashMap<String, MutableList<SessionSummary>>()
-        val result = ArrayList<SessionSummary>()
-        for (session in sessions) {
-            val key = sessionDedupKey(session)
-            if (key == null) {
-                result += session
-                continue
-            }
-            byAgentId.getOrPut(key) { mutableListOf() }.add(session)
-        }
-        val comparator = compareByDescending<SessionSummary> { it.active }
-            .thenBy { it.id != selectedSessionId }
-            .thenByDescending { it.globalPinned == true }
-            .thenByDescending { it.pinned == true }
-            .thenByDescending { it.updatedAt }
-        for (group in byAgentId.values) {
-            group.sortWith(comparator)
-            result += group.first()
-        }
-        return result
-    }
-
     /** Searchable fields — web diverges by also matching worktree/machine labels. */
     private fun sessionSearchFields(session: SessionSummary): List<String> {
         val values = ArrayList<String>()
@@ -480,7 +446,7 @@ object Mentions {
         limit: Int = SESSION_LIMIT,
     ): List<SessionSummary> {
         val normalized = query.trim().lowercase()
-        val candidates = deduplicateSessionsByAgentId(sessions, excludeId)
+        val candidates = SessionListFilters.deduplicateSessionsByAgentId(sessions, excludeId)
         class Scored(val session: SessionSummary, val score: Long)
         val scored = ArrayList<Scored>()
         for (session in candidates) {

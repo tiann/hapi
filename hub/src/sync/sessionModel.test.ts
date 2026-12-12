@@ -2767,6 +2767,57 @@ describe('session model', () => {
         }
     })
 
+    it('waits for a fresh native ready signal when resuming a Hermes session', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('hermes-resume', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'hermes', hermesSessionId: 'native'
+            }, null, 'default')
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, { status: 'running' }, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionReady = async () => 'ended'
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({
+                type: 'error', code: 'resume_failed', message: expect.stringContaining('Hermes')
+            })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            ;(engine as any).waitForSessionReady = async () => 'timeout'
+            const stops: string[] = []
+            ;(engine as any).rpcGateway.stopRunnerSession = async (_machineId: string, id: string) => {
+                stops.push(id)
+                return 'still_alive'
+            }
+            expect(await engine.resumeSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            expect(await engine.resumeSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            expect(stops).toEqual([session.id])
+            engine.handleSessionReady({ sid: session.id, time: Date.now() })
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({ type: 'success', resumed: false })
+        } finally { engine.stop() }
+    })
+
+    it('keeps Hermes prompts with a lost consumption ACK out of replay while preserving unsent input', () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('hermes-ack', {
+                path: '/tmp/project', host: 'localhost', flavor: 'hermes'
+            }, null, 'default')
+            for (const localId of ['sent', 'waiting']) {
+                store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: localId } }, localId)
+            }
+            expect(store.recordSteerDeliveryState(session.id, ['sent'], 'dispatching', 'default')).toBe(true)
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            expect(store.messages.lookupQueuedMessage(session.id, 'sent').status).toBe('indeterminate')
+            expect(store.messages.getImmediateQueuedLocalMessages(session.id).map(row => row.localId)).toEqual(['waiting'])
+        } finally { engine.stop() }
+    })
+
     it('reopens Pi in place only after native-ready, preserving its id and history', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
@@ -4530,6 +4581,23 @@ describe('session model', () => {
 
             expect(cache.getSession(s1.id)).toBeDefined()
             expect(cache.getSession(s2.id)).toBeDefined()
+            store.close()
+        })
+
+        it('merges duplicate Hermes conversations only on their owning runner', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const create = (tag: string, machineId: string) => cache.getOrCreateSession(tag, {
+                path: '/tmp/project', host: machineId, machineId, flavor: 'hermes', hermesSessionId: 'native-id'
+            }, null, 'default')
+            const first = create('first', 'machine-1')
+            const duplicate = create('duplicate', 'machine-1')
+            const other = create('other', 'machine-2')
+
+            await cache.deduplicateByAgentSessionId(duplicate.id)
+
+            expect([first, duplicate].filter(row => cache.getSession(row.id))).toHaveLength(1)
+            expect(cache.getSession(other.id)).toBeDefined()
             store.close()
         })
 

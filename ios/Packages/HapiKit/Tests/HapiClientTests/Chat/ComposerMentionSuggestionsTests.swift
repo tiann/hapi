@@ -92,6 +92,14 @@ struct ComposerMentionSuggestionsTests {
         #expect(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current", limit: 2).count == 2)
     }
 
+    @Test func hermesMentionsKeepCopiesOnSeparateMachinesSearchable() {
+        let first = session("first", title: "First", agentId: "shared", flavor: "hermes")
+        var second = session("second", title: "Second", agentId: "shared", flavor: "hermes")
+        second.metadata?.machineId = "machine-2"
+        let hits = ComposerMentionSuggestions.sessions([first, second], query: "Second", excluding: "current")
+        #expect(hits.map(\.id) == ["session:second"])
+    }
+
     @Test func deduplicationPrefersLiveSessionAndScopesNativeIdsByFlavor() {
         let pool = [session("old", title: "Old", updated: 99, agentId: "native"),
                     session("live", title: "Live", active: true, agentId: "native"),

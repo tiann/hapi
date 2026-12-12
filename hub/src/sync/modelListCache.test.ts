@@ -65,6 +65,37 @@ describe('SyncEngine model-list cache', () => {
         expect(rpcCalls.length).toBe(1)
     })
 
+    it('refreshes the Hermes catalog when the same session replaces its ACP child', async () => {
+        const { engine } = makeEngine()
+        const gateway = engine as unknown as { rpcGateway: RpcGateway }
+        let revision = 'first'
+        let calls = 0
+        engine.getSession = () => ({ metadata: { hermesCatalogRevision: revision } }) as never
+        gateway.rpcGateway.listHermesModelsForSession = async () => {
+            calls++
+            return { success: true, availableModels: [{ modelId: revision }] }
+        }
+        gateway.rpcGateway.listSlashCommands = async () => ({
+            success: true,
+            commands: revision === 'first' ? [{ name: 'old-only', source: 'builtin' }] : []
+        })
+        expect((await engine.listSlashCommands('same', 'hermes')).commands?.[0]?.name).toBe('old-only')
+        await engine.listHermesModelsForSession('same')
+        await engine.listHermesModelsForSession('same')
+        expect(calls).toBe(1)
+        revision = 'replacement'
+        const next = await engine.listHermesModelsForSession('same')
+        expect(next.availableModels).toEqual([{ modelId: 'replacement' }])
+        expect(calls).toBe(2)
+        expect((await engine.listSlashCommands('same', 'hermes')).commands).toEqual([])
+        revision = 'first'
+        await engine.listHermesModelsForSession('same')
+        expect(calls).toBe(3)
+        gateway.rpcGateway.listSlashCommands = async () => ({ success: true, commands: [] })
+        expect((await engine.listSlashCommands('same', 'hermes')).commands).toEqual([])
+        engine.stop()
+    })
+
     it('scopes cache entries per machine', async () => {
         const { engine, rpcCalls } = makeEngine()
 

@@ -29,6 +29,7 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['cursor', async () => (await import('./cursor')).cursorCommand],
     ['gemini', async () => removedGeminiCommand],
     ['grok', async () => (await import('./grok')).grokCommand],
+    ['hermes', async () => (await import('./hermes')).hermesCommand],
     ['kimi', async () => (await import('./kimi')).kimiCommand],
     ['copilot', async () => (await import('./copilot')).copilotCommand],
     ['opencode', async () => (await import('./opencode')).opencodeCommand],

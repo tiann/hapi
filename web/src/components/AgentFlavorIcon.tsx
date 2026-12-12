@@ -36,6 +36,18 @@ function PiLogo() {
     )
 }
 
+function HermesLogo() {
+    return (
+        <svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M5 5v14" />
+            <path d="M19 5v14" />
+            <path d="M5 12h14" />
+            <path d="M3 8.5 7 5" />
+            <path d="M21 8.5 17 5" />
+        </svg>
+    )
+}
+
 const UNKNOWN_FLAVOR_BADGE = {
     label: 'Un',
     colors: 'bg-[var(--app-secondary-bg)] text-[var(--app-hint)]',
@@ -75,6 +87,17 @@ export function AgentFlavorIcon({ flavor, className }: { flavor?: string | null;
                 className={`inline-flex items-center justify-center leading-none text-[var(--app-fg)] ${sizeClass}`}
             >
                 <PiLogo />
+            </span>
+        )
+    }
+
+    if (normalized === 'hermes') {
+        return (
+            <span
+                aria-hidden="true"
+                className={`inline-flex items-center justify-center leading-none text-[var(--app-fg)] ${sizeClass}`}
+            >
+                <HermesLogo />
             </span>
         )
     }

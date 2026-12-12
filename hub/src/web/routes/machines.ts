@@ -268,9 +268,9 @@ export function createMachinesRoutes(
             ?? hubDefaults?.agent
             ?? STOCK_PEER_SPAWN_DEFAULTS.agent
         // Validate startingMode against the resolved agent (hub default may be
-        // AGY/DSH even when the request omitted agent).
+        // AGY/DSH/Hermes even when the request omitted agent).
         if (
-            (effectiveAgent === 'agy' || effectiveAgent === 'dsh')
+            (effectiveAgent === 'agy' || effectiveAgent === 'dsh' || effectiveAgent === 'hermes')
             && startingMode
             && startingMode !== 'remote'
         ) {

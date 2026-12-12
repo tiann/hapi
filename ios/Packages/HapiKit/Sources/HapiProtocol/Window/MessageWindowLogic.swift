@@ -647,17 +647,20 @@ public enum MessageWindowLogic {
 
     public static func markIndeterminate(
         _ previous: MessageWindowState,
-        localIds: [String]
+        localIds: [String],
+        dispatching: Set<String> = []
     ) -> MessageWindowState {
         if localIds.isEmpty { return previous }
         let idSet = Set(localIds)
         var changed = false
         let messages = previous.messages.map { message -> WindowMessage in
-            guard let localId = message.localId, idSet.contains(localId), message.status != .indeterminate else {
+            guard let localId = message.localId, idSet.contains(localId), message.isQueuedForInvocation else {
                 return message
             }
+            let status: MessageStatus = dispatching.contains(localId) ? .dispatching : .indeterminate
+            guard message.status != status else { return message }
             changed = true
-            return message.withStatus(.indeterminate)
+            return message.withStatus(status)
         }
         return changed ? settingMessages(previous, messages) : previous
     }
@@ -670,7 +673,8 @@ public enum MessageWindowLogic {
         let idSet = Set(localIds)
         var changed = false
         let messages = previous.messages.map { message -> WindowMessage in
-            guard let localId = message.localId, idSet.contains(localId), message.status == .indeterminate else {
+            guard let localId = message.localId, idSet.contains(localId),
+                  message.status == .indeterminate || message.status == .dispatching else {
                 return message
             }
             changed = true

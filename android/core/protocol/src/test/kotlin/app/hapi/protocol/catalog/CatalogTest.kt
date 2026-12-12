@@ -65,6 +65,10 @@ class CatalogTest {
             PermissionModes.forFlavor("grok").map { it.wireId }
         )
         assertEquals(
+            listOf("default", "acceptEdits", "yolo"),
+            PermissionModes.forFlavor("hermes").map { it.wireId }
+        )
+        assertEquals(
             listOf("default", "plan", "yolo"),
             PermissionModes.forFlavor("opencode").map { it.wireId }
         )
@@ -93,7 +97,7 @@ class CatalogTest {
     @Test
     fun `agent flavors match AGENT_FLAVORS and CREATABLE excludes gemini`() {
         assertEquals(
-            listOf("agy", "claude", "codex", "dsh", "copilot", "cursor", "gemini", "grok", "kimi", "opencode", "pi"),
+            listOf("agy", "claude", "codex", "dsh", "copilot", "cursor", "gemini", "grok", "hermes", "kimi", "opencode", "pi"),
             AgentFlavor.KNOWN.map { it.id }
         )
         assertFalse(AgentFlavor.CREATABLE.contains(AgentFlavor.Gemini))

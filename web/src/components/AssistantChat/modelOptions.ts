@@ -174,6 +174,9 @@ export function getModelOptionsForFlavor(
     if (flavor === 'dsh') {
         return []
     }
+    if (flavor === 'hermes') {
+        return []
+    }
     if (flavor === 'cursor') {
         return withCurrentModelOption([{ value: 'auto', label: CURSOR_AUTO_MODEL_LABEL }], currentModel)
     }
@@ -243,7 +246,7 @@ export function getNextModelForFlavor(
     }
     // DSH: same guard for the Ctrl/Cmd+M cycler — without the catalog the
     // shortcut must keep the current model, never cycle into Claude presets.
-    if (flavor === 'dsh') {
+    if (flavor === 'dsh' || flavor === 'hermes') {
         return normalizeCurrentModel(currentModel)
     }
     if (flavor === 'cursor') {

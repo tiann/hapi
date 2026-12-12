@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import agySteeredTurn from './__fixtures__/agy-steered-turn.json';
 import type { AgentMessage, PermissionRequest } from '@/agent/types';
 import { logger } from '@/ui/logger';
-import { AcpSdkBackend } from './AcpSdkBackend';
+import { AcpEmptyLoadResultError, AcpSdkBackend } from './AcpSdkBackend';
 import { AcpMessageHandler } from './AcpMessageHandler';
 import { ACP_INDETERMINATE_SYMBOL, AcpStdioTransport, buildAcpStdioSpawnOptions } from './AcpStdioTransport';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
@@ -3386,6 +3386,61 @@ describe('AcpSdkBackend agentInfo.version and flushPendingMessageBuffers', () =>
                 expect(t.texts(turn2)).toEqual(['reply-2']);
                 expect(t.prompts).toHaveLength(2);
             } finally { t.restore(); }
+        });
+    });
+
+    describe('Hermes ACP compatibility', () => {
+        it('rejects null and empty-object session/load responses without retrying when rejectEmptyResult is set', async () => {
+            const sendRequest = vi.fn()
+                .mockResolvedValueOnce(null)
+                .mockResolvedValueOnce({});
+            const backend = new AcpSdkBackend({ command: 'hermes', args: ['acp'], flavor: 'hermes' });
+            (backend as unknown as { transport: { sendRequest: typeof sendRequest; close: () => Promise<boolean> } }).transport = {
+                sendRequest,
+                close: async () => true
+            };
+
+            await expect(backend.loadSession(
+                { sessionId: 'missing-id-null', cwd: '/tmp/project', mcpServers: [] },
+                { rejectEmptyResult: true }
+            )).rejects.toBeInstanceOf(AcpEmptyLoadResultError);
+            await expect(backend.loadSession(
+                { sessionId: 'missing-id-empty', cwd: '/tmp/project', mcpServers: [] },
+                { rejectEmptyResult: true }
+            )).rejects.toBeInstanceOf(AcpEmptyLoadResultError);
+            expect(sendRequest).toHaveBeenCalledTimes(2);
+            await backend.disconnect();
+        });
+
+        it('optimistically updates currentModelId on setModel for hermes when server returns empty response', async () => {
+            const sendRequest = vi.fn(async (method: string) => {
+                if (method === 'session/new') {
+                    return {
+                        sessionId: 'hermes-1',
+                        models: {
+                            currentModelId: 'openrouter:anthropic/claude-sonnet-4',
+                            availableModels: [
+                                { modelId: 'openrouter:anthropic/claude-sonnet-4', name: 'anthropic/claude-sonnet-4' },
+                                { modelId: 'openrouter:openai/gpt-5', name: 'openai/gpt-5' }
+                            ]
+                        }
+                    };
+                }
+                if (method === 'session/set_model') {
+                    return {};
+                }
+                return {};
+            });
+            const backend = new AcpSdkBackend({ command: 'hermes', args: ['acp'], flavor: 'hermes' });
+            (backend as unknown as { transport: { sendRequest: typeof sendRequest; close: () => Promise<boolean> } }).transport = {
+                sendRequest,
+                close: async () => true
+            };
+
+            const sid = await backend.newSession({ cwd: '/tmp/project', mcpServers: [] });
+            await backend.setModel(sid, 'openrouter:openai/gpt-5', { flavor: 'hermes' });
+            expect(backend.getSessionModelsMetadata(sid)?.currentModelId).toBe('openrouter:openai/gpt-5');
+            await backend.disconnect();
         });
     });
 });

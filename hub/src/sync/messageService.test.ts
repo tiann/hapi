@@ -672,6 +672,22 @@ describe('MessageService.getQueuedState', () => {
 })
 
 describe('MessageService.cancelQueuedMessage race scenarios', () => {
+    it('keeps a live Hermes claim until its receipt arrives after an in-flight cancel', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('hermes-cancel', { flavor: 'hermes' }, null, 'default')
+        const message = store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'prompt')
+        const claimId = crypto.randomUUID()
+        const io = makeIo(ack => ack(null, [{ removed: false, inFlight: true }]))
+        const service = new MessageService(store, io, makePublisher() as unknown as EventPublisher)
+        store.messages.reconcileHermesDispatch(session.id, ['prompt'], 'dispatching', claimId)
+        expect((await service.cancelQueuedMessage(session.id, message.id)).status).toBe('busy')
+        const receipt = () => store.recordMessagesConsumed(session.id, ['prompt'], Date.now(), 'default', { claimId })
+        expect(receipt().consumed).toBe(1)
+        expect(receipt().consumed).toBe(0)
+        expect(store.messages.lookupQueuedMessage(session.id, message.id).status).toBe('invoked')
+        store.close()
+    })
+
     describe('indeterminate cancel recheck', () => {
         it('returns invoked when consumption wins during the cancel ACK wait', async () => {
             const store = makeStore()
@@ -1827,6 +1843,48 @@ describe('MessageService.sweepImmediateQueuedOnSessionEnd — scheduled rows are
         } as unknown as Server
         return { io, cliEmitted }
     }
+
+    it('returns a consumed Hermes message on duplicate POST without re-emitting it to a new launcher', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('hermes-retry', { flavor: 'hermes' }, null, 'default')
+        const { io, cliEmitted } = makeTrackingIo()
+        const service = new MessageService(store, io, makePublisher() as any)
+        const first = await service.sendMessage(session.id, { text: 'old', localId: 'old' })
+        store.messages.markMessagesInvoked(session.id, ['old'], Date.now())
+        const duplicate = await service.sendMessage(session.id, { text: 'old', localId: 'old' })
+        await service.sendMessage(session.id, { text: 'fresh', localId: 'fresh' })
+        expect(duplicate).toEqual({ ...first, inserted: false })
+        expect(cliEmitted).toHaveLength(2)
+    })
+
+    it('keeps Hermes attachment failures editable across session end, replay and duplicate POST', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('hermes-held', { flavor: 'hermes' }, null, 'default')
+        const { io, cliEmitted } = makeTrackingIo()
+        const service = new MessageService(store, io, makePublisher() as any)
+        await service.sendMessage(session.id, { text: 'image', localId: 'image' })
+        expect(cliEmitted).toHaveLength(1)
+        const row = store.messages.getAllMessages(session.id)[0]!
+        store.messages.holdQueuedMessage(session.id, row.id)
+        expect(service.sweepImmediateQueuedOnSessionEnd(session.id, Date.now())).toBeNull()
+        expect(service.replayImmediateQueuedMessages(session.id)).toBe(0)
+        await service.sendMessage(session.id, { text: 'image', localId: 'image' })
+        expect(cliEmitted).toHaveLength(1)
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+        expect(store.messages.getAllMessages(session.id)[0]?.deliveryState).toBeUndefined()
+        expect(await service.cancelQueuedMessage(session.id, row.id)).toEqual({ status: 'cancelled', localId: 'image' })
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(0)
+    })
+
+    it('preserves unacknowledged Hermes input when native startup fails', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('hermes-load', { flavor: 'hermes' }, null, 'default')
+        const service = new MessageService(store, makeNoopIo(), makePublisher() as any)
+        await service.sendMessage(session.id, { text: 'follow up', localId: 'follow-up' })
+        expect(store.messages.getImmediateQueuedLocalMessages(session.id)).toHaveLength(1)
+        expect(service.sweepImmediateQueuedOnSessionEnd(session.id, Date.now())).toBeNull()
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+    })
 
     it('mature scheduled row at session-end stays uninvoked and is emitted by the next mature scan', () => {
         // R4 race scenario A: CLI dies just after scheduled_at <= now but before

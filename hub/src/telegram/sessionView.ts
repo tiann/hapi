@@ -11,7 +11,7 @@ import { ACTIONS } from './callbacks'
 import { createCallbackData, getSessionName } from './renderer'
 import { getAgentName } from '../notifications/sessionInfo'
 import { formatToolArgumentsDetailed } from '../notifications/toolArgs'
-import { composeInputRequestNotification, getFirstPendingRequest, isInputRequestTool } from '../notifications/inputRequest'
+import { composeInputRequestNotification, getFirstPendingRequest, requiresChatResponse } from '../notifications/inputRequest'
 
 type NotificationContext = {
     hasContext: boolean
@@ -135,7 +135,7 @@ export function createNotificationKeyboard(session: Session, publicUrl: string):
     const pending = getFirstPendingRequest(session)
     const canControl = session.active
 
-    if (canControl && pending && !isInputRequestTool(pending.request.tool)) {
+    if (canControl && pending && !requiresChatResponse(pending.request)) {
         const requestId = pending.requestId
         const reqPrefix = requestId.slice(0, 8)
 

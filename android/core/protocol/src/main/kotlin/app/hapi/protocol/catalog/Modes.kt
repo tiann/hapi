@@ -75,6 +75,11 @@ object PermissionModes {
         PermissionMode.Plan, PermissionMode.BypassPermissions,
     )
 
+    /** `HERMES_PERMISSION_MODES`. */
+    val HERMES = listOf(
+        PermissionMode.Default, PermissionMode.AcceptEdits, PermissionMode.Yolo,
+    )
+
     /** `OPENCODE_PERMISSION_MODES`. */
     val OPENCODE = listOf(PermissionMode.Default, PermissionMode.Plan, PermissionMode.Yolo)
 
@@ -95,6 +100,7 @@ object PermissionModes {
         "kimi" -> GEMINI
         "copilot" -> GEMINI
         "grok" -> GROK
+        "hermes" -> HERMES
         "opencode" -> OPENCODE
         "dsh" -> emptyList()
         "agy" -> AGY
