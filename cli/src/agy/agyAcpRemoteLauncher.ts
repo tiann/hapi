@@ -289,11 +289,17 @@ function promptTextForEcho(prompt: PromptContent[]): string {
         .join(' ');
 }
 
+type AgyUserDispatch = {
+    permissionMode: PermissionMode;
+    sessionModeAtTurnStart: PermissionMode | undefined;
+};
+
 type AgyTurn = {
     internalWakeup: boolean;
     deliveryIndeterminate: boolean;
     modeHash: string;
     steerConfigKey: string;
+    steerDispatch?: { previous: AgyUserDispatch | null; current: AgyUserDispatch; count: number };
     aborted: boolean;
     stopReason: string | null;
     sentAt: number | null;
@@ -458,10 +464,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private defaultModelId: string | null = null;
     private currentModelId: string | null = null;
     private turnPermissionMode: PermissionMode | undefined = undefined;
-    private lastUserDispatch: {
-        permissionMode: PermissionMode;
-        sessionModeAtTurnStart: PermissionMode | undefined;
-    } | null = null;
+    private lastUserDispatch: AgyUserDispatch | null = null;
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
@@ -986,6 +989,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         };
     }
 
+    private recordUserDispatch(dispatch: AgyUserDispatch | null): void {
+        this.lastUserDispatch = dispatch;
+        this.permissionHandler?.cancelBridgeApprovals('Prompt preempted wakeup');
+    }
+
     private bridgePolicy(): { autoApprove: boolean; grantScope: string } {
         const live = (this.session.getPermissionMode() as PermissionMode | undefined) ?? 'request-review';
         const dispatched = this.lastUserDispatch?.permissionMode;
@@ -1238,7 +1246,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     return;
                 }
 
-                if (this.permissionHandler?.hasPendingBridgeApprovals()) {
+                if (this.bridgeState?.calls.size || this.permissionHandler?.hasPendingBridgeApprovals()) {
                     lastProgressAtMs = nowMs;
                     await this.waitWakeupTick(acpSessionId, pollIntervalMs, abortController.signal);
                     continue;
@@ -1822,10 +1830,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             // in `Queued` while the model is thinking.
                             if (!turn.aborted) {
                                 this.lastDispatchedTurn = turn;
-                                if (userDispatch) {
-                                    this.lastUserDispatch = userDispatch;
-                                    this.permissionHandler?.cancelBridgeApprovals('Prompt preempted wakeup');
-                                }
+                                if (userDispatch) this.recordUserDispatch(userDispatch);
                                 turn.acknowledge();
                             }
                         },
@@ -2084,10 +2089,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         let resolved = false;
         let steerCounted = false;
         let forgetEcho = () => {};
+        let retractDispatch = () => {};
         const markIndeterminate = () => {
             if (resolved) return;
             resolved = true;
             forgetEcho();
+            retractDispatch();
             if (session.queue.markReservationIndeterminate(taken)) {
                 session.client.emitSteerIndeterminate([localId]);
             }
@@ -2096,6 +2103,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (resolved) return;
             resolved = true;
             forgetEcho();
+            retractDispatch();
             if (steerCounted) {
                 steerCounted = false;
                 turn.steersTaken -= 1;
@@ -2146,6 +2154,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             return { steered: false, error: 'Antigravity is waiting for your approval or answer; respond to it, then steer' };
         }
 
+        const steerDispatch = {
+            permissionMode: taken.item.mode.permissionMode,
+            sessionModeAtTurnStart: session.getPermissionMode() as PermissionMode | undefined
+        };
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
             steer = backend.beginSoftSteerPrompt(
@@ -2208,6 +2220,17 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             await restoreQueued();
             return { steered: false, error: 'Failed to steer into the active turn' };
+        }
+
+        if (turn.internalWakeup && this.turn === turn && this.backend === backend && !turn.aborted && !this.backendLost && !this.shouldExit) {
+            const scope = turn.steerDispatch ??= { previous: this.lastUserDispatch, current: steerDispatch, count: 0 };
+            if (scope.count++ === 0) this.recordUserDispatch(scope.current);
+            retractDispatch = () => {
+                if (--scope.count === 0 && this.lastUserDispatch === scope.current) {
+                    turn.steerDispatch = undefined;
+                    this.recordUserDispatch(scope.previous);
+                }
+            };
         }
 
         void steer.completed.then((stopReason) => {

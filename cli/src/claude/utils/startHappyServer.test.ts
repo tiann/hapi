@@ -1543,6 +1543,56 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         await client.close()
         client = null
         await call
+        expect(sessionClient.sendAgentMessage).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['spawn', 'was not sent'],
+        ['messages', 'is unconfirmed']
+    ])('reports a child in the parent chat when Stop closes the bridge during the %s POST', async (stage, expected) => {
+        const childId = 'cccccccc-1111-1111-1111-111111111111'
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const post = vi.fn(async (url: string) => {
+            if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+            if (url.endsWith(`/${stage}`)) await gate
+            if (url.endsWith('/spawn')) return { status: 200, data: { type: 'success', sessionId: childId } }
+            if (url.endsWith('/messages')) return { status: 200, data: { ok: true } }
+            throw new Error(`unexpected POST ${url}`)
+        })
+        const get = vi.fn(async () => ({ status: 200, data: { session: { id: childId, active: true, metadata: {} } } }))
+        const spawn = peerSpawn.spawnPeer
+        vi.spyOn(peerSpawn, 'spawnPeer').mockImplementation((options) => spawn({
+            ...options, machineId: 'remote', localMachineId: 'local', hubPeerSpawnDefaults: null,
+            http: { post, get } as never, apiUrl: 'http://hub.test', accessToken: 'tok'
+        }))
+        const sendAgentMessage = vi.fn()
+        const sessionClient = {
+            sessionId: 'agy-session', getMetadata: () => ({ path: '/repo' }), updateMetadata: vi.fn(), sendAgentMessage
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableLinkPr: false, authorizeToolCall: () => ({ approved: true })
+        })
+        stopServer = server.stop
+        client = new Client({ name: 'spawn-stop-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(authenticatedTransport(server))
+        const call = client.callTool({ name: 'spawn_peer', arguments: { directory: '/repo', message: 'work' } }).catch(() => undefined)
+        try {
+            await vi.waitFor(() => expect(post.mock.calls.some(([url]) => url.endsWith(`/${stage}`))).toBe(true))
+            server.stop()
+            stopServer = null
+        } finally {
+            release()
+        }
+        await client.close()
+        client = null
+        await call
+        await vi.waitFor(() => expect(sendAgentMessage).toHaveBeenCalledOnce())
+        expect(sendAgentMessage.mock.calls[0]![0]).toMatchObject({
+            type: 'message', message: expect.stringContaining(`](/sessions/${childId})`)
+        })
+        expect(sendAgentMessage.mock.calls[0]![0].message).toContain(expected)
+        expect(post.mock.calls.filter(([url]) => url.endsWith('/messages'))).toHaveLength(stage === 'spawn' ? 0 : 1)
     })
 
     it.each(['display_image', 'display_video', 'display_media'] as const)(
@@ -1729,6 +1779,13 @@ describe('startHappyServer server-side authorizeToolCall gate', () => {
         client = null
         await call
         expect(forward).not.toHaveBeenCalled()
+        if (tool === 'spawn_peer') {
+            await vi.waitFor(() => expect(sessionClient.sendAgentMessage).toHaveBeenCalledWith({
+                type: 'message', message: expect.stringMatching(/\/sessions\/peer-id\).*was delivered/)
+            }))
+        } else {
+            expect(sessionClient.sendAgentMessage).not.toHaveBeenCalled()
+        }
     })
 
     it('aborts pending approval and skips tool execution when the HTTP caller disconnects mid-approval', async () => {

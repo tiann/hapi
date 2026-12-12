@@ -798,6 +798,7 @@ function createHapiMcpServer(
             replyVia?: PeerReplyVia
         }, extra?: { signal?: AbortSignal }) => {
             logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
+            let child: SpawnPeerError['child'] | { sessionId: string; remit: 'delivered' };
             try {
                 const metadata = client.getMetadata()
                 const summaryMeta = toSessionSummaryMetadata(metadata)
@@ -824,6 +825,7 @@ function createHapiMcpServer(
                     requireParent: true,
                     signal: extra?.signal,
                 });
+                child = { sessionId: result.sessionId, remit: 'delivered' };
                 return {
                     content: [
                         {
@@ -834,6 +836,7 @@ function createHapiMcpServer(
                     isError: false,
                 };
             } catch (error) {
+                if (error instanceof SpawnPeerError && error.child) child = error.child;
                 const message = error instanceof SpawnPeerError
                     ? error.message
                     : error instanceof Error
@@ -849,6 +852,18 @@ function createHapiMcpServer(
                     ],
                     isError: true,
                 };
+            } finally {
+                if (authorizeToolCall && extra?.signal?.aborted && child) {
+                    const status = {
+                        'not-sent': 'The first message was not sent.',
+                        unconfirmed: 'Delivery of the first message is unconfirmed.',
+                        delivered: 'The first message was delivered.'
+                    }[child.remit];
+                    client.sendAgentMessage({
+                        type: 'message',
+                        message: `Spawn stopped after creating [a peer](/sessions/${encodeURIComponent(child.sessionId)}). ${status} Inspect the peer before retrying.`
+                    });
+                }
             }
         });
 

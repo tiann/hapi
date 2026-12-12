@@ -66,11 +66,13 @@ export type SpawnPeerErrorCode =
 
 export class SpawnPeerError extends Error {
     readonly code: SpawnPeerErrorCode
+    readonly child?: { sessionId: string; remit: 'not-sent' | 'unconfirmed' }
 
-    constructor(code: SpawnPeerErrorCode, message: string) {
+    constructor(code: SpawnPeerErrorCode, message: string, child?: SpawnPeerError['child']) {
         super(message)
         this.name = 'SpawnPeerError'
         this.code = code
+        this.child = child
     }
 }
 
@@ -410,7 +412,8 @@ async function verifySessionRemit(
     jwt: string,
     sessionId: string,
     message: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    signal?: AbortSignal
 ): Promise<RemitVerifyResult> {
     const needle = collapsedRemitNeedle(message)
     if (!needle) {
@@ -424,6 +427,7 @@ async function verifySessionRemit(
     let beforeAt: number | undefined
     let beforeSeq: number | undefined
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+        if (signal?.aborted) return 'unavailable'
         let response: {
             status: number
             data?: {
@@ -439,6 +443,7 @@ async function verifySessionRemit(
             response = await http.get(
                 `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
                 {
+                    signal,
                     headers: authHeaders(jwt),
                     params: {
                         limit: pageLimit,
@@ -660,7 +665,11 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     onProgress?.(`spawned ${sessionId}`)
     const throwIfSpawnCancelled = () => {
         if (options.signal?.aborted) {
-            throw new SpawnPeerError('send_failed', `Spawn cancelled before remit delivery; left child running - inspect or archive ${sessionId}`)
+            throw new SpawnPeerError(
+                'send_failed',
+                `Spawn cancelled before remit delivery; left child running - inspect or archive ${sessionId}`,
+                { sessionId, remit: 'not-sent' }
+            )
         }
     }
     throwIfSpawnCancelled()
@@ -672,6 +681,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
                 `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
                 { name: requestedName },
                 {
+                    signal: options.signal,
                     headers: authHeaders(jwt),
                     timeout: 10_000,
                     validateStatus: () => true
@@ -713,6 +723,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         deliveryError = error
     }
 
+    const child = { sessionId, remit: 'unconfirmed' } as const
     const deadline = now() + waitActiveSecs * 1000
     // Failure path never auto-archives (remit POST may still land). Poll only
     // to recover a late-visible remit; unread GETs must not look like success.
@@ -720,7 +731,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     // stick as empty_session once later transcript GETs become unavailable.
     let lastVerify: Exclude<RemitVerifyResult, 'found'> | null = null
     while (now() <= deadline) {
-        const verify = await verifySessionRemit(apiUrl, jwt, sessionId, message, http)
+        const verify = await verifySessionRemit(apiUrl, jwt, sessionId, message, http, options.signal)
         if (verify === 'found') {
             return {
                 sessionId,
@@ -732,7 +743,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             }
         }
         lastVerify = verify
-        if (now() >= deadline) {
+        if (options.signal?.aborted || now() >= deadline) {
             break
         }
         await sleep(POLL_VERIFY_MS)
@@ -742,7 +753,8 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         throw new SpawnPeerError(
             'verify_failed',
             `could not verify remit for ${sessionId} (transcript unread); `
-            + `left child running - inspect or archive ${sessionId} before retrying spawn-peer`
+            + `left child running - inspect or archive ${sessionId} before retrying spawn-peer`,
+            child
         )
     }
 
@@ -754,21 +766,23 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         `left child running - inspect or archive ${sessionId} before retrying spawn-peer`
     if (deliveryError) {
         if (deliveryError instanceof SpawnPeerError) {
-            throw new SpawnPeerError(deliveryError.code, `${deliveryError.message}; ${leaveRunning}`)
+            throw new SpawnPeerError(deliveryError.code, `${deliveryError.message}; ${leaveRunning}`, child)
         }
         if (deliveryError instanceof PingPeerError) {
             // Remit delivery passes wake, so 'inactive' only means the child never stayed up.
             const code = deliveryError.code === 'inactive' ? 'send_failed' : deliveryError.code
-            throw new SpawnPeerError(code, `${deliveryError.message}; ${leaveRunning}`)
+            throw new SpawnPeerError(code, `${deliveryError.message}; ${leaveRunning}`, child)
         }
         throw new SpawnPeerError(
             'send_failed',
-            `${deliveryError instanceof Error ? deliveryError.message : String(deliveryError)}; ${leaveRunning}`
+            `${deliveryError instanceof Error ? deliveryError.message : String(deliveryError)}; ${leaveRunning}`,
+            child
         )
     }
     throw new SpawnPeerError(
         'empty_session',
-        `session ${sessionId} still has no user message after remit delivery (empty shell); ${leaveRunning}`
+        `session ${sessionId} still has no user message after remit delivery (empty shell); ${leaveRunning}`,
+        child
     )
 }
 

@@ -4452,7 +4452,68 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         }
     });
 
-    it('defers ACP wakeup reattachment while a bridge approval card is pending past toolParkMs', async () => {
+    it('uses the permission mode of a dispatched steer into an internal wakeup', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-steer-wakeup-'));
+        const { session, queue, client } = makeSession();
+        let mode: AgyMode = REVIEW;
+        session.getPermissionMode = () => mode.permissionMode;
+        const backend = new FakeAgyBackend();
+        let release!: () => void;
+        const hold = new Promise<void>((resolve) => { release = resolve; });
+        backend.promptScripts.push(async () => {}, async () => hold);
+        const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        const { run } = launch(session, [backend], { brainDir, reactivePollMs: 10, reactiveToolParkMs: 30 });
+        try {
+            queue.push('initial', REVIEW, 'first');
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            mode = { permissionMode: 'always-proceed' };
+            writeFileSync(join(logsDir, 'transcript.jsonl'), [
+                JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Wakeup' }),
+                JSON.stringify({
+                    step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE',
+                    tool_calls: [{ name: 'call_mcp_tool', args: { ServerName: '"hapi"', ToolName: '"ping_peer"' } }]
+                })
+            ].join('\n') + '\n');
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+            const { ping, pending, answer } = bridgeApprovals(client);
+            const before = ping('before steer');
+            expect(pending()).toHaveLength(1);
+            await answer(pending()[0]!, 'denied');
+            await expect(before).resolves.toMatchObject({ approved: false });
+
+            const steer = client.rpcHandlerManager.handlers.get(RPC_METHODS.SteerQueuedMessage)!;
+            queue.push('follow up', mode, 'follow');
+            await expect(steer({ localId: 'follow' })).resolves.toEqual({ steered: true });
+            const after = ping('after steer');
+            expect(pending()).toEqual([]);
+            await expect(after).resolves.toEqual({ approved: true });
+            backend.steerCompletions[0]!.reject(Object.assign(new Error('Invalid params'), { code: -32602 }));
+            await vi.waitFor(() => expect(queue.size()).toBe(1));
+            const rejected = ping('after rejection');
+            expect(pending()).toHaveLength(1);
+            await answer(pending()[0]!, 'denied');
+            await expect(rejected).resolves.toMatchObject({ approved: false });
+            await expect(steer({ localId: 'follow' })).resolves.toEqual({ steered: true });
+            backend.echo!('follow up');
+            const accepted = ping('after retry');
+            expect(pending()).toEqual([]);
+            await expect(accepted).resolves.toEqual({ approved: true });
+            mode = REVIEW;
+            const downgraded = ping('after downgrade');
+            expect(pending()).toHaveLength(1);
+            await answer(pending()[0]!, 'denied');
+            await expect(downgraded).resolves.toMatchObject({ approved: false });
+        } finally {
+            for (const completion of backend.steerCompletions) completion.resolve('end_turn');
+            release();
+            queue.close();
+            await run;
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
+
+    it('defers ACP wakeup reattachment through bridge approval and handler settlement past toolParkMs', async () => {
         const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-bridge-wakeup-'));
         try {
             const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
@@ -4469,24 +4530,12 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             });
             await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
 
-            const bridgeOpts = mcpBridgeHarness.calls[0]?.options as {
-                authorizeToolCall: (
-                    toolName: string,
-                    args: Record<string, unknown>,
-                    context: { signal?: AbortSignal }
-                ) => Promise<{ approved: boolean; reason?: string }>;
-            };
-            const permissionRpc = () => client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!;
-            const latestPendingBridgeIds = () => {
-                let state: { requests?: Record<string, { tool: string; arguments: unknown }> } = {};
-                for (const [updater] of client.updateAgentState.mock.calls) {
-                    state = (updater as (s: typeof state) => typeof state)(state);
-                }
-                return Object.entries(state.requests ?? {}).filter(([id]) => id.startsWith('hapi-mcp-'));
-            };
-
-            // Open a bridge approval card for an autonomous wakeup's call_mcp_tool.
-            const pendingInspect = bridgeOpts.authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-w' }, {});
+            const { authorizeToolCall } = mcpBridgeHarness.calls[0]!.options as { authorizeToolCall: HapiMcpToolAuthorizer };
+            const { pending: latestPendingBridgeIds } = bridgeApprovals(client);
+            let finish!: () => void;
+            const pendingInspect = authorizeToolCall('inspect_peer', { sessionIdPrefix: 'peer-w' }, {
+                onSettled: (callback) => { finish = callback; }
+            });
             await vi.waitFor(() => expect(latestPendingBridgeIds()).toHaveLength(1));
 
             // Write a wakeup transcript with an outstanding call_mcp_tool that would normally park at 30ms.
@@ -4507,9 +4556,13 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             expect(backend.prompts).toHaveLength(0);
             expect(latestPendingBridgeIds()).toHaveLength(1);
 
-            const [reqId] = latestPendingBridgeIds()[0]!;
-            await permissionRpc()({ id: reqId, approved: true, decision: 'approved' });
+            const permissionRpc = client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!;
+            await permissionRpc({ id: latestPendingBridgeIds()[0], approved: true, decision: 'approved' });
             await expect(pendingInspect).resolves.toEqual({ approved: true });
+            expect(latestPendingBridgeIds()).toEqual([]);
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            expect(backend.prompts).toHaveLength(0);
+            finish();
 
             // Finish the wakeup transcript cleanly so runReactiveWakeup exits before queue closes.
             writeFileSync(transcriptPath, [

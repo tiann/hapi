@@ -480,9 +480,12 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   at the HAPI bridge itself. Each bridge authenticates its own MCP helper.
   Sensitive calls prompt in `request-review`, `acceptEdits`, and `plan`.
   Automatic approval requires `always-proceed` on both the last dispatched
-  user message and the live session. When HAPI starts up and resumes a
-  conversation, sensitive calls require approval until HAPI sends the first
-  user message. Session approvals apply only to the same tool and pair of modes,
+  user message and the live session. A user message sent with **Steer** during
+  a background wakeup counts once dispatched. If agy rejects it and HAPI
+  puts it back in the queue, the previous permission mode applies again.
+  When HAPI starts up and resumes a conversation, sensitive calls require
+  approval until HAPI sends the first user message. Session approvals
+  apply only to the same tool and pair of modes,
   including during background wakeups. If agy also requests ACP approval for
   the same sensitive call, both approvals may be shown.
 
@@ -490,9 +493,13 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   that requested it. On mobile, find **Abort** in the approval card's menu.
   The chat history records your decision separately from the tool's result.
   An approved tool can still fail or be stopped before it finishes.
+  If **Stop** interrupts `spawn_peer` after the hub creates a session, the
+  parent chat shows a link to that session and the delivery status of its
+  first message. Check the child session before retrying.
   A wakeup's approval stays open while the previous reply finishes displaying
-  and while HAPI reattaches to the wakeup. A queued user message takes effect
-  and cancels outstanding wakeup approvals when HAPI sends it to agy.
+  and while HAPI reattaches to the wakeup. HAPI waits for a running bridge
+  tool to finish before sending a continuation prompt. A queued user message
+  takes effect and cancels outstanding wakeup approvals when HAPI sends it to agy.
   Stopping a wakeup retires its agy process and restores the conversation
   with a fresh bridge. If a message is already queued and the first resume
   fails, HAPI retries once before waiting for new input.
