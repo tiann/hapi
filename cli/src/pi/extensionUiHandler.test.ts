@@ -216,7 +216,7 @@ describe('PiExtensionUiHandler', () => {
 describe('PiExtensionUiHandler status and widgets', () => {
     const status = (h: ReturnType<typeof createHarness>, statusKey: string, statusText?: string) =>
         h.handler.handle({ type: 'extension_ui_request', id: 's', method: 'setStatus', statusKey, statusText });
-    const ui = (h: ReturnType<typeof createHarness>) => { vi.advanceTimersByTime(300); return h.state().piExtensionUi; };
+    const ui = (h: ReturnType<typeof createHarness>) => { vi.advanceTimersByTime(1100); return h.state().piExtensionUi; };
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
 
@@ -270,7 +270,9 @@ describe('PiExtensionUiHandler status and widgets', () => {
         const prefix = 'k'.repeat(64);
         status(h, prefix + 'a', 'x');
         status(h, prefix, 'y');
-        expect(ui(h)).toEqual({ status: { [prefix]: 'y' } });
+        status(h, 'build', 'a');
+        status(h, 'build ', 'b');
+        expect(ui(h)).toEqual({ status: { [prefix]: 'y', build: 'a', 'build ': 'b' } });
         h.handler.handle({ type: 'extension_ui_request', id: 'w', method: 'setWidget', widgetKey: 'w', widgetLines: ['head', '  child  '] });
         expect((ui(h) as { widgets: { w: { lines: string[] } } }).widgets.w.lines).toEqual(['head', '  child']);
     });
@@ -290,7 +292,7 @@ describe('PiExtensionUiHandler status and widgets', () => {
             getAgentStateSnapshot: vi.fn(() => state),
         };
         new PiExtensionUiHandler({ session: session as never, sendResponse: vi.fn() });
-        vi.advanceTimersByTime(300);
+        vi.advanceTimersByTime(1100);
         expect(state).toEqual({ requests: {} });
     });
 });

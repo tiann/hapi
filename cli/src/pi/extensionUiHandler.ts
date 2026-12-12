@@ -79,16 +79,16 @@ function sanitizeLine(value: string, max: number, keepIndent = false): string {
     return (keepIndent ? clean.trimEnd() : clean.trim()).slice(0, max);
 }
 
-// Keys identify entries, so an over-long key is rejected rather than truncated
-// (truncation could merge two different keys).
+// Keys identify entries and are never rendered, so use them verbatim; an
+// over-long key is rejected rather than truncated or normalized (either could
+// merge two different keys).
 function sanitizeKey(value: string): string {
-    const key = sanitizeLine(value, Infinity);
-    return key.length <= EXT_UI_MAX_KEY ? key : '';
+    return value.length <= EXT_UI_MAX_KEY ? value : '';
 }
 
 // Display updates can arrive faster than the hub acknowledges writes, and the
 // agent-state lock is shared with dialog requests. Coalesce them.
-const EXT_UI_PUBLISH_DELAY_MS = 250;
+const EXT_UI_PUBLISH_DELAY_MS = 1000;
 
 function requestToolName(request: PendingExtensionRequest): string {
     return request.method === 'confirm' ? 'PiExtensionConfirm' : 'request_user_input';
