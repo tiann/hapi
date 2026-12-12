@@ -30,10 +30,18 @@ const MAX_TRACKED_TOOL_USES = 500;
 export class ClaudeToolResultImages {
     private readonly toolUses = new Map<string, ToolUse>();
 
-    /** Forward a transcript line, followed by the images its tool results returned. */
-    send(client: Pick<ApiSessionClient, 'sendClaudeSessionMessage' | 'sendAgentMessage'>, message: RawJSONLines): void {
+    /**
+     * Forward a transcript line, followed by the images its tool results returned.
+     * Callers that read Claude's native JSONL must pass `nativeChainIds: true`.
+     * SDK-converted rows must omit it — this helper cannot know provenance (#2853).
+     */
+    send(
+        client: Pick<ApiSessionClient, 'sendClaudeSessionMessage' | 'sendAgentMessage'>,
+        message: RawJSONLines,
+        opts?: { nativeChainIds?: boolean }
+    ): void {
         const processed = this.process(message);
-        client.sendClaudeSessionMessage(processed.message);
+        client.sendClaudeSessionMessage(processed.message, opts);
         for (const image of processed.images) {
             client.sendAgentMessage(image);
         }

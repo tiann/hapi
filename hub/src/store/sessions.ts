@@ -4,6 +4,7 @@ import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
 import { preserveSessionTitle } from './sessionTitleLock'
+import { stripIncomingArchivedLifecycle } from '@hapi/protocol'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
@@ -530,7 +531,19 @@ export function adoptPreallocatedSession(
         }
 
         const now = Date.now()
-        const metadataJson = JSON.stringify(preserveSessionTitle(existing.metadata, mergeSessionMetadata(existing.metadata, metadata)))
+        // #2839: adopt must not let CLI introduce archived over a live stub.
+        // Only object metadata is sanitised — null/undefined pass through so
+        // mergeSessionMetadata keeps returning null (no {} carry-forward).
+        const adoptSanitized = isPlainObject(metadata)
+            ? stripIncomingArchivedLifecycle(
+                { ...metadata },
+                isPlainObject(existing.metadata) ? existing.metadata : {},
+            )
+            : metadata
+        const metadataJson = JSON.stringify(preserveSessionTitle(
+            existing.metadata,
+            mergeSessionMetadata(existing.metadata, adoptSanitized),
+        ))
         // The preallocated stub carries no agent state (the syncEngine
         // preallocation paths create it with null), so every supplied entry
         // is new to the row: clear a copied input only when the transcript

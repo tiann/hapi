@@ -39,6 +39,34 @@ describe('ListCodexSessionsRpcResponseSchema', () => {
     })
 })
 
+describe('CliImportedMessageMetaSchema (#2853)', () => {
+    it('preserves optional uuid/parentUuid on user projection meta', async () => {
+        const { CliImportedMessageMetaSchema, CodexImportedMessageSchema } = await import('./apiTypes')
+        expect(CliImportedMessageMetaSchema.parse({
+            sentFrom: 'cli',
+            uuid: '11111111-1111-1111-1111-111111111111',
+            parentUuid: null
+        })).toEqual({
+            sentFrom: 'cli',
+            uuid: '11111111-1111-1111-1111-111111111111',
+            parentUuid: null
+        })
+        expect(CodexImportedMessageSchema.parse({
+            role: 'user',
+            content: { type: 'text', text: 'hi' },
+            meta: {
+                sentFrom: 'cli',
+                uuid: '11111111-1111-1111-1111-111111111111',
+                parentUuid: '00000000-0000-0000-0000-000000000000'
+            }
+        }).meta).toEqual({
+            sentFrom: 'cli',
+            uuid: '11111111-1111-1111-1111-111111111111',
+            parentUuid: '00000000-0000-0000-0000-000000000000'
+        })
+    })
+})
+
 describe('ListPiSessionsRpcResponseSchema', () => {
     it('preserves stable Pi entry and local ids', () => {
         const parsed = ListPiSessionsRpcResponseSchema.parse({
