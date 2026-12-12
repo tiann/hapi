@@ -283,6 +283,22 @@ export class MessageStore {
         return lookupQueuedMessage(this.db, sessionId, messageId)
     }
 
+    reconcileHermesDispatch(sessionId: string, localIds: string[], state: 'dispatching' | 'queued', claimId: string) {
+        const dispatching = `dispatching:${claimId}`
+        const eligible = `session_id = ? AND local_id IN (${localIds.map(() => '?').join(', ')})
+            AND invoked_at IS NULL AND (scheduled_at IS NULL OR scheduled_at <= ?)
+            AND delivery_state IN ('queued', ?, ?)`
+        const params = [sessionId, ...localIds, Date.now(), dispatching, `indeterminate:${claimId}`]
+        return this.db.transaction(() => {
+            const rows = prepareCached(this.db, `SELECT local_id FROM messages WHERE ${eligible} ORDER BY seq`)
+                .all(...params) as Array<{ local_id: string }>
+            const ok = rows.length === localIds.length
+            const next = ok && state === 'dispatching' ? dispatching : 'queued'
+            prepareCached(this.db, `UPDATE messages SET delivery_state = ? WHERE ${eligible}`).run(next, ...params)
+            return ok ? { ok } : { ok, queuedLocalIds: rows.map(row => row.local_id) }
+        })()
+    }
+
     holdQueuedMessage(sessionId: string, messageId: string): void {
         prepareCached(this.db, `
             UPDATE messages SET delivery_state = 'held'

@@ -160,17 +160,33 @@ describe('cli session handlers', () => {
         registerSessionHandlers(socket as unknown as CliSocketWithData, {
             store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {}
         })
-        const claim = (localIds: string[], ok: boolean) => {
+        const claim = (localIds: string[], claimId: string, expected: unknown) => {
             const ack = mock(() => {})
-            socket.trigger('messages-steer-state', { sid: session.id, localIds, state: 'dispatching' }, ack)
-            expect(ack).toHaveBeenCalledWith({ ok })
+            socket.trigger('messages-steer-state', { sid: session.id, localIds, state: 'dispatching', claimId }, ack)
+            expect(ack).toHaveBeenCalledWith(expected)
         }
+        const original = crypto.randomUUID()
+        const other = crypto.randomUUID()
         for (const localId of ['first', 'next']) store.messages.addMessage(session.id, { text: localId }, localId)
-        claim(['first'], true)
-        claim(['first', 'next'], false)
+        claim(['first'], original, { ok: true })
+        claim(['first'], original, { ok: true })
+        expect(store.messages.getLocalMessageStates(session.id, ['first'])[0]?.deliveryState).toBe('dispatching')
+        claim(['first', 'next'], other, { ok: false, queuedLocalIds: ['next'] })
+        store.messages.markDispatchingMessagesIndeterminate(session.id)
+        expect(store.messages.lookupQueuedMessage(session.id, 'first').status).toBe('indeterminate')
+        claim(['first'], other, { ok: false, queuedLocalIds: [] })
+        claim(['first'], original, { ok: true })
         store.messages.markMessagesIndeterminate(session.id, ['first'])
-        claim(['first'], false)
+        claim(['first'], original, { ok: false, queuedLocalIds: [] })
         expect(store.messages.lookupQueuedMessage(session.id, 'next').status).toBe('queued')
+        claim(['next'], original, { ok: true })
+        const cancel = (claimId: string) => socket.trigger('messages-not-dispatched', {
+            sid: session.id, action: 'cancel', localIds: ['next'], claimId
+        })
+        cancel(other)
+        expect(store.messages.lookupQueuedMessage(session.id, 'next').status).toBe('dispatching')
+        cancel(original)
+        expect(store.messages.lookupQueuedMessage(session.id, 'next').status).toBe('absent')
         store.close()
     })
 

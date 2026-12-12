@@ -540,13 +540,17 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
 
     socket.on('messages-not-dispatched', data => {
         const parsed = z.object({
-            sid: z.string(), localIds: z.array(z.string().min(1)), action: z.enum(['cancel', 'hold'])
+            sid: z.string(), localIds: z.array(z.string().min(1)).min(1), action: z.enum(['cancel', 'hold']),
+            claimId: z.string().uuid().optional()
         }).safeParse(data)
         if (!parsed.success || socket.handshake.auth.sessionId !== parsed.data.sid) return
         const { sid, localIds } = parsed.data
         const access = resolveSessionAccess(sid, { fresh: true })
         if (!access.ok) { emitAccessError('session', sid, access.reason); return }
         if ((access.value.metadata as Metadata | null)?.flavor !== 'hermes') return
+        if (parsed.data.action === 'cancel' && parsed.data.claimId) {
+            store.messages.reconcileHermesDispatch(sid, localIds, 'queued', parsed.data.claimId)
+        }
         const now = Date.now()
         for (const localId of new Set(localIds)) {
             const row = store.messages.lookupQueuedMessage(sid, localId)
@@ -581,8 +585,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
     })
 
     socket.on('messages-steer-state', (
-        data: { sid: string; localIds: string[]; state: 'queued' | 'dispatching' },
-        ack?: (response: { ok: boolean }) => void
+        data: { sid: string; localIds: string[]; state: 'queued' | 'dispatching'; claimId?: string },
+        ack?: (response: { ok: boolean; queuedLocalIds?: string[] }) => void
     ) => {
         const reply = typeof ack === 'function' ? ack : () => {}
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)
@@ -603,15 +607,20 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
         try {
             if ((sessionAccess.value.metadata as Metadata | null)?.flavor === 'hermes') {
-                const expected = data.state === 'dispatching' ? 'queued' : 'dispatching'
-                const now = Date.now()
-                if (socket.handshake.auth.sessionId !== data.sid || localIds.some(localId => {
-                    const row = store.messages.lookupQueuedMessage(data.sid, localId)
-                    return row.status !== expected || row.localId !== localId || (row.scheduledAt !== null && row.scheduledAt > now)
-                })) {
+                const claim = z.string().uuid().safeParse(data.claimId)
+                if (socket.handshake.auth.sessionId !== data.sid || !claim.success) {
                     reply({ ok: false })
                     return
                 }
+                const result = store.messages.reconcileHermesDispatch(data.sid, localIds, data.state, claim.data)
+                reply(result)
+                if (result.ok && data.state === 'dispatching') {
+                    onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true })
+                } else {
+                    const queued = result.queuedLocalIds ?? localIds
+                    if (queued.length) onWebappEvent?.({ type: 'messages-requeued', sessionId: data.sid, localIds: queued })
+                }
+                return
             }
             const ok = store.recordSteerDeliveryState(
                 data.sid,

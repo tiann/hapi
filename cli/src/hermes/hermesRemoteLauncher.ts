@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import React from 'react'
 import { RPC_METHODS } from '@hapi/protocol'
@@ -377,7 +378,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         acpSessionId: string,
         targetModel: string,
         fallbackModel: string | null,
-        revision = 0
+        revision: number | null = 0
     ): Promise<string | null> {
         try {
             await backend.setModel(acpSessionId, targetModel, { flavor: 'hermes' })
@@ -397,7 +398,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     ? `Failed to switch Hermes model to ${targetModel}. Continuing with ${fallbackModel}.`
                     : `Failed to switch Hermes model to ${targetModel}.`
             })
-            this.opts.onModelRollback?.(fallbackModel, revision)
+            if (revision !== null) this.opts.onModelRollback?.(fallbackModel, revision)
             return fallbackModel
         }
     }
@@ -511,16 +512,33 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             let reserved = false
             let settled = false
             const localIds = batch.items.flatMap(item => item.localId ? [item.localId] : [])
+            const claimId = randomUUID()
+            const persistDelivery = async (state: 'queued' | 'dispatching') => {
+                let backoff = 500
+                do {
+                    const ack = await session.client.setMessageDeliveryState(localIds, state, claimId)
+                    if (ack?.ok) return true
+                    if (ack?.queuedLocalIds) {
+                        const queued = new Set(ack.queuedLocalIds)
+                        session.queue.releaseBatch(batch)
+                        const items = batch.items.filter(item => !item.localId || queued.has(item.localId))
+                        if (canSend()) session.queue.unshiftBatch({ ...batch, items })
+                        else if (!this.shouldExit) session.client.emitMessagesNotDispatched([...queued], 'cancel')
+                        settled = true
+                        return false
+                    }
+                    if (!canSend()) break
+                    await delay(backoff, undefined, { signal: waitSignal }).catch(error => {
+                        if (!waitSignal.aborted) throw error
+                    })
+                    backoff = Math.min(backoff * 2, 5000)
+                } while (canSend())
+                return false
+            }
             const claimDispatch = async () => {
                 if (!localIds.length) return canSend()
-                reserved = await session.client.setSteerDeliveryState(localIds, 'dispatching')
-                if (!reserved) {
-                    session.sendSessionEvent({
-                        type: 'error',
-                        message: 'Hub could not confirm delivery state. Nothing was sent to Hermes. Check the queued message before retrying.'
-                    })
-                }
-                return reserved && canSend()
+                reserved = true
+                return await persistDelivery('dispatching') && canSend()
             }
             const commandModel = batch.isolate && !batch.mode.attachments?.length
                 ? /^\/model[ \t]+(.+)$/i.exec(batch.message.trim())?.[1]?.trim()
@@ -552,9 +570,11 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     if (targetModel && targetModel !== this.currentBackendModel) {
                         operation = 'model switch'
                         dispatchStarted = Boolean(commandModel)
-                        batch.mode.model = await this.trackPreparation(this.applyModelSwitch(
-                            this.backend, this.acpSessionId, targetModel, this.currentBackendModel, batch.mode.modelRevision
+                        const applied = await this.trackPreparation(this.applyModelSwitch(
+                            this.backend, this.acpSessionId, targetModel, this.currentBackendModel,
+                            commandModel ? null : batch.mode.modelRevision
                         ))
+                        if (!commandModel) batch.mode.model = applied
                     }
                 } catch (error) {
                     if (!canSend() || session.queue.isClosed()) continue
@@ -662,17 +682,17 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             } finally {
+                if (!settled && reserved && !dispatchStarted && !waitSignal.aborted) await persistDelivery('queued')
                 if (!settled) {
-                    if (reserved && !dispatchStarted && !await session.client.setSteerDeliveryState(localIds, 'queued')) {
-                        session.queue.releaseBatch(batch)
-                        session.client.emitSteerIndeterminate(localIds)
-                    } else if (retry && canSend() && !session.queue.isClosed()) {
+                    if (retry && canSend() && !session.queue.isClosed()) {
                         session.queue.unshiftBatch(batch)
                     } else {
                         session.queue.releaseBatch(batch)
                         if (!this.shouldExit) {
-                            if (waitSignal.aborted && !dispatchStarted) session.client.emitMessagesNotDispatched(localIds, 'cancel')
-                            else session.client.emitSteerIndeterminate(localIds)
+                            if (waitSignal.aborted && !dispatchStarted) {
+                                if (reserved) session.client.emitMessagesNotDispatched(localIds, 'cancel', claimId)
+                                else session.client.emitMessagesNotDispatched(localIds, 'cancel')
+                            } else session.client.emitSteerIndeterminate(localIds)
                         }
                     }
                 }
