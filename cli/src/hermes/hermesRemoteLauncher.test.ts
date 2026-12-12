@@ -5,6 +5,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { hashObject } from '@/utils/deterministicJson'
 import { AcpEmptyLoadResultError, AcpSdkBackend } from '@/agent/backends/acp'
 import { cleanupUploadDir, registerUploadHandlers } from '@/modules/common/handlers/uploads'
+import type { RemoteLauncherTerminalHandlers } from '@/modules/common/remote/RemoteLauncherBase'
 import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport'
 import type { AgentMessage, PermissionRequest, PermissionResponse } from '@/agent/types'
 import { createHermesBackend } from './utils/hermesBackend'
@@ -654,6 +655,33 @@ describe('HermesRemoteLauncher', () => {
             drain.resolve()
             dispatch.resolve()
             response.resolve({ stopReason: 'end_turn' })
+            await session.kill()
+            await running
+        }
+    })
+
+    it('closes the child on terminal exit even when a prompt ignores session/cancel', async () => {
+        const session = createFakeSession()
+        const launcher = new HermesRemoteLauncher(session as unknown as HermesSession)
+        let terminal!: RemoteLauncherTerminalHandlers
+        vi.spyOn(launcher as unknown as { setupTerminal(handlers: RemoteLauncherTerminalHandlers): void }, 'setupTerminal')
+            .mockImplementation(handlers => { terminal = handlers })
+        const running = launcher.launch()
+        await vi.waitFor(() => expect(session.client.emitSessionReady).toHaveBeenCalledOnce())
+        const backend = backendMockState.instances[0]
+        const prompt = holdPrompt(backend)
+        backend.disconnect.mockImplementationOnce(async () => {
+            backend.markDead()
+            prompt.reject(new Error('transport closed'))
+        })
+        try {
+            session.queue.push('hang', { permissionMode: 'default' }, 'busy')
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce())
+            await terminal.onExit()
+            expect(backend.disconnect).toHaveBeenCalledOnce()
+            expect(await running).toBe('exit')
+        } finally {
+            prompt.resolve(false)
             await session.kill()
             await running
         }

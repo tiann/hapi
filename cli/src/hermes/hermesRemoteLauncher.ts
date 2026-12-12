@@ -81,7 +81,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     public async launch(): Promise<RemoteLauncherExitReason> {
         let shutdown: Promise<void> | undefined
         const running = this.start({
-            onExit: () => this.handleExitFromUi()
+            onExit: () => this.session.kill()
         }).catch((error) => {
             if (!this.shutdownRequested) throw error
             logger.debug('[hermes-remote] Launcher failed during shutdown', error)
@@ -462,7 +462,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             session.client.rpcHandlerManager,
             {
                 onAbort: () => this.handleAbort(),
-                onSwitch: () => this.handleExitFromUi()
+                onSwitch: () => this.session.kill()
             },
             () => this.abortController.abort(),
             () => {
@@ -771,10 +771,6 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             }
             this.abortController = new AbortController()
         }
-    }
-
-    private async handleExitFromUi(): Promise<void> {
-        await this.requestExit('exit', () => this.handleAbort(true))
     }
 
     protected async cleanup(): Promise<void> {
