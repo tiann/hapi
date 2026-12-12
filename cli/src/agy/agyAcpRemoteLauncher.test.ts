@@ -4365,36 +4365,48 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await run;
     });
 
-    it('keeps a queued prompt when an earlier wakeup approval is aborted during setup', async () => {
+    it.each([0, 1, 2])('keeps a queued prompt after a wakeup abort and %i failed resumes', async (failures) => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
+        const failed = Array.from({ length: failures }, () => {
+            const attempt = new FakeAgyBackend();
+            attempt.resumeError = new Error('temporary resume failure');
+            return attempt;
+        });
         const replacement = new FakeAgyBackend();
         let releaseSetup!: () => void;
         backend.setModelGate = new Promise<void>((resolve) => { releaseSetup = resolve; });
-        const { run } = launch(session, [backend, replacement]);
+        const { run } = launch(session, [backend, ...failed, replacement]);
         await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
-        const bridgeOpts = mcpBridgeHarness.calls[0]!.options as {
-            authorizeToolCall: (name: string, args: Record<string, unknown>, context: object) => Promise<unknown>;
-        };
-        const pending = bridgeOpts.authorizeToolCall('ping_peer', { sessionIdPrefix: 'peer', message: 'hi' }, {});
-        let requestId: string | undefined;
-        await vi.waitFor(() => {
-            let state: { requests?: Record<string, unknown> } = {};
-            for (const [updater] of client.updateAgentState.mock.calls) {
-                state = (updater as (value: typeof state) => typeof state)(state);
-            }
-            requestId = Object.keys(state.requests ?? {}).find((id) => id.startsWith('hapi-mcp-'));
-            expect(requestId).toBeDefined();
-        });
+        const { ping, pending, answer } = bridgeApprovals(client);
+        const wakeup = ping('hi');
         queue.push('next prompt', { permissionMode: 'request-review', model: 'gemini-4-argon-high' }, 'next');
         await vi.waitFor(() => expect(backend.setModeCalls).toHaveLength(1));
-        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: requestId, approved: false, decision: 'abort' });
-        await pending;
+        await answer(pending()[0]!, 'abort');
+        await expect(wakeup).resolves.toMatchObject({ approved: false });
         releaseSetup();
-        await vi.waitFor(() => expect(replacement.prompts).toHaveLength(1));
-        expect(sessionEvents(client)).not.toContainEqual({ type: 'abort-restore', text: 'next prompt' });
-        queue.close();
-        await run;
+        try {
+            if (failures === 2) {
+                await vi.waitFor(() => expect(failed[1]!.disconnected).toBe(true));
+                expect(replacement.calls).toEqual([]);
+                expect(queue.peekByLocalId('next')?.message).toBe('next prompt');
+                queue.push('new work', REVIEW, 'later');
+            }
+            await vi.waitFor(() => expect(replacement.prompts).toHaveLength(failures === 2 ? 2 : 1));
+            expect(replacement.prompts[0]).toEqual([{ type: 'text', text: 'next prompt' }]);
+            expect(replacement.resumeCalls).toEqual(['agy-conv-new']);
+            for (const attempt of failed) {
+                expect(attempt.disconnected).toBe(true);
+                expect(attempt.newSessionConfigs).toHaveLength(0);
+                expect(attempt.prompts).toHaveLength(0);
+            }
+            expect(backend.prompts).toHaveLength(0);
+            expect(sessionEvents(client)).not.toContainEqual({ type: 'abort-restore', text: 'next prompt' });
+        } finally {
+            queue.close();
+            await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)?.({});
+            await run;
+        }
     });
 
     it('allows discarding the queued prompt while the stopped wakeup session resumes', async () => {

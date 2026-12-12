@@ -172,6 +172,16 @@ final class PermissionActionPresentationTests: XCTestCase {
         }
     }
 
+    func testAgyBridgeOffersAbortAlongsideDeny() {
+        let tool = "mcp__hapi__ping_peer"
+        let bridge = PermissionActionOptions(flavor: "agy", toolName: tool, requestId: "hapi-mcp-123")
+        XCTAssertEqual(bridge.denyAction, .deny)
+        XCTAssertTrue(bridge.canAbortBridge)
+        XCTAssertTrue(bridge.canAllowForSession)
+        XCTAssertFalse(PermissionActionOptions(flavor: "agy", toolName: tool, requestId: "native").canAbortBridge)
+        XCTAssertFalse(PermissionActionOptions(flavor: "claude", toolName: tool, requestId: "hapi-mcp-123").canAbortBridge)
+    }
+
     func testApprovalActionsHave44PointOuterTargetsAndNeverShiftWhenDisabled() {
         for theme in [HapiTheme.light, .dark, .oled] {
             for locale in ["en", "zh-Hans"] {

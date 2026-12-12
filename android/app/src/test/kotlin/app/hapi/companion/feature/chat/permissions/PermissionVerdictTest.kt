@@ -70,6 +70,15 @@ class PermissionVerdictTest {
         )
     }
 
+    @Test fun agyBridgeOffersAbortAlongsideDeny() {
+        assertTrue(PermissionVerdicts.isAgyBridge("agy", "hapi-mcp-123"))
+        assertFalse(PermissionVerdicts.isAgyBridge("agy", "native"))
+        assertFalse(PermissionVerdicts.isAgyBridge("claude", "hapi-mcp-123"))
+        val aborted = permission("denied", decision = "abort").copy(id = "hapi-mcp-123")
+        assertEquals(PermissionVerdictLabel.ABORTED, classify(aborted, flavor = "agy").label)
+        assertEquals(PermissionVerdictLabel.DENIED, classify(aborted.copy(decision = "denied"), flavor = "agy").label)
+    }
+
     @Test fun codexSessionDetectedByFlavorFamilyAndToolPrefixes() {
         for (flavor in listOf("codex", "gemini", "grok", "kimi", "copilot", "opencode", "cursor")) {
             assertTrue(PermissionVerdicts.isCodexSession(flavor, "shell"), "flavor=$flavor")

@@ -16,7 +16,7 @@ import { PermissionFooter } from './PermissionFooter'
 const DECISION_LABELS = ['tool.yes', 'tool.yesForSession', 'tool.abortLabel']
 const PLAIN_LABELS = ['tool.allow', 'tool.allowForSession', 'tool.deny']
 
-function makeTool(name = 'Bash', input: unknown = { command: 'ls -la' }): ChatToolCall {
+function makeTool(name = 'Bash', input: unknown = { command: 'ls -la' }, requestId = 'permission-1'): ChatToolCall {
     return {
         id: 'tool-1',
         name,
@@ -28,7 +28,7 @@ function makeTool(name = 'Bash', input: unknown = { command: 'ls -la' }): ChatTo
         execStartedAt: null,
         execCompletedAt: null,
         description: null,
-        permission: { id: 'permission-1', status: 'pending' }
+        permission: { id: requestId, status: 'pending' }
     } as unknown as ChatToolCall
 }
 
@@ -37,6 +37,7 @@ function renderFooter(options: {
     metadata?: SessionMetadataSummary | null
     name?: string
     input?: unknown
+    requestId?: string
 }) {
     const approvePermission = vi.fn().mockResolvedValue(undefined)
     const denyPermission = vi.fn().mockResolvedValue(undefined)
@@ -48,7 +49,7 @@ function renderFooter(options: {
             api={{ approvePermission, denyPermission } as unknown as ApiClient}
             sessionId="session-1"
             metadata={metadata}
-            tool={makeTool(options.name, options.input)}
+            tool={makeTool(options.name, options.input, options.requestId)}
             disabled={false}
             onDone={vi.fn()}
         />
@@ -121,6 +122,26 @@ describe('PermissionFooter', () => {
     })
 
     describe('replies', () => {
+        it.each(['tool.deny', 'tool.abortLabel'])('sends a distinct %s action for an AGY bridge approval', (label) => {
+            const requestId = 'hapi-mcp-123'
+            const { denyPermission } = renderFooter({ flavor: 'agy', name: 'mcp__hapi__ping_peer', requestId })
+            expect(buttonLabels()).toEqual([...PLAIN_LABELS, 'tool.abortLabel'])
+            fireEvent.click(screen.getByRole('button', { name: label }))
+            if (label === 'tool.deny') {
+                expect(denyPermission).toHaveBeenCalledWith('session-1', requestId)
+            } else {
+                expect(denyPermission).toHaveBeenCalledWith('session-1', requestId, { decision: 'abort' })
+            }
+        })
+
+        it('keeps native AGY and other agents’ MCP approvals unchanged', () => {
+            const { unmount } = renderFooter({ flavor: 'agy', name: 'mcp__hapi__ping_peer' })
+            expect(buttonLabels()).toEqual(PLAIN_LABELS)
+            unmount()
+            renderFooter({ flavor: 'claude', name: 'mcp__hapi__ping_peer', requestId: 'hapi-mcp-123' })
+            expect(buttonLabels()).toEqual(PLAIN_LABELS)
+        })
+
         it.each([
             ['tool.yes', { decision: 'approved' }],
             ['tool.yesForSession', { decision: 'approved_for_session' }]

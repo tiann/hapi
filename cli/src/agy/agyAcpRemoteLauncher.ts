@@ -560,6 +560,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         });
         if (!await this.startBackendWithSignInRetry(session.sessionId)) return;
 
+        let retriedQueuedRecovery = false;
         while (!this.shouldExit) {
             const retirement = this.stoppedBackendRetirement;
             if (retirement) {
@@ -575,6 +576,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 let wakeRecovery: (() => void) | null = null;
                 session.queue.setOnMessage(() => {
                     recoveryArrivals += 1;
+                    retriedQueuedRecovery = false;
                     wakeRecovery?.();
                 });
                 try {
@@ -587,6 +589,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.recoveringStoppedBackend = true;
                     try {
                         await this.relaunchBackend();
+                        retriedQueuedRecovery = false;
                     } finally {
                         this.restoringIdleTurn = null;
                         this.recoveringStoppedBackend = false;
@@ -602,9 +605,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     if (error instanceof AgyAcpRetirementError) break;
                     if (this.shouldExit || session.queue.isClosed()) break;
                     this.stoppedBackendRetirement = Promise.resolve(true);
-                    const retrySignal = this.abortController.signal;
-                    if (recoveryArrivals === 0) {
-                        await waitForWake(retrySignal, (wake) => { wakeRecovery = wake; });
+                    if (recoveryArrivals === 0 && !retriedQueuedRecovery && session.queue.size() > 0) {
+                        retriedQueuedRecovery = true;
+                    } else if (recoveryArrivals === 0) {
+                        await waitForWake(this.abortController.signal, (wake) => { wakeRecovery = wake; });
                     }
                     if (session.queue.isClosed()) break;
                 } finally {

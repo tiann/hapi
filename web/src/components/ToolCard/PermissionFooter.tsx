@@ -126,7 +126,8 @@ export function PermissionFooter(props: {
 
     if (!permission) return null
 
-    const summary = formatPermissionSummary(permission, props.tool.name, props.tool.input, decision, t)
+    const canAbort = decision || (props.metadata?.flavor === 'agy' && permission.id.startsWith('hapi-mcp-'))
+    const summary = formatPermissionSummary(permission, props.tool.name, props.tool.input, canAbort, t)
     const isPending = permission.status === 'pending'
 
     const run = async (action: () => Promise<void>, hapticType: 'success' | 'error') => {
@@ -250,13 +251,6 @@ export function PermissionFooter(props: {
                             disabled={props.disabled || loading !== null || loadingForSession}
                             onClick={() => approveDecision('approved_for_session')}
                         />
-                        <PermissionRowButton
-                            label={t('tool.abortLabel')}
-                            tone="deny"
-                            loading={loading === 'abort'}
-                            disabled={props.disabled || loading !== null || loadingForSession}
-                            onClick={abortDecision}
-                        />
                     </>
                 ) : (
                     <>
@@ -294,6 +288,15 @@ export function PermissionFooter(props: {
                         />
                     </>
                 )}
+                {canAbort ? (
+                    <PermissionRowButton
+                        label={t('tool.abortLabel')}
+                        tone="deny"
+                        loading={loading === 'abort'}
+                        disabled={props.disabled || loading !== null || loadingAllEdits || loadingForSession}
+                        onClick={abortDecision}
+                    />
+                ) : null}
             </div>
         </div>
     )

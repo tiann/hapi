@@ -486,11 +486,16 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   including during background wakeups. If agy also requests ACP approval for
   the same sensitive call, both approvals may be shown.
 
+  **Deny** rejects a single bridge tool call. **Abort** stops the activity
+  that requested it. On mobile, find **Abort** in the approval card's menu.
   A wakeup's approval stays open while the previous reply finishes displaying
   and while HAPI reattaches to the wakeup. A queued user message takes effect
   and cancels outstanding wakeup approvals when HAPI sends it to agy.
   Stopping a wakeup retires its agy process and restores the conversation
-  with a fresh bridge. System prompt instructions (`_meta.antigravity.systemPrompt.append`),
+  with a fresh bridge. If a message is already queued and the first resume
+  fails, HAPI retries once before waiting for new input.
+
+  System prompt instructions (`_meta.antigravity.systemPrompt.append`),
   inline image prompts (`promptCapabilities.image` with `@path` fallback), and
   Antigravity manifest/plugin skill discovery are applied automatically when supported.
   [Google Antigravity](https://antigravity.google)
