@@ -120,7 +120,7 @@ function toStoredMessage(row: DbMessageRow): StoredMessage {
         localId: row.local_id,
         invokedAt: row.invoked_at ?? null,
         scheduledAt: row.scheduled_at ?? null,
-        ...(row.delivery_state && row.delivery_state !== 'queued' ? { deliveryState: 'indeterminate' as const } : {}),
+        ...(row.delivery_state === 'dispatching' || row.delivery_state === 'indeterminate' ? { deliveryState: 'indeterminate' as const } : {}),
         ...(row.delivery_state === 'dispatching' ? { deliveryPending: true as const } : {})
     }
 }
@@ -1493,6 +1493,7 @@ export type LookupQueuedMessageResult =
     | { status: 'absent' }
     | { status: 'invoked'; message: StoredMessage }
     | { status: 'queued'; localId: string | null; resolvedId: string; scheduledAt: number | null }
+    | { status: 'held'; localId: string | null; resolvedId: string; scheduledAt: number | null }
     | { status: 'dispatching'; localId: string | null; resolvedId: string; scheduledAt: number | null }
     | { status: 'indeterminate'; localId: string | null; resolvedId: string; scheduledAt: number | null }
 
@@ -1524,6 +1525,9 @@ export function lookupQueuedMessage(
         return { status: 'invoked' as const, message: toStoredMessage(row) }
     }
 
+    if (row.delivery_state === 'held') {
+        return { status: 'held', localId: row.local_id, resolvedId: row.id, scheduledAt: row.scheduled_at }
+    }
     if (row.delivery_state === 'dispatching') {
         return { status: 'dispatching' as const, localId: row.local_id, resolvedId: row.id, scheduledAt: row.scheduled_at }
     }

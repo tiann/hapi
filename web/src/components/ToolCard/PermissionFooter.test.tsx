@@ -34,6 +34,7 @@ function makeTool(name = 'Bash', input: unknown = { command: 'ls -la' }): ChatTo
 
 function renderFooter(options: {
     flavor?: string | null
+    approvalOptions?: ('approved' | 'approved_for_session')[]
     metadata?: SessionMetadataSummary | null
     name?: string
     input?: unknown
@@ -43,12 +44,14 @@ function renderFooter(options: {
     const metadata = options.metadata === undefined
         ? ({ path: '/tmp/project', host: 'localhost', flavor: options.flavor } as SessionMetadataSummary)
         : options.metadata
+    const tool = makeTool(options.name, options.input)
+    if (options.approvalOptions) tool.permission!.approvalOptions = options.approvalOptions
     const rendered = render(
         <PermissionFooter
             api={{ approvePermission, denyPermission } as unknown as ApiClient}
             sessionId="session-1"
             metadata={metadata}
-            tool={makeTool(options.name, options.input)}
+            tool={tool}
             disabled={false}
             onDone={vi.fn()}
         />
@@ -62,6 +65,14 @@ function buttonLabels(): string[] {
 
 describe('PermissionFooter', () => {
     describe('buttons by session flavor', () => {
+        it('offers only the approvals Hermes actually supplied', () => {
+            const session = renderFooter({ flavor: 'hermes', approvalOptions: ['approved_for_session'] })
+            expect(buttonLabels()).toEqual(['tool.yesForSession', 'tool.abortLabel'])
+            session.unmount()
+            renderFooter({ flavor: 'hermes', approvalOptions: ['approved'] })
+            expect(buttonLabels()).toEqual(['tool.yes', 'tool.abortLabel'])
+        })
+
         it.each(['codex', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode'])(
             '%s offers yes / yes-for-session / abort',
             (flavor) => {

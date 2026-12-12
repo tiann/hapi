@@ -5865,6 +5865,7 @@ export class SyncEngine {
                 }
             }
 
+            if (flavor === 'hermes') this.sessionReadyIds.delete(access.sessionId)
             if (flavor === 'codex' && resumeToken) {
                 this.sessionReadyIds.delete(access.sessionId)
                 this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
@@ -5961,6 +5962,7 @@ export class SyncEngine {
 
             const needsReadyBeforeSuccess = resumedStartingMode === 'pty'
                 || requiresPiNativeReady
+                || flavor === 'hermes'
                 || (
                     spawnResult.sessionId !== access.sessionId
                     && flavor === 'cursor'
@@ -6047,7 +6049,7 @@ export class SyncEngine {
                                 ? 'Session ended before the agent PTY became ready'
                                 : 'Session failed to become ready'
                         : readyResult === 'ended'
-                            ? 'Session ended before Cursor ACP load completed'
+                            ? `Session ended before ${flavor === 'hermes' ? 'Hermes' : 'Cursor'} ACP load completed`
                             : 'Session failed to become ready'
                     return { type: 'error', message, code: 'resume_failed' }
                 }

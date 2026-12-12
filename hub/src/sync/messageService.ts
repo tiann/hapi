@@ -705,7 +705,7 @@ export class MessageService {
         // The offline path needs the re-check because it awaits the
         // markInvoked between the lookup and the delete.
         const now = Date.now()
-        if (scheduledAt !== null && scheduledAt > now) {
+        if (lookup.status === 'held' || (scheduledAt !== null && scheduledAt > now)) {
             this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
             this.forgetScheduledMatureNotified([localId])
             this.publisher.emit({
@@ -808,7 +808,7 @@ export class MessageService {
                 message: toDecryptedMessage(lookup.message)
             }
         }
-        if (lookup.status === 'queued') {
+        if (lookup.status === 'queued' || lookup.status === 'held') {
             return { status: 'already-queued', localId: lookup.localId }
         }
         if (!lookup.localId) return { status: 'not-found' }
@@ -1094,6 +1094,7 @@ export class MessageService {
             ? msg.content
             : contentForDeferredDelivery(msg.content)
         const shouldEmitToCli = msg.deliveryState !== 'indeterminate'
+            && (inserted.inserted || this.store.messages.lookupQueuedMessage(actualSessionId, msg.id).status !== 'held')
         this.onSessionActivity?.(actualSessionId, msg.createdAt)
 
         // Only emit to CLI if the message is not scheduled for the future.
@@ -1172,6 +1173,7 @@ export class MessageService {
         sessionId: string,
         invokedAt: number
     ): { localIds: string[]; invokedAt: number } | null {
+        if ((this.store.sessions.getSession(sessionId)?.metadata as Metadata | null)?.flavor === 'hermes') return null
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         const localIds = queued
             .map((m) => m.localId)

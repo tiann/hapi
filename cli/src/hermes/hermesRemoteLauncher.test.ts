@@ -121,7 +121,8 @@ function createFakeSession(opts: {
         queue,
         client: {
             sessionId: 'hapi-session-1',
-            emitMessagesCancelledBeforeDispatch: vi.fn(),
+            emitSessionReady: vi.fn(),
+            emitMessagesNotDispatched: vi.fn(),
             emitSteerIndeterminate: vi.fn(),
             rpcHandlerManager: {
                 registerHandler: vi.fn((method: string, handler: (params?: unknown) => Promise<unknown> | unknown) => {
@@ -223,6 +224,7 @@ describe('HermesRemoteLauncher', () => {
         vi.mocked(createHermesBackend).mockReturnValueOnce(backend as never)
         const session = createFakeSession({ sessionId: 'old-id' })
         await expect(new HermesRemoteLauncher(session as unknown as HermesSession).launch()).rejects.toThrow('session/load timed out')
+        expect(session.client.emitSessionReady).not.toHaveBeenCalled()
         expect(backend.newSession).not.toHaveBeenCalled()
         expect(session.sessionId).toBe('old-id')
     })
@@ -379,7 +381,7 @@ describe('HermesRemoteLauncher', () => {
             await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['next']))
             expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce()
             expect(backend.prompt.mock.calls[0][1]).toEqual([{ type: 'text', text: 'next' }])
-            expect(session.queue.cancelByLocalId('image')).toBe(true)
+            expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['image'], 'hold')
             expect(session.queue.cancelByLocalId('image')).toBe(false)
         } finally {
             await session.kill()
@@ -412,6 +414,36 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
+    it.each(['confirmed', 'unknown'])('reconciles a %s /model result after Stop', async result => {
+        const session = createFakeSession()
+        const onConfigDiscovered = vi.fn()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession, { onConfigDiscovered }).launch()
+        const switching = Promise.withResolvers<void>()
+        try {
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+            const backend = backendMockState.instances[0]
+            backend.setModel.mockReturnValueOnce(switching.promise)
+            session.queue.pushIsolated('/model new', { permissionMode: 'default', modelRevision: 1 }, 'switch')
+            await vi.waitFor(() => expect(backend.setModel).toHaveBeenCalledOnce())
+            await session.getRpcHandler(RPC_METHODS.Abort)!()
+            if (result === 'confirmed') {
+                switching.resolve()
+                await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['switch']))
+                expect(onConfigDiscovered).toHaveBeenLastCalledWith('new', 1)
+            } else {
+                switching.reject(Object.assign(new Error('timed out'), { [ACP_INDETERMINATE_SYMBOL]: true }))
+                await vi.waitFor(() => expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['switch']))
+                expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
+            }
+            expect(session.client.emitMessagesNotDispatched).not.toHaveBeenCalled()
+            expect(backend.prompt).not.toHaveBeenCalled()
+        } finally {
+            switching.resolve()
+            await session.kill()
+            await running
+        }
+    })
+
     it('settles a turn stopped during a model switch and dispatches only the next turn', async () => {
         const session = createFakeSession()
         const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
@@ -427,7 +459,7 @@ describe('HermesRemoteLauncher', () => {
             switching.resolve()
             await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalled())
             expect(backend.prompt.mock.calls.map(call => call[1])).toEqual([[{ type: 'text', text: 'later' }]])
-            expect(session.client.emitMessagesCancelledBeforeDispatch).toHaveBeenCalledWith(['stopped'])
+            expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['stopped'], 'cancel')
             expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
             expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['later'])
         } finally {
@@ -459,7 +491,7 @@ describe('HermesRemoteLauncher', () => {
             expect(sendRequestWithDispatch).toHaveBeenCalledWith('session/prompt', {
                 sessionId: 'hermes-new-1', prompt: [{ type: 'text', text: 'later' }]
             }, expect.anything())
-            expect(session.client.emitMessagesCancelledBeforeDispatch).toHaveBeenCalledWith(['stopped'])
+            expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['stopped'], 'cancel')
             expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
             expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
             dispatch.resolve()
@@ -494,7 +526,7 @@ describe('HermesRemoteLauncher', () => {
             await session.getRpcHandler(RPC_METHODS.Abort)!()
             writing.reject(new Error('write outcome unknown'))
             await vi.waitFor(() => expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['writing']))
-            expect(session.client.emitMessagesCancelledBeforeDispatch).not.toHaveBeenCalled()
+            expect(session.client.emitMessagesNotDispatched).not.toHaveBeenCalled()
             expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
         } finally {
             writing.resolve(false)
@@ -515,6 +547,7 @@ describe('HermesRemoteLauncher', () => {
 
         const runPromise = launcher.launch()
         await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledWith('hermes-new-1'))
+        expect(session.client.emitSessionReady).toHaveBeenCalledOnce()
         expect(session.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
             type: 'message',
             message: expect.stringContaining('could not be resumed')
@@ -577,7 +610,7 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
-    it.each(['downgrade', 'upgrade', 'stop'])('retires an unresponsive child after a failed live %s', async change => {
+    it.each(['downgrade', 'upgrade', 'stop', 'permission abort'])('retires an unresponsive child after a failed live %s', async change => {
         const downgrade = change === 'downgrade'
         const permissionMode = downgrade ? 'yolo' : 'default'
         const session = createFakeSession({ permissionMode })
@@ -597,13 +630,26 @@ describe('HermesRemoteLauncher', () => {
         try {
             session.queue.push('first', { permissionMode }, 'first')
             await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledOnce())
-            const applied = change === 'stop'
-                ? session.getRpcHandler(RPC_METHODS.Abort)!()
-                : launcher.applyPermissionMode(downgrade ? 'default' : 'yolo').catch(error => error)
+            let applied: unknown
+            if (change === 'permission abort') {
+                backend.emitPermissionRequest({
+                    id: 'pending', sessionId: 'hermes-new-1', toolCallId: 'edit', title: 'Edit file',
+                    kind: 'edit', rawInput: {}, options: [{ optionId: 'deny', name: 'Deny', kind: 'reject_once' }]
+                })
+                applied = session.getRpcHandler(RPC_METHODS.Permission)!({ id: 'pending', approved: false, decision: 'abort' })
+            } else if (change === 'stop') {
+                applied = session.getRpcHandler(RPC_METHODS.Abort)!()
+            } else {
+                applied = launcher.applyPermissionMode(downgrade ? 'default' : 'yolo').catch(error => error)
+            }
             session.queue.push('later', { permissionMode: 'default' }, 'later')
             await vi.waitFor(() => expect(backend.disconnect).toHaveBeenCalled(), { timeout: 3500 })
             if (change === 'upgrade') expect(await applied).toBeInstanceOf(Error)
             else await applied
+            if (change === 'permission abort') {
+                expect(backend.respondToPermission).toHaveBeenCalledWith('hermes-new-1', expect.objectContaining({ id: 'pending' }), { outcome: 'cancelled' })
+                expect(backend.cancelPrompt).toHaveBeenCalledOnce()
+            }
             expect(session.getPermissionMode()).toBe('default')
             await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['later']))
             expect(backendMockState.instances[1].setMode).toHaveBeenCalledWith('hermes-new-1', 'default')
@@ -686,6 +732,10 @@ describe('HermesRemoteLauncher', () => {
             })
             expect(backend.respondToPermission).not.toHaveBeenCalled()
             expect(session.getAgentState().requests).toHaveProperty('permanent')
+            expect(session.getAgentState().requests).toHaveProperty('permanent.approvalOptions', ['approved_for_session'])
+            const respond = session.getRpcHandler(RPC_METHODS.Permission)!
+            await expect(respond({ id: 'permanent', approved: true, decision: 'approved' })).rejects.toThrow()
+            expect(backend.respondToPermission).not.toHaveBeenCalled()
             backend.emitPermissionRequest(request)
             expect(backend.respondToPermission).toHaveBeenCalledWith(
                 'hermes-new-1', request, { outcome: 'selected', optionId: 'allow_once' }
@@ -703,6 +753,10 @@ describe('HermesRemoteLauncher', () => {
             await applied
             expect(session.getPermissionMode()).toBe('default')
             expect(backend.cancelPrompt).not.toHaveBeenCalled()
+            await respond({ id: 'permanent', approved: true, decision: 'approved_for_session' })
+            expect(backend.respondToPermission).toHaveBeenLastCalledWith(
+                'hermes-new-1', expect.objectContaining({ id: 'permanent' }), { outcome: 'selected', optionId: 'allow_session' }
+            )
         } finally {
             upgrade.resolve()
             restriction.resolve()

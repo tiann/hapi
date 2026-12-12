@@ -538,18 +538,23 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
     })
 
-    socket.on('messages-cancelled-before-dispatch', data => {
-        const parsed = z.object({ sid: z.string(), localIds: z.array(z.string().min(1)) }).safeParse(data)
+    socket.on('messages-not-dispatched', data => {
+        const parsed = z.object({
+            sid: z.string(), localIds: z.array(z.string().min(1)), action: z.enum(['cancel', 'hold'])
+        }).safeParse(data)
         if (!parsed.success || socket.handshake.auth.sessionId !== parsed.data.sid) return
         const { sid, localIds } = parsed.data
         const access = resolveSessionAccess(sid, { fresh: true })
         if (!access.ok) { emitAccessError('session', sid, access.reason); return }
+        if ((access.value.metadata as Metadata | null)?.flavor !== 'hermes') return
         const now = Date.now()
         for (const localId of new Set(localIds)) {
             const row = store.messages.lookupQueuedMessage(sid, localId)
             if (row.status !== 'queued' || row.localId !== localId) continue
             if (row.scheduledAt !== null && row.scheduledAt > now) continue
-            if (store.messages.deleteQueuedMessageById(sid, row.resolvedId)) {
+            if (parsed.data.action === 'hold') {
+                store.messages.holdQueuedMessage(sid, row.resolvedId)
+            } else if (store.messages.deleteQueuedMessageById(sid, row.resolvedId)) {
                 onWebappEvent?.({ type: 'message-cancelled', sessionId: sid, messageId: row.resolvedId, localId })
             }
         }

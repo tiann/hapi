@@ -228,7 +228,8 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
         toolName: string,
         input: unknown,
         handlers: { resolve: (value: TResult) => void; reject: (error: Error) => void },
-        toolCallId?: string
+        toolCallId?: string,
+        approvalOptions?: ('approved' | 'approved_for_session')[]
     ): void {
         this.pendingRequests.set(id, { ...handlers, toolName, input });
         this.onRequestRegistered(id, toolName, input);
@@ -239,6 +240,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
                 [id]: {
                     tool: toolName,
                     ...(toolCallId ? { toolCallId } : {}),
+                    ...(approvalOptions ? { approvalOptions } : {}),
                     arguments: input,
                     createdAt: Date.now()
                 }

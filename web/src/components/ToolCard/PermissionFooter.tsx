@@ -236,20 +236,24 @@ export function PermissionFooter(props: {
             <div className="mt-3 flex flex-col gap-1.5">
                 {decision ? (
                     <>
-                        <PermissionRowButton
-                            label={t('tool.yes')}
-                            tone="allow"
-                            loading={loading === 'allow'}
-                            disabled={props.disabled || loading !== null || loadingForSession}
-                            onClick={() => approveDecision('approved')}
-                        />
-                        <PermissionRowButton
-                            label={t('tool.yesForSession')}
-                            tone="muted"
-                            loading={loadingForSession}
-                            disabled={props.disabled || loading !== null || loadingForSession}
-                            onClick={() => approveDecision('approved_for_session')}
-                        />
+                        {permission.approvalOptions?.includes('approved') !== false && (
+                            <PermissionRowButton
+                                label={t('tool.yes')}
+                                tone="allow"
+                                loading={loading === 'allow'}
+                                disabled={props.disabled || loading !== null || loadingForSession}
+                                onClick={() => approveDecision('approved')}
+                            />
+                        )}
+                        {permission.approvalOptions?.includes('approved_for_session') !== false && (
+                            <PermissionRowButton
+                                label={t('tool.yesForSession')}
+                                tone="muted"
+                                loading={loadingForSession}
+                                disabled={props.disabled || loading !== null || loadingForSession}
+                                onClick={() => approveDecision('approved_for_session')}
+                            />
+                        )}
                         <PermissionRowButton
                             label={t('tool.abortLabel')}
                             tone="deny"

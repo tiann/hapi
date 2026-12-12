@@ -1828,6 +1828,35 @@ describe('MessageService.sweepImmediateQueuedOnSessionEnd — scheduled rows are
         return { io, cliEmitted }
     }
 
+    it('keeps Hermes attachment failures editable across session end, replay and duplicate POST', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('hermes-held', { flavor: 'hermes' }, null, 'default')
+        const { io, cliEmitted } = makeTrackingIo()
+        const service = new MessageService(store, io, makePublisher() as any)
+        await service.sendMessage(session.id, { text: 'image', localId: 'image' })
+        expect(cliEmitted).toHaveLength(1)
+        const row = store.messages.getAllMessages(session.id)[0]!
+        store.messages.holdQueuedMessage(session.id, row.id)
+        expect(service.sweepImmediateQueuedOnSessionEnd(session.id, Date.now())).toBeNull()
+        expect(service.replayImmediateQueuedMessages(session.id)).toBe(0)
+        await service.sendMessage(session.id, { text: 'image', localId: 'image' })
+        expect(cliEmitted).toHaveLength(1)
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+        expect(store.messages.getAllMessages(session.id)[0]?.deliveryState).toBeUndefined()
+        expect(await service.cancelQueuedMessage(session.id, row.id)).toEqual({ status: 'cancelled', localId: 'image' })
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(0)
+    })
+
+    it('preserves unacknowledged Hermes input when native startup fails', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('hermes-load', { flavor: 'hermes' }, null, 'default')
+        const service = new MessageService(store, makeNoopIo(), makePublisher() as any)
+        await service.sendMessage(session.id, { text: 'follow up', localId: 'follow-up' })
+        expect(store.messages.getImmediateQueuedLocalMessages(session.id)).toHaveLength(1)
+        expect(service.sweepImmediateQueuedOnSessionEnd(session.id, Date.now())).toBeNull()
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+    })
+
     it('mature scheduled row at session-end stays uninvoked and is emitted by the next mature scan', () => {
         // R4 race scenario A: CLI dies just after scheduled_at <= now but before
         // the next 5s mature-scan tick — the sweep must NOT touch the scheduled row.

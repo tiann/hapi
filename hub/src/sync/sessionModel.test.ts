@@ -2767,6 +2767,27 @@ describe('session model', () => {
         }
     })
 
+    it('waits for a fresh native ready signal when resuming a Hermes session', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('hermes-resume', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'hermes', hermesSessionId: 'native'
+            }, null, 'default')
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, { status: 'running' }, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionReady = async () => 'ended'
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({
+                type: 'error', code: 'resume_failed', message: expect.stringContaining('Hermes')
+            })
+        } finally { engine.stop() }
+    })
+
     it('reopens Pi in place only after native-ready, preserving its id and history', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)

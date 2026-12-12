@@ -283,6 +283,14 @@ export class MessageStore {
         return lookupQueuedMessage(this.db, sessionId, messageId)
     }
 
+    holdQueuedMessage(sessionId: string, messageId: string): void {
+        prepareCached(this.db, `
+            UPDATE messages SET delivery_state = 'held'
+            WHERE session_id = ? AND id = ? AND invoked_at IS NULL
+              AND delivery_state = 'queued' AND (scheduled_at IS NULL OR scheduled_at <= ?)
+        `).run(sessionId, messageId, Date.now())
+    }
+
     deleteQueuedMessageById(sessionId: string, messageId: string): boolean {
         return deleteQueuedMessageById(this.db, sessionId, messageId)
     }

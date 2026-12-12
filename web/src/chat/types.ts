@@ -187,6 +187,7 @@ export type NormalizedMessage = ({
 
 export type ToolPermission = {
     id: string
+    approvalOptions?: ('approved' | 'approved_for_session')[]
     status: 'pending' | 'approved' | 'denied' | 'canceled' | 'resolved'
     reason?: string
     mode?: string

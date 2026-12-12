@@ -173,7 +173,7 @@ describe('cli session handlers', () => {
         store.messages.markMessagesInvoked(session.id, ['consumed'], Date.now())
         store.messages.setMessagesDeliveryState(session.id, ['writing'], 'dispatching')
         store.messages.setMessagesDeliveryState(session.id, ['unknown'], 'indeterminate')
-        const cancel = (localIds: string[]) => socket.trigger('messages-cancelled-before-dispatch', { sid: session.id, localIds })
+        const cancel = (localIds: string[]) => socket.trigger('messages-not-dispatched', { sid: session.id, localIds, action: 'cancel' })
         socket.handshake.auth.sessionId = 'other'
         cancel(['later'])
         socket.handshake.auth.sessionId = session.id
@@ -184,6 +184,14 @@ describe('cli session handlers', () => {
             { type: 'message-cancelled', sessionId: session.id, messageId: due.id, localId: 'due' }
         ])
         expect(store.messages.getAllMessages(session.id).map(row => row.localId).sort()).toEqual(['consumed', 'future', 'later', 'unknown', 'writing'])
+        socket.trigger('messages-not-dispatched', {
+            sid: session.id, action: 'hold', localIds: ['later', 'future', 'consumed', 'writing', 'unknown']
+        })
+        expect(store.messages.lookupQueuedMessage(session.id, 'later').status).toBe('held')
+        expect(store.messages.lookupQueuedMessage(session.id, 'future').status).toBe('queued')
+        expect(store.messages.lookupQueuedMessage(session.id, 'consumed').status).toBe('invoked')
+        expect(store.messages.lookupQueuedMessage(session.id, 'unknown').status).toBe('indeterminate')
+        expect(store.messages.lookupQueuedMessage(session.id, 'writing').status).toBe('dispatching')
         store.close()
     })
     it('mirrors native queued edits/removal without overwriting or deleting a consumed row', () => {

@@ -329,6 +329,8 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                         exactToolNames: []
                     },
                     autoApproveOnce: true,
+                    strictApprovalOptions: true,
+                    abortPrompt: () => this.runAbortUnderBarrier(() => this.handleAbort()),
                     requiresUser: request => !request.options.some(option => option.kind === 'allow_once')
                 }
             )
@@ -467,6 +469,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
 
         await this.establishBackend({ respawn: false })
         if (this.shouldExit) return
+        session.client.emitSessionReady()
 
         const sendReady = () => {
             session.sendSessionEvent({ type: 'ready' })
@@ -527,6 +530,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     const targetModel = commandModel ?? (preference === null ? this.initialBackendModel : preference)
                     if (targetModel && targetModel !== this.currentBackendModel) {
                         operation = 'model switch'
+                        dispatchStarted = Boolean(commandModel)
                         batch.mode.model = await this.applyModelSwitch(
                             this.backend, this.acpSessionId, targetModel, this.currentBackendModel, batch.mode.modelRevision
                         )
@@ -545,7 +549,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     continue
                 }
 
-                if (!canSend()) continue
+                if (!canSend() && !dispatchStarted) continue
                 retryDelayMs = 0
                 const backend = this.backend
                 const acpSessionId = this.acpSessionId
@@ -558,7 +562,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     }
                     settled = true
                     session.queue.commitBatch(batch)
-                    if (session.queue.size() === 0) sendReady()
+                    if (session.queue.size() === 0 && !this.shouldExit) sendReady()
                     continue
                 }
 
@@ -576,11 +580,8 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 )
                 if (!canSend()) continue
                 if (!promptContent.some(part => part.type !== 'text' || part.text.trim())) {
-                    for (const item of batch.items) {
-                        if (!item.localId) continue
-                        session.queue.unshiftIsolated(item.message, batch.mode, item.localId)
-                        session.queue.takeByLocalId(item.localId)
-                    }
+                    session.queue.releaseBatch(batch)
+                    session.client.emitMessagesNotDispatched(batch.items.flatMap(item => item.localId ? [item.localId] : []), 'hold')
                     settled = true
                     session.sendSessionEvent({
                         type: 'error',
@@ -642,7 +643,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                         session.queue.releaseBatch(batch)
                         if (!this.shouldExit) {
                             const localIds = batch.items.flatMap(item => item.localId ? [item.localId] : [])
-                            if (waitSignal.aborted && !dispatchStarted) session.client.emitMessagesCancelledBeforeDispatch(localIds)
+                            if (waitSignal.aborted && !dispatchStarted) session.client.emitMessagesNotDispatched(localIds, 'cancel')
                             else session.client.emitSteerIndeterminate(localIds)
                         }
                     }

@@ -41,6 +41,7 @@ export function getPermissions(agentState: AgentState | null | undefined): Map<s
                 permission: {
                     id,
                     status: 'pending',
+                    ...(request.approvalOptions ? { approvalOptions: request.approvalOptions } : {}),
                     createdAt: request.createdAt ?? null
                 }
             })
