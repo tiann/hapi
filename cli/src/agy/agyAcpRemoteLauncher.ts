@@ -269,7 +269,7 @@ function promptTextForEcho(prompt: PromptContent[]): string {
         .join(' ');
 }
 
-type AgyPromptRequest = { answered?: boolean; interruptedBy?: () => ((flush: () => void) => void) | undefined };
+type AgyPromptRequest = { answered?: boolean; failed?: boolean; interruptedBy?: () => ((flush: () => void) => void) | undefined };
 
 type AgyTurn = {
     modeHash: string;
@@ -1846,6 +1846,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     },
                     onAnswerBoundary: (succeeded, stopReason) => {
                         request.answered = true;
+                        if (!succeeded) request.failed = true;
                         // Same evidence rule as the main prompt's boundary:
                         // placement follows only an `end_turn` answer.
                         return succeeded && stopReason === 'end_turn' ? request.interruptedBy?.() : undefined;
@@ -1898,7 +1899,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const promptEchoPartial = !turn.promptEcho.done && !!turn.promptEcho.echo;
         if (interrupted && !interrupted.answered && turn.unechoedSteers.length === 0 && !promptEchoPartial) {
             interrupted.interruptedBy = () => request.answered ? undefined : (flush) => {
-                if (!written || resolved || turn.unechoedSteers.length !== 1
+                if (!written || resolved || request.failed || turn.unechoedSteers.length !== 1
                     || (!turn.promptEcho.done && turn.promptEcho.echo)
                     || this.turn !== turn || turn.aborted || this.backendLost) return;
                 flush();

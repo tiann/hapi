@@ -3963,7 +3963,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
                 else if (request.method === 'session/new') send(answer(request.id, { sessionId: 'agy-conv-1' }));
                 else if (request.method !== 'session/prompt') send(answer(request.id, {}));
                 else if (++prompts === 1) { mainId = request.id; send(user(request.params.prompt[0].text)); }
-                else if (prompts === 2) { steerA = request.id; send(answer(mainId)); send(reject(steerA)); }
+                else if (prompts === 2) { steerA = request.id; send(answer(mainId), reject(steerA)); }
             });
         `;
         const backend = new AcpSdkBackend({
@@ -3976,6 +3976,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
 
             const steer = (client.rpcHandlerManager.handlers as Map<string, (...args: unknown[]) => unknown>).get(RPC_METHODS.SteerQueuedMessage)!;
+            const activeTurn = (launcher as any).turn;
             queue.push('steer A', REVIEW, 'steer-a');
             expect(await steer({ localId: 'steer-a' })).toEqual({ steered: true });
 
@@ -3984,6 +3985,8 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
                 const open = turn?.openRequest;
                 expect(!open || open.answered !== true).toBe(true);
             });
+            await vi.waitFor(() => expect((launcher as any).turn).not.toBe(activeTurn));
+            expect(client.emitAgySteerPlacement).not.toHaveBeenCalled();
         } finally {
             queue.close();
             await session.kill();
