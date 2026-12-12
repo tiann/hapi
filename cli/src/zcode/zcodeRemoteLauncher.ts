@@ -473,6 +473,20 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
                         .map((item) => item.localId)
                         .filter((id): id is string => typeof id === 'string' && id.length > 0);
                     backend.noteBoundarySend(localIds);
+                    // C14: mark each own-turn user prompt as a fork/rewind
+                    // boundary (conversationHistoryPoints) so the web thread
+                    // renders fork/rewind actions on it. Desktop-surface turns
+                    // arrive without a hub localId (native position fidelity)
+                    // and are not point-marked.
+                    if (localIds.length > 0) {
+                        session.client.updateMetadata((metadata) => ({
+                            ...metadata,
+                            conversationHistoryPoints: {
+                                ...metadata?.conversationHistoryPoints,
+                                ...Object.fromEntries(localIds.map((id) => [id, true as const])),
+                            },
+                        }));
+                    }
                     await backend.prompt(zcodeSessionId, promptContent, (message: AgentMessage) => {
                         this.handleAgentMessage(message);
                     });
@@ -1155,6 +1169,8 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         if (!backend || !sessionId) return;
         try {
             const usage = await backend.getUsage(sessionId);
+            // shortcut: temp C9 diagnostic — settle the real session/usage shape, drop after verify
+            logger.info(`[zcode-remote] getUsage(${sessionId.slice(0, 16)}) => ${JSON.stringify(usage)}`);
             if (typeof usage.totalTokens === 'number' && usage.totalTokens > 0) {
                 this.messageBuffer.addMessage(
                     `[USAGE] ${usage.totalTokens} tokens total · ${usage.modelRequestCount ?? 0} model request(s)`,

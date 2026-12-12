@@ -483,6 +483,25 @@ describe('zcodeRemoteLauncher fork/compact/usage', () => {
         }
     })
 
+    it('publishes conversation-history capabilities and marks own-turn fork points (C14)', async () => {
+        const { client, stop } = await startTurn()
+        try {
+            // capabilities published at launch — the web thread renders fork/rewind
+            // actions on user messages (UserMessage.hasNativePoint + resolveAssistantForkPoints).
+            expect(
+                (client.getMetadata().capabilities as Record<string, unknown> | undefined)
+                    ?.conversationHistory,
+            ).toEqual({ forkCurrent: true, forkAtMessage: true, rewindToMessage: true })
+            // own-turn batch localId ('first') marked as a fork boundary at dispatch.
+            expect(
+                (client.getMetadata().conversationHistoryPoints as Record<string, true> | undefined)
+                    ?.['first'],
+            ).toBe(true)
+        } finally {
+            await stop()
+        }
+    })
+
     it('notes boundary localIds per prompt and syncs after the turn', async () => {
         const { stop } = await startTurn()
         try {
