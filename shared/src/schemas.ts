@@ -255,6 +255,11 @@ export const MetadataSchema = z.object({
     agyProtocol: z.literal('acp').optional(),
     cursorSessionId: z.string().optional(),
     cursorSessionProtocol: z.enum(['acp', 'stream-json']).optional(),
+    // Written with the rebound cursorSessionId; the Hub re-applies this cut if the rewind reply is lost.
+    cursorRewind: z.object({
+        truncateFromLocalId: z.string().min(1),
+        discardedThroughSeq: z.number().int().nonnegative().optional()
+    }).optional().catch(undefined),
     // Drives the web `CursorMigrationBanner`:
     //   'in_progress' = legacy-to-ACP transplant currently running; banner shows spinner + "Upgrading..."
     //   'ambiguous'   = migrator refused to transplant (ambiguous source drawer OR size mismatch);
