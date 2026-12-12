@@ -96,6 +96,14 @@ private val EDIT_TOOLS = setOf("Edit", "MultiEdit", "Write", "NotebookEdit")
 private val HIDE_ALLOW_FOR_SESSION = EDIT_TOOLS +
     setOf("exit_plan_mode", "ExitPlanMode", "CursorCreatePlan")
 
+internal class PermissionActionOptions(flavor: String?, toolName: String, approvals: List<String>?) {
+    private val codex = isCodexUx(flavor, toolName)
+    val abort = codex || approvals != null
+    val canAllow = approvals?.contains("approved") != false
+    val canAllowForSession = approvals?.contains("approved_for_session") ?: (codex || toolName !in HIDE_ALLOW_FOR_SESSION)
+    val canAllowAllEdits = flavor == "claude" && toolName in EDIT_TOOLS
+}
+
 @Composable
 private fun PermissionActionsRow(
     tool: ChatToolCall,
@@ -110,9 +118,7 @@ private fun PermissionActionsRow(
         return
     }
     val resolving = override == PermissionRowOverride.Resolving
-    val codex = isCodexUx(flavor, tool.name)
-    val canAllowForSession = !codex && tool.name !in HIDE_ALLOW_FOR_SESSION
-    val canAllowAllEdits = flavor == "claude" && tool.name in EDIT_TOOLS
+    val options = PermissionActionOptions(flavor, tool.name, tool.permission?.approvalOptions)
     var overflowOpen by remember { mutableStateOf(false) }
 
     // The status line above owns the in-flight spinner; buttons only disable,
@@ -124,24 +130,26 @@ private fun PermissionActionsRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChatActionButton(
-            onClick = { onAction(requestId, PermissionAction.Allow) },
-            enabled = !resolving,
-            prominence = ChatActionProminence.Primary,
-            modifier = Modifier.weight(1f),
-        ) {
-            Text(stringResource(R.string.chat_perm_allow))
+        if (options.canAllow) {
+            ChatActionButton(
+                onClick = { onAction(requestId, PermissionAction.Allow) },
+                enabled = !resolving,
+                prominence = ChatActionProminence.Primary,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.chat_perm_allow))
+            }
         }
         ChatActionButton(
             onClick = {
-                onAction(requestId, if (codex) PermissionAction.Abort else PermissionAction.Deny)
+                onAction(requestId, if (options.abort) PermissionAction.Abort else PermissionAction.Deny)
             },
             enabled = !resolving,
             modifier = Modifier.weight(1f),
         ) {
-            Text(stringResource(if (codex) R.string.chat_perm_abort else R.string.chat_perm_deny))
+            Text(stringResource(if (options.abort) R.string.chat_perm_abort else R.string.chat_perm_deny))
         }
-        if (codex || canAllowForSession || canAllowAllEdits) {
+        if (options.canAllowForSession || options.canAllowAllEdits) {
             Box {
                 IconButton(onClick = { overflowOpen = true }, enabled = !resolving) {
                     Icon(
@@ -151,7 +159,7 @@ private fun PermissionActionsRow(
                     )
                 }
                 DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
-                    if (codex || canAllowForSession) {
+                    if (options.canAllowForSession) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_perm_allow_for_session)) },
                             onClick = {
@@ -160,7 +168,7 @@ private fun PermissionActionsRow(
                             },
                         )
                     }
-                    if (canAllowAllEdits) {
+                    if (options.canAllowAllEdits) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_perm_allow_all_edits)) },
                             onClick = {

@@ -2785,6 +2785,36 @@ describe('session model', () => {
             expect(await engine.reopenSession(session.id, 'default')).toMatchObject({
                 type: 'error', code: 'resume_failed', message: expect.stringContaining('Hermes')
             })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            ;(engine as any).waitForSessionReady = async () => 'timeout'
+            const stops: string[] = []
+            ;(engine as any).rpcGateway.stopRunnerSession = async (_machineId: string, id: string) => {
+                stops.push(id)
+                return 'still_alive'
+            }
+            expect(await engine.resumeSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            expect(await engine.resumeSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            expect(stops).toEqual([session.id])
+            engine.handleSessionReady({ sid: session.id, time: Date.now() })
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({ type: 'success', resumed: false })
+        } finally { engine.stop() }
+    })
+
+    it('keeps Hermes prompts with a lost consumption ACK out of replay while preserving unsent input', () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('hermes-ack', {
+                path: '/tmp/project', host: 'localhost', flavor: 'hermes'
+            }, null, 'default')
+            for (const localId of ['sent', 'waiting']) {
+                store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: localId } }, localId)
+            }
+            expect(store.recordSteerDeliveryState(session.id, ['sent'], 'dispatching', 'default')).toBe(true)
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            expect(store.messages.lookupQueuedMessage(session.id, 'sent').status).toBe('indeterminate')
+            expect(store.messages.getImmediateQueuedLocalMessages(session.id).map(row => row.localId)).toEqual(['waiting'])
         } finally { engine.stop() }
     })
 

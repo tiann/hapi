@@ -122,6 +122,8 @@ function createFakeSession(opts: {
         client: {
             sessionId: 'hapi-session-1',
             emitSessionReady: vi.fn(),
+            onReconnect: vi.fn(),
+            setSteerDeliveryState: vi.fn(async (_ids: string[], _state: string) => true),
             emitMessagesNotDispatched: vi.fn(),
             emitSteerIndeterminate: vi.fn(),
             rpcHandlerManager: {
@@ -279,6 +281,9 @@ describe('HermesRemoteLauncher', () => {
             session.queue.push('queued', { permissionMode: 'yolo' }, 'queued')
             await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['queued']))
             expect(sentModes).toEqual([['hermes-new-1', 'default']])
+            expect(session.client.setSteerDeliveryState.mock.calls).toEqual([
+                [['queued'], 'dispatching'], [['queued'], 'queued'], [['queued'], 'dispatching']
+            ])
             expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
         } finally {
             await session.kill()
@@ -425,7 +430,7 @@ describe('HermesRemoteLauncher', () => {
             backend.setModel.mockReturnValueOnce(switching.promise)
             session.queue.pushIsolated('/model new', { permissionMode: 'default', modelRevision: 1 }, 'switch')
             await vi.waitFor(() => expect(backend.setModel).toHaveBeenCalledOnce())
-            await session.getRpcHandler(RPC_METHODS.Abort)!()
+            const stopping = session.getRpcHandler(RPC_METHODS.Abort)!()
             if (result === 'confirmed') {
                 switching.resolve()
                 await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['switch']))
@@ -435,6 +440,7 @@ describe('HermesRemoteLauncher', () => {
                 await vi.waitFor(() => expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['switch']))
                 expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
             }
+            await stopping
             expect(session.client.emitMessagesNotDispatched).not.toHaveBeenCalled()
             expect(backend.prompt).not.toHaveBeenCalled()
         } finally {
@@ -455,8 +461,9 @@ describe('HermesRemoteLauncher', () => {
             session.queue.push('stop me', { permissionMode: 'default', model: 'new' }, 'stopped')
             await vi.waitFor(() => expect(backend.setModel).toHaveBeenCalledOnce())
             session.queue.push('later', { permissionMode: 'default', model: 'new' }, 'later')
-            await session.getRpcHandler(RPC_METHODS.Abort)!()
+            const stopping = session.getRpcHandler(RPC_METHODS.Abort)!()
             switching.resolve()
+            await stopping
             await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalled())
             expect(backend.prompt.mock.calls.map(call => call[1])).toEqual([[{ type: 'text', text: 'later' }]])
             expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['stopped'], 'cancel')
@@ -505,6 +512,60 @@ describe('HermesRemoteLauncher', () => {
             drain.resolve()
             dispatch.resolve()
             response.resolve({ stopReason: 'end_turn' })
+            await session.kill()
+            await running
+        }
+    })
+
+    it.each([true, false])('requires a durable Hub acknowledgement before prompting Hermes (ack=%s)', async accepted => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        const acknowledgement = Promise.withResolvers<boolean>()
+        try {
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+            const backend = backendMockState.instances[0]
+            session.client.setSteerDeliveryState.mockReturnValueOnce(acknowledgement.promise)
+            session.queue.push('write once', { permissionMode: 'default' }, 'writing')
+            await vi.waitFor(() => expect(session.client.setSteerDeliveryState).toHaveBeenCalledWith(['writing'], 'dispatching'))
+            expect(backend.prompt).not.toHaveBeenCalled()
+            acknowledgement.resolve(accepted)
+            if (accepted) {
+                await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['writing']))
+                expect(backend.prompt).toHaveBeenCalledOnce()
+            } else {
+                await vi.waitFor(() => expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['writing']))
+                expect(backend.prompt).not.toHaveBeenCalled()
+                expect(session.queue.onBatchConsumed).not.toHaveBeenCalled()
+            }
+        } finally {
+            acknowledgement.resolve(false)
+            await session.kill()
+            await running
+        }
+    })
+
+    it.each(['setMode', 'setModel'] as const)('recovers a stalled %s on Stop before sending the next turn', async operation => {
+        const session = createFakeSession()
+        const running = new HermesRemoteLauncher(session as unknown as HermesSession).launch()
+        const switching = Promise.withResolvers<void>()
+        try {
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledOnce())
+            const backend = backendMockState.instances[0]
+            backend[operation].mockReturnValueOnce(switching.promise)
+            backend.disconnect.mockImplementationOnce(async () => {
+                backend.markDead()
+                switching.reject(new Error('disconnected'))
+            })
+            session.queue.push('stop', { permissionMode: 'default', model: 'new' }, 'stopped')
+            await vi.waitFor(() => expect(backend[operation]).toHaveBeenCalledOnce())
+            session.queue.push('later', { permissionMode: 'default' }, 'later')
+            await session.getRpcHandler(RPC_METHODS.Abort)!()
+            expect(backend.disconnect).toHaveBeenCalledOnce()
+            await vi.waitFor(() => expect(session.queue.onBatchConsumed).toHaveBeenCalledWith(['later']))
+            expect(session.client.emitMessagesNotDispatched).toHaveBeenCalledWith(['stopped'], 'cancel')
+            expect(backendMockState.instances[1].loadSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'hermes-new-1' }), expect.anything())
+        } finally {
+            switching.resolve()
             await session.kill()
             await running
         }

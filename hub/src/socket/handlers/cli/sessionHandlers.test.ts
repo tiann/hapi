@@ -153,6 +153,27 @@ describe('cli session handlers', () => {
         expect(store.messages.getAllMessages(session.id)[0]).toMatchObject({ localId: 'pending', invokedAt: null })
         store.close()
     })
+    it('claims a complete queued Hermes batch only once before delivery', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('batch', { flavor: 'hermes' }, null, 'default')
+        const socket = Object.assign(new FakeSocket(), { handshake: { auth: { sessionId: session.id } } })
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {}
+        })
+        const claim = (localIds: string[], ok: boolean) => {
+            const ack = mock(() => {})
+            socket.trigger('messages-steer-state', { sid: session.id, localIds, state: 'dispatching' }, ack)
+            expect(ack).toHaveBeenCalledWith({ ok })
+        }
+        for (const localId of ['first', 'next']) store.messages.addMessage(session.id, { text: localId }, localId)
+        claim(['first'], true)
+        claim(['first', 'next'], false)
+        store.messages.markMessagesIndeterminate(session.id, ['first'])
+        claim(['first'], false)
+        expect(store.messages.lookupQueuedMessage(session.id, 'next').status).toBe('queued')
+        store.close()
+    })
+
     it('removes only confirmed unsent rows on their own session socket', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('stopped', { flavor: 'hermes' }, null, 'default')

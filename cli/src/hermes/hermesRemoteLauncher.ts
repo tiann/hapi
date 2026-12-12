@@ -63,6 +63,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     private currentBackendPermissionMode: HermesPermissionMode | null = null
     private activePermissionMode: HermesPermissionMode | null = null
     private permissionChange?: Promise<void>
+    private pendingSwitch?: Promise<void>
     private abortGeneration = 0
 
     constructor(
@@ -377,7 +378,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         revision = 0
     ): Promise<string | null> {
         try {
-            await backend.setModel(acpSessionId, targetModel, { flavor: 'hermes' })
+            await this.trackSwitch(backend.setModel(acpSessionId, targetModel, { flavor: 'hermes' }))
             this.currentBackendModel = targetModel
             return targetModel
         } catch (error) {
@@ -470,6 +471,9 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         await this.establishBackend({ respawn: false })
         if (this.shouldExit) return
         session.client.emitSessionReady()
+        session.client.onReconnect(() => {
+            if (!this.shouldExit) session.client.emitSessionReady()
+        })
 
         const sendReady = () => {
             session.sendSessionEvent({ type: 'ready' })
@@ -501,7 +505,9 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             const canSend = () => !this.shouldExit && !waitSignal.aborted && generationAtDequeue === this.abortGeneration
             let retry = false
             let dispatchStarted = false
+            let reserved = false
             let settled = false
+            const localIds = batch.items.flatMap(item => item.localId ? [item.localId] : [])
             const commandModel = batch.isolate && !batch.mode.imageAttachments?.length
                 ? /^\/model[ \t]+(.+)$/i.exec(batch.message.trim())?.[1]?.trim()
                 : undefined
@@ -520,7 +526,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     if (mode !== this.currentBackendPermissionMode) {
                         operation = `switch to ${mode}`
                         this.currentBackendPermissionMode = null
-                        await this.backend.setMode(this.acpSessionId, hermesAcpModeForPermission(mode))
+                        await this.trackSwitch(this.backend.setMode(this.acpSessionId, hermesAcpModeForPermission(mode)))
                         this.currentBackendPermissionMode = mode
                     }
                     if (!canSend()) continue
@@ -581,13 +587,24 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 if (!canSend()) continue
                 if (!promptContent.some(part => part.type !== 'text' || part.text.trim())) {
                     session.queue.releaseBatch(batch)
-                    session.client.emitMessagesNotDispatched(batch.items.flatMap(item => item.localId ? [item.localId] : []), 'hold')
+                    session.client.emitMessagesNotDispatched(localIds, 'hold')
                     settled = true
                     session.sendSessionEvent({
                         type: 'error',
                         message: 'No image could be attached. Nothing was sent. Edit the queued message to replace or remove the image.'
                     })
                     continue
+                }
+                if (localIds.length > 0) {
+                    reserved = await session.client.setSteerDeliveryState(localIds, 'dispatching')
+                    if (!reserved) {
+                        session.sendSessionEvent({
+                            type: 'error',
+                            message: 'Hub could not confirm delivery state. Nothing was sent to Hermes. Check the queued message before retrying.'
+                        })
+                        continue
+                    }
+                    if (!canSend()) continue
                 }
                 session.onThinkingChange(true)
 
@@ -637,12 +654,14 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 }
             } finally {
                 if (!settled) {
-                    if (retry && canSend() && !session.queue.isClosed()) {
+                    if (reserved && !dispatchStarted && !await session.client.setSteerDeliveryState(localIds, 'queued')) {
+                        session.queue.releaseBatch(batch)
+                        session.client.emitSteerIndeterminate(localIds)
+                    } else if (retry && canSend() && !session.queue.isClosed()) {
                         session.queue.unshiftBatch(batch)
                     } else {
                         session.queue.releaseBatch(batch)
                         if (!this.shouldExit) {
-                            const localIds = batch.items.flatMap(item => item.localId ? [item.localId] : [])
                             if (waitSignal.aborted && !dispatchStarted) session.client.emitMessagesNotDispatched(localIds, 'cancel')
                             else session.client.emitSteerIndeterminate(localIds)
                         }
@@ -674,8 +693,18 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         await this.disconnectPromise
     }
 
+    private async trackSwitch(request: Promise<void>): Promise<void> {
+        this.pendingSwitch = request
+        try {
+            return await request
+        } finally {
+            this.pendingSwitch = undefined
+        }
+    }
+
     private async handleAbort(isTerminal = false, disconnect = false): Promise<void> {
         const backend = this.backend
+        const pendingSwitch = this.pendingSwitch
         const active = this.activePermissionMode !== null
         this.abortGeneration++
         this.activePermissionMode = null
@@ -692,9 +721,9 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         }
         await this.permissionHandler?.cancelAll(isTerminal ? 'Session terminated' : 'Aborted by user')
         if (!isTerminal && !this.shouldExit) {
-            if (backend && (active || disconnect)) {
+            if (backend && (active || pendingSwitch || disconnect)) {
                 const stopped = !disconnect && await Promise.race([
-                    backend.waitForResponseComplete().then(() => true),
+                    (pendingSwitch ?? backend.waitForResponseComplete()).then(() => true, () => true),
                     delay(1500, false, { ref: false })
                 ])
                 if (!stopped && this.backend === backend) await this.disconnectBackend()
@@ -709,6 +738,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
 
     protected async cleanup(): Promise<void> {
         this.abortController.abort()
+        this.session.client.onReconnect(null)
         for (const resolve of this.availableCommandsWaiters.splice(0)) {
             resolve()
         }

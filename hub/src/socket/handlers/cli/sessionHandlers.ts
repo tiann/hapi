@@ -602,6 +602,17 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
         try {
+            if ((sessionAccess.value.metadata as Metadata | null)?.flavor === 'hermes') {
+                const expected = data.state === 'dispatching' ? 'queued' : 'dispatching'
+                const now = Date.now()
+                if (socket.handshake.auth.sessionId !== data.sid || localIds.some(localId => {
+                    const row = store.messages.lookupQueuedMessage(data.sid, localId)
+                    return row.status !== expected || row.localId !== localId || (row.scheduledAt !== null && row.scheduledAt > now)
+                })) {
+                    reply({ ok: false })
+                    return
+                }
+            }
             const ok = store.recordSteerDeliveryState(
                 data.sid,
                 localIds,

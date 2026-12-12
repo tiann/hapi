@@ -45,7 +45,9 @@ struct PermissionApprovalView: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             if override != .alreadyHandled {
                 PermissionActionsRow(
-                    options: PermissionActionOptions(flavor: interactions.flavor, toolName: tool.name),
+                    options: PermissionActionOptions(
+                        flavor: interactions.flavor, toolName: tool.name, approvals: tool.permission?.approvalOptions
+                    ),
                     requestId: requestId,
                     resolving: override == .resolving
                 ) { action in
@@ -97,15 +99,17 @@ struct PermissionApprovalView: View {
 /// UI projection of the existing flavor/tool gates, not a new permission policy.
 struct PermissionActionOptions: Equatable {
     let denyAction: PermissionAction
+    let canAllow: Bool
     let canAllowForSession: Bool
     let canAllowAllEdits: Bool
 
     var hasMore: Bool { canAllowForSession || canAllowAllEdits }
 
-    init(flavor: String?, toolName: String) {
+    init(flavor: String?, toolName: String, approvals: [String]? = nil) {
         let codex = isCodexPermissionUX(flavor: flavor, toolName: toolName)
-        denyAction = codex ? .abort : .deny
-        canAllowForSession = codex || !PermissionGates.hideAllowForSession.contains(toolName)
+        denyAction = codex || approvals != nil ? .abort : .deny
+        canAllow = approvals?.contains("approved") ?? true
+        canAllowForSession = approvals?.contains("approved_for_session") ?? (codex || !PermissionGates.hideAllowForSession.contains(toolName))
         canAllowAllEdits = flavor == "claude" && PermissionGates.editTools.contains(toolName)
     }
 }
@@ -134,14 +138,16 @@ struct PermissionActionsRow: View {
 
     @ViewBuilder
     private func buttons(horizontal: Bool) -> some View {
-        Button {
-            HapiHaptics.success()
-            submit(.allow)
-        } label: {
-            Text("Allow").fixedSize(horizontal: horizontal, vertical: true)
+        if options.canAllow {
+            Button {
+                HapiHaptics.success()
+                submit(.allow)
+            } label: {
+                Text("Allow").fixedSize(horizontal: horizontal, vertical: true)
+            }
+            .buttonStyle(ChatActionButtonStyle(emphasis: .primary))
+            .accessibilityIdentifier("permission-allow-\(requestId)")
         }
-        .buttonStyle(ChatActionButtonStyle(emphasis: .primary))
-        .accessibilityIdentifier("permission-allow-\(requestId)")
 
         Button {
             HapiHaptics.warning()

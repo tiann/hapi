@@ -148,6 +148,23 @@ final class PermissionActionPresentationTests: XCTestCase {
         }
     }
 
+    func testHermesCardsShowOnlyOfferedApprovals() throws {
+        func options(_ approvals: String) throws -> PermissionActionOptions {
+            let json = #"{"requests":{"req":{"tool":"Bash","toolCallId":"call","approvalOptions":\#(approvals)}}}"#
+            let state = try JSONDecoder().decode(AgentState.self, from: Data(json.utf8))
+            let entry = try XCTUnwrap(getPermissions(state)["call"])
+            return PermissionActionOptions(flavor: "hermes", toolName: entry.toolName, approvals: entry.permission.approvalOptions)
+        }
+        let once = try options(#"["approved"]"#)
+        XCTAssertTrue(once.canAllow)
+        XCTAssertFalse(once.canAllowForSession)
+        XCTAssertEqual(once.denyAction, .abort)
+        let session = try options(#"["approved_for_session"]"#)
+        XCTAssertFalse(session.canAllow)
+        XCTAssertTrue(session.canAllowForSession)
+        XCTAssertFalse(try options("[]").canAllow)
+    }
+
     func testFlavorAndToolGatesRetainTheirExistingPermissionSemantics() {
         for (flavor, tool, deny, session, edits) in [
             ("claude", "Bash", PermissionAction.deny, true, false),

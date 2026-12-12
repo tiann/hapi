@@ -1159,7 +1159,7 @@ export class SyncEngine {
 
     private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
         const current = after?.metadata
-        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude')
+        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude' && before?.flavor !== 'hermes')
             || current?.flavor !== before.flavor) return
         // Steer admission closes before an existing request finishes draining.
         // Only replacement of the owning worker ends its confirmation lease.
@@ -1172,7 +1172,7 @@ export class SyncEngine {
     private markSteerDispatchesUncertain(session: Session | undefined): void {
         // These launchers own confirmation through a single worker. Shared-client
         // runtimes have separate delivery ownership and are not fenced here.
-        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude') return
+        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude' && session?.metadata?.flavor !== 'hermes') return
         const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
         if (localIds.length > 0) {
             this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
@@ -5702,6 +5702,9 @@ export class SyncEngine {
             initialSession = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? initialSession
         }
         if (initialSession.active) {
+            if (initialSession.metadata?.flavor === 'hermes' && !this.sessionReadyIds.has(access.sessionId)) {
+                return { type: 'error', message: 'Hermes startup is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
+            }
             return { type: 'success', sessionId: access.sessionId }
         }
 
@@ -5971,7 +5974,7 @@ export class SyncEngine {
             if (needsReadyBeforeSuccess) {
                 const readyResult = await this.waitForSessionReady(spawnResult.sessionId)
                 if (readyResult !== 'ready') {
-                    if (resumedStartingMode === 'pty' && readyResult === 'timeout') {
+                    if ((resumedStartingMode === 'pty' || flavor === 'hermes') && readyResult === 'timeout') {
                         let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
                         try {
                             status = await this.rpcGateway.stopRunnerSession(
@@ -5992,6 +5995,9 @@ export class SyncEngine {
                             inactive = await this.waitForSessionInactive(spawnResult.sessionId)
                         }
                         if (!inactive) {
+                            if (flavor === 'hermes') {
+                                return { type: 'error', message: 'Hermes resume timed out and the child is still active', code: 'resume_failed', rollbackSafe: false }
+                            }
                             this.ptyResumeQuarantinedIds.add(access.sessionId)
                             try {
                                 const existingAttempt = this.sessionCache.getSession(access.sessionId)
@@ -6183,7 +6189,7 @@ export class SyncEngine {
         }
 
         let session = access.session
-        if (session.metadata?.codexResumePending) {
+        if (session.metadata?.codexResumePending || (session.active && session.metadata?.flavor === 'hermes' && !this.sessionReadyIds.has(session.id))) {
             const result = await this.resumeSessionUnlocked(sessionId, namespace)
             return result.type === 'error' ? result : { type: 'success', sessionId: result.sessionId, resumed: true }
         }
