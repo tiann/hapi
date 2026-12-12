@@ -811,11 +811,16 @@ struct ChatInteractorTests {
     }
 
     @Test func hermesOffersRetryOnlyAfterLiveDeliveryBecomesUnknown() async throws {
-        let harness = try await ChatInteractionHarness(detail: chatDetail(flavor: "hermes", thinking: true))
+        let harness = try await ChatInteractionHarness(detail: chatDetail(flavor: "hermes", thinking: true), activate: false)
         let window = await harness.window()
         await window.ingestSSEMessages([WindowMessage(wire: queuedServerRow(id: "srv-1", localId: "l-1", text: "hello"))])
+        await harness.performer.gate("POST", pathSuffix: "/messages/queued-state")
+        harness.interactor.activate()
+        #expect(await eventually { await harness.performer.count("POST", pathSuffix: "/messages/queued-state") == 1 })
         let pending = #"{"type":"messages-indeterminate","sessionId":"sess-1","localIds":["l-1"],"dispatching":true}"#
         await window.onMessageEvent(try decodeSyncEvent(pending))
+        await harness.performer.openGates()
+        #expect(await harness.row(localId: "l-1")?.status == .dispatching)
         #expect(await eventually {
             harness.interactor.queuedRows.contains { !$0.indeterminate && !$0.canAct && !$0.canSteer }
         })
