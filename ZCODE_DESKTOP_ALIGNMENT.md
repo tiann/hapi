@@ -389,3 +389,17 @@ P1-P4 让内容跑通;§8 让壳长得像桌面。
 - **F5** Batch 4 cosmetic(§8.5)。
 - contextWindow=200000(projection)vs 模型真窗(qwen4-v100 strata max-context 1048576)——app-server 侧 model descriptor 配置,非 hapi 发射问题;桌面同源 projection。
 - 探针发送:PWA composer 合成 .click()/Enter 不一定触发 React handler → hub API `POST /api/sessions/:id/messages` {text}(requireActive)可靠。
+### 9.6 F3 桌面面 turn fork 点 — 实施 + E2E 终验(2026-12-12 12:3x-12:5x)
+
+**F3 — mirror 桌面 user 消息 fork 点**(commit 0ed9681):
+- 根因(§9.4):`emitWireMessage` user 分支**故意无 localId**(保 native 时序——localId-less 行 hub 用 payload createdAt 钉 invoked_at;localId 会 defer 到 consume ack=now 覆盖显示位置)→ web fork 查找 `conversationHistoryPoints[localId]` 无点 → 桌面 turn 无 fork/rewind 按钮。
+- fork 机制:web `UserMessage` 读 `custom.localId` → `hasNativePoint = conversationHistoryPoints[localId]===true`;fork/rewind RPC(`ForkConversation`/`PreviewForkBoundary`/`RewindConversation`)收 `messageLocalId` → `backend.findBoundaryMessageId(localId)`(boundaryIndex:hub localId→native messageId,own-turn 由 `noteBoundarySend`+`syncTurnBoundaries` 建)。
+- 修复:`emitWireMessage` user 分支改传 `localId = m.messageId`(native id)+ `backend.noteMirrorBoundary(messageId)`(boundaryIndex[messageId]=messageId,幂等 indexedMessageIds)+ `pendingMirrorPoints` 累积 → 合并写 conversationHistoryPoints(backfill 并入 launch updateMetadata;mirror loop 每批 `flushMirrorPoints`)。**web/RPC 零改动**(现有 localId 查找直接命中原生 messageId)。
+- 权衡:mirror 消息 invoked_at 改由 consume ack=now(不再 createdAt);但 mirror 按 native 序发射,显示位置保持。
+- steer test:mock backend 加 noteMirrorBoundary(harness.mirrorBoundaries);backfill+mirror sendUserMessage 断言带 messageId localId('m1'/'du1',负例 'cu1')+ mirrorBoundaries 断言。**33/33 ✓**。tsc 0 ✓。
+- **E2E** ✓:12:42 重启 runner(3113366,F1 stable tag 再次复用 3a978c6a)→ metadata conversationHistoryPoints **83 点**,键含原生 `msg_mxg…` messageId(桌面 user 消息)+ UUID own-turn localId;hub **81 条 local_id=msg_…** 的 user 消息(probe 2/3/4 + "继续全面对其")。fork/rewind 按钮在桌面 turn 解析。
+
+**余留 follow-up**:
+- **F6 重启重发射重复**(新发现):user 消息 "继续全面对其" 在 hub 出现 **3 副本**(seq 8072 NULL 原始 / 16273 NULL F1+F2 重启 / 26674 msg_ F3 重启)——`mirrorCursorMessageId` 纯内存不持久化(launcher:157)+ backfillCursor 跨 restart 未完全阻止重发射。每次 runner 重启重 pull user 消息 → PWA 显示重复。需查 backfillCursor findIndex / resume snapshot 语义 / mirror 去重跨实例。**预存问题(非 F3 独有)**。
+- **F4** C8 subagents 结构化(session/subagents → StatusPanel;free-ride 已工作,增强项)。
+- **F5** Batch 4 cosmetic(§8.5)。
