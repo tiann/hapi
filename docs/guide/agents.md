@@ -374,7 +374,7 @@ path to the server named by `HAPI_DSH_ACP_COMMAND`; on the default official CLI
 `--profile acp`.
 
 ```bash
-npm install -g @deepseek-ai/dsh@0.2.0-rc.2
+npm install -g @deepseek-ai/dsh@0.2.2-rc.5
 hapi dsh
 ```
 
@@ -398,8 +398,8 @@ hapi dsh
 DSH sessions are remote-only. With a persistent DSH ACP profile, HAPI stores the
 native DSH session id and restores model context with `session/resume` after a
 restart or archive. The resume call does not replay the transcript; HAPI's Hub
-message history remains the source for the chat UI. HAPI does not inject MCP
-servers. Model selection is available: the DSH composition's model catalog is
+message history remains the source for the chat UI. Model selection is
+available: the DSH composition's model catalog is
 exposed through the session RPC `ListDshModels` and applied per turn with ACP
 `session/set_config_option`. Effort pickers are not exposed because the
 official ACP contract leaves that surface to the DSH composition. Pending
@@ -408,14 +408,25 @@ the ACP composition owns the overall permission policy. A legacy or
 fresh-session-only server falls back to a new session and surfaces that outcome
 in the chat.
 
+With the stock DSH 0.2.2-rc.5 ACP profile, HAPI shows `ask_user_question`
+requests in the existing question card. The answer returns to the same turn;
+there is no response deadline while the turn and runner are live. Stop
+cancels the question instead of skipping it.
+
+This is enabled for the default command (including a config-only overlay) or
+when the official `dsh` executable is pinned with exactly `["--profile","acp"]`.
+HAPI adds a temporary `--patch` at launch; it does not change the installed
+profile. Set `HAPI_DSH_NATIVE_QUESTIONS=0` to disable it, or `1` to opt in with
+a custom DSH launcher that accepts `--patch` and provides the same
+user-questions capability. Other ACP launchers are unchanged by default.
+
 `*` Resume requires a DSH ACP server that implements `session/resume`.
 
 HAPI's `$` skill menu for DSH sessions reads the same skill roots DSH's own
 skill filesystem uses: `$DSH_HOME/skills` (`~/.dsh/skills` by default), the
 project's `.dsh/skills`, and the shared `~/.agents/skills` / `.agents/skills`
-directories. Since the ACP composition accepts no client-supplied MCP servers,
-HAPI's `skill_lookup` bridge is not available to DSH sessions; a skill named in
-the prompt is loaded by DSH through its own `skill` tool and catalog.
+directories. On DSH versions that support ACP MCP mounts, HAPI's `skill_lookup`
+bridge shares those roots. Interactive questions do not use that MCP bridge.
 
 ## Other agents
 

@@ -76,13 +76,29 @@ export function dshPermissionModeEnvOverlay(
 
 export function createDshBackend(
     env: NodeJS.ProcessEnv = process.env,
-    opts: { permissionMode?: string } = {}
+    opts: {
+        permissionMode?: string
+        /** Native ask-user bridge: appends the Cordis `--patch` overlay that
+         * mounts DSH's stock `ask_user_question` tool plus the loopback
+         * answerer, and passes the answerer's endpoint and token through the
+         * child env. */
+        questionBridge?: { patchPath: string; url: string; token: string }
+    } = {}
 ): AcpSdkBackend {
     const { command, args } = resolveDshAcpCommand(env)
     return new AcpSdkBackend({
         command,
-        args,
-        env: filterEnv({ ...env, ...dshPermissionModeEnvOverlay(opts.permissionMode, env) }),
+        // The official CLI collects `--patch` overlays in argv order, so the
+        // bridge's overlay composes after any config-pinned overlay.
+        args: opts.questionBridge ? [...args, '--patch', opts.questionBridge.patchPath] : args,
+        env: filterEnv({
+            ...env,
+            ...dshPermissionModeEnvOverlay(opts.permissionMode, env),
+            ...(opts.questionBridge ? {
+                HAPI_DSH_QUESTIONS_URL: opts.questionBridge.url,
+                HAPI_DSH_QUESTIONS_TOKEN: opts.questionBridge.token
+            } : {})
+        }),
         flavor: 'dsh'
     })
 }

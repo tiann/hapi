@@ -7,6 +7,7 @@ export type AskUserQuestionDraft = {
     otherSelectedByQuestion: boolean[]
     otherTextByQuestion: string[]
     fallbackText: string
+    skippedByQuestion?: boolean[]
 }
 
 type DraftsMap = Record<string, AskUserQuestionDraft>
@@ -29,6 +30,7 @@ function isDraft(value: unknown): value is AskUserQuestionDraft {
         && Array.isArray(draft.otherSelectedByQuestion)
         && Array.isArray(draft.otherTextByQuestion)
         && typeof draft.fallbackText === 'string'
+        && (draft.skippedByQuestion === undefined || (Array.isArray(draft.skippedByQuestion) && draft.skippedByQuestion.every(value => value === null || typeof value === 'boolean')))
 }
 
 function hydrate(): DraftsMap {
@@ -89,6 +91,7 @@ function isBlank(draft: AskUserQuestionDraft): boolean {
         && draft.fallbackText.trim().length === 0
         && draft.selectedByQuestion.every(selected => selected.length === 0)
         && draft.otherSelectedByQuestion.every(selected => !selected)
+        && !(draft.skippedByQuestion ?? []).some(Boolean)
         && draft.otherTextByQuestion.every(text => text.trim().length === 0)
 }
 

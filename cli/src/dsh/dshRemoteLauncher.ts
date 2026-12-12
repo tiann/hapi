@@ -1,4 +1,5 @@
 import React from 'react'
+import { randomUUID } from 'node:crypto'
 import { RPC_METHODS } from '@hapi/protocol'
 import { logger } from '@/ui/logger'
 import { convertAgentMessage } from '@/agent/messageConverter'
@@ -13,6 +14,8 @@ import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionH
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { createDshBackend } from './utils/dshBackend'
+import { shouldUseDshNativeQuestions, startDshQuestionBridge, type DshQuestionBridge } from './utils/dshQuestionBridge'
+import { dshQuestionOutcomeFromAnswer, formatDshQuestionHistory, type DshQuestionOutcome } from './utils/dshQuestionAnswers'
 import { buildDshPromptContent } from './utils/dshPromptContent'
 import type { DshSession } from './session'
 
@@ -76,6 +79,15 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     private respawnInProgress = false
     /** HAPI MCP bridge HTTP server; mounted into every (re)established session. */
     private happyServer: { stop: () => void } | null = null
+    /** Native ask-user bridge: loopback HTTP server plus the Cordis `--patch`
+     * overlay that mounts DSH's stock `ask_user_question` tool and its
+     * answerer into the official `--profile acp` child. Null when the gate
+     * keeps the session on a custom ACP adapter. */
+    private questionBridge: DshQuestionBridge | null = null
+    /** Per-backend bearer token for the question bridge: a respawned child
+     * gets a fresh token, so a dying process's answerer cannot ask through
+     * the replacement. */
+    private readonly questionTokens = new WeakMap<NonNullable<DshRemoteLauncher['backend']>, string>()
     /** ACP form of the hapi MCP bridge servers (name/command/args/env). */
     private acpMcpServers: McpServerStdio[] = []
 
@@ -158,13 +170,30 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             }
         })
 
-        // DSH 0.2.2 mounts client MCP servers at session/new (stdio absolute
-        // path, names ^[A-Za-z0-9_-]{1,32}$) — the old `mcpServers: []` sites
-        // pinned a stale claim that it rejected non-empty mounts. Bridge the
-        // hapi MCP tools exactly like the other ACP flavors; the bridge is
-        // built once and remounted by every (re)establishment. Peer-tools
-        // gating matches the other flavors: buildHapiMcpBridge drops
-        // list_peers from the auto-approved shortlist when disabled.
+        // This is separate from the MCP bridge: DSH's native tool waits for
+        // the question answerer without the MCP tool-call timeout.
+        if (shouldUseDshNativeQuestions(process.env)) {
+            try {
+                this.questionBridge = await startDshQuestionBridge({
+                    authorize: (token, sessionId) => !!this.questionBridge && !!this.backend && !!this.permissionHandler
+                        && !this.shouldExit && !this.abortController.signal.aborted
+                        && this.questionTokens.get(this.backend) === token
+                        && (sessionId === undefined || sessionId === this.acpSessionId),
+                    ask: (input, signal, toolCallId) => this.askNativeQuestion(input, signal, toolCallId)
+                })
+            } catch {
+                // Temp-file or listen errors may embed host paths; neither the
+                // Hub notice nor startup diagnostics should reveal them.
+                if (process.env.HAPI_DSH_NATIVE_QUESTIONS?.trim() === '1') {
+                    throw new Error('Failed to start the required native DSH question bridge (HAPI_DSH_NATIVE_QUESTIONS=1)')
+                }
+                logger.warn('[dsh-acp] Native question bridge failed to start; continuing without native questions')
+                this.session.sendSessionEvent({ type: 'message', message: 'Native DSH questions are unavailable in this session.' })
+            }
+        }
+
+        // DSH 0.2.2 mounts HAPI's other MCP tools when the ACP session is
+        // created or resumed. Reuse the bridge for replacement children.
         const { server: happyServer, mcpServers } = await buildHapiMcpBridge(this.session.client, {
             enableChangeTitle: false,
             skillLookup: { workingDirectory: this.session.path, flavor: 'dsh' }
@@ -653,7 +682,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * keeps the captured default and re-applies the LIVE user preference.
      */
     private async establishBackend(opts: { respawn: boolean }): Promise<void> {
-        const backend = createDshBackend(process.env, { permissionMode: this.opts.permissionMode })
+        const backend = this.createBackend(process.env)
         this.backend = backend
         this.acpSessionId = null
         backend.onStderrError((error) => {
@@ -784,9 +813,47 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // detector for that cancel, mirroring handleAbort.
                 onCancelIssued: () => {
                     this.cancelSinceEstablishment = true
-                }
+                },
+                formatNativeQuestionHistory: formatDshQuestionHistory
             }
         )
+    }
+
+    /** Create the dsh backend for an establishment, threading the question
+     * bridge's patch overlay and a per-backend token when the native ask
+     * path is active. The WeakMap keys on the exact backend object, so a
+     * respawn's answerer cannot authorize with the retired child's token. */
+    private createBackend(env: NodeJS.ProcessEnv): NonNullable<DshRemoteLauncher['backend']> {
+        const bridge = this.questionBridge
+        const token = bridge ? randomUUID() : null
+        const backend = createDshBackend(env, {
+            permissionMode: this.opts.permissionMode,
+            ...(bridge && token ? { questionBridge: { patchPath: bridge.patchPath, url: bridge.url, token } } : {})
+        })
+        if (token) this.questionTokens.set(backend, token)
+        return backend
+    }
+
+    /**
+     * Surface one native question on the shared AskUserQuestion card and
+     * wait for the human. The DSH-side answerer holds the HTTP request open,
+     * so its abort signal is the agent-side cancellation: when it fires the
+     * card is withdrawn through {@link AcpPermissionHandler.askUserUntilCancelled}
+     * — a disconnect is never answered as a skip or denial. The stock tool
+     * has already mapped its schema onto the card dialect's question items,
+     * so the questions are forwarded unchanged.
+     */
+    private async askNativeQuestion(
+        input: { questions: unknown[] }, signal: AbortSignal, toolCallId?: string
+    ): Promise<DshQuestionOutcome> {
+        const handler = this.permissionHandler
+        if (!handler) return { status: 'canceled' }
+        // The card's request ID is unique to this wait; toolCallId links it to
+        // the authored tool call without conflating retries or stale replies.
+        const answer = await handler.askUserUntilCancelled(
+            `askuser-${randomUUID()}`, 'AskUserQuestion', { ...input, hapiDshQuestionVersion: 1 }, signal, toolCallId
+        )
+        return dshQuestionOutcomeFromAnswer(input, answer)
     }
 
     /**
@@ -902,14 +969,23 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        const bridge = this.questionBridge
+        this.questionBridge = null
         this.clearAbortHandlers(this.session.client.rpcHandlerManager)
-        await this.permissionHandler?.cancelAll('Session ended')
-        this.permissionHandler = null
-        await this.backend?.disconnect()
-        this.backend = null
-        if (this.happyServer) {
-            this.happyServer.stop()
-            this.happyServer = null
+        try {
+            await this.permissionHandler?.cancelAll('Session ended', { keepNativeQuestions: !!bridge })
+        } finally {
+            this.permissionHandler = null
+            try {
+                await this.backend?.disconnect()
+            } finally {
+                this.backend = null
+                this.happyServer?.stop()
+                this.happyServer = null
+                // Let the child cancel its tool before closing the answerer's
+                // connection. Even failed setup needs to remove the overlay.
+                await bridge?.stop().catch(error => logger.debug('[dsh-acp] question bridge cleanup failed', error))
+            }
         }
     }
 
@@ -1108,7 +1184,12 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             if (this.backend && this.session.sessionId) {
                 await this.backend.cancelPrompt(this.session.sessionId)
             }
-            await this.permissionHandler?.cancelAll('User aborted')
+            // Keep native questions out of this teardown: session/cancel is
+            // a notification, so the DSH turn abort can land after this call.
+            // The DSH-side cancellation (which aborts the stock tool and
+            // closes its question request) retires the card through the
+            // bridge; a full session teardown still cancels any straggler.
+            await this.permissionHandler?.cancelAll('User aborted', { keepNativeQuestions: true })
         } finally {
             // A rejected cancel must not skip the terminal teardown's queue
             // reset: kill()/exit still owe the cleared rows. The dequeue

@@ -12,6 +12,20 @@ const transport = vi.hoisted(() => ({
 vi.mock('@/ui/logger', () => ({ logger: { debug: transport.debug } }))
 vi.mock('socket.io-client', () => ({
     io: () => {
+        const emitWithAck = async (event: string, payload: {
+            expectedVersion: number
+            agentState: unknown
+        }) => {
+            if (event === 'ping') return {}
+            expect(event).toBe('update-state')
+            expect(payload.expectedVersion).toBe(transport.version)
+            // Model the JSON boundary and successful versioned storage ACK.
+            const wire = JSON.parse(JSON.stringify(payload.agentState))
+            transport.snapshots.push(wire)
+            return JSON.parse(JSON.stringify({
+                result: 'success', version: ++transport.version, agentState: wire
+            }))
+        }
         const socket = {
             connected: true,
             on: () => socket,
@@ -19,20 +33,7 @@ vi.mock('socket.io-client', () => ({
             emit: () => socket,
             connect: () => socket,
             disconnect: () => socket,
-            timeout: () => ({ emitWithAck: async () => ({}) }),
-            emitWithAck: async (event: string, payload: {
-                expectedVersion: number
-                agentState: unknown
-            }) => {
-                expect(event).toBe('update-state')
-                expect(payload.expectedVersion).toBe(transport.version)
-                // Model the JSON boundary and successful versioned storage ACK.
-                const wire = JSON.parse(JSON.stringify(payload.agentState))
-                transport.snapshots.push(wire)
-                return JSON.parse(JSON.stringify({
-                    result: 'success', version: ++transport.version, agentState: wire
-                }))
-            }
+            timeout: () => ({ emitWithAck })
         }
         return Object.assign(socket, { volatile: socket })
     }

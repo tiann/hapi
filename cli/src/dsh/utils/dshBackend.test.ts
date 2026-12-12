@@ -106,4 +106,42 @@ describe('createDshBackend spawn configuration', () => {
         const options = (backend as unknown as { options: { env: Record<string, string | undefined> } }).options
         expect(options.env.DSH_PERMISSION_MODE).toBe('danger-full-access')
     })
+
+    it('appends the question bridge patch and threads its endpoint to the child', () => {
+        const backend = createDshBackend({}, {
+            permissionMode: 'read-only',
+            questionBridge: { patchPath: '/tmp/hapi-dsh-questions-1/patch.yml', url: 'http://127.0.0.1:9/question', token: 'a1b2c3' }
+        })
+        const options = (backend as unknown as {
+            options: { command: string; args: string[]; env: Record<string, string | undefined> }
+        }).options
+
+        expect(options.command).toBe('dsh')
+        // The official CLI collects `--patch` overlays in argv order; the
+        // bridge's overlay composes after the profile.
+        expect(options.args).toEqual(['--profile', 'acp', '--patch', '/tmp/hapi-dsh-questions-1/patch.yml'])
+        expect(options.env.HAPI_DSH_QUESTIONS_URL).toBe('http://127.0.0.1:9/question')
+        expect(options.env.HAPI_DSH_QUESTIONS_TOKEN).toBe('a1b2c3')
+        expect(options.env.DSH_PERMISSION_MODE).toBe('read-only')
+    })
+
+    it('composes the question bridge patch after a config-pinned overlay', () => {
+        const backend = createDshBackend({ HAPI_DSH_ACP_CONFIG: '/tmp/cordis.yml' }, {
+            questionBridge: { patchPath: '/tmp/hapi-dsh-questions-2/patch.yml', url: 'http://127.0.0.1:9/question', token: 'a1b2c3' }
+        })
+        const options = (backend as unknown as { options: { args: string[] } }).options
+        expect(options.args).toEqual([
+            '--profile', 'acp', '--patch', '/tmp/cordis.yml', '--patch', '/tmp/hapi-dsh-questions-2/patch.yml'
+        ])
+    })
+
+    it('leaves the spawn arguments untouched without a question bridge', () => {
+        const backend = createDshBackend({ HAPI_DSH_ACP_ARGS_JSON: '["--profile","acp"]' })
+        const options = (backend as unknown as {
+            options: { args: string[]; env: Record<string, string | undefined> }
+        }).options
+        expect(options.args).toEqual(['--profile', 'acp'])
+        expect(options.env.HAPI_DSH_QUESTIONS_URL).toBeUndefined()
+        expect(options.env.HAPI_DSH_QUESTIONS_TOKEN).toBeUndefined()
+    })
 })

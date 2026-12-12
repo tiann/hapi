@@ -517,6 +517,38 @@ describe('reduceChatBlocks', () => {
         })
     })
 
+    it('keeps one native DSH card answerable across windows and renders its history on the matching tool call', () => {
+        const requestId = 'askuser-11111111-1111-4111-8111-111111111111'
+        const toolCallId = 'dsh-call-1'
+        const form = { questions: [{ id: 'color', question: 'Pick?', options: [{ label: 'Blue' }] }], hapiDshQuestionVersion: 1 }
+        const transcript: NormalizedMessage = {
+            id: 'agent-ask', localId: null, createdAt: 100, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-call', id: toolCallId, name: 'ask_user_question', input: { raw: 'different dialect' },
+                description: null, uuid: 'call-row', parentUUID: null }]
+        }
+        const current = [userMessage('newer-message', 'Later', 100_000)]
+        const request = { tool: 'AskUserQuestion', toolCallId, arguments: form, createdAt: 120 }
+        const pending: AgentState = { requests: {
+            [requestId]: request, older: { tool: 'Bash', arguments: {}, createdAt: 90 }
+        } }
+        const cards = (messages: NormalizedMessage[], agentState: AgentState) =>
+            reduceChatBlocks(messages, agentState).blocks.filter(b => b.kind === 'tool-call')
+        for (const window of [current, [transcript, ...current]]) {
+            expect(cards(window, pending)).toMatchObject([{
+                id: toolCallId, tool: { input: form, permission: { id: requestId, status: 'pending' } }
+            }])
+        }
+
+        const answers = { 0: ['Blue'], __hapi_dsh_ask_user_v1: ['{"0":{"selected":[],"custom":"Blue"}}'] }
+        const settled: AgentState = { completedRequests: {
+            [requestId]: { ...request, status: 'approved', completedAt: 100_010, answers }
+        } }
+        expect(cards(current, settled)).toEqual([])
+        expect(cards([transcript, ...current], settled)).toMatchObject([{
+            id: toolCallId, tool: { input: form, permission: { id: requestId, status: 'approved', answers } }
+        }])
+    })
+
     it('synthesizes the selected live-only request even when it predates the window', () => {
         const messages = [userMessage('u1', 'hello', 1_700_000_000_000)]
         const agentState = {

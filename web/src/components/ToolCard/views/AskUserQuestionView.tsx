@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import type { ToolViewProps } from '@/components/ToolCard/views/_all'
-import { parseAskUserQuestionInput } from '@/components/ToolCard/askUserQuestion'
+import { DSH_QUESTION_ANSWERS_KEY, isDshNativeQuestion, parseAskUserQuestionInput } from '@/components/ToolCard/askUserQuestion'
+import { isObject } from '@hapi/protocol'
+import { useTranslation } from '@/lib/use-translation'
 import { isCursorAskQuestionToolName, parseCursorAskQuestionInput } from '@/components/ToolCard/cursorAskQuestion'
 import {
     AskUserQuestionOptionBody,
@@ -115,7 +117,19 @@ function renderFreeformAnswers(
     )
 }
 
+function parseDshAnswers(answers: Record<string, string[]> | undefined): Record<string, unknown> | undefined {
+    const values = answers?.[DSH_QUESTION_ANSWERS_KEY]
+    if (values?.length !== 1) return undefined
+    try {
+        const decoded: unknown = JSON.parse(values[0])
+        return isObject(decoded) && !Array.isArray(decoded) ? decoded : undefined
+    } catch {
+        return undefined
+    }
+}
+
 export function AskUserQuestionView(props: ToolViewProps) {
+    const { t } = useTranslation()
     const cursor = isCursorAskQuestionToolName(props.block.tool.name)
     const parsed = cursor
         ? parseCursorAskQuestionInput(props.block.tool.input)
@@ -123,6 +137,7 @@ export function AskUserQuestionView(props: ToolViewProps) {
     const questions = parsed.questions
     const rawAnswers = props.block.tool.permission?.answers ?? undefined
     const answers = normalizeAnswers(rawAnswers)
+    const dshAnswers = isDshNativeQuestion(props.block.tool.input) ? parseDshAnswers(answers) : undefined
     const hasAnswers = answers && Object.keys(answers).length > 0
 
     // When questions array is empty but answers exist (fallback path),
@@ -139,6 +154,9 @@ export function AskUserQuestionView(props: ToolViewProps) {
             {questions.map((q, idx) => {
                 const isMulti = q.multiSelect
                 const key = cursor ? q.id ?? String(idx) : String(idx)
+                const structured = dshAnswers?.[key]
+                const selected = isObject(structured) && Array.isArray(structured.selected) ? structured.selected : []
+                const custom = isObject(structured) && typeof structured.custom === 'string' ? structured.custom : undefined
 
                 return (
                     <div key={idx} className="flex flex-col gap-3">
@@ -151,7 +169,7 @@ export function AskUserQuestionView(props: ToolViewProps) {
                         {q.options.length > 0 ? (
                             <div className="flex flex-col gap-1.5">
                                 {q.options.map((opt, optIdx) => {
-                                    const isSelected = isAnswerSelected(answers, key, cursor ? opt.id ?? opt.label : opt.label)
+                                    const isSelected = dshAnswers ? selected.includes(opt.label) : isAnswerSelected(answers, key, cursor ? opt.id ?? opt.label : opt.label)
                                     return (
                                         <AnswerOptionCard
                                             key={optIdx}
@@ -164,11 +182,15 @@ export function AskUserQuestionView(props: ToolViewProps) {
                                     )
                                 })}
 
-                                {hasAnswers && renderOtherAnswers(answers, key, q.options.map(opt => cursor ? opt.id ?? opt.label : opt.label), isMulti)}
+                                {!dshAnswers && hasAnswers && renderOtherAnswers(answers, key, q.options.map(opt => cursor ? opt.id ?? opt.label : opt.label), isMulti)}
                             </div>
-                        ) : hasAnswers && answers ? (
-                            // Freeform question (no options) - show the answer directly
+                        ) : !dshAnswers && hasAnswers && answers ? (
                             renderFreeformAnswers(answers, key)
+                        ) : null}
+                        {dshAnswers && custom ? (
+                            <AnswerOptionCard title={custom} isMulti={isMulti} isSelected customLabel="(custom answer)" />
+                        ) : dshAnswers && selected.length === 0 ? (
+                            <span className="text-xs text-[var(--app-hint)]">{t('tool.questionSkipped')}</span>
                         ) : null}
                     </div>
                 )

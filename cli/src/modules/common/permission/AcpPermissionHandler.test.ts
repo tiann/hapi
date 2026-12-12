@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentBackend, PermissionRequest } from '@/agent/types'
 import type { ApiSessionClient } from '@/api/apiSession'
-import type { PermissionMode } from '@hapi/protocol/types'
+import type { PermissionMode, Metadata } from '@hapi/protocol/types'
+import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE } from '@hapi/protocol/rpcMethods'
 import { AcpPermissionHandler } from './AcpPermissionHandler'
 
 function setup(mode: PermissionMode, options?: ConstructorParameters<typeof AcpPermissionHandler>[3]) {
@@ -24,14 +25,19 @@ function setup(mode: PermissionMode, options?: ConstructorParameters<typeof AcpP
     return { backend, client, request: (request: PermissionRequest) => onRequest!(request) }
 }
 
-function setupWithHandler(mode: PermissionMode, options?: ConstructorParameters<typeof AcpPermissionHandler>[3]) {
+function setupWithHandler(
+    mode: PermissionMode,
+    options?: ConstructorParameters<typeof AcpPermissionHandler>[3],
+    flavor: Metadata['flavor'] = 'dsh'
+) {
     let onRequest: ((request: PermissionRequest) => void) | null = null
     const backend = {
         onPermissionRequest: vi.fn((h: (request: PermissionRequest) => void) => { onRequest = h }),
-        respondToPermission: vi.fn(async () => {}),
+        respondToPermission: vi.fn<AgentBackend['respondToPermission']>(async () => {}),
         cancelPrompt: vi.fn(async () => {})
     }
     const client = {
+        getMetadata: () => ({ flavor }),
         updateAgentState: vi.fn(),
         rpcHandlerManager: { registerHandler: vi.fn() }
     }
@@ -236,5 +242,122 @@ describe('AcpPermissionHandler questions for the user', () => {
 
         await expect(handler.cancelAll('Antigravity stopped')).rejects.toThrow('agy is gone')
         await expect(open).resolves.toEqual({ decision: 'abort' })
+    })
+
+    it('keeps native questions through a scoped teardown and retires only the aborted request', async () => {
+        const { client, handler } = setupWithHandler('yolo')
+        const state = () => client.updateAgentState.mock.calls.reduce(
+            (state, [apply]) => apply(state), {} as {
+                requests: Record<string, { toolCallId?: string }>
+                completedRequests: Record<string, { status?: string; decision?: string; toolCallId?: string }>
+            }
+        )
+        const left = new AbortController()
+        const right = new AbortController()
+        const leftAnswer = handler.askUserUntilCancelled('native_left', 'AskUserQuestion', questionInput, left.signal, 'tool-left')
+        const rightAnswer = handler.askUserUntilCancelled('native_right', 'AskUserQuestion', questionInput, right.signal, 'tool-right')
+        const plain = handler.askUser('plain_1', 'AskUserQuestion', questionInput)
+        expect(Object.keys(state().requests)).toEqual(['native_left', 'native_right', 'plain_1'])
+        expect(state().requests['native_right']?.toolCallId).toBe('tool-right')
+        expect(state().requests['plain_1']?.toolCallId).toBeUndefined()
+
+        // A teardown that keeps native questions settles only the ordinary
+        // question; the native cards stay answerable because the agent-side
+        // abort retires them through their own signals.
+        await handler.cancelAll('Stopping ACP approvals', { keepNativeQuestions: true })
+        await expect(plain).resolves.toEqual({ decision: 'abort' })
+        expect(Object.keys(state().requests)).toEqual(['native_left', 'native_right'])
+        expect(state().completedRequests['plain_1']).toMatchObject({ status: 'canceled', decision: 'abort' })
+
+        // Only the aborted request's card is withdrawn; its sibling stays.
+        left.abort()
+        await expect(leftAnswer).resolves.toEqual({ decision: 'abort' })
+        expect(Object.keys(state().requests)).toEqual(['native_right'])
+        expect(state().completedRequests['native_left']).toMatchObject({ status: 'canceled', decision: 'abort', toolCallId: 'tool-left' })
+
+        const approved = { id: 'native_right', approved: true, answers: { '0': ['RED'] } }
+        await answerQuestion(client, approved)
+        await expect(rightAnswer).resolves.toEqual({ decision: 'approved', answers: { '0': ['RED'] } })
+        await expect(answerQuestion(client, approved)).rejects.toThrow(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
+        expect(state().completedRequests['native_right']).toMatchObject({ status: 'approved', toolCallId: 'tool-right' })
+        expect(handler.hasPendingRequests()).toBe(false)
+    })
+
+    it('settles a native question as an abort, never as a skip or denial, and drops late answers', async () => {
+        const { client, handler } = setupWithHandler('request-review')
+        const controller = new AbortController()
+        const answer = handler.askUserUntilCancelled('native_1', 'AskUserQuestion', questionInput, controller.signal)
+
+        // The wrapper settles only through the underlying askUser promise,
+        // so this await also proves the stored resolver ran (no leak of a
+        // permanently pending question promise).
+        controller.abort()
+        await expect(answer).resolves.toEqual({ decision: 'abort' })
+        expect(handler.hasPendingRequests()).toBe(false)
+
+        // No listener accepted this answer; the Hub must not report success.
+        await expect(answerQuestion(client, {
+            id: 'native_1', approved: true, answers: { '0': ['RED'] }
+        })).rejects.toThrow(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
+        const state = client.updateAgentState.mock.calls.reduce(
+            (state, [apply]) => apply(state), {} as { completedRequests: Record<string, { status?: string; decision?: string }> }
+        )
+        expect(state.completedRequests['native_1']).toMatchObject({ status: 'canceled', decision: 'abort' })
+    })
+
+    it('stays clean across repeated cancellation of the same question', async () => {
+        const { client, handler } = setupWithHandler('request-review')
+        const controller = new AbortController()
+        const answer = handler.askUserUntilCancelled('native_1', 'AskUserQuestion', questionInput, controller.signal)
+
+        controller.abort()
+        controller.abort()
+        await expect(answer).resolves.toEqual({ decision: 'abort' })
+        // Teardowns after settlement find no registration and change nothing.
+        await handler.cancelAll('User aborted', { keepNativeQuestions: true })
+        await handler.cancelAll('Session ended')
+        await expect(answerQuestion(client, { id: 'native_1', approved: false, decision: 'denied' }))
+            .rejects.toThrow(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
+
+        const state = client.updateAgentState.mock.calls.reduce(
+            (state, [apply]) => apply(state), {} as {
+                requests: Record<string, unknown>
+                completedRequests: Record<string, { status?: string; decision?: string }>
+            }
+        )
+        expect(state.requests).toEqual({})
+        expect(state.completedRequests['native_1']).toMatchObject({ status: 'canceled', decision: 'abort' })
+        expect(handler.hasPendingRequests()).toBe(false)
+    })
+
+    it('rejects late answers during cancelAll before other backend permission replies finish', async () => {
+        const { client, handler, request, backend } = setupWithHandler('request-review', { requiresUser: () => true })
+        request(commandRequest)
+        const native = handler.askUserUntilCancelled('native_1', 'AskUserQuestion', questionInput, new AbortController().signal)
+        let finishBackendReply!: () => void
+        backend.respondToPermission.mockImplementationOnce(() => new Promise<void>(resolve => { finishBackendReply = resolve }))
+        const stopping = handler.cancelAll('Session ended')
+
+        try {
+            await expect(native).resolves.toEqual({ decision: 'abort' })
+            await expect(answerQuestion(client, { id: 'native_1', approved: true, answers: { '0': ['RED'] } }))
+                .rejects.toThrow(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
+        } finally {
+            finishBackendReply()
+            await stopping
+        }
+    })
+
+    it('rejects stale DSH native IDs not registered by this handler, but not ordinary ACP IDs', async () => {
+        const id = 'askuser-11111111-1111-4111-8111-111111111111'
+        const response = { id, approved: true, answers: { '0': ['RED'] } }
+        const dsh = setupWithHandler('request-review')
+        await expect(answerQuestion(dsh.client, response)).rejects.toThrow(PERMISSION_REQUEST_NOT_FOUND_MESSAGE)
+        await expect(answerQuestion(dsh.client, { ...response, id: 'ordinary-missing' })).resolves.toBeUndefined()
+
+        for (const flavor of ['agy', 'kimi'] as const) {
+            const other = setupWithHandler('request-review', undefined, flavor)
+            await expect(answerQuestion(other.client, response)).resolves.toBeUndefined()
+        }
     })
 })
