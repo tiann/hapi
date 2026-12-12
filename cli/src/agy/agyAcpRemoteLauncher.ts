@@ -458,7 +458,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private defaultModelId: string | null = null;
     private currentModelId: string | null = null;
     private turnPermissionMode: PermissionMode | undefined = undefined;
-    private lastDispatchedBridgeMode: PermissionMode | null = null;
+    private lastUserDispatch: { permissionMode: PermissionMode } | null = null;
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
@@ -961,10 +961,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private bridgePolicy(): { mode: PermissionMode; grantScope: string } {
         const live = (this.session.getPermissionMode() as PermissionMode | undefined) ?? 'request-review';
-        const dispatched = this.lastDispatchedBridgeMode ?? live;
+        const dispatched = this.lastUserDispatch?.permissionMode;
         return {
-            mode: live === 'always-proceed' ? dispatched : live,
-            grantScope: `${dispatched}:${live}`
+            mode: live === 'always-proceed' ? dispatched ?? 'request-review' : live,
+            grantScope: `${dispatched ?? 'undispatched'}:${live}`
         };
     }
 
@@ -1016,7 +1016,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             return { approved: true };
         }
 
-        const activity = this.lastDispatchedTurn;
+        const dispatch = this.lastUserDispatch;
         const owner = this.bridgeApprovalOwner();
         const answer = await permissionHandler.requestToolApproval(
             `hapi-mcp-${randomUUID()}`,
@@ -1025,11 +1025,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             {
                 signal: context.signal,
                 owner: owner ?? undefined,
-                onAbort: () => activity === this.lastDispatchedTurn ? this.cancelPromptForBridgeAbort(owner) : undefined
+                onAbort: () => dispatch === this.lastUserDispatch ? this.cancelPromptForBridgeAbort(owner) : undefined
             }
         );
 
-        if (activity !== this.lastDispatchedTurn) {
+        if (dispatch !== this.lastUserDispatch) {
             return { approved: false, reason: 'Prompt preempted wakeup' };
         }
         if (this.shouldExit || context.signal?.aborted || this.turn?.aborted || this.backendLost) {
@@ -1209,9 +1209,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
 
                 if (this.permissionHandler?.hasPendingBridgeApprovals()) {
-                    // A bridge approval card is already open for the operator; wait for it
-                    // to settle instead of timing out or launching an internal ACP prompt
-                    // whose cleanup would cancel the pending card.
                     lastProgressAtMs = nowMs;
                     await this.waitWakeupTick(acpSessionId, pollIntervalMs, abortController.signal);
                     continue;
@@ -1785,8 +1782,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             // in `Queued` while the model is thinking.
                             if (!turn.aborted) {
                                 this.lastDispatchedTurn = turn;
-                                this.permissionHandler?.cancelBridgeApprovals('Prompt preempted wakeup');
-                                if (!internalWakeup) this.lastDispatchedBridgeMode = mode.permissionMode;
+                                if (!internalWakeup) {
+                                    this.lastUserDispatch = { permissionMode: mode.permissionMode };
+                                    this.permissionHandler?.cancelBridgeApprovals('Prompt preempted wakeup');
+                                }
                                 turn.acknowledge();
                             }
                         },
@@ -2694,7 +2693,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // can still have an earlier autonomous wakeup running underneath it.
         const autonomousStop = opts.fromAutonomousBridgeAbort === true || turn?.internalWakeup === true
             || (!this.bridgeApprovalOwner() && (Boolean(wakeupAbort) || hadPendingBridge))
-            || (turn?.sentAt === null && this.lastDispatchedBridgeMode !== null);
+            || (turn?.sentAt === null && this.lastUserDispatch !== null);
         if (wakeupAbort) {
             this.reactiveWakeupAbort = null;
             wakeupAbort.abort();

@@ -480,12 +480,15 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   at the HAPI bridge itself. Each bridge authenticates its own MCP helper.
   Sensitive calls prompt in `request-review`, `acceptEdits`, and `plan`.
   Automatic approval requires `always-proceed` on both the last dispatched
-  user message and the live session. A queued message takes effect when it is
-  sent. Session approvals apply only to the same tool and pair of modes,
+  user message and the live session. When HAPI starts up and resumes a
+  conversation, sensitive calls require approval until HAPI sends the first
+  user message. Session approvals apply only to the same tool and pair of modes,
   including during background wakeups. If agy also requests ACP approval for
   the same sensitive call, both approvals may be shown.
 
-  A wakeup's approval stays open when the previous reply finishes displaying.
+  A wakeup's approval stays open while the previous reply finishes displaying
+  and while HAPI reattaches to the wakeup. A queued user message takes effect
+  and cancels outstanding wakeup approvals when HAPI sends it to agy.
   Stopping a wakeup retires its agy process and restores the conversation
   with a fresh bridge. System prompt instructions (`_meta.antigravity.systemPrompt.append`),
   inline image prompts (`promptCapabilities.image` with `@path` fallback), and

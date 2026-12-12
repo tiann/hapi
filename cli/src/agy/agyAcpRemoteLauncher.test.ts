@@ -3606,6 +3606,32 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await run;
     });
 
+    it('requires a user dispatch before always-proceed can approve sensitive calls during initial resume', async () => {
+        const { session, queue, client } = makeSession('original');
+        session.setPermissionMode('always-proceed');
+        const backend = new FakeAgyBackend();
+        let finishResume!: () => void;
+        backend.resumeSessionGate = () => new Promise<void>((resolve) => { finishResume = resolve; });
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.resumeCalls).toEqual(['original']));
+        const { ping, pending, answer } = bridgeApprovals(client);
+        try {
+            const wakeup = ping('during resume');
+            expect(pending()).toHaveLength(1);
+            await answer(pending()[0]!, 'denied');
+            await expect(wakeup).resolves.toEqual({ approved: false, reason: 'User denied ping_peer' });
+            finishResume();
+            queue.push('first prompt', { permissionMode: 'always-proceed' }, 'first');
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+            await expect(ping('after dispatch')).resolves.toEqual({ approved: true });
+            expect(pending()).toHaveLength(0);
+        } finally {
+            finishResume();
+            queue.close();
+            await run;
+        }
+    });
+
     it('uses currentWakeupMode for idle bridge calls when a queued review turn ran under an already-changed always-proceed setting', async () => {
         const { session, queue, client } = makeSession();
         // Session setting is already always-proceed before the queued request-review turn starts.
@@ -4111,6 +4137,53 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         releaseTurn2();
         queue.close();
         await run;
+    });
+
+    it('keeps a card opened during internal wakeup setup actionable across reattachment', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-reattach-'));
+        const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let finishSetup!: () => void;
+        const setup = new Promise<void>((resolve) => { finishSetup = resolve; });
+        const configure = vi.spyOn(backend, 'setMode').mockImplementationOnce(() => setup);
+        const { run } = launch(session, [backend], { brainDir, reactivePollMs: 10, reactiveToolParkMs: 30 });
+        try {
+            await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+            writeFileSync(join(logsDir, 'transcript.jsonl'), [
+                JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Wakeup' }),
+                JSON.stringify({
+                    step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE',
+                    tool_calls: [{ name: 'call_mcp_tool', args: { ServerName: '"hapi"', ToolName: '"ping_peer"' } }]
+                })
+            ].join('\n') + '\n');
+            await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
+            const { ping, pending, answer } = bridgeApprovals(client);
+            const wakeup = ping('during setup');
+            const [requestId] = pending();
+            expect(requestId).toBeDefined();
+            finishSetup();
+            await vi.waitFor(() => {
+                expect(backend.prompts).toHaveLength(1);
+                expect(sessionEvents(client)).toContainEqual({ type: 'ready' });
+            });
+            expect(pending()).toEqual([requestId]);
+            await answer(requestId!, 'approved_for_session');
+            await expect(wakeup).resolves.toEqual({ approved: true });
+            await expect(ping('same wakeup')).resolves.toEqual({ approved: true });
+            queue.push('first prompt', REVIEW, 'first');
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+            const next = ping('after user dispatch');
+            expect(pending()).toHaveLength(1);
+            await answer(pending()[0]!, 'denied');
+            await expect(next).resolves.toMatchObject({ approved: false });
+        } finally {
+            finishSetup();
+            queue.close();
+            await run;
+            rmSync(brainDir, { recursive: true, force: true });
+        }
     });
 
     it('defers ACP wakeup reattachment while a bridge approval card is pending past toolParkMs', async () => {
