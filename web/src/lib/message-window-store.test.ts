@@ -1450,6 +1450,187 @@ it('fetches one older context page before first paint when the cold page is tool
         expect(getMessages).toHaveBeenCalledTimes(3)
     })
 
+    it('retries an adoption-explained catch-up reset from its cursor instead of stranding the gap', async () => {
+        const id = sessionId('tailsync-adoption-reset-retry')
+        const queuedSteerRow = (): DecryptedMessage => ({
+            id: 'stored-steer',
+            seq: 5,
+            localId: 'steer-1',
+            content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+            createdAt: 150,
+            invokedAt: null,
+            deliveryState: 'indeterminate',
+            deliveryPending: true
+        } as DecryptedMessage)
+        const requests: Array<Parameters<ApiClient['getMessages']>[1] | undefined> = []
+        const after = deferred<MessagesResponse>()
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            requests.push(options)
+            if (options?.afterAt !== undefined) {
+                // The first catch-up request went out with the stale epoch 7;
+                // the retry answers the same cursor under the adopted epoch 8.
+                if (requests.length === 2) return after.promise
+                return afterResponse([
+                    makeAgentMessage({ id: 'gap-1', seq: 50, at: 15_000 }),
+                    makeAgentMessage({ id: 'head-1', seq: 300, at: 30_000 }),
+                    makeAgentMessage({ id: 'head-2', seq: 301, at: 31_000 })
+                ], {
+                    epoch: 8,
+                    nextAfterAt: 31_000,
+                    nextAfterSeq: 301,
+                    snapshotHeadAt: 31_000,
+                    snapshotHeadSeq: 301,
+                    hasMore: false
+                })
+            }
+            return requests.length === 1
+                ? latestResponse([
+                    makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+                    queuedSteerRow(),
+                    makeAgentMessage({ id: 'r2', seq: 2, at: 200 })
+                ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+                : latestResponse([
+                    makeAgentMessage({ id: 'head-1', seq: 300, at: 30_000 }),
+                    makeAgentMessage({ id: 'head-2', seq: 301, at: 31_000 })
+                ], { epoch: 8, hasMore: false, nextBeforeAt: 30_000, nextBeforeSeq: 300 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+
+        // The window sits more than one page behind the head when the
+        // reconnect catch-up starts: its first `after` request is still in
+        // flight when the steered consumed event adopts epoch 8, so the
+        // server answers that stale epoch with a latest-page reset.
+        const syncing = recoverWindowAfterGapResume(api, id)
+        await vi.waitFor(() => expect(requests.length).toBe(2))
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        after.resolve(latestResponse([
+            makeAgentMessage({ id: 'head-1', seq: 300, at: 30_000 }),
+            makeAgentMessage({ id: 'head-2', seq: 301, at: 31_000 })
+        ], {
+            epoch: 8,
+            reset: true,
+            nextBeforeAt: 30_000,
+            nextBeforeSeq: 300
+        }))
+        await syncing
+
+        // The verdict's latest page alone covers only the newest rows: the
+        // catch-up must have been retried from its cursor under the adopted
+        // epoch, and the recovery's latest page reconciled only after that.
+        expect(requests).toHaveLength(4)
+        expect(requests[2]).toMatchObject({ afterAt: 200, afterSeq: 2, epoch: 8 })
+        const survivingIds = getMessageWindowState(id).messages.map(message => message.id)
+        expect(survivingIds).toContain('gap-1')
+        expect(survivingIds).toContain('head-2')
+        expect(getMessageWindowState(id)).toMatchObject({
+            epoch: 8,
+            requiresLatestReset: false,
+            pendingGapRecovery: false,
+            isSyncingTail: false
+        })
+    })
+
+    it('keeps an adopted epoch when a catch-up page prepared before the bump lands late', async () => {
+        const id = sessionId('tailsync-catchup-page-preadoption-epoch')
+        const after = deferred<MessagesResponse>()
+        let afterCalls = 0
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            if (options?.afterAt !== undefined) {
+                afterCalls += 1
+                if (afterCalls === 1) return after.promise
+                return afterResponse([
+                    makeAgentMessage({ id: 'chunk-1', seq: 3, at: 300 })
+                ], {
+                    epoch: 8,
+                    nextAfterAt: 300,
+                    nextAfterSeq: 3,
+                    snapshotHeadAt: 300,
+                    snapshotHeadSeq: 3,
+                    hasMore: false
+                })
+            }
+            return latestResponse([
+                makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+                makeAgentMessage({ id: 'r2', seq: 2, at: 200 })
+            ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+
+        const syncing = syncTailMessages(api, id)
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(2))
+
+        // The page was prepared under epoch 7; the window adopted 8 from the
+        // steered consumed event before the response arrived.
+        markMessagesConsumed(id, ['already-reconciled'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        after.resolve(afterResponse([
+            makeAgentMessage({ id: 'chunk-1', seq: 3, at: 300 })
+        ], {
+            epoch: 7,
+            nextAfterAt: 300,
+            nextAfterSeq: 3,
+            snapshotHeadAt: 300,
+            snapshotHeadSeq: 3,
+            hasMore: false
+        }))
+        await syncing
+
+        // The stale page is discarded and the same cursor is retried under the
+        // adopted epoch; the rows merge only from the fresh response.
+        const state = getMessageWindowState(id)
+        expect(afterCalls).toBe(2)
+        expect(state.messages.map(message => message.id)).toContain('chunk-1')
+        expect(state).toMatchObject({ epoch: 8, requiresLatestReset: false, isSyncingTail: false })
+    })
+
+    it('keeps an adopted epoch when a latest page prepared before the bump lands late', async () => {
+        const id = sessionId('tailsync-latest-page-preadoption-epoch')
+        const latest = deferred<MessagesResponse>()
+        let latestCalls = 0
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            latestCalls += 1
+            if (latestCalls === 1) {
+                return latestResponse([
+                    makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+                    makeAgentMessage({ id: 'r2', seq: 2, at: 200 })
+                ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+            }
+            if (latestCalls === 2) return latest.promise
+            return latestResponse([
+                makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+                makeAgentMessage({ id: 'r2', seq: 2, at: 200 })
+            ], { epoch: 8, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        activateMessageWindow(id)
+
+        const syncing = syncTailMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).preferLatestOnActivation).toBe(true))
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(2))
+
+        markMessagesConsumed(id, ['already-reconciled'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        latest.resolve(latestResponse([
+            makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+            makeAgentMessage({ id: 'r2', seq: 2, at: 200 })
+        ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 }))
+        await syncing
+
+        // The stale page is discarded and the same latest request is retried
+        // under the adopted epoch.
+        const state = getMessageWindowState(id)
+        expect(latestCalls).toBe(3)
+        expect(state.messages.map(message => message.id)).toContain('r2')
+        expect(state).toMatchObject({ epoch: 8, requiresLatestReset: false, isSyncingTail: false })
+    })
+
     it('still replaces the window when a reset verdict carries an unadopted epoch', async () => {
         const id = sessionId('tailsync-inflight-adoption-extra-bump')
         const queuedSteerRow = (): DecryptedMessage => ({
@@ -2025,6 +2206,84 @@ describe('history view and older pagination', () => {
         })
         // No reset reconciliation may run behind the merge.
         expect(getMessages).toHaveBeenCalledTimes(3)
+    })
+
+    it('keeps an adopted epoch when an older page prepared before the bump lands late', async () => {
+        const id = sessionId('older-page-preadoption-epoch')
+        const queuedSteerRow = (): DecryptedMessage => ({
+            id: 'stored-steer',
+            seq: 5,
+            localId: 'steer-1',
+            content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+            createdAt: 2_500,
+            invokedAt: null,
+            deliveryState: 'indeterminate',
+            deliveryPending: true
+        } as DecryptedMessage)
+        const olderRows = Array.from({ length: 6 }, (_, index) =>
+            makeAgentMessage({ id: `old-${index}`, seq: index + 1, at: (index + 1) * 100 }))
+        const inflightRows = Array.from({ length: 4 }, (_, index) =>
+            makeAgentMessage({ id: `older-${index}`, seq: 4 - index, at: 90 - index * 10 }))
+        const older = deferred<MessagesResponse>()
+        let olderCalls = 0
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            if (options?.beforeAt !== undefined) {
+                olderCalls += 1
+                if (olderCalls === 1) {
+                    return beforeResponse(olderRows, {
+                        epoch: 7,
+                        hasMore: true,
+                        nextBeforeAt: 100,
+                        nextBeforeSeq: 1
+                    })
+                }
+                if (olderCalls === 2) return older.promise
+                return beforeResponse(inflightRows, {
+                    epoch: 8,
+                    hasMore: false,
+                    nextBeforeAt: 60,
+                    nextBeforeSeq: 1
+                })
+            }
+            return latestResponse([
+                queuedSteerRow(),
+                makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+                makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+            ], { epoch: 7, hasMore: true, nextBeforeAt: 2_500, nextBeforeSeq: 5 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        await fetchOlderMessages(api, id)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toContain('old-0')
+
+        const loadingOlder = fetchOlderMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+
+        // The page was prepared under epoch 7; the window adopted 8 from the
+        // steered consumed event before the response arrived.
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        older.resolve(beforeResponse(inflightRows, {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 60,
+            nextBeforeSeq: 1
+        }))
+        expect(await loadingOlder).toMatchObject({ kind: 'applied' })
+
+        // The stale page is discarded and the same cursor is retried under the
+        // adopted epoch; the rows merge only from the fresh response.
+        expect(olderCalls).toBe(3)
+        const survivingIds = getMessageWindowState(id).messages.map(message => message.id)
+        expect(survivingIds).toContain('older-3')
+        expect(survivingIds).toContain('old-0')
+        expect(getMessageWindowState(id)).toMatchObject({
+            epoch: 8,
+            requiresLatestReset: false,
+            isLoadingMore: false
+        })
+        expect(getMessages).toHaveBeenCalledTimes(4)
     })
 
     it('still resets an older page when a second unrelated bump follows the adoption', async () => {
@@ -4358,5 +4617,523 @@ describe('gap recovery', () => {
             parseSpy.mockRestore()
             vi.useRealTimers()
         }
+    })
+})
+
+describe('stale epoch page responses', () => {
+    /** A queued steer row the window does not hold: its server position sits
+     *  at its queued createdAt until a steered confirmation stamps invokedAt
+     *  and reorders it among the already-sent rows. */
+    const unseenSteerRow = (): DecryptedMessage => ({
+        id: 'stored-steer',
+        seq: 5,
+        localId: 'steer-1',
+        content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+        createdAt: 2_500,
+        invokedAt: null,
+        deliveryState: 'indeterminate',
+        deliveryPending: true
+    } as DecryptedMessage)
+
+    it('does not merge an unseen steered row at its pre-adoption position (older page)', async () => {
+        const id = sessionId('stale-page-older-unseen-steer')
+        const olderRows = Array.from({ length: 6 }, (_, index) =>
+            makeAgentMessage({ id: `old-${index}`, seq: index + 1, at: (index + 1) * 100 }))
+        const inflightRows = [
+            makeAgentMessage({ id: 'older-0', seq: 4, at: 400 }),
+            // The page was prepared before the adoption: the steered row still
+            // sits at its queued position, before the row it was moved behind.
+            unseenSteerRow(),
+            makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+            makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+        ]
+        const older = deferred<MessagesResponse>()
+        let olderCalls = 0
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            if (options?.beforeAt !== undefined) {
+                olderCalls += 1
+                if (olderCalls === 1) {
+                    return beforeResponse(olderRows, {
+                        epoch: 7,
+                        hasMore: true,
+                        nextBeforeAt: 2_500,
+                        nextBeforeSeq: 5
+                    })
+                }
+                if (olderCalls === 2) {
+                    return older.promise
+                }
+                return beforeResponse([
+                    makeAgentMessage({ id: 'older-0', seq: 4, at: 400 }),
+                    makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+                    makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+                ], { epoch: 8, hasMore: false, nextBeforeAt: 400, nextBeforeSeq: 4 })
+            }
+            return latestResponse([
+                makeAgentMessage({ id: 'tail-0', seq: 7, at: 4_000 }),
+                makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+            ], { epoch: 7, hasMore: true, nextBeforeAt: 4_000, nextBeforeSeq: 7 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+
+        await fetchOlderMessages(api, id)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).toContain('old-0')
+
+        const loadingOlder = fetchOlderMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        older.resolve(beforeResponse(inflightRows, {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 400,
+            nextBeforeSeq: 4
+        }))
+
+        expect(await loadingOlder).toMatchObject({ kind: 'applied' })
+        expect(getMessages).toHaveBeenCalledTimes(4)
+        expect((getMessages as any).mock.calls[3]?.[1]).toMatchObject({ beforeAt: 2_500, beforeSeq: 5 })
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        const survivingIds = getMessageWindowState(id).messages.map(message => message.id)
+        expect(survivingIds).toContain('old-0')
+        expect(survivingIds).not.toContain('stored-steer')
+        expect(getMessageWindowState(id)).toMatchObject({ requiresLatestReset: false, isLoadingMore: false })
+    })
+
+    it('does not merge an unseen steered row at its pre-adoption position (catch-up page)', async () => {
+        const id = sessionId('stale-page-catchup-unseen-steer')
+        const requests: Array<Parameters<ApiClient['getMessages']>[1] | undefined> = []
+        const after = deferred<MessagesResponse>()
+        let afterCalls = 0
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            requests.push(options)
+            if (options?.afterAt !== undefined) {
+                afterCalls += 1
+                if (afterCalls === 1) return after.promise
+                return afterResponse([
+                    makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+                    makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+                ], {
+                    epoch: 8,
+                    nextAfterAt: 5_000,
+                    nextAfterSeq: 8,
+                    snapshotHeadAt: 5_000,
+                    snapshotHeadSeq: 8,
+                    hasMore: false
+                })
+            }
+            return latestResponse([
+                makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+                makeAgentMessage({ id: 'r2', seq: 2, at: 200 })
+            ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+
+        const syncing = syncTailMessages(api, id)
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(2))
+
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        after.resolve(afterResponse([
+            unseenSteerRow(),
+            makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+            makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+        ], {
+            epoch: 7,
+            nextAfterAt: 5_000,
+            nextAfterSeq: 8,
+            snapshotHeadAt: 5_000,
+            snapshotHeadSeq: 8,
+            hasMore: false
+        }))
+        await syncing
+
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(3))
+        expect(requests[2]).toMatchObject({ epoch: 8 })
+        expect(getMessageWindowState(id).epoch).toBe(8)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).not.toContain('stored-steer')
+    })
+
+    it('does not merge an unseen steered row at its pre-adoption position (latest page)', async () => {
+        const id = sessionId('stale-page-latest-unseen-steer')
+        const latest = deferred<MessagesResponse>()
+        let latestCalls = 0
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            latestCalls += 1
+            if (latestCalls === 1) {
+                return latestResponse([
+                    makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+                    makeAgentMessage({ id: 'r2', seq: 2, at: 200 })
+                ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+            }
+            if (latestCalls === 2) return latest.promise
+            return latestResponse([
+                makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+                makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+            ], { epoch: 8, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        activateMessageWindow(id)
+
+        const syncing = syncTailMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).preferLatestOnActivation).toBe(true))
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(2))
+
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        latest.resolve(latestResponse([
+            unseenSteerRow(),
+            makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+            makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+        ], { epoch: 7, hasMore: false, nextBeforeAt: 2_500, nextBeforeSeq: 5 }))
+        await syncing
+
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(3))
+        expect(getMessageWindowState(id).epoch).toBe(8)
+        expect(getMessageWindowState(id).messages.map(message => message.id)).not.toContain('stored-steer')
+    })
+
+    it('retries a later catch-up request against its own adopted epoch', async () => {
+        const id = sessionId('stale-page-catchup-second-adoption')
+        const queuedSteerRow = (): DecryptedMessage => ({
+            id: 'stored-steer',
+            seq: 5,
+            localId: 'steer-1',
+            content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+            createdAt: 150,
+            invokedAt: null,
+            deliveryState: 'indeterminate',
+            deliveryPending: true
+        } as DecryptedMessage)
+        const requests: Array<Parameters<ApiClient['getMessages']>[1] | undefined> = []
+        const secondAfter = deferred<MessagesResponse>()
+        const fourthAfter = deferred<MessagesResponse>()
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            requests.push(options)
+            if (options?.afterAt !== undefined) {
+                if (requests.length === 2) return secondAfter.promise
+                if (requests.length === 3) {
+                    return afterResponse([
+                        makeAgentMessage({ id: 'page-end', seq: 298, at: 29_800 })
+                    ], {
+                        epoch: 8,
+                        nextAfterAt: 29_800,
+                        nextAfterSeq: 298,
+                        snapshotHeadAt: 40_000,
+                        snapshotHeadSeq: 400,
+                        hasMore: true
+                    })
+                }
+                if (requests.length === 4) {
+                    return fourthAfter.promise
+                }
+                return afterResponse([
+                    makeAgentMessage({ id: 'gap-1', seq: 299, at: 29_900 }),
+                    makeAgentMessage({ id: 'gap-2', seq: 299, at: 29_950 }),
+                    makeAgentMessage({ id: 'head-1', seq: 300, at: 30_000 }),
+                    makeAgentMessage({ id: 'head-2', seq: 301, at: 31_000 })
+                ], {
+                    epoch: 9,
+                    nextAfterAt: 31_000,
+                    nextAfterSeq: 301,
+                    snapshotHeadAt: 40_000,
+                    snapshotHeadSeq: 400,
+                    hasMore: false
+                })
+            }
+            return requests.length === 1
+                ? latestResponse([
+                    makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+                    queuedSteerRow(),
+                    makeAgentMessage({ id: 'r2', seq: 2, at: 200 })
+                ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+                : latestResponse([
+                    makeAgentMessage({ id: 'head-1', seq: 300, at: 30_000 }),
+                    makeAgentMessage({ id: 'head-2', seq: 301, at: 31_000 })
+                ], { epoch: 9, hasMore: false, nextBeforeAt: 30_000, nextBeforeSeq: 300 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+
+        const syncing = recoverWindowAfterGapResume(api, id)
+        await vi.waitFor(() => expect(requests.length).toBe(2))
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        secondAfter.resolve(afterResponse([
+            makeAgentMessage({ id: 'chunk-1', seq: 50, at: 500 })
+        ], {
+            epoch: 8,
+            nextAfterAt: 500,
+            nextAfterSeq: 50,
+            snapshotHeadAt: 40_000,
+            snapshotHeadSeq: 400,
+            hasMore: true
+        }))
+        await vi.waitFor(() => expect(requests.length).toBe(4))
+
+        // The second adoption (8->9) lands while request 4 is in flight; the
+        // verdict under epoch 9 is fully explained by it and must retry from
+        // the cursor (29800) under epoch 9.
+        markMessagesConsumed(id, ['already-reconciled'], 35_000, true, 9, 8)
+        expect(getMessageWindowState(id).epoch).toBe(9)
+
+        fourthAfter.resolve(latestResponse([
+            makeAgentMessage({ id: 'gap-1', seq: 299, at: 29_900 }),
+            makeAgentMessage({ id: 'head-1', seq: 300, at: 30_000 })
+        ], {
+            epoch: 9,
+            reset: true,
+            nextBeforeAt: 30_000,
+            nextBeforeSeq: 300
+        }))
+
+        await syncing
+
+        expect(requests.length).toBeGreaterThanOrEqual(5)
+        expect(requests[3]).toMatchObject({ afterAt: 29_800, afterSeq: 298, epoch: 8 })
+        expect(requests[4]).toMatchObject({ afterAt: 29_800, afterSeq: 298, epoch: 9 })
+        const survivingIds = getMessageWindowState(id).messages.map(message => message.id)
+        expect(survivingIds).toContain('chunk-1')
+        expect(survivingIds).toContain('page-end')
+        expect(survivingIds).toContain('gap-1')
+        expect(survivingIds).toContain('head-2')
+        expect(getMessageWindowState(id)).toMatchObject({
+            epoch: 9,
+            requiresLatestReset: false,
+            pendingGapRecovery: false,
+            isSyncingTail: false
+        })
+    })
+    it('does not merge a pre-bump latest page at the end of gap recovery', async () => {
+        const id = sessionId('gap-recovery-stale-page')
+        let latestCalls = 0
+        const finalPage = deferred<MessagesResponse>()
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            if (options?.afterAt !== undefined) {
+                return afterResponse([
+                    makeAgentMessage({ id: 'chunk-1', seq: 3, at: 300 })
+                ], {
+                    epoch: 8,
+                    nextAfterAt: 300,
+                    nextAfterSeq: 3,
+                    snapshotHeadAt: 5_000,
+                    snapshotHeadSeq: 8,
+                    hasMore: false
+                })
+            }
+            latestCalls += 1
+            if (latestCalls === 1) {
+                return latestResponse([
+                    makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+                    makeAgentMessage({ id: 'r2', seq: 2, at: 200 })
+                ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+            }
+            if (latestCalls === 2) return finalPage.promise
+            return latestResponse([
+                makeAgentMessage({ id: 'r1', seq: 1, at: 100 }),
+                makeAgentMessage({ id: 'r2', seq: 2, at: 200 }),
+                makeAgentMessage({ id: 'chunk-1', seq: 3, at: 300 })
+            ], { epoch: 9, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        expect(getMessageWindowState(id)).toMatchObject({ epoch: 7 })
+
+        const recovery = recoverWindowAfterGapResume(api, id)
+        await vi.waitFor(() => expect(latestCalls).toBe(2))
+
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 9, 8)
+        expect(getMessageWindowState(id).epoch).toBe(9)
+
+        finalPage.resolve(latestResponse([
+            ({
+                id: 'stored-steer',
+                seq: 5,
+                localId: 'steer-1',
+                content: { role: 'user', content: { type: 'text', text: 'also lint' } },
+                createdAt: 2_500,
+                invokedAt: null,
+                deliveryState: 'indeterminate',
+                deliveryPending: true
+            } as DecryptedMessage),
+            makeAgentMessage({ id: 'before-1', seq: 6, at: 3_000 }),
+            makeAgentMessage({ id: 'reply', seq: 8, at: 5_000 })
+        ], { epoch: 8, hasMore: false, nextBeforeAt: 2_500, nextBeforeSeq: 5 }))
+        await recovery
+
+        const state = getMessageWindowState(id)
+        expect(state.epoch).toBe(9)
+        expect(state.messages.map(message => message.id)).not.toContain('stored-steer')
+    })
+
+    it('retries an older page again after a second adoption lands during the first retry', async () => {
+        const id = sessionId('older-second-adoption')
+        const firstOlder = deferred<MessagesResponse>()
+        const retryOlder = deferred<MessagesResponse>()
+        let olderCalls = 0
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            if (options?.beforeAt !== undefined) {
+                olderCalls += 1
+                if (olderCalls === 1) return firstOlder.promise
+                return retryOlder.promise
+            }
+            return latestResponse([
+                makeAgentMessage({ id: 'r1', seq: 1, at: 100 })
+            ], { epoch: 7, hasMore: true, nextBeforeAt: 100, nextBeforeSeq: 1 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        expect(getMessageWindowState(id)).toMatchObject({ epoch: 7 })
+
+        const loading = fetchOlderMessages(api, id)
+        await vi.waitFor(() => expect(olderCalls).toBe(1))
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        firstOlder.resolve(beforeResponse([
+            makeAgentMessage({ id: 'stored-1', seq: 5, at: 2_500 })
+        ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 }))
+        await vi.waitFor(() => expect(olderCalls).toBe(2))
+
+        markMessagesConsumed(id, ['steer-2'], 4_600, true, 9, 8)
+        expect(getMessageWindowState(id).epoch).toBe(9)
+
+        retryOlder.resolve(beforeResponse([
+            makeAgentMessage({ id: 'stored-1', seq: 5, at: 2_500 })
+        ], { epoch: 8, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 }))
+        const outcome = await loading
+        // The second stale page is explained by the second adoption, so the
+        // same cursor is retried once under epoch 9. The mock returns the same
+        // stale page again, and no further adoption explains it, so the
+        // authoritative reset runs after the third before-request.
+        expect(olderCalls).toBe(3)
+        expect(getMessages).toHaveBeenCalledTimes(5)
+        expect((getMessages as any).mock.calls[4]?.[1]).not.toHaveProperty('beforeAt')
+        expect(outcome).toMatchObject({ kind: 'stopped', reason: 'epoch-reset' })
+        expect(getMessageWindowState(id).messages.map(message => message.id)).not.toContain('stored-1')
+    })
+
+    it('does not re-arm the retry for a duplicate of the same adoption', async () => {
+        const id = sessionId('older-duplicate-adoption')
+        const firstOlder = deferred<MessagesResponse>()
+        const retryOlder = deferred<MessagesResponse>()
+        let olderCalls = 0
+        const getMessages = vi.fn(async (_sessionId: string, options?: Parameters<ApiClient['getMessages']>[1]) => {
+            if (options?.beforeAt !== undefined) {
+                olderCalls += 1
+                if (olderCalls === 1) return firstOlder.promise
+                return retryOlder.promise
+            }
+            return latestResponse([
+                makeAgentMessage({ id: 'r1', seq: 1, at: 100 })
+            ], { epoch: 7, hasMore: true, nextBeforeAt: 100, nextBeforeSeq: 1 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+
+        const loading = fetchOlderMessages(api, id)
+        await vi.waitFor(() => expect(olderCalls).toBe(1))
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+
+        firstOlder.resolve(beforeResponse([
+            makeAgentMessage({ id: 'stored-1', seq: 5, at: 2_500 })
+        ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 }))
+        await vi.waitFor(() => expect(olderCalls).toBe(2))
+
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        retryOlder.resolve(beforeResponse([
+            makeAgentMessage({ id: 'stored-1', seq: 5, at: 2_500 })
+        ], { epoch: 7, hasMore: false, nextBeforeAt: 100, nextBeforeSeq: 1 }))
+        const outcome = await loading
+        expect(olderCalls).toBe(2)
+        expect(outcome).toMatchObject({ kind: 'stopped', reason: 'epoch-reset' })
+        expect(getMessageWindowState(id).messages.map(message => message.id)).not.toContain('stored-1')
+    })
+
+    it('retries a context page against the second adopted epoch', async () => {
+        const id = sessionId('context-second-adoption')
+        const firstContext = deferred<MessageContextResponse | null>()
+        const retryContext = deferred<MessageContextResponse | null>()
+        const thirdContext = deferred<MessageContextResponse | null>()
+        let contextCalls = 0
+        const getMessageContext = vi.fn(async () => {
+            contextCalls += 1
+            if (contextCalls === 1) return firstContext.promise
+            if (contextCalls === 2) return retryContext.promise
+            return thirdContext.promise
+        }) as ApiClient['getMessageContext']
+        const getMessages = vi.fn(async () => {
+            return latestResponse([
+                makeAgentMessage({ id: 'r1', seq: 1, at: 100 })
+            ], { epoch: 7, hasMore: true, nextBeforeAt: 100, nextBeforeSeq: 1 })
+        }) as ApiClient['getMessages']
+        const api = createApi(getMessages, getMessageContext)
+        await syncTailMessages(api, id)
+        expect(getMessageWindowState(id)).toMatchObject({ epoch: 7 })
+
+        const loading = loadMessageContext(api, id, 'target')
+        await vi.waitFor(() => expect(contextCalls).toBe(1))
+
+        markMessagesConsumed(id, ['steer-1'], 4_500, true, 8, 7)
+        expect(getMessageWindowState(id).epoch).toBe(8)
+
+        firstContext.resolve(contextResponse([
+            makeAgentMessage({ id: 'target', seq: 5, at: 2_500 })
+        ], {
+            targetMessageId: 'target',
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 100,
+            nextBeforeSeq: 1,
+            snapshotHeadAt: 5_000,
+            snapshotHeadSeq: 8
+        }))
+        await vi.waitFor(() => expect(contextCalls).toBe(2))
+
+        markMessagesConsumed(id, ['steer-2'], 4_600, true, 9, 8)
+        expect(getMessageWindowState(id).epoch).toBe(9)
+
+        retryContext.resolve(contextResponse([
+            makeAgentMessage({ id: 'target', seq: 5, at: 2_500 })
+        ], {
+            targetMessageId: 'target',
+            epoch: 8,
+            hasMore: false,
+            nextBeforeAt: 100,
+            nextBeforeSeq: 1,
+            snapshotHeadAt: 5_000,
+            snapshotHeadSeq: 8
+        }))
+        await vi.waitFor(() => expect(contextCalls).toBe(3))
+
+        thirdContext.resolve(contextResponse([
+            makeAgentMessage({ id: 'target', seq: 5, at: 2_500 })
+        ], {
+            targetMessageId: 'target',
+            epoch: 9,
+            hasMore: false,
+            nextBeforeAt: 100,
+            nextBeforeSeq: 1,
+            snapshotHeadAt: 5_000,
+            snapshotHeadSeq: 8
+        }))
+
+        expect(await loading).toBe(true)
+        expect(contextCalls).toBe(3)
+        expect(getMessageWindowState(id)).toMatchObject({
+            epoch: 9,
+            isLoadingMore: false
+        })
+        const ids = getMessageWindowState(id).messages.map(message => message.id)
+        expect(ids).toContain('target')
     })
 })
