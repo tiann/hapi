@@ -308,6 +308,32 @@ describe('position pagination and structural epochs', () => {
         expect(store.messages.getMessageEpoch(target.id)).toBe(1)
     })
 
+    it('rolls back a failed nested merge without aborting the outer transaction', () => {
+        const store = makeStore()
+        const source = makeSession(store, 'nested-merge-source')
+        const target = makeSession(store, 'nested-merge-target')
+        const sourceMessage = store.messages.addMessage(source.id, {
+            role: 'user',
+            content: { type: 'text', text: 'source' }
+        })
+        const targetMessage = store.messages.addMessage(target.id, {
+            role: 'user',
+            content: { type: 'text', text: 'target' }
+        })
+        failMessageContentSearchIndex(store)
+
+        store.runInTransaction(() => {
+            expect(() => store.messages.mergeSessionMessages(source.id, target.id))
+                .toThrow('forced message content search index failure')
+            const outerWrite = store.scratchlist.create(target.id, 'outer write', { entryId: 'outer-write' })
+            expect(outerWrite.outcome).toBe('created')
+        })
+
+        expect(store.messages.getAllMessages(source.id).map((message) => message.id)).toEqual([sourceMessage.id])
+        expect(store.messages.getAllMessages(target.id).map((message) => message.id)).toEqual([targetMessage.id])
+        expect(store.scratchlist.get(target.id, 'outer-write')?.text).toBe('outer write')
+    })
+
     it('marks a previously-queued collision row as not agent-delivered, but preserves an already-invoked one (#1717 cold-review round 36)', () => {
         // Force-invoking a local_id collision's older copy is purely to
         // unstick the floating bar — nothing was ever actually handed to

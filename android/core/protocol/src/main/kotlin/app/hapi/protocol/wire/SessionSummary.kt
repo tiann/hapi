@@ -58,6 +58,8 @@ data class SessionSummaryMetadata(
     val flavor: String? = null,
     val worktree: WorktreeMetadata? = null,
     val agentSessionId: String? = null,
+    /** Raw native id identity the hub deduplicates this row by; absent for Kimi, DSH and rows without an id. */
+    val nativeIdDedup: NativeIdDedupIdentity? = null,
     val lifecycleState: String? = null,
     val hapiMcpUrl: String? = null,
     val lastModelError: ModelError? = null,
