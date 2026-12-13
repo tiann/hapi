@@ -96,8 +96,12 @@ final class TranscriptTypographyTests: XCTestCase {
 
     private func diagnosticSample(anchorID: String, driver: Driver, view: UICollectionView,
                                   phase: String, elapsedMilliseconds: Int) -> [String: Any] {
+        #if DEBUG
         let layoutSnapshot = (view.collectionViewLayout as? TranscriptLayout)?
             .diagnosticSnapshot(anchorID: anchorID, in: view) ?? ["layout": "not TranscriptLayout"]
+        #else
+        let layoutSnapshot: [String: Any] = ["layout": "release"]
+        #endif
         let visibleRows = view.indexPathsForVisibleItems.sorted().map { indexPath -> [String: Any] in
             let frame = view.cellForItem(at: indexPath)?.frame ?? .zero
             return [

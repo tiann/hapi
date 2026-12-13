@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { constants as osConstants } from 'node:os'
@@ -11,6 +12,8 @@ import type { AttachedJobUpsert } from '@hapi/protocol'
 import { killProcessByChildProcess } from '@/utils/process'
 import {
     SessionJobError,
+    listSessionJobs,
+    registrationFailureMayHavePersisted,
     resolveSessionJobClient,
     setSessionJob,
     updateSessionJob,
@@ -41,6 +44,20 @@ export type RunSessionJobOptions = SessionJobClientOptions & {
     startedAtMs?: number
     wakeOnTerminal?: boolean
     wakePrompt?: string
+    /** Called after hub set succeeds (detach parent waits on this). */
+    onRegistered?: (info: { jobKey: string; runId: string; sessionId: string }) => void | Promise<void>
+    /**
+     * Detach spawn gate: after registration, wait for parent ack before spawning.
+     * If this rejects, the meter is marked failed and the workload never starts.
+     */
+    waitForSpawnGate?: () => Promise<void>
+    /** Working directory for the supervised workload (detach launcher cwd). */
+    workloadCwd?: string
+    /**
+     * Detach handshake cancel path. Polled cooperatively so Windows parents can
+     * cancel without relying on SIGTERM (which does not run JS handlers there).
+     */
+    cancelFile?: string
     /** Injected for tests. */
     spawnImpl?: typeof spawn
     setIntervalImpl?: typeof setInterval
@@ -62,6 +79,25 @@ const DEFAULT_HEARTBEAT_MS = 5 * 60 * 1000
 const TERMINAL_STATUS_ATTEMPTS = 3
 const DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS = 10 * 60 * 1000
 const TERMINAL_HUB_DOWN_BACKOFF_CAP_MS = 30_000
+
+/** Detach handshake env — must never reach the supervised workload. */
+export const JOB_HANDSHAKE_ENV_KEYS = [
+    'HAPI_JOB_READY_FILE',
+    'HAPI_JOB_ACK_FILE',
+    'HAPI_JOB_CANCEL_FILE',
+    'HAPI_JOB_RUN_SUPERVISOR',
+    'HAPI_JOB_WORKLOAD_CWD',
+] as const
+
+export function stripJobHandshakeEnv<T extends Record<string, string | undefined>>(
+    env: T
+): T {
+    const next = { ...env }
+    for (const key of JOB_HANDSHAKE_ENV_KEYS) {
+        delete next[key]
+    }
+    return next
+}
 
 /** Argv tokens that take this hub (or active stack) down mid-supervision. */
 const HUB_STACK_CONTROL_BASENAMES = new Set([
@@ -102,17 +138,17 @@ export function isHubUnreachableError(error: unknown): boolean {
     if (error && typeof error === 'object') {
         const e = error as { code?: string; message?: string; cause?: unknown }
         if (typeof e.code === 'string'
-            && /^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH)$/.test(e.code)) {
+            && /^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ECONNABORTED|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH)$/.test(e.code)) {
             return true
         }
         if (typeof e.message === 'string'
-            && /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up|Network Error|hub unreachable/i.test(e.message)) {
+            && /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ECONNABORTED|timeout of \d+ms exceeded|socket hang up|Network Error|hub unreachable/i.test(e.message)) {
             return true
         }
         if (e.cause !== undefined) return isHubUnreachableError(e.cause)
     }
     if (error instanceof Error) {
-        return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up|Network Error|hub unreachable/i.test(error.message)
+        return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ECONNABORTED|timeout of \d+ms exceeded|ENOTFOUND|socket hang up|Network Error|hub unreachable/i.test(error.message)
     }
     return false
 }
@@ -122,7 +158,8 @@ function terminalBackoffMs(attempt: number, hubDown: boolean): number {
     return Math.min(2_000 * 2 ** attempt, TERMINAL_HUB_DOWN_BACKOFF_CAP_MS)
 }
 
-async function markTerminalWithRetry(options: {
+/** Shared by `job run` and `job attach` terminal writes (hub-down retry window). */
+export async function markTerminalWithRetry(options: {
     clientOpts: SessionJobClientOptions & { resolved: SessionJobResolvedClient }
     jobKey: string
     status: 'completed' | 'failed'
@@ -131,6 +168,8 @@ async function markTerminalWithRetry(options: {
     sleep: (ms: number) => Promise<void>
     now: () => number
     hubDownDeadlineMs: number
+    /** When true, stop retrying (SIGINT / detach cancel during hub-down cleanup). */
+    shouldAbort?: () => boolean
 }): Promise<void> {
     let lastError: unknown
     let attempt = 0
@@ -168,6 +207,16 @@ async function markTerminalWithRetry(options: {
                 }
             } else if (!withinShortBudget && !withinHubDownBudget) {
                 break
+            }
+
+            // Bound long hub-down retries on Ctrl-C / cancel; still allow the
+            // first intentional failRegistered PATCH after a cooperative cancel.
+            if (options.shouldAbort?.()) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `interrupted while reconciling job ${options.jobKey} to ${options.status}`
+                    + ' — meter may still show running; clear manually if needed'
+                )
             }
 
             if (hubDown && !loggedHubDownWait) {
@@ -220,39 +269,232 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
         ...(options.wakePrompt !== undefined ? { wakePrompt: options.wakePrompt } : {})
     }
 
-    // Cache sessionId for the run. JWT is refreshed in-place before hub's 4h
-    // expiry and on 401 (see sessionJob.withAuthedRequest) — do not skip refresh.
-    const resolved: SessionJobResolvedClient = await resolveSessionJobClient(options)
-    const clientOpts = {
-        sessionIdPrefix: options.sessionIdPrefix,
-        resolved,
-        accessToken: options.accessToken,
-        apiUrl: options.apiUrl,
-        http: options.http
-    }
+    // Loud breadcrumb before any hub I/O so an empty redirected log means the
+    // supervisor never entered run (vs silent nohup& shell-exit-0 footgun).
+    // Do not dump argv — credentials often live in command flags / shell -c text.
+    console.error(`[hapi job run] starting key=${options.jobKey}`)
 
-    await setSessionJob({
-        ...clientOpts,
-        jobKey: options.jobKey,
-        body
-    })
-
-    const spawnFn = options.spawnImpl ?? spawn
-    const setIntervalFn = options.setIntervalImpl ?? setInterval
-    const clearIntervalFn = options.clearIntervalImpl ?? clearInterval
     const sleep = options.sleepImpl
         ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
     const now = options.nowImpl ?? Date.now
     const hubDownDeadlineMs = options.terminalHubDownDeadlineMs ?? DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS
+
+    // Cooperative cancel covers resolve/set as well as the ack gate: a parent
+    // detach timeout may SIGTERM (POSIX) or write cancelFile (cross-platform,
+    // required on Windows where SIGTERM does not run JS handlers).
+    let cancelled = false
+    // Signal interrupt is distinct from cancelFile: detach cleanup must keep
+    // its hub-down retry budget after cooperative cancel, while foreground
+    // Ctrl-C should bound long reconcile loops.
+    let signalInterrupted = false
+    let registeredClientOpts: (SessionJobClientOptions & { resolved: SessionJobResolvedClient }) | null = null
+    const pollCancelFile = () => {
+        if (!options.cancelFile) return
+        try {
+            if (!existsSync(options.cancelFile)) return
+            const text = readFileSync(options.cancelFile, 'utf8')
+            if (text.includes('cancel')) cancelled = true
+        } catch {
+            // ignore transient read errors
+        }
+    }
+    const onCancel = () => {
+        cancelled = true
+        signalInterrupted = true
+    }
+    process.on('SIGINT', onCancel)
+    process.on('SIGTERM', onCancel)
+    const cancelPoll = options.cancelFile
+        ? (options.setIntervalImpl ?? setInterval)(() => {
+            pollCancelFile()
+        }, 100)
+        : undefined
+    cancelPoll?.unref?.()
+
+    const failRegistered = async (detail: string) => {
+        if (!registeredClientOpts) return
+        try {
+            await markTerminalWithRetry({
+                clientOpts: registeredClientOpts,
+                jobKey: options.jobKey,
+                status: 'failed',
+                expectedRunId: runId,
+                detail,
+                sleep,
+                now,
+                hubDownDeadlineMs,
+                // Detach cancelFile path keeps full cleanup budget; foreground
+                // SIGINT/SIGTERM aborts further retries after the first attempt.
+                shouldAbort: () => signalInterrupted && options.cancelFile === undefined,
+            })
+        } catch (terminalError) {
+            const terminalMessage = terminalError instanceof Error
+                ? terminalError.message
+                : String(terminalError)
+            console.error(`[hapi job run] failed to mark job failed (${detail}): ${terminalMessage}`)
+            const ready = process.env.HAPI_JOB_READY_FILE
+            if (ready) {
+                try {
+                    writeFileSync(
+                        ready,
+                        `cleanup-failed ${detail}: ${terminalMessage}\n`,
+                        { flag: 'a', mode: 0o600 }
+                    )
+                } catch {
+                    // parent may only see exit code / log
+                }
+            }
+        }
+    }
+
+    const stopCancelWatch = () => {
+        process.off('SIGINT', onCancel)
+        process.off('SIGTERM', onCancel)
+        if (cancelPoll) {
+            ;(options.clearIntervalImpl ?? clearInterval)(cancelPoll)
+        }
+    }
+
+    try {
+        pollCancelFile()
+        if (cancelled) {
+            throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
+        }
+
+        // Cache sessionId for the run. JWT is refreshed in-place before hub's 4h
+        // expiry and on 401 (see sessionJob.withAuthedRequest) — do not skip refresh.
+        const resolved: SessionJobResolvedClient = await resolveSessionJobClient(options)
+        pollCancelFile()
+        if (cancelled) {
+            throw new SessionJobError('bad_args', 'detach cancelled during session resolve')
+        }
+        const clientOpts = {
+            sessionIdPrefix: options.sessionIdPrefix,
+            resolved,
+            accessToken: options.accessToken,
+            apiUrl: options.apiUrl,
+            http: options.http
+        }
+
+        // Last cancel check must sit immediately before observe+PUT: a supervisor
+        // that resumes after parent timeout must see the cancel marker.
+        pollCancelFile()
+        if (cancelled) {
+            throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
+        }
+        // Detach/attach fence only: list → replaceFromRunId so a delayed PUT
+        // cannot clobber a newer generation. Foreground `job run` keeps the
+        // ordinary upsert so merge redirects still succeed (list and PUT can
+        // disagree about remapped keys — see #2670).
+        const fenceWithListedRunId = Boolean(
+            options.onRegistered || options.waitForSpawnGate || options.cancelFile
+        )
+        let replaceFromRunId: string | null | undefined
+        if (fenceWithListedRunId) {
+            const listed = await listSessionJobs(clientOpts)
+            const prior = listed.jobs.find((job) => job.key === options.jobKey)
+            replaceFromRunId = prior?.runId ?? null
+            pollCancelFile()
+            if (cancelled) {
+                throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
+            }
+        }
+        // Retain client+runId before PUT: hub may persist the job even when the
+        // response is lost, and we still need a fenced failed reconcile.
+        registeredClientOpts = clientOpts
+        try {
+            await setSessionJob({
+                ...clientOpts,
+                jobKey: options.jobKey,
+                body: replaceFromRunId !== undefined
+                    ? { ...body, replaceFromRunId }
+                    : body
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            console.error(`[hapi job run] registration response failed/ambiguous: ${message}`)
+            if (registrationFailureMayHavePersisted(error)) {
+                await failRegistered(
+                    `registration response lost or failed; reconciling generation: ${message}`
+                )
+            }
+            throw error instanceof Error ? error : new Error(message)
+        }
+
+        pollCancelFile()
+        if (cancelled) {
+            await failRegistered('detach cancelled after registration; workload never started')
+            throw new SessionJobError('bad_args', 'detach cancelled after hub registration')
+        }
+
+        console.error(
+            `[hapi job run] registered key=${options.jobKey} runId=${runId} `
+            + `session=${resolved.sessionId}`
+        )
+        try {
+            await options.onRegistered?.({
+                jobKey: options.jobKey,
+                runId,
+                sessionId: resolved.sessionId
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            console.error(`[hapi job run] readiness signal failed after register: ${message}`)
+            await failRegistered(`readiness signal failed: ${message}`)
+            throw error instanceof Error ? error : new Error(message)
+        }
+
+        pollCancelFile()
+        if (cancelled) {
+            await failRegistered('detach cancelled after readiness; workload never started')
+            throw new SessionJobError('bad_args', 'detach cancelled after readiness')
+        }
+
+        if (options.waitForSpawnGate) {
+            try {
+                await options.waitForSpawnGate()
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                console.error(`[hapi job run] spawn gate failed; not starting workload: ${message}`)
+                await failRegistered(`detach spawn gate failed: ${message}`)
+                throw error instanceof Error ? error : new Error(message)
+            }
+        }
+
+        pollCancelFile()
+        if (cancelled) {
+            await failRegistered('detach cancelled at spawn gate; workload never started')
+            throw new SessionJobError('bad_args', 'detach cancelled before workload spawn')
+        }
+    } catch (error) {
+        stopCancelWatch()
+        throw error
+    }
+
+    // From here the normal SIGINT/SIGTERM handlers take over (forward to child).
+    stopCancelWatch()
+
+    if (!registeredClientOpts) {
+        throw new SessionJobError('bad_args', 'internal error: missing registered client after spawn gate')
+    }
+    const clientOpts = registeredClientOpts
+
+    const spawnFn = options.spawnImpl ?? spawn
+    const setIntervalFn = options.setIntervalImpl ?? setInterval
+    const clearIntervalFn = options.clearIntervalImpl ?? clearInterval
     const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
 
     const childStartedAtMs = now()
     const untilMs = options.durationMs !== undefined
         ? childStartedAtMs + options.durationMs
         : options.untilMs
+    // Never forward detach handshake keys — a nested `hapi job run` must not
+    // inherit the outer supervisor's ready/ack/cancel paths (already consumed).
+    const childEnv = stripJobHandshakeEnv({ ...process.env })
     const child: ChildProcess = spawnFn(options.command[0]!, options.command.slice(1), {
         stdio: 'inherit',
-        env: process.env
+        env: childEnv,
+        cwd: options.workloadCwd ?? process.cwd()
     })
 
     let loggedHeartbeatFailure = false

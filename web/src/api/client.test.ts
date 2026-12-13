@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProxyRedirectError } from './authProxy'
-import { ApiClient, ApiError, apiErrorMessage } from './client'
+import { ApiClient, ApiError, apiErrorMessage, errorBodyForMessage } from './client'
 
 describe('ApiClient error mapping', () => {
     let originalFetch: typeof globalThis.fetch
@@ -38,6 +38,62 @@ describe('ApiClient error mapping', () => {
         // Plain Errors keep their message; non-Errors use the fallback.
         expect(apiErrorMessage(new Error('boom'), 'fallback')).toBe('boom')
         expect(apiErrorMessage(undefined, 'fallback')).toBe('fallback')
+    })
+
+    describe('proxy error pages in error messages (#2811)', () => {
+        const cloudflare524 = '<!DOCTYPE html>\n<html><head><title>hub.example | 524: A timeout occurred</title>'
+            + '<script>window._cf_chl_opt={}</script></head><body>Ray ID: 8f00</body></html>'
+        const html524 = () => new Response(cloudflare524, {
+            status: 524,
+            headers: { 'content-type': 'text/html; charset=UTF-8' }
+        })
+
+        it('keeps an HTML page out of the request() message but keeps the raw body', async () => {
+            fetchMock.mockResolvedValueOnce(html524())
+            const error = await new ApiClient('t').restartMachineRunner('m1').catch((e: unknown) => e)
+            expect(error).toBeInstanceOf(ApiError)
+            expect((error as ApiError).message).toBe('HTTP 524 : (HTML error page omitted)')
+            expect((error as ApiError).body).toBe(cloudflare524)
+            expect(apiErrorMessage(error, 'Restart failed')).toBe('Restart failed')
+        })
+
+        it('keeps a short plain-text proxy error visible', async () => {
+            fetchMock.mockResolvedValueOnce(new Response('error code: 502', {
+                status: 502,
+                headers: { 'content-type': 'text/plain' }
+            }))
+            await expect(new ApiClient('t').restartMachineRunner('m1'))
+                .rejects.toThrow('HTTP 502 : error code: 502')
+        })
+
+        it('still puts the hub JSON error in the message', async () => {
+            const body = '{"error":"Runner is not supervised"}'
+            fetchMock.mockResolvedValueOnce(new Response(body, { status: 409 }))
+            const error = await new ApiClient('t').restartMachineRunner('m1').catch((e: unknown) => e)
+            expect((error as ApiError).message).toBe(`HTTP 409 : ${body}`)
+            expect(apiErrorMessage(error, 'fallback')).toBe('Runner is not supervised')
+        })
+
+        it('covers the auth, bind, bridge and Cursor migration paths', async () => {
+            const api = new ApiClient('t')
+            fetchMock.mockResolvedValueOnce(html524())
+            await expect(api.authenticate({ accessToken: 'x' })).rejects.toThrow('Auth failed: HTTP 524 : (HTML error page omitted)')
+            fetchMock.mockResolvedValueOnce(html524())
+            await expect(api.bind({ initData: 'i', accessToken: 'x' })).rejects.toThrow('Bind failed: HTTP 524 : (HTML error page omitted)')
+            fetchMock.mockResolvedValueOnce(html524())
+            await expect(api.bridgeModelError('s1', 'e1')).rejects.toThrow('HTTP 524 : (HTML error page omitted)')
+            fetchMock.mockResolvedValueOnce(html524())
+            await expect(api.migrateCursorSessionToAcp('s1')).rejects.toThrow('HTTP 524 : (HTML error page omitted)')
+        })
+
+        it('classifies by content type, by body prefix, and caps long text', () => {
+            expect(errorBodyForMessage('<p>oops</p>', 'text/html')).toBe('(HTML error page omitted)')
+            expect(errorBodyForMessage('  <!doctype HTML><html></html>', 'text/plain')).toBe('(HTML error page omitted)')
+            expect(errorBodyForMessage('<HTML><body>x</body></HTML>', null)).toBe('(HTML error page omitted)')
+            expect(errorBodyForMessage('', 'text/html')).toBe('')
+            const long = 'x'.repeat(1_000)
+            expect(errorBodyForMessage(long, 'text/plain')).toBe(`${'x'.repeat(300)}…`)
+        })
     })
 
     it('passes an optional maxBytes bound to session file reads', async () => {
@@ -345,6 +401,81 @@ describe('ApiClient error mapping', () => {
                 deliveryMode: 'steer',
             })
         })
+    })
+
+    it('asks for the hub follow-up default when no mode is selected', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockImplementation(async () => new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+            '/api/hub-settings',
+            '/api/sessions/s1/messages',
+            '/api/sessions/s1/messages',
+        ])
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'default',
+        })
+    })
+
+    it('queues on a hub without a follow-up default, which rejects default', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ sessionSummaryInChat: false }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+
+        await new ApiClient('test-token').sendMessage('s1', 'hello', 'local-1')
+
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'queue',
+        })
+    })
+
+    it('queues when the hub settings cannot be read, and asks again on the next send', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'queue',
+        })
+        expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/hub-settings')
+        expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toEqual({
+            text: 'again', localId: 'local-2', deliveryMode: 'default',
+        })
+    })
+
+    it('keeps a successful settings read when a concurrent probe fails', async () => {
+        let failProbe!: (response: Response) => void
+        fetchMock
+            .mockImplementationOnce(() => new Promise<Response>((resolve) => { failProbe = resolve }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockImplementation(async () => new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        const send = api.sendMessage('s1', 'hello', 'local-1')
+        await api.getHubSettings()
+        failProbe(new Response('unavailable', { status: 503 }))
+        await send
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+            '/api/hub-settings',
+            '/api/hub-settings',
+            '/api/sessions/s1/messages',
+            '/api/sessions/s1/messages',
+        ])
+        expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toMatchObject({ deliveryMode: 'default' })
+        expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toMatchObject({ deliveryMode: 'default' })
     })
 
     it('posts a steer for a queued message', async () => {

@@ -1,0 +1,93 @@
+{
+    "description": "A queued start for the recovered terminal child turn cannot reopen its completed card.",
+    "expected": {
+        "blocks": [
+            {
+                "createdAt": 1755086400000,
+                "id": "codex-agent:child",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "codex-agent:child",
+                    "input": {
+                        "agentId": "child",
+                        "agentStatus": "completed",
+                        "statusText": "completed"
+                    },
+                    "name": "CodexAgent",
+                    "state": "completed"
+                }
+            }
+        ],
+        "hasReadyEvent": false,
+        "latestUsage": null,
+        "visibleBlocks": [
+            {
+                "createdAt": 1755086400000,
+                "id": "codex-agent:child",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "codex-agent:child",
+                    "input": {
+                        "agentId": "child",
+                        "agentStatus": "completed",
+                        "statusText": "completed"
+                    },
+                    "name": "CodexAgent",
+                    "state": "completed"
+                }
+            }
+        ]
+    },
+    "fixtureVersion": 1,
+    "input": {
+        "agentState": null,
+        "messages": [
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "agentId": "child",
+                            "agentTurnId": "turn-a",
+                            "cardId": "codex-agent:child",
+                            "completedAt": 1755000001000,
+                            "startedAt": 1755000000000,
+                            "status": "completed",
+                            "type": "agent-run-update"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755086400000,
+                "id": "recovery-queued-0",
+                "localId": null,
+                "seq": 1
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "agentId": "child",
+                            "agentTurnId": "turn-a",
+                            "cardId": "codex-agent:child",
+                            "status": "running",
+                            "type": "agent-run-update"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755086400001,
+                "id": "recovery-queued-1",
+                "localId": null,
+                "seq": 2
+            }
+        ],
+        "options": {
+            "hasMoreMessages": false
+        }
+    },
+    "name": "codex-child-history-queued-start"
+}

@@ -1,4 +1,5 @@
 import type { Store } from '../store'
+import { isNativePushEventEnabled } from '../store/fcmDevices'
 import { getFcmAccessToken, FCM_REQUEST_TIMEOUT_MS, type ServiceAccount } from './fcmAuth'
 
 export type FcmDataPayload = {
@@ -32,6 +33,8 @@ export type FcmDataPayload = {
      * `model-error-<sessionId>-<eventId>` so distinct errors do not overwrite.
      */
     tag?: string
+    /** Stable UUID identifying the originating hub for O(1) multi-hub routing. */
+    hubId?: string
 }
 
 export type FcmSendPayload = {
@@ -118,7 +121,9 @@ export class FcmService {
     async sendToNamespace(namespace: string, payload: FcmSendPayload): Promise<FcmSendResult> {
         // The registry also holds iOS rows (APNs tokens + E2E push keys);
         // those go through IosPushService, never through FCM.
-        const devices = this.store.fcm.getDevicesByNamespace(namespace, ['phone', 'wear'])
+        const devices = this.store.fcm
+            .getDevicesByNamespace(namespace, ['phone', 'wear'])
+            .filter((device) => isNativePushEventEnabled(device.preferences, payload.data.type))
         if (devices.length === 0) {
             return { sent: 0, failed: 0, invalidTokens: [] }
         }
@@ -191,6 +196,9 @@ export class FcmService {
             dataRecord.tag = payload.tag
         } else if (payload.data.tag) {
             dataRecord.tag = payload.data.tag
+        }
+        if (payload.data.hubId) {
+            dataRecord.hubId = payload.data.hubId
         }
 
         // Data-only: if we also send `notification`, Android does not call

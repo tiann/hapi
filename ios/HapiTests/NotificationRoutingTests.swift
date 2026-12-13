@@ -91,4 +91,51 @@ final class NotificationRoutingTests: XCTestCase {
         XCTAssertEqual(model.state, .paired(activeHub: hubB))
         XCTAssertEqual(model.pendingOpenSessionId, "s-y")
     }
+
+    func testHubIdRoutesDirectlyInO1WithoutProbingOtherHubs() async throws {
+        let suiteName = "NotificationRoutingTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let hubC = "https://c.example.com"
+        let registry = HubRegistry(defaults: defaults)
+        registry.register(hubA)
+        registry.register(hubC)
+        registry.register(hubB)
+        registry.setActiveHub(hubA)
+        registry.setHubId("hub-a-uuid", for: hubA)
+        registry.setHubId("hub-b-uuid", for: hubB)
+
+        // Direct tap target resolves hubB in O(1) even while hubA is active.
+        XCTAssertEqual(PushCoordinator.directTapTarget(forHubId: "hub-b-uuid", registry: registry), hubB)
+        XCTAssertNil(PushCoordinator.directTapTarget(forHubId: "hub-unknown", registry: registry))
+        XCTAssertNil(PushCoordinator.directTapTarget(forHubId: nil, registry: registry))
+
+        // Action candidates target only hubB — never probing hubA or offline hubC.
+        let candidates = PushCoordinator.candidateHubs(forHubId: "hub-b-uuid", registry: registry)
+        XCTAssertEqual(candidates, [hubB])
+
+        let http = OwnerHTTP()
+        let runner = PushActionRunner(
+            hubs: candidates,
+            credentialStore: try credentials([hubA, hubC, hubB]),
+            performer: http
+        )
+        guard case .success(let owner) = await runner.locate(sessionId: "s-b") else {
+            return XCTFail("hub B should respond directly")
+        }
+        XCTAssertEqual(owner, hubB)
+        let lookups = await http.sessionLookups
+        XCTAssertEqual(lookups, ["b.example.com"])
+
+        // Unknown / absent hubId falls back to all paired hubs (active first).
+        XCTAssertEqual(
+            PushCoordinator.candidateHubs(forHubId: "hub-unknown", registry: registry),
+            [hubA, hubC, hubB]
+        )
+        XCTAssertEqual(
+            PushCoordinator.candidateHubs(forHubId: nil, registry: registry),
+            [hubA, hubC, hubB]
+        )
+    }
 }

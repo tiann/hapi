@@ -24,8 +24,12 @@ function getTelegramInitData(): string | null {
 
 function getTokenFromUrlParams(): string | null {
     if (typeof window === 'undefined') return null
+    const hash = new URLSearchParams(window.location.hash.slice(1))
+    if (hash.has('token')) {
+        return hash.get('token') || null
+    }
     const query = new URLSearchParams(window.location.search)
-    return query.get('token')
+    return query.get('token') || null
 }
 
 function getAccessTokenKey(baseUrl: string): string {

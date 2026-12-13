@@ -30,7 +30,7 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
     const { t } = useTranslation()
     const completedTasks = data.tasks.filter((task) => task.status === 'completed').length
     const hasLiveElapsed = data.terminals.length > 0
-        || data.subagents.some((subagent) => subagent.endedAt === null && subagent.startedAt !== null)
+        || data.subagents.some((subagent) => subagent.state !== 'error' && subagent.endedAt === null && subagent.startedAt !== null)
     const [now, setNow] = useState(() => Date.now())
 
     useEffect(() => {
@@ -70,7 +70,8 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
                     <Section title={t('session.status.subagents')}>
                         <div className="flex flex-col gap-1.5">
                             {data.subagents.map((subagent) => {
-                                const elapsed = elapsedSince(subagent.startedAt, subagent.endedAt ?? now)
+                                const elapsed = subagent.state === 'error' && subagent.endedAt === null
+                                    ? null : elapsedSince(subagent.startedAt, subagent.endedAt ?? now)
                                 return (
                                     <div key={subagent.id} className="min-w-0 text-sm">
                                         <div className="flex min-w-0 items-baseline gap-1.5">

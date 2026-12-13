@@ -187,27 +187,24 @@ export function composerParkSnapshotUnchanged(
 }
 
 /**
- * Prefer session `selectedModelVariant` only when it is still among the rows
- * currently shown. After a multi-variant base switch, session state can lag
- * while `cursorDrillDownDefaultVariant` already points at the new base's
- * default — stale variants must not win highlight.
+ * Session `selectedModelVariant` is highlighted only when it is among the rows
+ * shown. While browsing another Cursor base nothing has been applied, so none
+ * of its variants is highlighted.
  */
 export function resolveVisibleModelEffortSelectedValue(args: {
     options: ReadonlyArray<{ value: string }> | null | undefined
     selectedModelVariant?: string | null
-    cursorDrillDownDefaultVariant?: string | null
     model?: string | null
 }): string | null | undefined {
     const {
         options,
         selectedModelVariant,
-        cursorDrillDownDefaultVariant,
         model
     } = args
     const selectedVisibleVariant = options?.some((option) => option.value === selectedModelVariant)
         ? selectedModelVariant
         : null
-    return selectedVisibleVariant ?? cursorDrillDownDefaultVariant ?? model
+    return selectedVisibleVariant ?? model
 }
 
 function getNextEffortOption<T extends { value: string | null }>(
@@ -375,6 +372,7 @@ export function HappyComposer(props: {
     terminalUnsupported?: boolean
     autocompletePrefixes?: string[]
     autocompleteSuggestions?: SuggestionHandler
+    autocompleteSkillNames?: readonly string[]
     // Voice assistant props
     voiceStatus?: ConversationStatus
     voiceMicMuted?: boolean
@@ -491,6 +489,7 @@ export function HappyComposer(props: {
         terminalUnsupported = false,
         autocompletePrefixes = ['@', '/', '$'],
         autocompleteSuggestions = defaultSuggestionHandler,
+        autocompleteSkillNames,
         voiceStatus = 'disconnected',
         voiceMicMuted = false,
         onVoiceToggle,
@@ -928,7 +927,7 @@ export function HappyComposer(props: {
     const { isStandalone, isIOS } = usePWAInstall()
     const isIOSPWA = isIOS && isStandalone
     const bottomPaddingClass = isIOSPWA ? 'pb-0' : 'pb-3'
-    const activeWord = useActiveWord(inputState.text, inputState.selection, autocompletePrefixes)
+    const activeWord = useActiveWord(inputState.text, inputState.selection, autocompletePrefixes, autocompleteSkillNames)
     const [suggestions, selectedIndex, moveUp, moveDown, clearSuggestions] = useActiveSuggestions(
         activeWord,
         autocompleteSuggestions,
@@ -1010,7 +1009,8 @@ export function HappyComposer(props: {
             } else {
                 richInputRef.current.applyPlainSuggestion(
                     suggestion.text,
-                    autocompletePrefixes
+                    autocompletePrefixes,
+                    autocompleteSkillNames
                 )
             }
             setTimeout(() => {
@@ -1027,7 +1027,8 @@ export function HappyComposer(props: {
             inputState.selection,
             suggestion.text,
             autocompletePrefixes,
-            true
+            true,
+            autocompleteSkillNames
         )
 
         api.composer().setText(result.text)
@@ -1048,7 +1049,13 @@ export function HappyComposer(props: {
         }, 0)
 
         haptic('light')
-    }, [api, suggestions, inputState, autocompletePrefixes, haptic, richMentionsEnabled, handleUserEdit])
+    }, [api, suggestions, inputState, autocompletePrefixes, autocompleteSkillNames, haptic, richMentionsEnabled, handleUserEdit])
+
+    const handleSessionMentionDrop = useCallback((mention: { id: string; title: string }) => {
+        if (mention.id === sessionId) return
+        handleUserEdit()
+        richInputRef.current?.insertSessionMention(mention, [])
+    }, [handleUserEdit, sessionId])
 
     const abortDisabled = controlsDisabled || isAborting || !threadIsRunning
     const switchDisabled = controlsDisabled || isSwitching || !controlledByUser
@@ -1097,15 +1104,13 @@ export function HappyComposer(props: {
         [agentFlavor, model, availableModelOptions]
     )
 
-    // Cursor dual picker: after choosing a multi-variant base, drill into variant
-    // rows in-place (picker stays open). Variant pick dismisses; back returns to
-    // the full base list.
+    // Cursor dual picker: choosing a multi-variant base only drills into its
+    // variant rows in-place (picker stays open, nothing is sent). The variant
+    // pick applies and dismisses; back returns to the full base list.
     const [cursorDrillDownBase, setCursorDrillDownBase] = useState<string | null>(null)
-    const [cursorDrillDownDefaultVariant, setCursorDrillDownDefaultVariant] = useState<string | null>(null)
     useEffect(() => {
         if (!selectedModelBase || selectedModelBase === 'auto') {
             setCursorDrillDownBase(null)
-            setCursorDrillDownDefaultVariant(null)
         }
     }, [selectedModelBase])
 
@@ -1369,13 +1374,15 @@ export function HappyComposer(props: {
         props.onVoiceSessionResolved,
     ])
 
+    // Queue or Steer only differ while a turn is running; scheduled sends always queue.
+    const sendMenu = Boolean(props.thinking) && !pendingSchedule
+
     const flushAndSend = useCallback((intent: ComposerSendIntent = 'default') => {
         void handleSend(intent)
     }, [handleSend])
 
     const clearCursorDrillDown = useCallback(() => {
         setCursorDrillDownBase(null)
-        setCursorDrillDownDefaultVariant(null)
     }, [])
 
     const dismissSettings = useCallback(() => {
@@ -1579,7 +1586,6 @@ export function HappyComposer(props: {
         }
         if (showSettings) {
             setCursorDrillDownBase(null)
-            setCursorDrillDownDefaultVariant(null)
             setShowSettings(false)
             setSettingsSection(null)
             return
@@ -1610,8 +1616,6 @@ export function HappyComposer(props: {
 
         if (isMultiVariantBasePick) {
             setCursorDrillDownBase(nextModel)
-            setCursorDrillDownDefaultVariant(variants[0]?.value ?? null)
-            onModelChange(nextModel)
             haptic('light')
             return
         }
@@ -2083,7 +2087,6 @@ export function HappyComposer(props: {
                                 selectedValue={resolveVisibleModelEffortSelectedValue({
                                     options: visibleModelEffortOptions,
                                     selectedModelVariant,
-                                    cursorDrillDownDefaultVariant,
                                     model
                                 })}
                                 controlsDisabled={controlsDisabled}
@@ -2374,7 +2377,6 @@ export function HappyComposer(props: {
         visibleModelEffortOptions,
         cursorVariantDrillDownActive,
         cursorDrillDownBase,
-        cursorDrillDownDefaultVariant,
         modelEffortOptions,
         piModelGroups,
         selectedModelBase,
@@ -2547,6 +2549,7 @@ export function HappyComposer(props: {
                                             onMirrorChange={handleRichMirrorChange}
                                             onKeyDown={handleKeyDown}
                                             onPaste={handlePaste}
+                                            onSessionMentionDrop={handleSessionMentionDrop}
                                             onFocus={() => engageRichComposerFue()}
                                             resolveSessionMentionTooltip={resolveSessionMentionTooltip}
                                             onEdit={handleRichEdit}
@@ -2563,6 +2566,7 @@ export function HappyComposer(props: {
                                     <ComposerPrimitive.Input
                                         asChild
                                         ref={textareaRef}
+                                        value={inputState.text}
                                         autoFocus={!controlsDisabled && !isTouch}
                                         submitOnEnter={false}
                                         cancelOnEscape={false}
@@ -2583,6 +2587,7 @@ export function HappyComposer(props: {
                                 ) : (
                                     <ComposerPrimitive.Input
                                         ref={textareaRef}
+                                        value={inputState.text}
                                         autoFocus={!controlsDisabled && !isTouch}
                                         placeholder={t(resolveComposerPlaceholderKey({
                                             richMentionsEnabled: false,
@@ -2614,6 +2619,7 @@ export function HappyComposer(props: {
 
                             <ComposerButtons
                                 canSend={canSend}
+                                sendMenu={sendMenu}
                                 controlsDisabled={controlsDisabled}
                                 showSettingsButton={showSettingsButton}
                                 settingsButtonRef={settingsButtonRef}
@@ -2684,6 +2690,7 @@ export function HappyComposer(props: {
                                 dictationCanDirectSend={dictationCanDirectSend}
                                 controlsDisabled={controlsDisabled}
                                 onSend={handleSend}
+                                sendMenu={sendMenu}
                                 onVoiceToggle={effectiveVoiceToggle ?? (() => {})}
                                 voiceLabel={voiceLabel}
                                 fillHeight={primaryFillHeight}

@@ -108,10 +108,16 @@ Reference: `web/src/chat/normalizeUser.ts`.
 | `thread_goal_cleared` | `threadId?` | `thread-goal-cleared` event. |
 | `plan` | `entries`/`items`/`steps`: list of steps | Synthetic completed `update_plan` tool pair (cursor flavor). Steps accept `step\|content\|text\|title\|description` + `status\|state` (normalized to `pending\|in_progress\|completed`). Empty plan ⇒ drop. |
 | `plan_update` | `plan`/`update`/`items`/`steps` | Same, codex flavor. |
-| `agent-run-start` / `agent-run-update` / `agent-run-trace` | run payload | Background agent-run event rows (windowed separately, see [pagination](./pagination.md#client-windowing-normative-recommendation)). |
+| `agent-run-start` / `agent-run-update` / `agent-run-trace` | run payload | Background agent-run event rows (windowed separately, see [pagination](./pagination.md#client-windowing-normative-recommendation)). Child lifecycle updates carry `agentTurnId`, distinct from a parent tool's `turn_id`; see timing rules below. |
 | *anything else* | — | **Drop silently** (`normalize.ts`: unknown codex content returns `null`, not a stringified bubble). |
 
 Snake_case/camelCase field pairs above are both accepted — always probe both.
+
+For child lifecycle updates, numeric `startedAt` / `started_at` and `completedAt` / `completed_at` are Unix milliseconds. Both timestamps belong to `agentTurnId`: a different turn cannot inherit either timestamp, while explicit `null` preserves a native timestamp only for the same turn and otherwise leaves it unknown. Track whether timestamps were native or delivery-time fallbacks: explicit unknown timing clears a fallback even if the queued event arrived first.
+
+An unknown start means unknown duration, even if the card's creation time or a native finish time is available. A live Running update with an omitted start may use the row's `createdAt` only when first establishing that turn; once recovered as unknown, the start remains unknown until native timing arrives. An omitted finish may use the terminal row's `createdAt` only when first completing a live turn; it cannot replace an already recovered unknown finish.
+
+A terminal child turn cannot be reopened by its queued Running update, but that update can still supply native timing for the same turn. Initial/reconnect recovery emits Running for the latest active turn and a terminal update for the latest finished turn. Once child timing is known, trace rows, parent-tool timestamps and card merges must not replace it. Parent-tool events without `agentTurnId` are advisory once the child's own lifecycle is known: they may fill in task metadata but cannot replace its status. This applies to historical and queued native parent events, regardless of parent/child replay order.
 
 ---
 

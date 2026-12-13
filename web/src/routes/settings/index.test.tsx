@@ -14,7 +14,7 @@ import SettingsVoiceVoicesPage from './voice-voices'
 import SettingsVoiceAdvancedPage from './voice-advanced'
 import SettingsUsagePage from './usage'
 
-const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setAppBadgeEnabled } = vi.hoisted(() => ({
+const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setSessionHeaderMetadata, setAppBadgeEnabled } = vi.hoisted(() => ({
     context: { token: '' },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
@@ -24,6 +24,7 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
     setComposerEnterBehavior: vi.fn(),
     setCodexExplorationCollapsed: vi.fn(),
     setVoice: vi.fn(),
+    setSessionHeaderMetadata: vi.fn(),
     setAppBadgeEnabled: vi.fn(),
 }))
 
@@ -31,6 +32,7 @@ const hubSettingsFixture = {
     sessionSummaryContract: false,
     sessionSummaryInChat: false,
     autoBridgeTransientModelErrors: false,
+    agentTitlePolicy: 'allow_rename' as const,
     peerSpawnDefaults: {
         agent: 'claude' as const,
         permissionMode: 'bypassPermissions' as const,
@@ -179,6 +181,7 @@ vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
         preferences: {
             showLabels: true,
             agent: true,
+            agentIcon: true,
             project: true,
             model: true,
             reasoning: true,
@@ -189,7 +192,7 @@ vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
             updatedAt: false,
             worktree: true,
         },
-        setPreference: vi.fn(),
+        setPreference: setSessionHeaderMetadata,
     }),
 }))
 
@@ -478,12 +481,15 @@ describe('responsive settings pages', () => {
         fireEvent.click(appBadgeToggle)
         expect(setAppBadgeEnabled).toHaveBeenCalledWith(true)
         expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Agent icon' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Project' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Effort' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Machine' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Active time' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Created time' })).not.toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Updated time' })).not.toBeChecked()
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Agent icon' }))
+        expect(setSessionHeaderMetadata).toHaveBeenCalledWith('agentIcon', false)
         expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
         // Fixed session order removed — SessionListView owns list order (#2263).
         expect(screen.queryByRole('checkbox', { name: 'Fixed session order' })).not.toBeInTheDocument()
@@ -566,6 +572,19 @@ describe('responsive settings pages', () => {
         expect(toggle).toBeEnabled()
         fireEvent.click(toggle)
         expect(setCodexExplorationCollapsed).toHaveBeenCalledWith(false)
+    })
+
+    it('renders the collapse-reasoning switch with its streaming behavior', () => {
+        renderPage(<SettingsChatPage />)
+        expect(screen.getByRole('checkbox', { name: 'Collapse reasoning by default' })).not.toBeChecked()
+        expect(screen.getByText('Keep AI reasoning messages collapsed, including while streaming.')).toBeInTheDocument()
+    })
+
+    it('renders the updated collapse-reasoning copy in Chinese', () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        renderPage(<SettingsChatPage />)
+        expect(screen.getByRole('checkbox', { name: '思考默认折叠' })).not.toBeChecked()
+        expect(screen.getByText('AI 思考内容默认保持折叠，流式输出期间也不会自动展开。')).toBeInTheDocument()
     })
 
     it('renders About metadata on its own route page', () => {

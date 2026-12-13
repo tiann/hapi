@@ -4,7 +4,8 @@ import React from 'react'
 import { logger } from '@/ui/logger'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { convertAgentMessage } from '@/agent/messageConverter'
-import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types'
+import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers'
+import type { AgentMessage, PromptContent } from '@/agent/types'
 import {
     RemoteLauncherBase,
     type RemoteLauncherDisplayContext,
@@ -16,7 +17,8 @@ import type { PermissionMode } from './types'
 import {
     createGrokBackend,
     formatGrokError,
-    isGrokBuildAuxiliaryQuotaError
+    isGrokBuildAuxiliaryQuotaError,
+    isGrokToolErrorDiagnostic
 } from './utils/grokBackend'
 import { GrokPermissionHandler } from './utils/permissionHandler'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
@@ -114,6 +116,10 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             })
         })
         backend.onStderrError((error) => {
+            if (isGrokToolErrorDiagnostic(error.raw)) {
+                logger.debug('[grok-remote] Tool diagnostic on stderr', error)
+                return
+            }
             const activeModel = this.currentBackendModel ?? this.opts.model ?? null
             if (isGrokBuildAuxiliaryQuotaError(`${error.message}\n${error.raw}`, activeModel)) {
                 logger.debug('[grok-remote] Suppressed non-fatal grok-build session-title quota error', {
@@ -664,15 +670,6 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         this.session.queue.reset()
         this.abortController.abort()
     }
-}
-
-function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
-    return Object.entries(config).map(([name, entry]) => ({
-        name,
-        command: entry.command,
-        args: entry.args,
-        env: []
-    }))
 }
 
 export async function grokRemoteLauncher(

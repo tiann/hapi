@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import type { Machine } from '@/types/api'
+import { ApiError } from '@/api/client'
 import {
     RunnerVersionSkewBanner,
     listSkewedMachines,
@@ -249,6 +250,39 @@ describe('RunnerVersionSkewBanner', () => {
             expect(restartMachineRunnerMock).toHaveBeenCalledWith('old')
         })
     })
+    it.each([
+        ['an HTML proxy page', new ApiError('HTTP 524 : (HTML error page omitted)', 524, undefined, '<!DOCTYPE html><html></html>'), 'HTTP 524 : (HTML error page omitted)'],
+        ['the hub JSON error', new ApiError('HTTP 409 : {"error":"Runner is not supervised"}', 409, undefined, '{"error":"Runner is not supervised"}'), 'Runner is not supervised'],
+    ])('shows a readable restart error for %s (#2811)', async (_label, error, shown) => {
+        restartMachineRunnerMock.mockRejectedValueOnce(error)
+        useMachinesMock.mockReturnValue({
+            machines: [
+                makeMachine({
+                    id: 'old',
+                    metadata: {
+                        host: 'proxmox',
+                        platform: 'linux',
+                        happyCliVersion: '0.20.0',
+                        startedCliMtimeMs: 100,
+                        installedCliMtimeMs: 200,
+                        supervisedRestart: true,
+                    },
+                }),
+            ],
+            isLoading: false,
+            error: null,
+        })
+
+        render(
+            <I18nProvider>
+                <RunnerVersionSkewBanner />
+            </I18nProvider>,
+        )
+
+        fireEvent.click(screen.getByTestId('runner-version-skew-restart-old'))
+        expect((await screen.findByTestId('runner-version-skew-restart-error')).textContent).toBe(shown)
+    })
+
     it('minimizes even when sessionStorage setItem throws QuotaExceededError', () => {
         const proto = Object.getPrototypeOf(window.sessionStorage) as Storage
         vi.spyOn(proto, 'setItem').mockImplementation(() => {

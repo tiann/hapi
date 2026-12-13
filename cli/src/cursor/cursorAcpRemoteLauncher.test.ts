@@ -318,6 +318,7 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 harness.stderrErrorHandler = handler;
             }),
             setUsageUpdateListener: vi.fn(),
+            setAvailableCommandsUpdateListener: vi.fn(),
             setAgentActivityListener: vi.fn((listener: ((thinking: boolean, source?: string) => void) | null) => {
                 harness.agentActivityListener = listener;
             }),
@@ -423,6 +424,7 @@ import {
     writeSharedCursorModelsCache
 } from '@/modules/common/cursorModelsSharedCache';
 import { setAutoBridgeTransientModelErrors } from './cursorModelErrorBridgePrefs';
+import { enqueueCursorUserMessage } from './cursorUserMessageQueue';
 
 function makeSession(sessionId: string | null, opts?: { keepQueueOpen?: boolean }): CursorSession {
     const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
@@ -535,6 +537,28 @@ describe('cursorAcpRemoteLauncher', () => {
             disconnect.resolve();
             session.queue.close();
             await failure;
+        }
+    });
+
+    it('publishes the slash commands the ACP session advertises', async () => {
+        const session = makeSession(null, { keepQueueOpen: true });
+        const waiting = vi.spyOn(session.queue, 'waitForMessagesAndGetAsString');
+        const running = cursorAcpRemoteLauncher(session);
+        try {
+            await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+            const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
+            const advertise = vi.mocked(backend.setAvailableCommandsUpdateListener).mock.calls.at(-1)![0]!;
+            const updateMetadata = vi.mocked(session.client.updateMetadata);
+            const published = () => updateMetadata.mock.calls.at(-1)![0]({ slashCommands: ['stale'] } as never).slashCommands;
+
+            advertise('acp-session', [{ name: 'rename-chat', description: 'Rename' }]);
+            expect(published()).toEqual(['rename-chat']);
+            // An explicitly empty list clears the menu.
+            advertise('acp-session', []);
+            expect(published()).toEqual([]);
+        } finally {
+            session.queue.close();
+            await running.catch(() => undefined);
         }
     });
 
@@ -672,6 +696,32 @@ describe('cursorAcpRemoteLauncher', () => {
         _resetSharedCursorModelsCacheForTests();
         resetSessionSummaryContractForTests();
         delete process.env.HAPI_SESSION_SUMMARY_CONTRACT;
+    });
+
+    it('keeps a same-mode follow-up queued while a slash turn runs', async () => {
+        let releasePrompt!: () => void;
+        harness.deferPrompt = new Promise((resolve) => { releasePrompt = resolve; });
+
+        const session = makeSession(null, { keepQueueOpen: true });
+        const client = session.client as unknown as {
+            rpcHandlerManager: { handlers: Map<string, (payload?: unknown) => Promise<unknown>> }
+        };
+        const mode = { permissionMode: 'default' } as EnhancedMode;
+        enqueueCursorUserMessage(session.queue, '/rename-chat New title', mode, 'slash');
+
+        const launchPromise = cursorAcpRemoteLauncher(session);
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+
+        session.queue.push('follow-up', mode, 'steer');
+        await expect(client.rpcHandlerManager.handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer' }))
+            .resolves.toEqual({ steered: false, error: 'No active steerable turn' });
+        expect(session.queue.pendingLocalIds()).toContain('steer');
+
+        harness.deferPrompt = null;
+        releasePrompt();
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(2));
+        session.queue.close();
+        await launchPromise.catch(() => undefined);
     });
 
     it('does not auto-bridge after a soft-steer accepted newer input', async () => {

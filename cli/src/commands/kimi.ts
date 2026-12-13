@@ -5,6 +5,7 @@ import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
 import { Flavors } from '@hapi/protocol/modes'
 import type { PermissionModeOf } from '@hapi/protocol/types'
+import { parseFlavorPermissionMode, permissionModeForFlag } from './agentCommandOptions'
 
 export const kimiCommand: CommandDefinition = {
     name: 'kimi',
@@ -26,6 +27,7 @@ export const kimiCommand: CommandDefinition = {
 
             for (let i = 0; i < commandArgs.length; i++) {
                 const arg = commandArgs[i]
+                const flagMode = hasExplicitPermissionMode ? undefined : permissionModeForFlag(arg, Flavors.kimi)
                 if (arg === '--started-by') {
                     options.startedBy = commandArgs[++i] as 'runner' | 'terminal'
                 } else if (arg === '--hapi-starting-mode') {
@@ -49,14 +51,12 @@ export const kimiCommand: CommandDefinition = {
                     }
                     options.existingSessionId = sessionId
                 } else if (arg === '--permission-mode') {
-                    const mode = commandArgs[++i]
-                    if (!mode || !Flavors.kimi.allowsPermissionMode(mode)) {
-                        throw new Error(`Invalid --permission-mode value: ${mode ?? '(missing)'}`)
-                    }
-                    options.permissionMode = mode
+                    const parsed = parseFlavorPermissionMode(commandArgs, i, Flavors.kimi)
+                    options.permissionMode = parsed.mode
+                    i = parsed.nextIndex
                     hasExplicitPermissionMode = true
-                } else if (arg === '--yolo' && !hasExplicitPermissionMode) {
-                    options.permissionMode = 'yolo'
+                } else if (flagMode !== undefined) {
+                    options.permissionMode = flagMode
                 } else if (arg === '--resume') {
                     const sessionId = commandArgs[++i]
                     if (!sessionId) {

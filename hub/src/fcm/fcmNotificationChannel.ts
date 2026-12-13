@@ -16,7 +16,8 @@ export class FcmNotificationChannel implements NotificationChannel {
         private readonly fcmService: AndroidPushSender,
         private readonly sseManager: SSEManager,
         private readonly visibilityTracker: VisibilityTracker,
-        private readonly store?: Store
+        private readonly store?: Store,
+        private readonly hubId?: string
     ) {
         this.composer = new NativeNotificationComposer(store)
     }
@@ -65,7 +66,8 @@ export class FcmNotificationChannel implements NotificationChannel {
                 body,
                 contractVersion: NATIVE_CONTRACT_VERSION,
                 severity: 'error',
-                tag
+                tag,
+                ...(this.hubId ? { hubId: this.hubId } : {})
             }
         }, ctx)
         if ((result?.sent ?? 0) > 0) {
@@ -93,7 +95,8 @@ export class FcmNotificationChannel implements NotificationChannel {
                 body: composed.body,
                 contractVersion: NATIVE_CONTRACT_VERSION,
                 severity: composed.severity,
-                ...(composed.notifySummary ? { notifySummary: composed.notifySummary } : {})
+                ...(composed.notifySummary ? { notifySummary: composed.notifySummary } : {}),
+                ...(this.hubId ? { hubId: this.hubId } : {})
             }
         }
     }

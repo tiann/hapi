@@ -266,12 +266,14 @@ export const sseFixtureCases: SseFixtureCase[] = [
         ]
     },
     {
-        name: 'active-turn-started-at-not-applied',
-        description: 'Pins actual web behavior: applySessionDetailPatch has no branch for activeTurnStartedAt, so a patch carrying only it is a no-op, and in a mixed patch the other fields apply while activeTurnStartedAt keeps its cached value. (Clients relying on this field must take it from full-session payloads.)',
+        name: 'active-turn-started-at-applied',
+        description: 'activeTurnStartedAt is a flat nullable field: a timestamp sets the turn start, an explicit null clears it, and a later patch that omits it keeps the cached value (the final session holds T0+7000). Clients use it to tell a still-running queued turn from a completed one, so a stale value must not survive a patch.',
         initialSession: baseSession(),
         patches: [
-            { activeTurnStartedAt: T0 + 5_000 },
-            { activeTurnStartedAt: T0 + 5_000, thinking: true }
+            { activeTurnStartedAt: T0 + 5_000, thinking: true },
+            { activeTurnStartedAt: null, thinking: false },
+            { activeTurnStartedAt: T0 + 7_000, thinking: true },
+            { updatedAt: T0 + 8_000 }
         ]
     },
     {

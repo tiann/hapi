@@ -1,12 +1,16 @@
 package app.hapi.data.sse
 
+import app.hapi.data.net.Ipv4PreferredDns
+import java.io.Closeable
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -118,14 +122,36 @@ fun buildEventsUrl(
 class OkHttpSseTransport(
     baseClient: OkHttpClient = OkHttpClient(),
     private val acceptEncodingIdentity: Boolean = false,
-) : SseTransport {
+    dns: Dns = Ipv4PreferredDns.INSTANCE,
+) : SseTransport, Closeable {
 
-    private val client: OkHttpClient = baseClient.newBuilder()
+    internal val client: OkHttpClient = baseClient.newBuilder()
+        .dns(dns)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .connectTimeout(ReconnectPolicy.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
         .cache(null)
+        .connectionPool(ConnectionPool())
         .dispatcher(Dispatcher())
         .build()
+
+    /** Evicts idle pooled connections (network switch/loss or extended background wake). */
+    fun evictConnections() {
+        client.connectionPool.evictAll()
+    }
+
+    /** Cancels active streams and releases SSE's dedicated dispatcher and connection pool. */
+    override fun close() {
+        client.dispatcher.cancelAll()
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
+    }
+
+    private companion object {
+        const val PING_INTERVAL_SECONDS = 20L
+    }
 
     override fun open(url: String, lastEventId: String?): Flow<TransportEvent> = callbackFlow {
         val request = Request.Builder()

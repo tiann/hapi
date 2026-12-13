@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { ApiError } from '@/api/client'
 import { SessionChat } from './SessionChat'
 import { I18nProvider } from '@/lib/i18n-context'
-import { ToastProvider } from '@/lib/toast-context'
+import { ToastProvider, useToast } from '@/lib/toast-context'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage, Session } from '@/types/api'
 import type { ForkPreviewResponse } from '@hapi/protocol/forkBoundary'
@@ -72,24 +72,32 @@ const latestResponse: ForkPreviewResponse = {
     counts: { kept: 4, excluded: 1 }
 }
 
+function ToastMessages() {
+    const { toasts } = useToast()
+    return <>{toasts.map((toast) => <div key={toast.id}>{toast.body}</div>)}</>
+}
+
 describe('fork preview fed by the hub while the dialog stays open', () => {
     afterEach(() => {
         cleanup()
         vi.restoreAllMocks()
     })
 
-    function shell(forkPreview: ReturnType<typeof vi.fn>, fork: ReturnType<typeof vi.fn>, session: Session, messages: DecryptedMessage[], rewind?: ReturnType<typeof vi.fn>): ReactNode {
+    function shell(forkPreview: ReturnType<typeof vi.fn>, fork: ReturnType<typeof vi.fn>, session: Session, messages: DecryptedMessage[], rewind?: ReturnType<typeof vi.fn>, setModelReasoningEffort = vi.fn(async () => {})): ReactNode {
         const api = {
             forkConversation: fork,
             rewindConversation: rewind ?? fork,
             forkPreview,
-            fetchTranscriptionProviders: vi.fn(async () => [])
+            fetchTranscriptionProviders: vi.fn(async () => []),
+            getSessionDshModels: vi.fn(async () => ({ success: true, availableModels: [], currentModelId: null })),
+            setModelReasoningEffort
         } as unknown as ApiClient
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
         return (
             <QueryClientProvider client={queryClient}>
                 <I18nProvider>
                     <ToastProvider>
+                        <ToastMessages />
                         <SessionChat
                             api={api}
                             session={session}
@@ -118,6 +126,52 @@ describe('fork preview fed by the hub while the dialog stays open', () => {
             </QueryClientProvider>
         )
     }
+
+    it('shows the selected DSH effort after a session refresh', async () => {
+        const baseSession = makeSession(false)
+        const session = { ...baseSession, modelReasoningEffort: null, metadata: { ...baseSession.metadata, flavor: 'dsh' } } as Session
+        const setModelReasoningEffort = vi.fn(async () => {})
+        const forkPreview = vi.fn(async () => currentResponse)
+        const fork = vi.fn(async () => ({ sessionId: 'ses-child' }))
+        const view = render(shell(forkPreview, fork, session, baseRows, undefined, setModelReasoningEffort))
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Default effort' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Max' }))
+        await waitFor(() => expect(setModelReasoningEffort).toHaveBeenCalledWith('ses-1', 'max'))
+        view.rerender(shell(forkPreview, fork, { ...session, modelReasoningEffort: 'max' } as Session, baseRows, undefined, setModelReasoningEffort))
+        expect(await screen.findByRole('button', { name: 'Max' })).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Default effort' })).toBeNull()
+    })
+
+    it('shows a request error when changing DSH effort fails', async () => {
+        const baseSession = makeSession(false)
+        const session = { ...baseSession, modelReasoningEffort: null, metadata: { ...baseSession.metadata, flavor: 'dsh' } } as Session
+        const setModelReasoningEffort = vi.fn(async () => {
+            throw new ApiError('HTTP 500', 500, undefined, '{"error":"DSH session unavailable"}')
+        })
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        render(shell(vi.fn(async () => currentResponse), vi.fn(async () => ({ sessionId: 'ses-child' })), session, baseRows, undefined, setModelReasoningEffort))
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Default effort' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Max' }))
+        expect(await screen.findByText('DSH session unavailable')).toBeTruthy()
+    })
+
+    it('does not expose an HTML error response when changing DSH effort fails', async () => {
+        const baseSession = makeSession(false)
+        const session = { ...baseSession, modelReasoningEffort: null, metadata: { ...baseSession.metadata, flavor: 'dsh' } } as Session
+        const html = '<html><body>Proxy error page</body></html>'
+        const setModelReasoningEffort = vi.fn(async () => {
+            throw new ApiError(`HTTP 502 Bad Gateway: ${html}`, 502, undefined, html)
+        })
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        render(shell(vi.fn(async () => currentResponse), vi.fn(async () => ({ sessionId: 'ses-child' })), session, baseRows, undefined, setModelReasoningEffort))
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Default effort' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Max' }))
+        expect(await screen.findByText('Operation failed. Please try again. (HTTP 502)')).toBeTruthy()
+        expect(screen.queryByText(/Proxy error page/)).toBeNull()
+    })
 
     it('re-answers the preview from the hub when the source starts running, and confirms with the token', async () => {
         const fork = vi.fn(async () => ({ sessionId: 'ses-child' }))

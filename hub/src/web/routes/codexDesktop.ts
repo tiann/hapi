@@ -417,7 +417,7 @@ export async function importSelectedCodexSessions(options: {
         const transcript = transcriptsById.get(codexSessionId)
         if (!transcript) {
             const failure: ScriptLaunchResponse = {
-                ...createImportErrorResponse([codexSessionId], `Transcript not found for Codex session: ${codexSessionId}`),
+                ...createImportErrorResponse([codexSessionId], `Transcript not found for Codex session: ${codexSessionId}. A fork whose parent history is missing cannot be synced.`),
                 output: `未找到对应的本地 transcript：${codexSessionId}`
             }
             results.push(failure)

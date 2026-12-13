@@ -15,7 +15,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveIcon, CopyIcon, PlusIcon } from '@/components/icons'
 
 // Same liveness the hub archive route accepts.
-function isArchivable(session: SessionSummary): boolean {
+export function isArchivable(session: SessionSummary): boolean {
     return session.active || isLiveLifecycleState(session.metadata?.lifecycleState)
 }
 

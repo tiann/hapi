@@ -21,7 +21,13 @@ function makeService(store: FakeStore): FcmService {
     )
 }
 
-function makeStore(devices: Array<{ token: string; platform: 'phone' | 'wear'; deviceId: string; namespace: string }>): FakeStore {
+function makeStore(devices: Array<{
+    token: string
+    platform: 'phone' | 'wear'
+    deviceId: string
+    namespace: string
+    preferences?: { ready: boolean; permissionRequest: boolean; inputRequest: boolean; modelError: boolean } | null
+}>): FakeStore {
     return {
         fcm: {
             getDevicesByNamespace: mock((ns: string) =>
@@ -33,6 +39,7 @@ function makeStore(devices: Array<{ token: string; platform: 'phone' | 'wear'; d
                         token: d.token,
                         platform: d.platform,
                         deviceId: d.deviceId,
+                        preferences: d.preferences ?? null,
                         createdAt: 0,
                         updatedAt: 0
                     }))
@@ -465,5 +472,31 @@ describe('FcmService.isHealthy (rolling outcome window)', () => {
         // 5 network errors stack past threshold and flip health
         for (let i = 0; i < 5; i += 1) await svc.sendToNamespace('default', makePayload())
         expect(svc.isHealthy()).toBe(false)
+    })
+
+    it('filters devices by per-device preferences and forwards hubId in message.data', async () => {
+        const store = makeStore([
+            { namespace: 'default', token: 'tok-enabled', platform: 'phone', deviceId: 'p1', preferences: null },
+            {
+                namespace: 'default',
+                token: 'tok-muted',
+                platform: 'phone',
+                deviceId: 'p2',
+                preferences: { ready: false, permissionRequest: true, inputRequest: true, modelError: true }
+            }
+        ])
+        const sentBodies: Array<{ message?: { token?: string; data?: Record<string, string> } }> = []
+        globalThis.fetch = mock(async (_url: string, init?: RequestInit) => {
+            sentBodies.push(JSON.parse(String(init?.body ?? '{}')))
+            return new Response('{}', { status: 200 })
+        }) as unknown as typeof fetch
+
+        const svc = makeService(store)
+        const result = await svc.sendToNamespace('default', makePayload({ type: 'ready', hubId: 'hub-fcm-7' }))
+
+        expect(result).toEqual({ sent: 1, failed: 0, invalidTokens: [] })
+        expect(sentBodies).toHaveLength(1)
+        expect(sentBodies[0].message?.token).toBe('tok-enabled')
+        expect(sentBodies[0].message?.data?.hubId).toBe('hub-fcm-7')
     })
 })

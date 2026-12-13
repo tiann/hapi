@@ -26,6 +26,8 @@ public struct AttachedJob: Codable, Equatable, Sendable {
     public var unit: String?
     public var detail: String?
     public var heartbeatAt: Int
+    /// Freshest heartbeat across all running jobs attached to the session.
+    public var latestRunningHeartbeatAt: Int?
     public var startedAt: Int
     public var updatedAt: Int
 
@@ -39,6 +41,7 @@ public struct AttachedJob: Codable, Equatable, Sendable {
         unit: String? = nil,
         detail: String? = nil,
         heartbeatAt: Int,
+        latestRunningHeartbeatAt: Int? = nil,
         startedAt: Int,
         updatedAt: Int
     ) {
@@ -51,6 +54,7 @@ public struct AttachedJob: Codable, Equatable, Sendable {
         self.unit = unit
         self.detail = detail
         self.heartbeatAt = heartbeatAt
+        self.latestRunningHeartbeatAt = latestRunningHeartbeatAt
         self.startedAt = startedAt
         self.updatedAt = updatedAt
     }
@@ -60,6 +64,8 @@ public struct AttachedJob: Codable, Equatable, Sendable {
     public static let staleAfterMs = 15 * 60 * 1000
 
     public var isRunning: Bool { status == .running }
+
+    public var effectiveHeartbeatAt: Int { latestRunningHeartbeatAt ?? heartbeatAt }
 
     public func isStale(nowMs: Int) -> Bool {
         nowMs - heartbeatAt > Self.staleAfterMs

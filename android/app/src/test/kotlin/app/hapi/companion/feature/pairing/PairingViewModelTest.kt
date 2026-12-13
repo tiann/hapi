@@ -21,18 +21,25 @@ import app.hapi.protocol.wire.HubHealthResponse
 import app.hapi.protocol.wire.PasskeyLoginResponse
 import app.hapi.protocol.wire.SUPPORTED_PROTOCOL_VERSION
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -52,12 +59,17 @@ private class FakePairingClient : PairingClient {
     val authCalls = mutableListOf<String>()
     var healthCalls = 0
 
+    /** The thread each call was made on, in order (safe across threads). */
+    val callThreads = ConcurrentLinkedQueue<String>()
+
     override suspend fun health(): HubHealthResponse {
+        callThreads += Thread.currentThread().name
         healthCalls++
         return healthResult()
     }
 
     override suspend fun authenticate(accessToken: String): AuthResponse {
+        callThreads += Thread.currentThread().name
         authCalls += accessToken
         return authResult(accessToken)
     }
@@ -68,6 +80,7 @@ private class FakePairingClient : PairingClient {
     val verifyBodies = mutableListOf<JsonObject>()
 
     override suspend fun passkeyLoginVerify(response: JsonObject): PasskeyLoginResponse {
+        callThreads += Thread.currentThread().name
         verifyBodies += response
         return loginVerifyResult(response)
     }
@@ -445,4 +458,71 @@ class PairingViewModelTest {
         assertNull(credentialStore.get(HUB))
     }
 
+    @Test
+    fun `pairing reads its responses off the main thread`() {
+        // A call reads its response body where it resumes. On Android that must not be the
+        // main thread: a body that arrives after its headers is a second socket read, which
+        // the platform refuses there (`NetworkOnMainThreadException`, shown to the person as
+        // "not like a HAPI hub"). Real threads on both sides, so "off" can be told apart.
+        val io = Executors.newSingleThreadExecutor { Thread(it, "pairing-io") }.asCoroutineDispatcher()
+        val main = Executors.newSingleThreadExecutor { Thread(it, "pairing-main") }.asCoroutineDispatcher()
+        try {
+            Dispatchers.setMain(main)
+            val vm = PairingViewModel(
+                clientFactory = PairingClientFactory { client },
+                credentialStore = credentialStore,
+                registry = registry,
+                ioDispatcher = io,
+                nowMs = { 1_234L },
+            )
+            vm.pair(HUB, "tok")
+
+            val state = runBlocking { withTimeout(10_000) { vm.state.first { it !is PairingUiState.Validating && it != PairingUiState.Idle } } }
+
+            assertEquals(PairingUiState.Success(HUB), state)
+            // Coroutine debugging renames the thread while a coroutine runs on it (" @coroutine#9").
+            assertEquals(listOf("pairing-io", "pairing-io"), client.callThreads.map { it.substringBefore(" @") })
+        } finally {
+            Dispatchers.resetMain()
+            io.close()
+            main.close()
+        }
+    }
+
+    @Test
+    fun `passkey sign-in keeps the ceremony on the calling thread and reads its responses off it`() {
+        // The system sheet belongs to the hosting Activity, so the ceremony stays where the model
+        // was called from; the two Hub calls around it go where their bodies are read.
+        val io = Executors.newSingleThreadExecutor { Thread(it, "passkey-io") }.asCoroutineDispatcher()
+        val main = Executors.newSingleThreadExecutor { Thread(it, "passkey-main") }.asCoroutineDispatcher()
+        try {
+            Dispatchers.setMain(main)
+            val ceremonyThreads = ConcurrentLinkedQueue<String>()
+            val platform = FakePasskeyPlatform().apply {
+                getResult = {
+                    ceremonyThreads += Thread.currentThread().name
+                    passkeyAssertion(passkeyUserHandle(HUB))
+                }
+            }
+            val vm = PairingViewModel(
+                clientFactory = PairingClientFactory { client },
+                credentialStore = credentialStore,
+                registry = registry,
+                ioDispatcher = io,
+                nowMs = { 1_234L },
+            )
+            vm.signInWithPasskey(null, platform)
+
+            val state = runBlocking { withTimeout(10_000) { vm.state.first { it !is PairingUiState.Validating && it != PairingUiState.Idle } } }
+
+            assertEquals(PairingUiState.Success(HUB), state)
+            assertEquals(listOf("passkey-main"), ceremonyThreads.map { it.substringBefore(" @") })
+            // The probe, then the verify.
+            assertEquals(listOf("passkey-io", "passkey-io"), client.callThreads.map { it.substringBefore(" @") })
+        } finally {
+            Dispatchers.resetMain()
+            io.close()
+            main.close()
+        }
+    }
 }

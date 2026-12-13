@@ -31,6 +31,7 @@ public struct Session: Codable, Equatable, Sendable {
     public var thinkingAt: Int
     public var activeTurnStartedAt: Int?
     public var backgroundTaskCount: Int?
+    public var derivedToolWork: Bool?
     public var todos: [TodoItem]?
     /// Team-mode state, kept wire-verbatim (no v1 UI consumes its internals).
     public var teamState: JSONValue?
@@ -68,6 +69,7 @@ public struct Session: Codable, Equatable, Sendable {
         thinkingAt: Int,
         activeTurnStartedAt: Int? = nil,
         backgroundTaskCount: Int? = nil,
+        derivedToolWork: Bool? = nil,
         todos: [TodoItem]? = nil,
         teamState: JSONValue? = nil,
         todosUpdatedAt: Int? = nil,
@@ -101,6 +103,7 @@ public struct Session: Codable, Equatable, Sendable {
         self.thinkingAt = thinkingAt
         self.activeTurnStartedAt = activeTurnStartedAt
         self.backgroundTaskCount = backgroundTaskCount
+        self.derivedToolWork = derivedToolWork
         self.todos = todos
         self.teamState = teamState
         self.todosUpdatedAt = todosUpdatedAt
@@ -138,6 +141,7 @@ public struct Session: Codable, Equatable, Sendable {
         thinkingAt = try container.decode(Int.self, forKey: .thinkingAt)
         activeTurnStartedAt = try container.decodeIfPresent(Int.self, forKey: .activeTurnStartedAt)
         backgroundTaskCount = try container.decodeIfPresent(Int.self, forKey: .backgroundTaskCount)
+        derivedToolWork = try container.decodeIfPresent(Bool.self, forKey: .derivedToolWork)
         todos = try container.decodeIfPresent([TodoItem].self, forKey: .todos)
         teamState = try container.decodeIfPresent(JSONValue.self, forKey: .teamState)
         todosUpdatedAt = try container.decodeIfPresent(Int.self, forKey: .todosUpdatedAt)
