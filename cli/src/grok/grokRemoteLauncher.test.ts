@@ -21,6 +21,9 @@ const harness = vi.hoisted(() => ({
     loadSessionCalls: [] as string[],
     loadSessionError: null as Error | null,
     newSessionCalls: 0,
+    pendingApproval: false,
+    extensionCalls: [] as Array<{ method: string; params: unknown }>,
+    interject: null as null | ((params: unknown) => unknown),
 }))
 
 vi.mock('./utils/grokBackend', async (importOriginal) => ({
@@ -76,7 +79,15 @@ vi.mock('./utils/grokBackend', async (importOriginal) => ({
         })),
         hasAvailableCommand: vi.fn((_sessionId: string, command: string) => (
             command === 'auto' && harness.autoCommandAvailable
-        ))
+        )),
+        sendExtensionRequest: vi.fn(async (method: string, params: Record<string, unknown>) => {
+            harness.extensionCalls.push({ method, params })
+            if (method === '_x.ai/interject') {
+                if (harness.interject) return await harness.interject(params)
+                return { status: 'queued' }
+            }
+            throw new Error(`extension ${method} not mocked`)
+        })
         }
         harness.backends.push(backend)
         return backend
@@ -93,7 +104,10 @@ vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
     buildHapiMcpBridge: vi.fn(async () => ({ server: { stop: () => {} }, mcpServers: {} }))
 }))
 vi.mock('./utils/permissionHandler', () => ({
-    GrokPermissionHandler: class { async cancelAll(): Promise<void> {} }
+    GrokPermissionHandler: class {
+        async cancelAll(): Promise<void> {}
+        hasPendingRequests(): boolean { return harness.pendingApproval }
+    }
 }))
 vi.mock('@/ui/ink/GrokDisplay', () => ({ GrokDisplay: () => null }))
 vi.mock('@/ui/logger', () => ({
@@ -101,6 +115,7 @@ vi.mock('@/ui/logger', () => ({
 }))
 
 import { grokRemoteLauncher, GrokRemoteLauncher } from './grokRemoteLauncher'
+import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport'
 
 function createSession(keepQueueOpen = false) {
     const queue = new MessageQueue2<GrokMode>((mode) => JSON.stringify(mode))
@@ -109,17 +124,21 @@ function createSession(keepQueueOpen = false) {
         queue.push('second', { permissionMode: 'default', model: 'grok-b', effort: 'medium' })
         queue.close()
     }
-    const rpcHandlers = new Map<string, () => unknown>()
+    const rpcHandlers = new Map<string, (payload?: unknown) => unknown>()
     const session = {
         setKillHandler: vi.fn(),
         path: '/tmp/grok-test',
         logPath: '/tmp/grok-test/test.log',
         client: {
             rpcHandlerManager: {
-                registerHandler(method: string, handler: () => unknown) { rpcHandlers.set(method, handler) }
+                registerHandler(method: string, handler: (payload?: unknown) => unknown) { rpcHandlers.set(method, handler) }
             },
             updateMetadata: vi.fn(),
             getMetadata: vi.fn(() => null),
+            updateAgentState: vi.fn(),
+            setSteerDeliveryState: vi.fn(async () => true),
+            emitMessagesConsumed: vi.fn(),
+            emitSteerIndeterminate: vi.fn(),
             sendAgentMessage: vi.fn(),
             sendSessionEvent: vi.fn(),
             sendClaudeSessionMessage: vi.fn()
@@ -302,6 +321,9 @@ describe('grokRemoteLauncher runtime config', () => {
         harness.loadSessionCalls = []
         harness.loadSessionError = null
         harness.newSessionCalls = 0
+        harness.pendingApproval = false
+        harness.extensionCalls = []
+        harness.interject = null
     })
 
     it('switches model and effort between turns and exposes session catalogs', async () => {
@@ -395,6 +417,7 @@ describe('grokRemoteLauncher runtime config', () => {
                 },
                 updateMetadata: vi.fn(),
                 getMetadata: vi.fn(() => null),
+                updateAgentState: vi.fn(),
                 sendAgentMessage: vi.fn(),
                 sendSessionEvent: vi.fn(),
                 sendClaudeSessionMessage: vi.fn()
@@ -465,6 +488,7 @@ describe('grokRemoteLauncher runtime config', () => {
                 },
                 updateMetadata: vi.fn(),
                 getMetadata: vi.fn(() => null),
+                updateAgentState: vi.fn(),
                 sendAgentMessage: vi.fn(),
                 sendSessionEvent: vi.fn(),
                 sendClaudeSessionMessage: vi.fn()
@@ -543,5 +567,182 @@ describe('grokRemoteLauncher runtime config', () => {
         expect(session.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
             message: expect.stringContaining('not enabled')
         }))
+    })
+})
+
+const sameMode: GrokMode = { permissionMode: 'default', model: 'grok-a', effort: 'low' }
+
+function promptText(content: unknown): string {
+    return JSON.stringify(content)
+}
+
+function interjectCalls(): Array<{ sessionId?: string; text?: string }> {
+    return harness.extensionCalls
+        .filter((call) => call.method === '_x.ai/interject')
+        .map((call) => call.params as { sessionId?: string; text?: string })
+}
+
+describe('grokRemoteLauncher steer', () => {
+    afterEach(() => {
+        harness.prompts = []
+        harness.pendingApproval = false
+        harness.extensionCalls = []
+        harness.interject = null
+    })
+
+    async function holdUserPrompt(text: string) {
+        const { session, rpcHandlers } = createSession(true)
+        const before = harness.backends.length
+        const running = grokRemoteLauncher(session as never, { model: 'grok-a', effort: 'low' })
+        const prompt = Promise.withResolvers<void>()
+        const backend = await vi.waitFor(() => {
+            expect(harness.backends.length).toBeGreaterThan(before)
+            return harness.backends.at(-1)!
+        })
+        backend.prompt.mockImplementation(async (_sessionId: string, content: unknown[]) => {
+            harness.prompts.push(content)
+            const body = promptText(content)
+            if (body.includes('/always-approve') || body.includes('/auto')) return
+            if (body.includes(text)) return prompt.promise
+        })
+        session.queue.push(text, sameMode, 'turn-1')
+        await vi.waitFor(() => expect(promptText(harness.prompts.at(-1))).toContain(text))
+        return { session, rpcHandlers, running, prompt, backend }
+    }
+
+    it('folds a queued message into the in-flight prompt and does not send it again', async () => {
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        try {
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' }))
+                .resolves.toEqual({ steered: true })
+            expect(interjectCalls()).toEqual([{ sessionId: 'grok-new-session', text: 'PIVOT' }])
+            expect(session.client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true })
+            expect(session.queue.queue.map((item) => item.message)).not.toContain('PIVOT')
+            expect(session.client.updateAgentState).toHaveBeenCalled()
+            prompt.resolve()
+            session.queue.close()
+            await running
+            expect(harness.prompts.map(promptText).some((body) => body.includes('PIVOT'))).toBe(false)
+        } finally {
+            prompt.resolve()
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('leaves a row queued when no prompt is in flight', async () => {
+        const { session, rpcHandlers } = createSession(true)
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        vi.spyOn(session.queue, 'waitForDeferredBatch').mockImplementation(async function (this: MessageQueue2<GrokMode>, signal?: AbortSignal) {
+            await gate
+            return MessageQueue2.prototype.waitForDeferredBatch.call(this, signal)
+        })
+        const running = grokRemoteLauncher(session as never, { model: 'grok-a', effort: 'low' })
+        try {
+            await vi.waitFor(() => expect(rpcHandlers.has(RPC_METHODS.SteerQueuedMessage)).toBe(true))
+            session.queue.push('later', sameMode, 'idle-1')
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'idle-1' }))
+                .resolves.toEqual({ steered: false, error: 'No active steerable turn' })
+            expect(interjectCalls()).toEqual([])
+            expect(session.queue.queue.map((item) => item.localId)).toEqual(['idle-1'])
+        } finally {
+            release()
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('restores the row when interject is missing and sends it on the next turn', async () => {
+        harness.interject = () => { throw new Error('Method not found: -32601') }
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        try {
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' }))
+                .resolves.toEqual({ steered: false, error: 'Failed to steer into the active turn' })
+            expect(session.queue.queue.map((item) => item.localId)).toContain('steer-1')
+            prompt.resolve()
+            await vi.waitFor(() => expect(harness.prompts.map(promptText).some((body) => body.includes('PIVOT'))).toBe(true))
+            session.queue.close()
+            await running
+        } finally {
+            prompt.resolve()
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('keeps a different mode queued', async () => {
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        session.queue.push('other effort', { permissionMode: 'default', model: 'grok-a', effort: 'high' }, 'other-mode')
+        try {
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'other-mode' }))
+                .resolves.toEqual({ steered: false, error: 'Queued message mode differs from the active turn' })
+            expect(interjectCalls()).toEqual([])
+            expect(session.queue.queue.map((item) => item.localId)).toEqual(['other-mode'])
+        } finally {
+            prompt.resolve()
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('does not steer during a slash turn', async () => {
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('/status')
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        try {
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' }))
+                .resolves.toEqual({ steered: false, error: 'No active steerable turn' })
+            expect(interjectCalls()).toEqual([])
+            expect(session.queue.queue.map((item) => item.localId)).toContain('steer-1')
+        } finally {
+            prompt.resolve()
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('refuses while an approval is waiting and leaves the row queued', async () => {
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        harness.pendingApproval = true
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        try {
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' }))
+                .resolves.toEqual({
+                    steered: false,
+                    error: 'Grok is waiting for your approval; respond to it, then steer'
+                })
+            expect(interjectCalls()).toEqual([])
+            expect(session.queue.queue.map((item) => item.localId)).toEqual(['steer-1'])
+        } finally {
+            prompt.resolve()
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('holds the row when the interject transport outcome is unknown', async () => {
+        harness.interject = () => {
+            const error = new Error('ACP request timed out')
+            Object.defineProperty(error, ACP_INDETERMINATE_SYMBOL, { value: true })
+            throw error
+        }
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        try {
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' }))
+                .resolves.toEqual({ steered: false, error: 'Steer outcome is being reconciled' })
+            expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1'])
+            expect(session.queue.queue.map((item) => item.message)).not.toContain('PIVOT')
+            prompt.resolve()
+            session.queue.close()
+            await running
+            expect(harness.prompts.map(promptText).some((body) => body.includes('PIVOT'))).toBe(false)
+        } finally {
+            prompt.resolve()
+            session.queue.close()
+            await running
+        }
     })
 })

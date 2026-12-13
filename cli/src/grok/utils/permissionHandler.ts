@@ -173,6 +173,10 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
         logger.debug('[Grok] Permission response received for unknown request', response.id)
     }
 
+    hasPendingRequests(): boolean {
+        return this.pendingRequests.size > 0
+    }
+
     async cancelAll(reason: string): Promise<void> {
         const pending = Array.from(this.pendingBackendRequests.values())
         this.pendingBackendRequests.clear()
