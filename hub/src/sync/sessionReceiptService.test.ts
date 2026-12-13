@@ -702,6 +702,54 @@ describe('SessionReceiptService: what the child reports itself', () => {
         expect(h.sent[0].text).toContain('Finished.')
     })
 
+    it('a worker that resumes on its own after the receipt went out sends its new reply as one follow-up (#2930)', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        const receipt = h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Started the review; waiting on it in the background.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
+
+        // The same turn's marker seen again changes nothing.
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(1)
+
+        // The background job finished; the worker took another turn by itself.
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Review passed; merged.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(2)
+        expect(h.sent[1].sessionId).toBe('home')
+        expect(h.sent[1].text).toContain('Review passed; merged.')
+        expect(h.sent[1].localId.startsWith(buildSessionReceiptMessageLocalId(receipt.id))).toBe(true)
+
+        // A parent no longer running (archived, say) is not woken for a follow-up.
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: false })
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'One more note.' } }, undefined, null, 920)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(2)
+        expect(h.wakes).toEqual([])
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+
+        // Once someone sends the worker a new prompt, its later turns answer that, not this task. (The note
+        // held back while the parent was down still goes out with this turn end.)
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'next task' } }, 'task-2', null, 950)
+        h.store.messages.markMessagesInvoked('worker', ['task-2'], 950)
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Next task done.' } }, undefined, null, 960)
+        h.service.onTurnEndMarker('worker')
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(3)
+        expect(h.sent[2].text).toContain('One more note.')
+        expect(h.sent[2].text).not.toContain('Next task done.')
+    })
+
     it('reports a worker that read the message and then died without a word when its session ends', async () => {
         const h = makeHarness()
         session(h, 'home')

@@ -8,6 +8,7 @@ import {
     type SessionReceipt,
     type SessionReceiptOutcome
 } from '@hapi/protocol'
+import { createHash } from 'node:crypto'
 import type { Store } from '../store'
 import { toPublicSessionReceipt, type StoredSessionReceipt } from '../store/sessionReceipts'
 
@@ -432,8 +433,54 @@ export class SessionReceiptService {
      * transcript is trusted over that flag here.
      */
     onTurnEndMarker(sessionId: string): void {
-        if (!this.watched.has(sessionId)) return
-        this.settleFromTranscript(sessionId)
+        if (this.watched.has(sessionId)) this.settleFromTranscript(sessionId)
+        void this.followUp(sessionId)
+    }
+
+    /**
+     * A receipt goes out once, at the end of the child's turn. Some workers
+     * start another turn on their own afterwards — a background job they
+     * were waiting on finished — and only that turn has the real answer
+     * (#2930). When such a turn ends, still with no newer prompt from anyone,
+     * and the child's reply to the task changed, post it as a follow-up.
+     */
+    private async followUp(childSessionId: string): Promise<void> {
+        const since = this.now() - SESSION_RECEIPT_MAX_AGE_MS
+        for (const receipt of this.store.sessionReceipts.listDeliveredForChild(childSessionId, since)) {
+            const key = `follow-up:${receipt.id}`
+            if (!receipt.outcome || this.inFlight.has(key)) continue
+            const outcome = computeSessionReceiptOutcome(this.store, {
+                childSessionId,
+                taskLocalId: receipt.taskLocalId,
+                childActive: true
+            })
+            if (outcome?.type !== 'replied') continue
+            if (receipt.outcome.type === 'replied' && receipt.outcome.text === outcome.text) continue
+            this.inFlight.add(key)
+            try {
+                // Not woken for this: a delivered receipt outlives its parent being archived, and an archived
+                // session must not be resumed. A parent that stopped since can still inspect_peer.
+                if (!this.deps.getSession(receipt.parentSessionId)?.active) continue
+                const hash = createHash('sha256').update(outcome.text).digest('hex').slice(0, 16)
+                const localId = `${buildSessionReceiptMessageLocalId(receipt.id)}:${hash}`
+                if (this.store.messages.lookupQueuedMessage(receipt.parentSessionId, localId).status === 'absent') {
+                    const text = formatSessionReceiptMessage({
+                        childSessionId,
+                        childName: this.deps.getSession(childSessionId)?.name?.trim() || childSessionId.slice(0, 8),
+                        outcome
+                    })
+                    await this.deps.sendMessage(receipt.parentSessionId, { text, localId })
+                }
+                this.store.sessionReceipts.updateDeliveredOutcome(receipt.id, outcome)
+            } catch (error) {
+                this.deps.log?.('[session-receipt] follow-up failed', {
+                    receiptId: receipt.id,
+                    reason: error instanceof Error ? error.message : String(error)
+                })
+            } finally {
+                this.inFlight.delete(key)
+            }
+        }
     }
 
     /**
