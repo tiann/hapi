@@ -201,7 +201,7 @@ final class SessionConfigTests: XCTestCase {
     }
 
     func testCapabilitiesAndUnsupportedAgentsRemainCatalogDriven() async throws {
-        for flavor in ["pi", "dsh"] {
+        for flavor in ["dsh"] {
             let harness = try await SessionConfigTestHarness(flavor: flavor)
             XCTAssertFalse(harness.model.hasSettings)
             harness.model.selectPermission(.yolo)

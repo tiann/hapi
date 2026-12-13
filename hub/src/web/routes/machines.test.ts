@@ -1,3 +1,4 @@
+import { mergePeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import { describe, expect, it, mock } from 'bun:test'
 import { Hono } from 'hono'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
@@ -345,6 +346,40 @@ describe('machines routes', () => {
         expect(capturedAgent).toBe('claude')
         expect(capturedPermissionMode).toBe('bypassPermissions')
         expect(capturedModel).toBe('sonnet[1m]')
+    })
+
+    it.each([
+        [undefined, 'default'],
+        ['yolo', 'yolo'],
+    ] as const)('spawns Pi with permissionMode %s on a stock hub as %s', async (permissionMode, expected) => {
+        const machine = createMachine()
+        let capturedPermissionMode: string | undefined
+        const engine = {
+            getMachine: () => machine,
+            getMachineByNamespace: () => machine,
+            spawnSession: async (...args: unknown[]) => {
+                capturedPermissionMode = args[10] as string | undefined
+                return { type: 'success' as const, sessionId: 'session-1' }
+            }
+        } as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
+            getPeerSpawnDefaults: () => mergePeerSpawnDefaults(null)
+        }))
+
+        const response = await app.request('/api/machines/machine-1/spawn', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ directory: '/tmp/project', agent: 'pi', ...(permissionMode ? { permissionMode } : {}) })
+        })
+
+        expect(response.status).toBe(200)
+        expect(capturedPermissionMode).toBe(expected)
     })
 
     it('keeps explicit spawn overrides over hub peerSpawnDefaults', async () => {

@@ -476,6 +476,7 @@ describe('resumeCommand', () => {
             startedBy: 'terminal',
             // Pi has no local TUI input path, so resume defaults to remote control.
             startingMode: 'remote',
+            permissionMode: 'yolo',
             model: 'deepseek-v3',
             effort: 'high'
         })

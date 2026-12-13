@@ -72,6 +72,7 @@ describe('auto-approve mode', () => {
         ['agy', 'always-proceed'],
         ['claude', 'bypassPermissions'],
         ['codex', 'yolo'],
+        ['pi', 'yolo'],
     ] as const)('%s uses %s, the only auto-approve mode in its list', (flavor, mode) => {
         expect(resolveHapiYoloPermissionMode(flavor)).toBe(mode)
     })
@@ -79,7 +80,6 @@ describe('auto-approve mode', () => {
     test('a flavor with modes but no auto-approve mode has none, and a flavor without modes has none', () => {
         expect(getPermissionModesForFlavor('claude')).not.toContain('yolo')
         expect(resolveHapiYoloPermissionMode('dsh')).toBeNull()
-        expect(resolveHapiYoloPermissionMode('pi')).toBeNull()
     })
 
     test.each(AGENT_FLAVORS)('%s: the auto-approve mode is one of its own modes', (flavor) => {
@@ -90,7 +90,7 @@ describe('auto-approve mode', () => {
 
 describe('new-session form mode source', () => {
     test('a flavor without modes is managed: no native select and no shared state', () => {
-        for (const flavor of ['dsh', 'pi'] as const) {
+        for (const flavor of ['dsh'] as const) {
             expect(usesNativePermissionSelect(flavor)).toBe(false)
             expect(usesSharedPermissionModeState(flavor)).toBe(false)
         }
@@ -186,7 +186,7 @@ describe('permission mode membership', () => {
 
     test('a flavor without modes allows none', () => {
         for (const mode of PERMISSION_MODES) {
-            expect(isPermissionModeAllowedForFlavor(mode, 'pi')).toBe(false)
+            expect(isPermissionModeAllowedForFlavor(mode, 'dsh')).toBe(false)
         }
     })
 })
@@ -203,7 +203,7 @@ describe('getPermissionModeOptionsForFlavor', () => {
     })
 
     test('is empty for a flavor without modes', () => {
-        expect(getPermissionModeOptionsForFlavor('pi')).toEqual([])
+        expect(getPermissionModeOptionsForFlavor('dsh')).toEqual([])
     })
 })
 

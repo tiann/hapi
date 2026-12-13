@@ -184,6 +184,9 @@ export type PiAgentEvent =
 
 import type { PiThinkingLevel } from '@hapi/protocol'
 import type { PiCommandSummary } from '@hapi/protocol/apiTypes'
+import type { Flavors, PermissionModeOf } from '@hapi/protocol/modes'
+
+export type PiPermissionMode = PermissionModeOf<typeof Flavors.pi>
 export type { PiThinkingLevel, PiCommandSummary }
 
 export type PiRpcCommand =

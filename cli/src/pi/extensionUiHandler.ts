@@ -183,6 +183,19 @@ export class PiExtensionUiHandler {
         }
     }
 
+    /** Approve every pending confirm dialog with this exact title. */
+    approvePendingConfirms(title: string, reason: string): void {
+        for (const { request } of Array.from(this.pending.values())) {
+            if (request.method !== 'confirm' || request.title !== title) continue;
+            this.complete(request.id, { type: 'extension_ui_response', id: request.id, confirmed: true }, {
+                id: request.id,
+                approved: true,
+                decision: 'approved',
+                reason,
+            });
+        }
+    }
+
     private registerPending(request: PendingExtensionRequest): void {
         if (this.tombstonedIds.has(request.id)) {
             logger.debug(`[pi] Rejecting reused extension request id ${request.id}`);
