@@ -36,6 +36,8 @@ jobs:
             # Android SDK is preinstalled on GitHub ubuntu runners (licenses
             # accepted); AGP auto-installs any missing platform/build-tools.
             # Only initial pushes on the allowlisted branches populate Gradle caches.
+            # One writer per job type (build, lint, API 36 shard 0) keeps each Gradle home warm;
+            # other shards, reruns and PRs are read-only.
             # Reruns and pull requests still execute any tasks with changed inputs.
             - uses: gradle/actions/setup-gradle@v4
               with:
