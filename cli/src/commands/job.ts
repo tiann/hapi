@@ -693,6 +693,29 @@ async function cancelDetachedSupervisor(options: {
     return 'cleanup-pending'
 }
 
+/**
+ * Write the detached supervisor's `error ...` readiness line without dropping
+ * a `cleanup-failed` marker the run already appended (failed cleanup PATCH):
+ * the launcher needs it to warn that the meter may still show running.
+ */
+export function writeJobReadyError(readyFile: string, message: string): void {
+    let preserved = ''
+    try {
+        preserved = readFileSync(readyFile, 'utf8')
+            .split('\n')
+            .filter((line) => line.startsWith('cleanup-failed'))
+            .map((line) => `${line}\n`)
+            .join('')
+    } catch {
+        // nothing written yet
+    }
+    try {
+        writeFileSync(readyFile, `error ${message}\n${preserved}`, { mode: 0o600 })
+    } catch {
+        // parent may only see exit code
+    }
+}
+
 /** Parent of `job run --detach`: spawn supervisor, exit 0 only after hub register. */
 export async function launchDetachedJobRun(options: {
     jobKey: string
@@ -920,7 +943,10 @@ export async function launchDetachedJobRun(options: {
             try {
                 const text = readFileSync(readyFile, 'utf8')
                 if (text.startsWith('error ')) {
-                    detail = `detached supervisor failed: ${text.slice('error '.length).trim()}`
+                    detail = `detached supervisor failed: ${text.slice('error '.length).split('\n')[0].trim()}`
+                    if (/^cleanup-failed\b/m.test(text)) {
+                        detail += `; job ${options.jobKey} may still show running — do not reuse until failed/cleared`
+                    }
                 } else if (/^registered\b/m.test(text)) {
                     detail = `detached supervisor exited after writing registered but before ack `
                         + `(job ${options.jobKey} may still show running — clear manually if needed)`
@@ -941,7 +967,7 @@ export async function launchDetachedJobRun(options: {
             const text = readFileSync(readyFile, 'utf8')
             if (text.startsWith('error ')) {
                 await failAfterCancel(
-                    `detached supervisor failed before register: ${text.slice('error '.length).trim()}`
+                    `detached supervisor failed before register: ${text.slice('error '.length).split('\n')[0].trim()}`
                 )
             }
             if (/^registered\b/m.test(text)) {
@@ -1133,11 +1159,7 @@ export async function handleJobCommand(args: string[]): Promise<void> {
         stripJobHandshakeEnv(process.env as Record<string, string | undefined>)
         const writeReadyError = (message: string) => {
             if (!readyFile) return
-            try {
-                writeFileSync(readyFile, `error ${message}\n`, { mode: 0o600 })
-            } catch {
-                // parent may only see exit code
-            }
+            writeJobReadyError(readyFile, message)
         }
         const cancelRequested = (): boolean => {
             if (!cancelFile) return false

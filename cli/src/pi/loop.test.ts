@@ -554,6 +554,20 @@ describe('wireTransportEvents', () => {
         });
     });
 
+    it('surfaces display:true custom messages outside a turn without touching the FIFO', () => {
+        const transport = createMockTransport();
+        const pendingLocalIds = ['id-1'];
+        wireTransportEvents(transport, session, pendingLocalIds);
+
+        emitEvent({ type: 'message_start', message: { role: 'custom', customType: 'demo', content: 'shown', display: true } });
+        emitEvent({ type: 'message_end', message: { role: 'custom', customType: 'demo', content: 'shown', display: true } });
+        emitEvent({ type: 'message_end', message: { role: 'custom', customType: 'demo', content: 'hidden', display: false } });
+
+        expect(session.client.sendSessionEvent).toHaveBeenCalledTimes(1);
+        expect(session.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: 'shown', customType: 'demo' });
+        expect(pendingLocalIds).toEqual(['id-1']);
+    });
+
     it('handles agent_start — sets thinking state, does NOT drain pending localId', () => {
         const transport = createMockTransport();
         const pendingLocalIds = ['id-1', 'id-2'];

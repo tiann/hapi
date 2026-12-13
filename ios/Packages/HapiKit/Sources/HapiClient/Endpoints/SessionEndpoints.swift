@@ -187,4 +187,48 @@ extension APIClient {
     public func sessionCodexModels(sessionId: String) async throws -> CodexModelsResponse {
         try await request(.get, "/api/sessions/\(encodePathComponent(sessionId))/codex-models")
     }
+
+    // MARK: - Content search & external refs
+
+    /// `GET /api/sessions/content-search?query=...&limit=...` — full-text
+    /// message search across all sessions in the current namespace.
+    public func searchSessionsContent(
+        query: String,
+        limit: Int = 30
+    ) async throws -> SessionsContentSearchResponse {
+        try await request(
+            .get,
+            "/api/sessions/content-search",
+            query: [
+                URLQueryItem(name: "query", value: query),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ]
+        )
+    }
+
+    /// `GET /api/sessions/:id/content-search?query=...&limit=...` — full-text
+    /// message search within a single session.
+    public func searchSessionContent(
+        sessionId: String,
+        query: String,
+        limit: Int = 100
+    ) async throws -> SessionContentMatchesResponse {
+        try await request(
+            .get,
+            "/api/sessions/\(encodePathComponent(sessionId))/content-search",
+            query: [
+                URLQueryItem(name: "query", value: query),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ]
+        )
+    }
+
+    /// `GET /api/sessions/:id/external-refs` — linked GitHub PRs and their cached status.
+    public func sessionExternalRefs(sessionId: String) async throws -> [ExternalRef] {
+        let response: SessionExternalRefsResponse = try await request(
+            .get,
+            "/api/sessions/\(encodePathComponent(sessionId))/external-refs"
+        )
+        return response.externalRefs
+    }
 }

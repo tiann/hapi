@@ -1,0 +1,112 @@
+{
+    "description": "Child history restores terminal status a day after the trace. An explicit unknown completedAt preserves an existing finish only for the same child turn; another turn cannot inherit it.",
+    "expected": {
+        "blocks": [
+            {
+                "children": [
+                    {
+                        "createdAt": 1755000000000,
+                        "id": "codex-agent:child:trace:child-history-0:trace:0",
+                        "kind": "agent-text",
+                        "localId": null,
+                        "text": "Done"
+                    }
+                ],
+                "createdAt": 1755000000000,
+                "id": "codex-agent:child",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "codex-agent:child",
+                    "input": {
+                        "agentId": "child",
+                        "agentStatus": "completed",
+                        "statusText": "completed"
+                    },
+                    "name": "CodexAgent",
+                    "state": "completed"
+                }
+            }
+        ],
+        "hasReadyEvent": false,
+        "latestUsage": null,
+        "visibleBlocks": [
+            {
+                "children": [
+                    {
+                        "createdAt": 1755000000000,
+                        "id": "codex-agent:child:trace:child-history-0:trace:0",
+                        "kind": "agent-text",
+                        "localId": null,
+                        "text": "Done"
+                    }
+                ],
+                "createdAt": 1755000000000,
+                "id": "codex-agent:child",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "codex-agent:child",
+                    "input": {
+                        "agentId": "child",
+                        "agentStatus": "completed",
+                        "statusText": "completed"
+                    },
+                    "name": "CodexAgent",
+                    "state": "completed"
+                }
+            }
+        ]
+    },
+    "fixtureVersion": 1,
+    "input": {
+        "agentState": null,
+        "messages": [
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "agentId": "child",
+                            "cardId": "codex-agent:child",
+                            "message": {
+                                "message": "Done",
+                                "type": "message"
+                            },
+                            "type": "agent-run-trace"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000000000,
+                "id": "child-history-0",
+                "localId": null,
+                "seq": 1
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "agentId": "child",
+                            "agentTurnId": "turn-a",
+                            "cardId": "codex-agent:child",
+                            "completedAt": null,
+                            "status": "completed",
+                            "type": "agent-run-update"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755086400000,
+                "id": "child-history-1",
+                "localId": null,
+                "seq": 2
+            }
+        ],
+        "options": {
+            "hasMoreMessages": false
+        }
+    },
+    "name": "codex-child-history-unknown-finish"
+}

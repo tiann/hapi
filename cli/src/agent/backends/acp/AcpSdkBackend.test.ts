@@ -438,7 +438,7 @@ describe('AcpSdkBackend', () => {
             }
         });
 
-        expect(capturedRequestId).toMatch(/^tool-approve#[0-9a-f-]{36}$/);
+        expect(capturedRequestId).toMatch(/^tool-approve_[0-9a-f-]{36}$/);
     });
 
     it('uses session/set_model by default (gemini flavor)', async () => {
@@ -1956,6 +1956,15 @@ describe('AcpSdkBackend', () => {
         backend.registerExtensionRequestHandler('cursor/ask_question', handler);
 
         expect(registered.get('cursor/ask_question')).toBe(handler);
+
+        // Non-blocking extensions also arrive as notification frames; blocking ones must not.
+        const notify = vi.fn().mockResolvedValue({});
+        backend.registerExtensionRequestHandler('cursor/update_todos', notify, true);
+        const incoming = backend as unknown as { handleNotification(method: string, params: unknown): void };
+        incoming.handleNotification('cursor/update_todos', { todos: [], merge: false });
+        incoming.handleNotification('cursor/ask_question', {});
+        expect(notify).toHaveBeenCalledWith({ todos: [], merge: false }, null);
+        expect(handler).not.toHaveBeenCalled();
     });
 
     it('beginSoftSteerPrompt sends concurrent session/prompt without cancel', () => {

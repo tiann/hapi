@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import okhttp3.Authenticator
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -55,6 +56,8 @@ class TokenAuthenticator(
     /** Undecorated client (no [AuthInterceptor]/authenticator) for `POST /api/auth`. */
     private val authClient: OkHttpClient,
     private val authEvents: AuthEvents? = null,
+    /** Restricts 401 re-auth retries strictly to configured origins of this hub profile. */
+    private val isAllowedOrigin: (HttpUrl) -> Boolean = { true },
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) : Authenticator {
 
@@ -85,6 +88,7 @@ class TokenAuthenticator(
     }
 
     override fun authenticate(route: Route?, response: Response): Request? {
+        if (!isAllowedOrigin(response.request.url)) return null
         if (response.priorResponse != null) {
             // Second 401 for this call: the freshly-exchanged JWT was rejected too.
             authEvents?.onAuthTerminal(hubUrl, AuthTerminalReason.RETRY_EXHAUSTED)

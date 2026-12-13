@@ -31,6 +31,9 @@ public enum SummaryPatching {
     private static let inputRequestTools: Set<String> = [
         "AskUserQuestion",
         "ask_user_question",
+        "CursorAskQuestion",
+        "cursor_ask_question",
+        "CursorCreatePlan",
         "ExitPlanMode",
         "exit_plan_mode",
         "request_user_input",
@@ -157,7 +160,9 @@ public enum SummaryPatching {
             summary: metadata.summary.map { SessionSummaryMetadata.Summary(text: $0.text) },
             flavor: metadata.flavor,
             worktree: metadata.worktree,
+            groupLeaderId: metadata.groupLeaderId,
             agentSessionId: summaryAgentSessionId(metadata),
+            nativeIdDedup: NativeIdDedup.resolve(metadata),
             lifecycleState: metadata.lifecycleState,
             hapiMcpUrl: metadata.hapiMcpUrl
         )
@@ -191,6 +196,7 @@ public enum SummaryPatching {
             pendingRequestKinds: computePendingRequestKinds(session.agentState),
             pendingRequests: computePendingRequests(session.agentState, fallbackSince: session.updatedAt),
             backgroundTaskCount: session.backgroundTaskCount ?? 0,
+            derivedToolWork: session.derivedToolWork == true,
             futureScheduledMessageCount: 0,
             nextScheduledAt: nil,
             model: session.model,
@@ -237,6 +243,7 @@ public enum SummaryPatching {
         next.updatedAt = patch.updatedAt.map { max(current.updatedAt, $0) } ?? current.updatedAt
         next.lastUserMessageAt = patch.lastUserMessageAt.map { max(current.lastUserMessageAt ?? 0, $0) } ?? current.lastUserMessageAt
         next.backgroundTaskCount = patch.backgroundTaskCount ?? current.backgroundTaskCount
+        if let derivedToolWork = patch.derivedToolWork { next.derivedToolWork = derivedToolWork }
         if let field = patch.model { next.model = field.wireValue }
         if let field = patch.modelReasoningEffort { next.modelReasoningEffort = field.wireValue }
         if let field = patch.effort { next.effort = field.wireValue }
@@ -282,7 +289,10 @@ public enum SummaryPatching {
         if current.machineId != next.machineId { return false }
         if current.summary?.text != next.summary?.text { return false }
         if current.flavor != next.flavor { return false }
+        if current.groupLeaderId != next.groupLeaderId { return false }
         if current.agentSessionId != next.agentSessionId { return false }
+        // The list deduplicates by this identity; it can change while the shown id stays.
+        if current.nativeIdDedup != next.nativeIdDedup { return false }
         if current.lifecycleState != next.lifecycleState { return false }
         if current.worktree?.basePath != next.worktree?.basePath { return false }
         if current.worktree?.branch != next.worktree?.branch { return false }
@@ -313,6 +323,7 @@ public enum SummaryPatching {
         if current.updatedAt != next.updatedAt { return false }
         if current.lastUserMessageAt != next.lastUserMessageAt { return false }
         if current.backgroundTaskCount != next.backgroundTaskCount { return false }
+        if (current.derivedToolWork == true) != (next.derivedToolWork == true) { return false }
         if current.model != next.model { return false }
         if current.modelReasoningEffort != next.modelReasoningEffort { return false }
         if current.effort != next.effort { return false }

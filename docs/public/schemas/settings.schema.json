@@ -176,6 +176,12 @@
       "default": false,
       "description": "Cursor sessions automatically enqueue a one-shot bridge after a transient model error. Editable in web Settings."
     },
+    "followUpDefault": {
+      "type": "string",
+      "enum": ["steer", "queue"],
+      "default": "steer",
+      "description": "How a message sent during a running turn is delivered: steered into the turn, or queued until it ends. Editable in web Settings."
+    },
     "peerSpawnDefaults": {
       "type": "object",
       "description": "Hub-wide defaults for spawn_peer / hapi spawn-peer. Unset fields fall back to agent=claude, permissionMode=yolo, models={claude: sonnet}. Editable in web Settings.",

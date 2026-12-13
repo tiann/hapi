@@ -1,5 +1,5 @@
 import type { SessionSummary } from '@/types/api'
-import { compareSessionsByOrderKeyDesc, isWildcardSearch, matchesSearchQuery } from '@hapi/protocol'
+import { compareSessionsByOrderKeyDesc, getPrimaryGithubPrRef, isWildcardSearch, matchesSearchQuery } from '@hapi/protocol'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 
@@ -13,6 +13,7 @@ export const SESSION_SEARCH_FIELD_WEIGHTS = {
     title: 10,
     worktreeLabel: 5,
     summary: 3,
+    pr: 3,
     flavor: 2,
     machine: 2,
     path: 1,
@@ -65,10 +66,14 @@ export function collectSessionSearchFields(
         session.metadata?.worktree?.worktreePath,
     ].filter((part): part is string => typeof part === 'string' && part.length > 0)
 
+    const prRef = getPrimaryGithubPrRef(session.metadata?.externalRefs)
+
     return {
         title: [getSessionTitle(session)].filter(Boolean),
         worktreeLabel: [getWorktreeSessionLabel(session) ?? ''].filter(Boolean),
         summary: [session.metadata?.summary?.text ?? ''].filter(Boolean),
+        // `#N` gives a bare number a token boundary; `owner/repo#N` finds a repo's PRs.
+        pr: prRef ? [`#${prRef.number}`, `${prRef.repo}#${prRef.number}`] : [],
         flavor: [session.metadata?.flavor ?? ''].filter(Boolean),
         machine: [machineLabel].filter(Boolean),
         path: pathParts,

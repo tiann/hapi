@@ -73,8 +73,10 @@ class SummaryPatchingTest {
         val permissionOnly = AgentState(requests = mapOf("a" to request("Bash"), "b" to request("Edit")))
         assertEquals(listOf("permission"), SummaryPatching.computePendingRequestKinds(permissionOnly))
 
-        val inputOnly = AgentState(requests = mapOf("a" to request("AskUserQuestion")))
-        assertEquals(listOf("input"), SummaryPatching.computePendingRequestKinds(inputOnly))
+        for (tool in listOf("AskUserQuestion", "CursorAskQuestion", "cursor_ask_question", "CursorCreatePlan")) {
+            val inputOnly = AgentState(requests = mapOf("a" to request(tool)))
+            assertEquals(listOf("input"), SummaryPatching.computePendingRequestKinds(inputOnly), tool)
+        }
 
         // Input encountered first — canonical order is still permission,input.
         val both = AgentState(
@@ -186,6 +188,44 @@ class SummaryPatchingTest {
         assertEquals(2, summary.backgroundTaskCount)
         assertEquals(0, summary.futureScheduledMessageCount)
         assertNull(summary.nextScheduledAt)
+    }
+
+    @Test
+    fun `lastModelError decodes from hub metadata and reaches the list summary`() {
+        val metadata = HapiJson.decodeFromString(
+            SessionMetadata.serializer(),
+            """{"path":"/p","host":"h","lastModelError":{"eventId":"e1","kind":"timeout","transient":true,""" +
+                """"rawSnippet":"deadline","atTs":1,"priorAssistantClaimsDone":false,"lastUserMessage":"hi"}}"""
+        )
+        val error = metadata.lastModelError!!
+        assertTrue(error.canBridge)
+        assertFalse(error.copy(bridgeable = false).canBridge)
+        assertTrue(error.copy(bridgedForEventId = "e1").recovered)
+        val summary = SummaryPatching.toSessionSummaryMetadata(metadata)
+        assertEquals(error, summary?.lastModelError)
+        assertFalse(SummaryPatching.sameSessionSummaryMetadata(summary, summary?.copy(lastModelError = null)))
+    }
+
+    @Test
+    fun `the summary projection carries the dedup identity apart from the shown id`() {
+        // A row without a flavor shows the Antigravity id but deduplicates by Cursor.
+        val mixed = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", machineId = "m1", cursorSessionId = "cu", agySessionId = "agy")
+        )
+        assertEquals("agy", mixed?.agentSessionId)
+        assertEquals(NativeIdDedupIdentity("cursorSessionId", "cu", "m1", null), mixed?.nativeIdDedup)
+        // Kimi ids are shown and resumed but never deduplicated.
+        val kimi = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", machineId = "m1", kimiSessionId = "k")
+        )
+        assertEquals("k", kimi?.agentSessionId)
+        assertNull(kimi?.nativeIdDedup)
+        // An identity-only change is not render-irrelevant: the list dedups by it.
+        val codex = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", flavor = "codex", machineId = "m1", codexSessionId = "cx")
+        )
+        val bound = codex?.copy(nativeIdDedup = codex.nativeIdDedup?.copy(bindingId = "binding-1"))
+        assertFalse(SummaryPatching.sameSessionSummaryMetadata(codex, bound))
     }
 
     @Test

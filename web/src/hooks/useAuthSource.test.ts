@@ -34,6 +34,31 @@ describe('useAuthSource passkey sessions', () => {
         expect(localStorage.getItem(TOKEN_KEY)).toBeNull()
     })
 
+    it('reads token from URL fragment and prefers fragment over query parameter', () => {
+        const originalUrl = window.location.href
+        window.history.replaceState(null, '', '/?token=from-query#hub=https%3A%2F%2Fhub.example.com&token=from-fragment')
+        const { result, unmount } = renderHook(() => useAuthSource(BASE))
+        try {
+            expect(result.current.authSource).toEqual({ type: 'accessToken', token: 'from-fragment' })
+            expect(localStorage.getItem(TOKEN_KEY)).toBe('from-fragment')
+        } finally {
+            unmount()
+            window.history.replaceState(null, '', originalUrl)
+        }
+    })
+
+    it('falls back to query token when fragment carries an unrelated anchor', () => {
+        const originalUrl = window.location.href
+        window.history.replaceState(null, '', '/?token=from-query#section')
+        const { result, unmount } = renderHook(() => useAuthSource(BASE))
+        try {
+            expect(result.current.authSource).toEqual({ type: 'accessToken', token: 'from-query' })
+        } finally {
+            unmount()
+            window.history.replaceState(null, '', originalUrl)
+        }
+    })
+
     it('uses only the destination credential after sign-out, ignoring old URL and late SDK data', () => {
         const originalUrl = window.location.href
         const originalTelegram = Object.getOwnPropertyDescriptor(window, 'Telegram')

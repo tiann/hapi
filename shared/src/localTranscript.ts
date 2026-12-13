@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+    CliImportedMessageMetaSchema,
     CodexImportedMessageSchema,
     CodexLocalSessionSummarySchema,
     CodexLocalSessionWithMessagesSchema,
@@ -35,7 +36,7 @@ export const LocalImportedMessageContentSchema = z.union([
     z.object({
         role: z.literal('agent'),
         content: z.object({ type: z.literal('output'), data: z.unknown() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     })
 ])
 

@@ -20,6 +20,7 @@ function toolBlock(overrides: Omit<Partial<ToolCallBlock>, 'tool'> & {
             input: tool?.input ?? {},
             createdAt: overrides.createdAt ?? 100,
             startedAt: tool?.startedAt ?? null,
+            startUnavailable: tool?.startUnavailable,
             completedAt: tool?.completedAt ?? null,
             execStartedAt: null,
             execCompletedAt: null,
@@ -70,9 +71,22 @@ describe('buildSessionStatusData', () => {
 
         expect(buildSessionStatusData({ goal: null, tasks: [], blocks })?.subagents).toEqual([
             expect.objectContaining({ id: 'agent-1', title: 'Inspect API', detail: 'Reading files', state: 'running', endedAt: null }),
-            expect.objectContaining({ id: 'agent-2', title: 'Review changes', state: 'error', endedAt: 100 }),
+            expect.objectContaining({ id: 'agent-2', title: 'Review changes', state: 'error', endedAt: null }),
             expect.objectContaining({ id: 'agent-pending', state: 'waiting', startedAt: null }),
             expect.objectContaining({ id: 'agent-4', title: 'Nested work', state: 'running' })
+        ])
+    })
+
+    it('preserves unknown recovered start and finish times', () => {
+        const blocks = [
+            toolBlock({ name: 'CodexAgent', createdAt: 1_000,
+                tool: { id: 'active', state: 'running', startedAt: null, startUnavailable: true } }),
+            toolBlock({ name: 'CodexAgent', createdAt: 1_000,
+                tool: { id: 'failed', state: 'error', startedAt: 10_000, completedAt: null } })
+        ]
+        expect(buildSessionStatusData({ blocks, goal: null, tasks: [] })?.subagents).toEqual([
+            expect.objectContaining({ id: 'active', state: 'running', startedAt: null, endedAt: null }),
+            expect.objectContaining({ id: 'failed', state: 'error', startedAt: 10_000, endedAt: null })
         ])
     })
 

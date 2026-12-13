@@ -134,13 +134,19 @@ struct PermissionActionsRow: View {
 
     @ViewBuilder
     private func buttons(horizontal: Bool) -> some View {
-        Button { submit(.allow) } label: {
+        Button {
+            HapiHaptics.success()
+            submit(.allow)
+        } label: {
             Text("Allow").fixedSize(horizontal: horizontal, vertical: true)
         }
         .buttonStyle(ChatActionButtonStyle(emphasis: .primary))
         .accessibilityIdentifier("permission-allow-\(requestId)")
 
-        Button { submit(options.denyAction) } label: {
+        Button {
+            HapiHaptics.warning()
+            submit(options.denyAction)
+        } label: {
             Text(options.denyAction == .abort ? LocalizedStringKey("Abort") : LocalizedStringKey("Deny"))
                 .fixedSize(horizontal: horizontal, vertical: true)
         }
@@ -150,10 +156,16 @@ struct PermissionActionsRow: View {
         if options.hasMore {
             Menu {
                 if options.canAllowForSession {
-                    Button("Allow for this session") { submit(.allowForSession) }
+                    Button("Allow for this session") {
+                        HapiHaptics.success()
+                        submit(.allowForSession)
+                    }
                 }
                 if options.canAllowAllEdits {
-                    Button("Allow all edits") { submit(.allowAllEdits) }
+                    Button("Allow all edits") {
+                        HapiHaptics.success()
+                        submit(.allowAllEdits)
+                    }
                 }
             } label: {
                 if horizontal {

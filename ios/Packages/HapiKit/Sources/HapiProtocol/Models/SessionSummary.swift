@@ -56,8 +56,12 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
     public var summary: Summary?
     public var flavor: String?
     public var worktree: WorktreeMetadata?
+    /// Leader of this session's group; absent for leaders and ungrouped sessions.
+    public var groupLeaderId: String?
     /// Native agent session id resolved per flavor by the hub.
     public var agentSessionId: String?
+    /// Raw native id identity the hub deduplicates this row by; absent for Kimi, DSH and rows without an id.
+    public var nativeIdDedup: NativeIdDedupIdentity?
     public var lifecycleState: String?
     public var hapiMcpUrl: String?
 
@@ -69,7 +73,9 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
         summary: Summary? = nil,
         flavor: String? = nil,
         worktree: WorktreeMetadata? = nil,
+        groupLeaderId: String? = nil,
         agentSessionId: String? = nil,
+        nativeIdDedup: NativeIdDedupIdentity? = nil,
         lifecycleState: String? = nil,
         hapiMcpUrl: String? = nil
     ) {
@@ -80,7 +86,9 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
         self.summary = summary
         self.flavor = flavor
         self.worktree = worktree
+        self.groupLeaderId = groupLeaderId
         self.agentSessionId = agentSessionId
+        self.nativeIdDedup = nativeIdDedup
         self.lifecycleState = lifecycleState
         self.hapiMcpUrl = hapiMcpUrl
     }
@@ -120,6 +128,8 @@ public struct SessionSummary: Codable, Equatable, Sendable {
     public var pendingRequestKinds: [PendingRequestKind]
     public var pendingRequests: [PendingRequest]
     public var backgroundTaskCount: Int
+    /// Hub-derived open tool work in the transcript tail (work-scoped liveness).
+    public var derivedToolWork: Bool?
     public var futureScheduledMessageCount: Int
     /// Epoch ms of the soonest uninvoked scheduled message, or `nil`.
     public var nextScheduledAt: Int?
@@ -154,6 +164,7 @@ public struct SessionSummary: Codable, Equatable, Sendable {
         pendingRequestKinds: [PendingRequestKind] = [],
         pendingRequests: [PendingRequest] = [],
         backgroundTaskCount: Int = 0,
+        derivedToolWork: Bool? = nil,
         futureScheduledMessageCount: Int = 0,
         nextScheduledAt: Int? = nil,
         attachedJob: AttachedJob? = nil,
@@ -183,6 +194,7 @@ public struct SessionSummary: Codable, Equatable, Sendable {
         self.pendingRequestKinds = pendingRequestKinds
         self.pendingRequests = pendingRequests
         self.backgroundTaskCount = backgroundTaskCount
+        self.derivedToolWork = derivedToolWork
         self.futureScheduledMessageCount = futureScheduledMessageCount
         self.nextScheduledAt = nextScheduledAt
         self.attachedJob = attachedJob

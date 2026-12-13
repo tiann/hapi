@@ -453,6 +453,41 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.getByText('Model')).toBeTruthy()
     })
 
+    it('sends nothing when a Cursor base is opened and one request when a variant is picked', () => {
+        const onModelChange = vi.fn()
+        const onModelEffortChange = vi.fn()
+        renderComposer('cursor', {
+            model: 'composer-2.5-fast',
+            selectedModelBase: 'composer-2.5',
+            selectedModelVariant: 'composer-2.5-fast',
+            onModelChange,
+            onModelEffortChange,
+            availableModelOptions: [
+                { value: 'composer-2.5', label: 'Composer 2.5' },
+                { value: 'gpt-5.5', label: 'GPT-5.5' },
+            ],
+            resolveModelVariantsForBase: (base) => base === 'gpt-5.5'
+                ? [
+                    { value: 'gpt-5.5-medium', label: 'Medium' },
+                    { value: 'gpt-5.5-high-fast', label: 'High Fast' },
+                ]
+                : [],
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Composer 2.5' }))
+        fireEvent.click(screen.getByRole('button', { name: 'GPT-5.5' }))
+        // Browsing: no request, and no variant of the unapplied base is marked.
+        expect(onModelChange).not.toHaveBeenCalled()
+        expect(screen.getByRole('button', { name: 'Medium' }).innerHTML).not.toContain('bg-[var(--app-link)]')
+        // Going back leaves the session untouched.
+        fireEvent.click(screen.getByText('← Models'))
+        expect(onModelChange).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: 'GPT-5.5' }))
+        fireEvent.click(screen.getByRole('button', { name: 'High Fast' }))
+        expect(onModelEffortChange).toHaveBeenCalledTimes(1)
+        expect(onModelEffortChange).toHaveBeenCalledWith('gpt-5.5-high-fast')
+        expect(onModelChange).not.toHaveBeenCalled()
+    })
+
     it('exposes no effort action while the Pi catalog is unresolved mid-turn', () => {
         runtime.snapshot.thread.isDisabled = true
         renderComposer('pi', {

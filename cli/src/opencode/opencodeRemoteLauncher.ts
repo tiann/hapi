@@ -9,8 +9,9 @@ import type { AcpSdkBackend } from '@/agent/backends/acp';
 import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpStallStderrError } from '@/agent/backends/acp/acpStderrErrors';
+import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers';
 import { convertAgentMessage } from '@/agent/messageConverter';
-import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
+import type { AgentMessage, PromptContent } from '@/agent/types';
 import { RemoteLauncherBase, type RemoteLauncherDisplayContext, type RemoteLauncherExitReason, type RemoteLauncherTerminalHandlers } from '@/modules/common/remote/RemoteLauncherBase';
 import type { OpencodeSession } from './session';
 import type { OpencodeMode, PermissionMode } from './types';
@@ -1486,13 +1487,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 break;
             }
 
+            const isCompactBatch = batch.mode.operation === 'compact';
             const delivery = new AcpDelivery({
-                commit: () => session.queue.commitBatch(batch),
+                commit: () => isCompactBatch
+                    ? session.queue.commitBatch(batch, { maintenance: true })
+                    : session.queue.commitBatch(batch),
                 requeue: () => this.requeueUndeliveredBatch(session, batch),
                 release: () => session.queue.releaseBatch(batch)
             });
             const requeue = () => delivery.requeue();
-            const isCompactBatch = batch.mode.operation === 'compact';
 
             // Hold the fork busy guard across the whole dequeued batch — the
             // row is removed from the CLI queue before dispatch, so the hub can
@@ -1513,6 +1516,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     break;
                 }
                 // Acknowledge /compact at dequeue so a dead writer cannot cause it to replay.
+                //
+                // `maintenance`: this acknowledgement fires when the command is DEQUEUED,
+                // before compaction starts, and it consumes a command rather than delivering
+                // a prompt. The hub was reading it as an answer and clearing an unanswered
+                // blocker — and if the operator then cancelled during setup, the second
+                // acknowledgement consumed no rows, so the blocker stayed gone (#1717).
+                // Deliberately NOT `clearQueuedThinkingGrace`: /compact must keep that grace
+                // for the prompts queued behind it.
                 if (isCompactBatch) {
                     delivery.commit();
                 }
@@ -3721,15 +3732,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
 
-}
-
-function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
-    return Object.entries(config).map(([name, entry]) => ({
-        name,
-        command: entry.command,
-        args: entry.args,
-        env: []
-    }));
 }
 
 export async function opencodeRemoteLauncher(

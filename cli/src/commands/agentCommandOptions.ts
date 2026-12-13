@@ -1,8 +1,8 @@
 import type { PermissionMode } from '@hapi/protocol/types'
-import { Flavors } from '@hapi/protocol/modes'
+import type { LaunchPermissionTraits } from '@hapi/protocol/modes'
 
 export type RemoteAgentCommandOptions<
-    TPermissionMode extends PermissionMode,
+    TPermissionMode extends PermissionMode = PermissionMode,
     TStartingMode extends 'local' | 'remote' | 'pty' = 'local' | 'remote',
 > = {
     startedBy?: 'runner' | 'terminal'
@@ -22,20 +22,58 @@ export type RemoteAgentCommandOptions<
     reservedSessionId?: string
 }
 
+export type PermissionModeFlag<TMode extends PermissionMode> = {
+    flag: string
+    mode: TMode
+}
+
+export type RemoteAgentCommandOptionsConfig<
+    TStartingMode extends 'local' | 'remote' | 'pty',
+> = {
+    startingModes?: readonly TStartingMode[]
+}
+
+const DEFAULT_STARTING_MODE_ERROR = 'Invalid --hapi-starting-mode (expected local, remote, or pty)'
+
+/** Resolve a flavor-owned permission-mode flag, including the declaration's --yolo target. */
+export function permissionModeForFlag<TMode extends PermissionMode>(
+    arg: string,
+    declaration: LaunchPermissionTraits<TMode>,
+    flags: readonly PermissionModeFlag<TMode>[] = []
+): TMode | undefined {
+    if (arg === '--yolo') return declaration.launchYoloPermissionMode ?? undefined
+    return flags.find((flag) => flag.flag === arg)?.mode
+}
+
+/** Shared permission-mode arm used by the command parsers. */
+export function parseFlavorPermissionMode<TMode extends PermissionMode>(
+    args: readonly string[],
+    index: number,
+    declaration: LaunchPermissionTraits<TMode>,
+    flag = '--permission-mode'
+): { mode: TMode; nextIndex: number } {
+    const mode = args[index + 1]
+    if (!mode || !declaration.allowsLaunchPermissionMode(mode)) {
+        throw new Error(`Invalid ${flag} value: ${mode ?? '(missing)'}`)
+    }
+    return { mode, nextIndex: index + 1 }
+}
+
 export function parseRemoteAgentCommandOptions<
-    TPermissionMode extends PermissionMode,
+    TMode extends PermissionMode,
     TStartingMode extends 'local' | 'remote' | 'pty' = 'local' | 'remote',
 >(
     args: string[],
-    allowedPermissionModes: readonly TPermissionMode[],
-    allowedStartingModes?: readonly TStartingMode[],
-): RemoteAgentCommandOptions<TPermissionMode, TStartingMode> {
-    const options: RemoteAgentCommandOptions<TPermissionMode, TStartingMode> = {}
-    const startingModes: readonly string[] = allowedStartingModes ?? ['local', 'remote']
+    declaration: LaunchPermissionTraits<TMode>,
+    config: RemoteAgentCommandOptionsConfig<TStartingMode> = {}
+): RemoteAgentCommandOptions<TMode, TStartingMode> {
+    const options: RemoteAgentCommandOptions<TMode, TStartingMode> = {}
+    const startingModes: readonly string[] = config.startingModes ?? ['local', 'remote']
     let hasExplicitPermissionMode = false
 
     for (let i = 0; i < args.length; i++) {
         const arg = args[i]
+        const flagMode = hasExplicitPermissionMode ? undefined : permissionModeForFlag(arg, declaration)
         if (arg === '--started-by') {
             options.startedBy = args[++i] as 'runner' | 'terminal'
         } else if (arg === '--hapi-starting-mode') {
@@ -43,7 +81,7 @@ export function parseRemoteAgentCommandOptions<
             if (startingModes.includes(value)) {
                 options.startingMode = value as TStartingMode
             } else {
-                throw new Error('Invalid --hapi-starting-mode (expected local, remote, or pty)')
+                throw new Error(DEFAULT_STARTING_MODE_ERROR)
             }
         } else if (arg === '--existing-session-id') {
             const sessionId = args[++i]
@@ -52,23 +90,13 @@ export function parseRemoteAgentCommandOptions<
             }
             options.existingSessionId = sessionId
         } else if (arg === '--permission-mode') {
-            const mode = args[++i]
-            if (!mode || !(allowedPermissionModes as readonly string[]).includes(mode)) {
-                throw new Error(`Invalid --permission-mode value: ${mode ?? '(missing)'}`)
-            }
-            options.permissionMode = mode as TPermissionMode
+            const parsed = parseFlavorPermissionMode(args, i, declaration)
+            options.permissionMode = parsed.mode
+            i = parsed.nextIndex
             hasExplicitPermissionMode = true
-        } else if (arg === '--yolo' && !hasExplicitPermissionMode) {
-            // --yolo means "auto-approve everything", but flavors name that mode
-            // differently (opencode/gemini: 'yolo', agy: 'always-proceed'). Pick
-            // whichever auto-approve mode this flavor actually allows instead of
-            // hardcoding 'yolo' — otherwise agy gets a mode that isn't in its set
-            // (Flavors.agy.permissionModes) and downstream flavor validation rejects it.
-            const yoloEquivalent = (['yolo', 'always-proceed', 'bypassPermissions'] as const)
-                .find((m) => (allowedPermissionModes as readonly string[]).includes(m))
-            if (yoloEquivalent) {
-                options.permissionMode = yoloEquivalent as TPermissionMode
-            }
+        } else if (flagMode !== undefined) {
+            // --yolo resolves to the declaration's auto-approve launch mode.
+            options.permissionMode = flagMode
         } else if (arg === '--hapi-session-id') {
             // Fresh prealloc / adopt-stub. Intentional reopen uses
             // --existing-session-id (buildCliArgs already splits them).

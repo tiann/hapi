@@ -11,7 +11,7 @@ export const opencodeCommand: CommandDefinition = {
     requiresRuntimeAssets: true,
     run: async ({ commandArgs }) => {
         try {
-            const options = parseRemoteAgentCommandOptions(commandArgs, Flavors.opencode.permissionModes)
+            const options = parseRemoteAgentCommandOptions(commandArgs, Flavors.opencode)
 
             await initializeToken()
             await maybeAutoStartServer()

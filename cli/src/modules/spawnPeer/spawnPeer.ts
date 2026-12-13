@@ -616,6 +616,11 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     if (options.worktreeName) {
         spawnBody.worktreeName = options.worktreeName
     }
+    const parentSessionId = (parent?.sessionId ?? '').trim()
+    if (parentSessionId) {
+        // Lets the hub place the new session in the parent's group.
+        spawnBody.parentSessionId = parentSessionId
+    }
     if (resolved.model) {
         spawnBody.model = resolved.model
     }
