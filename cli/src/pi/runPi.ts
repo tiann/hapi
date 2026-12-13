@@ -557,8 +557,8 @@ export async function runPi(opts: {
         if (!dequeued) {
             // Idle with nothing queued: tell the hub the turn is over (push
             // notification, title suggestion), as other agents' launchers do.
-            // ponytail: one ready per idle pump after a prompt; an autonomous
-            // Pi lifecycle or an abort can make it early or late. Peer replies
+            // ponytail: one ready per idle pump after an agent lifecycle; a
+            // prompt still preparing (image read) can make it early. Peer replies
             // do not depend on it (the hub watches `thinking` for those).
             if (readyPending) {
                 readyPending = false;
@@ -609,7 +609,6 @@ export async function runPi(opts: {
             return;
         }
         setPromptCommandInFlight(true);
-        readyPending = true;
         activePromptLocalId = dequeued.localId;
         agentLifecycleStarted = false;
         const promptId = randomUUID();
@@ -628,8 +627,9 @@ export async function runPi(opts: {
         onAgentLifecycleStarted: () => {
             const wasStarted = agentLifecycleStarted;
             agentLifecycleStarted = true;
-            // A lifecycle that starts late (after the lifecycle-missing
-            // fallback already went idle) or on Pi's own still ends a turn.
+            // Armed only by a real agent lifecycle: a rejected or command-only
+            // prompt, or the lifecycle-missing fallback, posts no ready; a
+            // lifecycle that starts late or on Pi's own does.
             readyPending = true;
             const guard = activeAbortGuard;
             if (!guard || guard.lifecycleStartedAtRequest || wasStarted || guard.compensationStarted) return;

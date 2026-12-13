@@ -532,7 +532,24 @@ describe('Pi abort queue boundary', () => {
         expect(readyCalls()).toBe(1);
     });
 
-    it('posts ready again when an agent lifecycle starts after the lifecycle-missing fallback went idle', async () => {
+    it('posts no ready for a prompt Pi rejects', async () => {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
+        await completeHistoryInitialization();
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: unknown, localId: string) => void;
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'rejected' } }, 'rejected-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'rejected' })));
+        const prompt = harness.sent.find((item) => (item as { message?: string }).message === 'rejected') as { id: string };
+        harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: false, error: 'no model' });
+        await vi.waitFor(() => expect(harness.session.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'message' })));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(harness.session.sendSessionEvent.mock.calls.filter(([event]) => event?.type === 'ready')).toHaveLength(0);
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('posts no ready from the lifecycle-missing fallback, and one when a late lifecycle settles', async () => {
         const running = runPi({ workingDirectory: '/work' });
         await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
         harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
@@ -547,12 +564,13 @@ describe('Pi abort queue boundary', () => {
         // No agent_start within the grace: the fallback syncs history and goes idle.
         await vi.waitFor(() => expect(harness.sent.filter((item) => (item as { type?: string }).type === 'get_entries')).toHaveLength(3), { timeout: 3_000 });
         await replyToHistoryCommand('get_entries', 3, { entries: [], leafId: null });
-        await vi.waitFor(() => expect(readyCalls()).toBe(1), { timeout: 3_000 });
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(readyCalls()).toBe(0);
 
         harness.onEvent!({ type: 'agent_start' });
         harness.onEvent!({ type: 'agent_settled' });
         await replyToHistoryCommand('get_entries', 4, { entries: [], leafId: null });
-        await vi.waitFor(() => expect(readyCalls()).toBe(2));
+        await vi.waitFor(() => expect(readyCalls()).toBe(1));
 
         harness.onError?.(new Error('finish test'));
         await running;
