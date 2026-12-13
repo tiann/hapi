@@ -805,8 +805,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     /**
      * Gates sensitive HAPI MCP calls at the bridge so Antigravity runtimes that
-     * omit ACP `session/request_permission` (antigravity-cli#1450) still prompt
-     * outside confirmed `always-proceed` foreground turns.
+     * omit ACP `session/request_permission` (antigravity-cli#1450) prompt
+     * whenever no foreground `always-proceed` ACP request window is in flight.
      */
     private async authorizeHapiMcpTool(
         toolName: HapiMcpToolName,
