@@ -7,6 +7,7 @@ import type { AuthResponse } from '@/types/api'
 import { isAuthRejectionStatus, TELEGRAM_AUTH_DISABLED_MESSAGE, type AuthConnectionFailure } from '@/lib/authConnection'
 
 const AUTH_REQUEST_TIMEOUT_MS = 15_000
+export const AUTH_FAILED_MESSAGE = 'Authentication failed'
 
 export type AuthSource =
     | { type: 'telegram'; initData: string }
@@ -256,6 +257,10 @@ export function useAuth(
                         && (finalShared !== startIdentity || finalRev !== startRevision)
                         && finalShared !== finalIdentity
                     ) {
+                        if (!tokenRef.current) {
+                            setConnectionFailure(null)
+                            setError(AUTH_FAILED_MESSAGE)
+                        }
                         return null
                     }
                 }
@@ -636,7 +641,7 @@ export function useAuth(
         authAbortRef.current = null
         refreshPromiseRef.current = null
     }, [])
-    const retireSession = useCallback((message = 'Session changed in another tab. Please retry.') => {
+    const retireSession = useCallback((message = AUTH_FAILED_MESSAGE) => {
         authEpochRef.current += 1
         authAbortRef.current?.abort()
         authAbortRef.current = null

@@ -5,7 +5,7 @@ import { getTelegramWebApp, isTelegramApp } from '@/hooks/useTelegram'
 import { initializeChatSurfaceColors } from '@/hooks/useChatSurfaceColors'
 import { initializeTheme } from '@/hooks/useTheme'
 import { initializeThemeColors } from '@/hooks/useThemeColors'
-import { useAuth } from '@/hooks/useAuth'
+import { AUTH_FAILED_MESSAGE, useAuth } from '@/hooks/useAuth'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { authConnectionMessage } from '@/lib/authConnection'
 import { useAuthSource } from '@/hooks/useAuthSource'
@@ -957,6 +957,9 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
 
     // Auth error
     if (authError || !token || !api) {
+        const displayAuthError = authError === AUTH_FAILED_MESSAGE
+            ? t('login.error.authFailed')
+            : (authError ?? t('login.error.authFailed'))
         if (authSource.type === 'cloudflareAccess') {
             let cloudflareLogoutUrl: string | undefined
             if (authErrorStatus === 403) {
@@ -981,7 +984,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
                     setServerUrl={setServerUrl}
                     clearServerUrl={clearServerUrl}
                     requireServerUrl={REQUIRE_SERVER_URL}
-                    error={authError ?? t('login.error.authFailed')}
+                    error={displayAuthError}
                 />,
             )
         }
@@ -997,7 +1000,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
                     setServerUrl={setServerUrl}
                     clearServerUrl={clearServerUrl}
                     requireServerUrl={REQUIRE_SERVER_URL}
-                    error={authError ?? t('login.error.authFailed')}
+                    error={displayAuthError}
                 />,
             )
         }
@@ -1007,7 +1010,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             <div className="p-4 space-y-3">
                 <div className="text-base font-semibold">{t('login.title')}</div>
                 <div className="text-sm text-red-600">
-                    {authError ?? t('login.error.authFailed')}
+                    {displayAuthError}
                 </div>
                 <div className="text-xs text-[var(--app-hint)]">
                     Open this page from Telegram using the bot's "Open App" button (not "Open in browser").

@@ -556,4 +556,84 @@ describe('App — push audience clearing only on proven identity change', () => 
             getItemSpy.mockRestore()
         }
     })
+
+    it('returns to the retryable localized auth prompt when marker moves again after clicking Retry', async () => {
+        localStorage.setItem('hapi-lang', 'ja')
+        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const aliceJwt = fakeJwt('alice')
+        const encode = (value: unknown) => btoa(JSON.stringify(value))
+            .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        const heidiJwt = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+            uid: 1, ns: 'work', authMethod: 'cloudflareAccess',
+            cfAccessSub: 'heidi', cfAccessEmail: 'heidi@example.com',
+            exp: Math.floor(Date.now() / 1000) + 3600
+        })}.signature`
+        const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob', 'bob@example.com', '1'])
+        const movingMarkers = [
+            JSON.stringify(['cloudflareAccess', 'work', 'carol', 'carol@example.com', '1']),
+            JSON.stringify(['cloudflareAccess', 'work', 'dave', 'dave@example.com', '1']),
+            JSON.stringify(['cloudflareAccess', 'work', 'eve', 'eve@example.com', '1']),
+            JSON.stringify(['cloudflareAccess', 'work', 'frank', 'frank@example.com', '1']),
+            JSON.stringify(['cloudflareAccess', 'work', 'grace', 'grace@example.com', '1']),
+            JSON.stringify(['cloudflareAccess', 'work', 'heidi', 'heidi@example.com', '1']),
+        ]
+        let cfExchangeCalls = 0
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                cfExchangeCalls += 1
+                if (cfExchangeCalls >= 2 && cfExchangeCalls <= 7) {
+                    const nextMarker = movingMarkers[cfExchangeCalls - 2]
+                    if (nextMarker) writeLastIdentityKey(window.location.origin, nextMarker)
+                    return jsonResponse({ token: aliceJwt, user: { id: 1, firstName: 'Alice' } })
+                }
+                if (cfExchangeCalls >= 8) {
+                    return jsonResponse({ token: heidiJwt, user: { id: 1, firstName: 'Heidi' } })
+                }
+                return jsonResponse({ token: aliceJwt, user: { id: 1, firstName: 'Alice' } })
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+
+        const originalGetItem = Storage.prototype.getItem
+        let revisionReads = 0
+        let bobCommitted = false
+        const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+            const value = originalGetItem.call(this, key)
+            if (this === localStorage && key === `hapi:last-identity-rev:${window.location.origin}`) {
+                revisionReads += 1
+                if (!bobCommitted && cfExchangeCalls === 1 && revisionReads === 3) {
+                    bobCommitted = true
+                    writeLastIdentityKey(window.location.origin, bobMarker)
+                }
+            }
+            return value
+        })
+
+        try {
+            renderApp()
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument())
+            expect(screen.getByText('認証に失敗しました')).toBeInTheDocument()
+            expect(cfExchangeCalls).toBe(4)
+
+            // Pressing Retry while another tab keeps moving the marker must return
+            // to the same localized retryable error state instead of a silent spinner.
+            await act(async () => { screen.getByRole('button', { name: 'Retry' }).click() })
+            await waitFor(() => expect(cfExchangeCalls).toBe(7))
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument())
+            expect(screen.getByText('認証に失敗しました')).toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: 'Fetch Sessions' })).not.toBeInTheDocument()
+            expect(readLastIdentityKey(window.location.origin)).toBe(movingMarkers[5])
+            expect(pushAudienceMocks.post).not.toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything())
+            expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null, expect.anything())
+
+            // Pressing Retry again once the marker settles mounts Heidi cleanly.
+            await act(async () => { screen.getByRole('button', { name: 'Retry' }).click() })
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Fetch Sessions' })).toBeInTheDocument())
+            await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'work', sub: 'heidi' }, expect.anything()))
+        } finally {
+            getItemSpy.mockRestore()
+        }
+    })
 })
