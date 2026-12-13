@@ -57,6 +57,7 @@ function renderApp() {
 describe('App — push audience posting is gated on settled auth', () => {
     beforeEach(() => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         pushAudienceMocks.post.mockReset()
         vi.stubGlobal('matchMedia', vi.fn(() => ({

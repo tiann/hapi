@@ -93,6 +93,7 @@ function stubFetch(activeJwt: { current: string }, state: { rejectNextSessions: 
 describe('App — identity change reloads instead of rewriting outgoing state', () => {
     beforeEach(() => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         queryClient.clear()
         reloadMocks.reload.mockReset()

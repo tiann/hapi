@@ -133,6 +133,7 @@ function renderApp() {
 describe('App — push enrollment retry schedule', () => {
     beforeEach(() => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         routerMocks.replace.mockReset()
         routerMocks.sendFailed.mockReset()

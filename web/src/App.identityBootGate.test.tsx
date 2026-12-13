@@ -183,6 +183,7 @@ function stubHubFetch(
 describe('App — identity consumers wait for boot reconciliation', () => {
     beforeEach(() => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         identitySwitchMocks.reload.mockReset()
         window.history.replaceState(null, '', '/')

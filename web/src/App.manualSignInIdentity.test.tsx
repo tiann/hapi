@@ -84,6 +84,7 @@ function renderApp() {
 describe('App — manual sign-in after signed-out boot', () => {
     beforeEach(() => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         queryClient.clear()
         window.history.replaceState(null, '', '/')

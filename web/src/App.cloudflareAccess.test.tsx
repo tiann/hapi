@@ -117,6 +117,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
     beforeEach(() => {
         originalServiceWorkerDescriptor = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         routerMocks.replace.mockReset()
         routerMocks.sendFailed.mockReset()

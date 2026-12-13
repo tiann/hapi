@@ -67,6 +67,7 @@ function renderApp() {
 describe('App — push audience clearing only on proven identity change', () => {
     beforeEach(() => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         pushAudienceMocks.post.mockReset()
         window.history.replaceState(null, '', '/')

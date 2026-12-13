@@ -69,6 +69,7 @@ describe('App — undecodable token boot gate', () => {
 
     it('mounts the account-scoped view when a token is present but its identity cannot be decoded', async () => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         vi.stubGlobal('matchMedia', vi.fn(() => ({
             matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()
@@ -87,6 +88,7 @@ describe('App — undecodable token boot gate', () => {
 
     it('keeps seeded transient state and writes no identity marker for an undecodable token', async () => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         vi.stubGlobal('matchMedia', vi.fn(() => ({
             matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()

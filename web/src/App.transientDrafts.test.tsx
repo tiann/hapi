@@ -65,6 +65,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 describe('App — boot clears stores written for another identity', () => {
     beforeEach(() => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         queryClient.clear()
         vi.stubGlobal('matchMedia', vi.fn(() => ({

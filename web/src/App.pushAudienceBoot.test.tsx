@@ -81,6 +81,7 @@ function stubTelegramEnvironment(): void {
 describe('App — push audience waits for proven boot states', () => {
     beforeEach(() => {
         localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         pushAudienceMocks.post.mockReset()
         window.history.replaceState(null, '', '/')
