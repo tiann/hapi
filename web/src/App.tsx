@@ -139,6 +139,17 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         // the user starts fresh after switching accounts.
         clearTransientIdentityStores(queryClient)
     }, [queryClient])
+    // Transient stores are cleared by the boot that follows an identity
+    // switch, not by the switch itself: the outgoing document must not keep
+    // writing behind a reload.
+    const clearAudienceForBoot = useCallback(() => {
+        const revision = readLastIdentityRevision(baseUrl)
+        lastPostedPushAudienceRef.current = null
+        postPushAudience(null, {
+            revision,
+            shouldPost: () => revision === undefined || readLastIdentityRevision(baseUrl) === revision,
+        })
+    }, [baseUrl])
     const postCheckedPushAudience = useCallback((audience: PushAudience | null, expectedIdentity: string | null) => {
         const revision = readLastIdentityRevision(baseUrl)
         const shouldPost = () => {
@@ -153,19 +164,23 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const handleIdentityChange = useCallback((nextIdentity?: string | null): boolean => {
         if (identityChangeDetectedRef.current) return true
         if (!identityChangeNeedsReload(baseUrl, nextIdentity ?? null)) return false
-        // Retire in-flight enrollment work and clear the outgoing push audience
-        // before leaving this document (preserving any newer shared audience).
+        // Retire in-flight enrollment work and advance the shared marker to a
+        // cleared revision before leaving this document (preserving any newer
+        // validated identity), so a sibling tab cannot repost the old audience.
         resetPushEnrollment()
         const outgoingIdentity = lastValidatedIdentityRef.current
         if (outgoingIdentity !== null) {
-            postCheckedPushAudience(null, outgoingIdentity)
-            lastPostedPushAudienceRef.current = null
+            const shared = readLastIdentityKey(baseUrl)
+            if (shared === outgoingIdentity || shared === undefined) {
+                writeLastIdentityKey(baseUrl, null)
+                clearAudienceForBoot()
+            }
         }
         identityChangeDetectedRef.current = true
         setIdentityChangeReloading(true)
         reloadForIdentityChange()
         return true
-    }, [baseUrl, postCheckedPushAudience, resetPushEnrollment])
+    }, [baseUrl, clearAudienceForBoot, resetPushEnrollment])
     const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
@@ -187,18 +202,6 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             }
         }
     }, [token])
-
-    // Transient stores are cleared by the boot that follows an identity
-    // switch, not by the switch itself: the outgoing document must not keep
-    // writing behind a reload.
-    const clearAudienceForBoot = useCallback(() => {
-        const revision = readLastIdentityRevision(baseUrl)
-        lastPostedPushAudienceRef.current = null
-        postPushAudience(null, {
-            revision,
-            shouldPost: () => revision === undefined || readLastIdentityRevision(baseUrl) === revision,
-        })
-    }, [baseUrl])
 
     // The only boot reconciliation, run once per document once the hub has
     // proven an identity (an exchanged HAPI token) or a proven sign-out

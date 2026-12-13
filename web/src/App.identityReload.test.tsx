@@ -6,7 +6,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
 import { getAskUserQuestionDraft, saveAskUserQuestionDraft } from '@/lib/ask-user-question-drafts'
 import { queryClient } from '@/lib/query-client'
-import { writeLastIdentityKey } from '@/lib/identity-switch'
+import { readLastIdentityKey, readLastIdentityRevision, writeLastIdentityKey } from '@/lib/identity-switch'
 
 const reloadMocks = vi.hoisted(() => ({ reload: vi.fn(), lastApi: null as ReturnType<typeof useAppContext>['api'] | null }))
 
@@ -220,25 +220,47 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         }))
 
         try {
+            // Two open tabs signed in as Alice (ordinary two-tab session).
             renderApp()
-            await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
+            renderApp()
+            await waitFor(() => expect(screen.getAllByTestId('shell')).toHaveLength(2))
+            for (const shell of screen.getAllByTestId('shell')) {
+                expect(shell).toHaveAttribute('data-token', aliceToken)
+            }
             await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith(expect.objectContaining({
                 type: 'push-audience',
                 audience: { ns: 'default', sub: 'alice' },
             })))
+            const aliceRevision = readLastIdentityRevision(HUB)
+            expect(aliceRevision).toBeTypeOf('number')
             swPostMessage.mockClear()
             const outgoingApi = reloadMocks.lastApi!
 
             activeJwt.current = bobSameNsToken
             rejectNextSessions = true
-            await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+            await act(async () => { screen.getAllByRole('button', { name: 'Fetch Sessions' })[0].click() })
             await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
 
-            expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
-            expect(swPostMessage).toHaveBeenCalledWith(expect.objectContaining({
+            // Tab 1 retires its authenticated tree, invalidates the shared
+            // marker/revision, and clears the worker's audience with a newer revision.
+            expect(screen.getAllByTestId('shell')).toHaveLength(1)
+            expect(readLastIdentityKey(HUB)).toBeNull()
+            const clearedRevision = readLastIdentityRevision(HUB)
+            expect(clearedRevision).toBeGreaterThan(aliceRevision!)
+            expect(swPostMessage).toHaveBeenCalledWith({
                 type: 'push-audience',
                 audience: null,
+                revision: clearedRevision,
+            })
+
+            // Focusing the sibling Alice tab must not repost Alice's stale audience.
+            swPostMessage.mockClear()
+            await act(async () => { window.dispatchEvent(new Event('focus')) })
+            expect(swPostMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+                type: 'push-audience',
+                audience: { ns: 'default', sub: 'alice' },
             }))
+
             authHeadersSeen.length = 0
             await outgoingApi.sendMessage('shared', 'alice draft').catch(() => {})
             expect(authHeadersSeen).not.toContain(`Bearer ${bobSameNsToken}`)
