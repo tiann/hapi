@@ -101,7 +101,7 @@ android {
         targetSdk = 36
         versionCode = gitCommitCount ?: 1
         // Tracks the hapi CLI/hub release train.
-        versionName = providers.gradleProperty("hapiVersionName").orElse("0.37.2").get()
+        versionName = providers.gradleProperty("hapiVersionName").orElse("0.37.3").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -196,8 +196,10 @@ dependencies {
     implementation(libs.zxing.android.embedded)
 
     // Generated images (chat, B-M2d2): loader wired in HubGraph over the
-    // authed + disk-cached hub image client.
+    // authed + disk-cached hub image client. coil-svg adds the SVG decoder
+    // registered on that loader (and the files viewer's local one).
     implementation(libs.coil.compose)
+    implementation(libs.coil.svg)
     // Generated media (chat, C): raw byte download of non-image generated
     // media (video/audio/file) through the same authed hub client Coil uses.
     implementation(libs.okhttp)
@@ -232,6 +234,10 @@ dependencies {
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.runner)
+    // Terminal device test drives the real socket.io client against a local
+    // loopback MockWebServer (127.0.0.1 ws://, cleartext allowed only in the
+    // debug network security config).
+    androidTestImplementation(libs.okhttp.mockwebserver)
 
     // JVM unit tests (ViewModel combine logic with fake stores).
     testImplementation(libs.junit)
@@ -239,6 +245,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
     // Generated media fetch tests: real HTTP round-trip against localhost.
+    // Terminal socket client frame-layer tests drive a real OkHttp WebSocket
+    // against MockWebServer (same pattern as :core:data gateway tests).
     testImplementation(libs.okhttp.mockwebserver)
     // Visual specimens (Compose rendered under Robolectric native graphics).
     testImplementation(platform(libs.androidx.compose.bom))

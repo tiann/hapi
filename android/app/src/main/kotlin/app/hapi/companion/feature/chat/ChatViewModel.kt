@@ -3,6 +3,8 @@ package app.hapi.companion.feature.chat
 import androidx.annotation.MainThread
 import app.hapi.companion.feature.chat.attachments.ComposerAttachments
 import app.hapi.companion.feature.chat.attachments.PrepareResult
+import app.hapi.companion.feature.chat.attachments.ScratchlistPromoter
+import app.hapi.companion.feature.chat.attachments.chatUploadBase64
 import app.hapi.companion.feature.chat.composer.appendSharedText
 import app.hapi.companion.feature.share.PendingShare
 import app.hapi.companion.feature.share.SharedFile
@@ -24,11 +26,18 @@ import app.hapi.companion.ui.markdown.MarkdownRenderCache
 import app.hapi.protocol.chat.AgentTextBlock
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.AggregatedAssistantMeta
+import app.hapi.companion.feature.home.GlobalConnectionNotice
 import app.hapi.companion.feature.sessions.SessionListViewModel
+import app.hapi.companion.feature.sessions.CursorReopenGate
 import app.hapi.companion.feature.sessions.formatReopenError
+import app.hapi.companion.feature.newsession.CursorModels
+import app.hapi.companion.feature.sessions.inactiveSessionCanResume
+import app.hapi.companion.feature.sessions.isCursorChatStoreProbeApplicable
+import app.hapi.companion.feature.sessions.resolveCursorReopenGate
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.sse.ConnectionState
+import app.hapi.data.sse.OutageNotice
 import app.hapi.data.sse.SseEngine
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.data.sse.SyncEventRouter
@@ -39,6 +48,7 @@ import app.hapi.data.store.MessageWindowStore
 import app.hapi.data.store.MessageWindowStores
 import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.data.store.ScratchlistCreateResult
+import app.hapi.data.store.ScratchlistUploadResult
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.data.store.SessionScratchlist
 import app.hapi.protocol.catalog.CatalogOption
@@ -49,17 +59,23 @@ import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModes
 import app.hapi.protocol.chat.ChatBlock
+import app.hapi.protocol.chat.ConversationOutlineItem
 import app.hapi.protocol.chat.NormalizedMessage
+import app.hapi.protocol.chat.SessionStatusData
+import app.hapi.protocol.chat.TeamRosterModel
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.ToolGroupingOptions
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.aggregateResponseGroups
+import app.hapi.protocol.chat.buildConversationOutline
 import app.hapi.protocol.chat.buildVisibleChatBlocks
+import app.hapi.protocol.chat.buildSessionStatusData
 import app.hapi.protocol.chat.findLatestCompletedBoundaryKey
 import app.hapi.protocol.chat.getInputStringAny
 import app.hapi.protocol.chat.normalizeDecryptedMessage
 import app.hapi.protocol.chat.reduceChatBlocks
+import app.hapi.protocol.chat.toTeamRosterModel
 import app.hapi.protocol.window.MessageStatus
 import app.hapi.protocol.window.MessageWindowState
 import app.hapi.protocol.window.MessageViewMode
@@ -70,14 +86,20 @@ import app.hapi.protocol.wire.AgentState
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.AttachmentMetadata
 import app.hapi.protocol.wire.CodexModelSummary
+import app.hapi.protocol.wire.GrokReasoningEffortOption
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.Machine
+import app.hapi.protocol.wire.OpencodeReasoningEffortOption
+import app.hapi.protocol.wire.PiModelSummary
 import app.hapi.protocol.wire.SendMessageRequest
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionReadState
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SlashCommand
+import app.hapi.protocol.wire.ScratchlistAttachment
+import app.hapi.protocol.wire.ScratchlistEntry
 import app.hapi.protocol.wire.arrayOrNull
+import app.hapi.protocol.wire.decodeTeamState
 import app.hapi.protocol.wire.objOrNull
 import app.hapi.protocol.wire.stringOrNull
 import java.io.IOException
@@ -116,6 +138,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -142,6 +165,20 @@ data class ChatHeaderUi(
     val thinking: Boolean,
     /** Hub-owned `metadata.translateInput` from the detail (the list summary does not carry it). */
     val translateInput: Boolean = false,
+    /**
+     * `detail.metadata.capabilities.terminal ?? true` — gates the overflow-menu
+     * terminal entry. Detail-only: the list summary metadata carries no
+     * capabilities field, so an unloaded detail optimistically allows it (the
+     * terminal screen re-checks and shows unsupported state).
+     */
+    val terminalSupported: Boolean = true,
+    /**
+     * `detail.metadata.startingMode === 'pty'` (web `canViewAgentTerminal`) —
+     * gates the agent-terminal panel entry. Detail-only like the web's full
+     * session object: the list summary carries no startingMode, so an unloaded
+     * detail hides the entry (the panel itself re-checks and shows a reason).
+     */
+    val agentPty: Boolean = false,
 )
 
 /** Optimistic-permission UI state layered over the reduced blocks (M3b). */
@@ -192,6 +229,25 @@ data class ChatUiState(
      * hosts and pre-detail states render no actions.
      */
     val historyGate: ChatHistoryGate = ChatHistoryGate(),
+    /**
+     * Live "what is happening now" snapshot (goal, todos, subagents,
+     * background terminals) or null when the session has none. Derived from
+     * the reduced block tree before projection strips tool results, so the
+     * panel keeps seeing the raw evidence it needs.
+     */
+    val sessionStatus: SessionStatusData? = null,
+    /**
+     * Subagent team roster carried by the session record, or null while the
+     * session has no team (or the payload is undecodable). Replaced
+     * wholesale whenever the hub broadcasts a newer team state.
+     */
+    val teamRoster: TeamRosterModel? = null,
+    /**
+     * Jump-to-message outline of the loaded window: one entry per locatable
+     * user message, stored order. Each entry targets the same block id the
+     * transcript rows are keyed by, so it stays scroll-addressable.
+     */
+    val conversationOutline: List<ConversationOutlineItem> = emptyList(),
 )
 
 /** Composer bar state (M3a). */
@@ -212,9 +268,37 @@ data class ComposerUiState(
     val caretPosition: Int = -1,
     /** A suggestion can move the caret even when the completed text is unchanged. */
     val adoptCaret: Boolean = false,
+    /**
+     * The raw scratchlist mode (web `scratchlistMode`) — what the composer
+     * toggle shows and flips (`aria-pressed` there). Differs from
+     * [routesToScratchlist] only while a scheduled send is pending: the mode
+     * stays on, Send delivers.
+     */
+    val scratchlistMode: Boolean = false,
+    /**
+     * Scratchlist routing: Send parks the draft instead of delivering (amber
+     * send button, web `shouldRouteToScratchlist`) — the mode minus a
+     * pending schedule.
+     */
+    val routesToScratchlist: Boolean = false,
+    /**
+     * A promote-to-composer fetch is rehydrating attachments into the tray:
+     * the text is already live but no chips exist yet — submission waits so
+     * the text can never go out without its attachments.
+     */
+    val isRestoringAttachments: Boolean = false,
 )
 
 data class ShareImportFailure(val fileId: String, val status: SharedFileStatus)
+
+/**
+ * Web `shouldRouteToScratchlist` (`HappyComposer.tsx` park interception):
+ * while the composer sits in scratchlist mode, Send parks the draft instead
+ * of delivering — unless a scheduled send is pending, which keeps the real
+ * send contract.
+ */
+fun scratchlistSendRouting(scratchlistMode: Boolean, schedulePending: Boolean): Boolean =
+    scratchlistMode && !schedulePending
 
 /** One row of the queued-messages bar (uninvoked sends). */
 data class QueuedRowUi(
@@ -234,7 +318,7 @@ data class QueuedRowUi(
     val indeterminate: Boolean = false,
 )
 
-/** Session config sheet model (M3b switching). */
+/** Session config sheet model (M3b switching; slice C adds the breadth sections). */
 data class SessionConfigUi(
     val flavor: String?,
     val active: Boolean,
@@ -251,10 +335,22 @@ data class SessionConfigUi(
     val modelOptionsLoading: Boolean,
     /** Cursor base → variant rows; rendered instead of [modelOptions]. */
     val cursorModelGroups: List<CursorModelGroup>? = null,
-    /** Claude `effort` or codex `modelReasoningEffort`, whichever applies. */
+    /**
+     * Claude `effort`, codex/opencode `modelReasoningEffort`, grok/pi `effort`,
+     * whichever applies.
+     */
     val effort: String?,
     /** null → hide the effort section. */
     val effortOptions: List<CatalogOption>?,
+    /**
+     * Codex service tier (Fast mode) — the EFFECTIVE tier: an explicit
+     * session override, else the active catalog model's `defaultServiceTier`
+     * (web `getEffectiveCodexServiceTier`). Renders Standard when neither
+     * names a tier.
+     */
+    val serviceTier: String? = null,
+    /** Fast mode section gate: the active codex model advertises a fast tier. */
+    val fastModeAvailable: Boolean = false,
 )
 
 /** One-shot side effects for the screen. */
@@ -279,7 +375,15 @@ sealed interface ChatNotice {
     data object DraftParked : ChatNotice
     data object ScratchlistFull : ChatNotice
     data object ScratchlistParkFailed : ChatNotice
+
+    /** Promote-to-queue could not stage the entry's attachments (fetch/upload). */
+    data object ScratchlistPromoteStagingFailed : ChatNotice
+    /** Promote-to-composer rehydrated only part of the entry's attachments. */
+    data object ScratchlistRehydratePartial : ChatNotice
     data object AttachmentsUploading : ChatNotice
+
+    /** A promote-to-composer fetch is still loading the entry's attachments — Send waits. */
+    data object PromotedAttachmentsLoading : ChatNotice
     data object ResumeFailed : ChatNotice
     data object QueuedEditKeptDraft : ChatNotice
     data object QueuedEditScheduleDropped : ChatNotice
@@ -369,9 +473,14 @@ sealed interface PermissionAction {
  *   invoked-race ingested), Edit (cancel + prefill) and Steer (POST steer).
  * - **Permissions** ([resolvePermission]): flavor-exact approve/deny bodies,
  *   optimistic [PermissionRowOverride]s settled by the agentState patch.
- * - **Config** ([config]/[setPermissionMode]/[setModel]/[setEffort]): catalog
- *   pickers with optimistic detail updates, rolled back to server truth on
- *   error; codex model catalog fetched per session ([loadModelOptions]).
+ * - **Config** ([config]/[setPermissionMode]/[setModel]/[setEffort]):
+ *   catalog pickers with optimistic detail updates, rolled back to server
+ *   truth on error; per-flavor catalogs fetched per session
+ *   ([loadModelOptions]) — codex models+efforts+fast mode, opencode/grok
+ *   dynamic efforts, pi thinking levels, cursor two-level model/variant
+ *   groups (session + machine catalogs merged). OpenCode efforts are keyed by
+ *   model (invalidated on a session-model change); the codex sheet shows the
+ *   effective service tier (override, else catalog default).
  *
  * B-M3f adds:
  * - **Attachments** ([attachments], a [ComposerAttachments] tray): picks are
@@ -437,6 +546,17 @@ class ChatViewModel(
     /** null ⇒ scratchlist UI hidden (badge, park) — tests/previews without a store. */
     private val scratchlist: SessionScratchlist? = null,
     private val recentSkills: RecentSkills? = null,
+    /**
+     * Hub scratchlist blob fetch for the promote flows (web
+     * `fetchScratchlistAttachmentBlob`); null ⇒ promotes degrade to
+     * text-only (tests/previews without a hub).
+     */
+    private val scratchlistBlobFetcher: ScratchlistPromoter.AttachmentFetcher? = null,
+    /**
+     * Rebuilds fetched scratchlist bytes as composer picks (Android policy
+     * pipeline); null ⇒ promote-to-composer skips attachment rehydration.
+     */
+    private val scratchlistPickPreparer: ScratchlistPromoter.PickPreparer? = null,
     private val pipelineDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val pipelineIntervalMs: Long = PIPELINE_INTERVAL_MS,
     private val draftSaveDebounceMs: Long = DRAFT_SAVE_DEBOUNCE_MS,
@@ -445,6 +565,12 @@ class ChatViewModel(
     private val localIdGenerator: () -> String = { "local-${UUID.randomUUID()}" },
     /** Serialized UI event loop; JVM tests inject their UI dispatcher. */
     uiDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    /** Process foreground state; cold-open auto-retry pauses while backgrounded. */
+    private val lifecycleForeground: StateFlow<Boolean> = MutableStateFlow(true),
+    /** Global connection banner state (Offline / Reconnecting / Syncing) for chat chrome. */
+    val globalConnectionNotice: StateFlow<GlobalConnectionNotice?> = MutableStateFlow(null),
+    /** Exponential backoff ladder for cold-open load failure retries. */
+    private val coldOpenRetryDelaysMs: List<Long> = DEFAULT_COLD_OPEN_RETRY_DELAYS_MS,
 ) {
     // The holder's scope is a Default worker scope, NOT the coordinator's
     // executor. Share its lifetime, but serialize all history/lifecycle state
@@ -462,6 +588,9 @@ class ChatViewModel(
     private var initJob: Job? = null
     private var olderJob: Job? = null
     private var jumpJob: Job? = null
+    private var coldRetryObserver: Job? = null
+    private var coldRetryJob: Job? = null
+    private var coldRetryAttempt: Int = 0
     private val mutableHistoryPaging = MutableStateFlow(ChatHistoryPagingState())
     val historyPaging: StateFlow<ChatHistoryPagingState> = mutableHistoryPaging.asStateFlow()
     private val mutableJumpToken = MutableStateFlow(0L)
@@ -474,6 +603,8 @@ class ChatViewModel(
     private var windowModeJob: Job? = null
     private var historyGate: AtomicBoolean? = null
     private var historyDemand = false
+    /** Pages the outline sheet still wants; unlike [historyDemand], spent by one applied page. */
+    private var outlinePageBudget = 0
     private var readerFollowsTail = true
     private var transcriptVisible = true
     internal val inspection = ChatInspectionState()
@@ -481,11 +612,112 @@ class ChatViewModel(
     val reconnecting: StateFlow<Boolean> = sseEngine.reconnecting(subscriptionKey)
         .stateIn(scope, SharingStarted.Eagerly, false)
 
+    /** Session-pipe outage attribution (disconnect reason + optional HTTP code). */
+    val sessionOutageNotice: StateFlow<OutageNotice?> = sseEngine.connectionOutageNotice(subscriptionKey)
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    // ------------------------------------------- Cursor chat-store gate (C) --
+
+    /** One `GET /api/sessions/:id/cursor-chat-store` probe's lifecycle. */
+    private sealed interface CursorChatStoreProbe {
+        data object Idle : CursorChatStoreProbe
+        data object Loading : CursorChatStoreProbe
+        data class Loaded(val onDisk: Boolean) : CursorChatStoreProbe
+        data object Failed : CursorChatStoreProbe
+    }
+
+    private val cursorChatStoreProbe = MutableStateFlow<CursorChatStoreProbe>(CursorChatStoreProbe.Idle)
+    private var cursorProbeJob: Job? = null
+    private var cursorMachineProbeJob: Job? = null
+
+    /**
+     * `cursor-chat-store` probe applicability — web `shouldProbe`
+     * (`useCursorChatStoreStatus.ts`): an inactive Cursor session with a
+     * resume id and a workspace path. The detail metadata carries
+     * `cursorSessionId`; before it loads, the list summary's hub-projected
+     * `agentSessionId` stands in.
+     */
+    private fun cursorProbeApplicability() = combine(
+        sessionStore.sessionDetail(sessionId),
+        summaryFlow(),
+    ) { detail, summary ->
+        isCursorChatStoreProbeApplicable(
+            active = detail?.active ?: summary?.active ?: false,
+            flavor = detail?.metadata?.flavor ?: summary?.metadata?.flavor,
+            cursorSessionId = detail?.metadata?.cursorSessionId ?: summary?.metadata?.agentSessionId,
+            path = detail?.metadata?.path ?: summary?.metadata?.path,
+        )
+    }
+
+    /**
+     * Whether the machine this session was recorded on is currently online:
+     * null while no machine id is known (nothing to await a transition for),
+     * otherwise presence-and-active in the machine list (`machine-updated`
+     * SSE keeps it live). The hub answers the probe 503 `no_machine_online`
+     * while the machine is stopped, so a failed probe usually just means
+     * "machine stopped" — the stopped→live transition is the moment a
+     * definitive `onDisk` verdict first becomes obtainable (#1084).
+     */
+    private fun cursorProbeMachineOnline() = combine(
+        sessionStore.sessionDetail(sessionId),
+        summaryFlow(),
+        machineStore.machines,
+    ) { detail, summary, machines ->
+        val machineId = detail?.metadata?.machineId ?: summary?.metadata?.machineId
+        when (machineId) {
+            null -> null
+            else -> machines.any { it.id == machineId && it.active }
+        }
+    }
+
+    /**
+     * Gate for this session's Cursor reopen affordances — web
+     * `resolveCursorReopenGate` (`sessionResume.ts`). Only a definitive
+     * `onDisk:false` disables; probe errors soft-allow with the unverified
+     * hint (#1084).
+     */
+    val cursorReopenGate: StateFlow<CursorReopenGate> = combine(
+        cursorProbeApplicability(),
+        cursorChatStoreProbe,
+    ) { applicable, probe ->
+        resolveCursorReopenGate(
+            applicable = applicable,
+            onDisk = (probe as? CursorChatStoreProbe.Loaded)?.onDisk,
+            probeFailed = probe is CursorChatStoreProbe.Failed,
+            isLoading = probe is CursorChatStoreProbe.Loading,
+        )
+    }.stateIn(scope, SharingStarted.Eagerly, CursorReopenGate(disabledReason = null, probeUnverified = false))
+
+    /**
+     * Cursor migration banner state (tiann/hapi#873) — rides the session
+     * metadata via SSE `session-updated`, so this reacts within one patch of
+     * the hub flipping/clearing `cursorMigrationState`. Dedicated flow (not
+     * the throttled pipeline): like the web banner it must appear promptly,
+     * including during the initial transcript load. Detail-only: the list
+     * summary projection does not carry the flag.
+     */
+    val cursorMigrationBanner: StateFlow<CursorMigrationBannerState?> =
+        sessionStore.sessionDetail(sessionId)
+            .map { detail -> cursorMigrationBannerState(detail?.metadata?.cursorMigrationState) }
+            .stateIn(scope, SharingStarted.Eagerly, null)
+
+    private suspend fun runCursorChatStoreProbe() {
+        cursorChatStoreProbe.value = CursorChatStoreProbe.Loading
+        cursorChatStoreProbe.value = try {
+            CursorChatStoreProbe.Loaded(api.getCursorChatStoreStatus(sessionId).onDisk)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            CursorChatStoreProbe.Failed
+        }
+    }
+
     @MainThread
     internal fun setTranscriptVisible(visible: Boolean) {
         transcriptVisible = visible
         if (!visible) {
             historyDemand = false
+            outlinePageBudget = 0
             cancelHistory()
         }
     }
@@ -606,15 +838,51 @@ class ChatViewModel(
     )
     private val codexPlanOperations = MutableStateFlow(CodexPlanOperations())
 
-    private sealed interface CodexModels {
-        data object Idle : CodexModels
-        data object Loading : CodexModels
-        data class Loaded(val models: List<CodexModelSummary>) : CodexModels
-        data class CursorLoaded(val groups: List<CursorModelGroup>) : CodexModels
-        data object Failed : CodexModels
-    }
+    /**
+     * Per-flavor dynamic catalogs behind the config sheet (slice C). One
+     * fetch per sheet open: [loadModelOptions] routes on the session flavor,
+     * fills the fields that flavor needs, and leaves [loadedFlavor] null on
+     * failure so the next open retries. OpenCode efforts are additionally
+     * keyed by the session selection they were fetched for
+     * ([opencodeEffortsSelection]): a session-model change invalidates them —
+     * stale options are hidden at render and the gate refetches (web:
+     * `useOpencodeReasoningEffortOptions`).
+     */
+    private data class ConfigCatalogs(
+        val loading: Boolean = false,
+        /** Flavor the catalogs were fetched for; null = not loaded yet / failed. */
+        val loadedFlavor: String? = null,
+        val codexModels: List<CodexModelSummary>? = null,
+        val opencodeEfforts: List<OpencodeReasoningEffortOption>? = null,
+        /**
+         * Model the [opencodeEfforts] were accepted for (the response's
+         * `targetModelId`, else the session model at fetch time).
+         */
+        val opencodeEffortsModel: String? = null,
+        /**
+         * The session's own (nullable) selection the [opencodeEfforts] were
+         * fetched for, kept apart from [opencodeEffortsModel]: the response's
+         * target is the *effective* model, which for an explicit Default is
+         * the backend's current model rather than null. Staleness is judged
+         * on this key (web `optionsAreCurrent` compares the selection), so a
+         * transition to or from Default invalidates the cache too.
+         */
+        val opencodeEffortsSelection: String? = null,
+        val grokEfforts: List<GrokReasoningEffortOption>? = null,
+        val piModels: List<PiModelSummary>? = null,
+        /** Cursor base → variant groups (session + machine catalogs merged). */
+        val cursorModelGroups: List<CursorModelGroup>? = null,
+    )
 
-    private val codexModels = MutableStateFlow<CodexModels>(CodexModels.Idle)
+    private val catalogs = MutableStateFlow(ConfigCatalogs())
+
+    /**
+     * The catalog load in flight and the key that owns the slot:
+     * `(flavor, opencodeSelection)` for OpenCode, or `(flavor, null)` for
+     * every other catalog.
+     */
+    private var configLoadJob: Job? = null
+    private var configLoadKey: Pair<String, String?>? = null
 
     private sealed interface SlashFetch {
         data object Idle : SlashFetch
@@ -654,6 +922,33 @@ class ChatViewModel(
 
     /** One-shot effects: renavigation on supersede, snackbar notices. */
     val events: SharedFlow<ChatEvent> = _events.asSharedFlow()
+
+    /**
+     * Last session id a resume superseded this session with, retained as
+     * consumable state: [events] is a no-replay SharedFlow collected only in
+     * ChatHost, which is out of composition while the scratchlist route
+     * covers it — a queue promote from there would lose the event. The
+     * scratchlist navigation flow reads this instead (and clears it via
+     * [consumeSupersededBySessionId] once it has replaced the route).
+     */
+    private val _supersededBySessionId = MutableStateFlow<String?>(null)
+
+    /** See [_supersededBySessionId]. */
+    val supersededBySessionId: StateFlow<String?> = _supersededBySessionId.asStateFlow()
+
+    /** Record a supersession for both consumers — the event flow and the retained state. */
+    private fun emitSuperseded(sessionId: String) {
+        _supersededBySessionId.value = sessionId
+        _events.tryEmit(ChatEvent.SessionSuperseded(sessionId))
+    }
+
+    /**
+     * Claim the retained replacement [sessionId] for one navigation. Returns
+     * false when it was already consumed (another owner navigated, or the
+     * retained id moved on), so chat and scratchlist never both act on it.
+     */
+    fun consumeSupersededBySessionId(sessionId: String): Boolean =
+        _supersededBySessionId.compareAndSet(sessionId, null)
 
     // Pipeline memo state — touched only inside the single uiState map stage.
     private val normalizeCache = HashMap<String, NormalizeCacheEntry>()
@@ -703,6 +998,43 @@ class ChatViewModel(
         .flowOn(pipelineDispatcher)
         .stateIn(scope, SharingStarted.Eagerly, initialState())
 
+    /**
+     * Web `scratchlistMode` composer toggle: while on, Send parks the draft
+     * (see [scratchlistSendRouting]); promote actions and the toggle itself
+     * turn it back off.
+     */
+    private val scratchlistMode = MutableStateFlow(false)
+
+    /** See [scratchlistMode] — consumed by the composer's amber send + hint bar. */
+    val composerScratchlistMode: StateFlow<Boolean> = scratchlistMode.asStateFlow()
+
+    /** Set the park-instead-of-send mode (promote actions exit it with `false`). */
+    fun setScratchlistMode(enabled: Boolean) {
+        scratchlistMode.value = enabled
+    }
+
+    /**
+     * The composer's note-icon toggle (web `onScratchlistToggle`: `!m`).
+     * Flips the raw mode, never the send routing: with a pending schedule
+     * the routing is off while the mode is on, and flipping that would be
+     * a no-op that left the user stuck in the mode until the schedule was
+     * consumed.
+     */
+    fun toggleScratchlistMode() {
+        scratchlistMode.update { !it }
+    }
+
+    /**
+     * Promote-to-composer attachments still rehydrating (blob fetch +
+     * prepare): the entry text is already in the composer but no chips exist
+     * yet, so both the send button and [sendMessage]/[parkComposerDraft]
+     * must wait — an eager send would deliver the text without its
+     * attachments (the web covers this with per-chip pending upload state;
+     * here the fetch runs before any chip exists). Counted, not boolean, so
+     * consecutive promotes stack.
+     */
+    private val promoteRehydrationPending = MutableStateFlow(0)
+
     /** Composer bar state (text is VM-owned so drafts and edit-prefill flow through it). */
     val composer: StateFlow<ComposerUiState> = combine(
         composerDraft,
@@ -710,15 +1042,31 @@ class ChatViewModel(
         sessionStateFlow(),
         composerFocusRequest,
         importingShare,
-    ) { draft, sending, session, focusRequest, importing ->
+        scratchlistMode,
+        promoteRehydrationPending,
+        // The pending schedule is part of the routing: a scheduled send
+        // is a chat message even while scratchlist mode is on, so the button
+        // and banner must not promise a park (same condition as sendMessage).
+        mutablePendingSchedule,
+    ) { values: Array<Any?> ->
+        // Heterogeneous sources overflow the typed five-flow combine; the
+        // samples pipeline above uses the same Array<Any?> unpacking.
+        val draft = values[0] as ComposerDraft
+        val session = values[2] as SessionLiveState
         ComposerUiState(
             text = draft.text,
-            isSending = sending,
+            isSending = values[1] as Boolean,
             canSteer = session.thinking && session.active,
-            focusRequest = focusRequest,
-            isImportingShare = importing,
+            focusRequest = values[3] as Long,
+            isImportingShare = values[4] as Boolean,
             caretPosition = draft.selectionEnd,
             adoptCaret = draft.adoptCaret,
+            scratchlistMode = values[5] as Boolean,
+            routesToScratchlist = scratchlistSendRouting(
+                values[5] as Boolean,
+                schedulePending = values[7] != null,
+            ),
+            isRestoringAttachments = (values[6] as Int) > 0,
         )
     }.stateIn(scope, SharingStarted.Eagerly, ComposerUiState(text = "", isSending = false, canSteer = false))
 
@@ -769,11 +1117,11 @@ class ChatViewModel(
     val config: StateFlow<SessionConfigUi> = combine(
         sessionStore.sessionDetail(sessionId),
         summaryFlow(),
-        codexModels,
+        catalogs,
         configOpPending,
-    ) { detail, summary, models, _ ->
-        buildConfigUi(detail, summary, models)
-    }.stateIn(scope, SharingStarted.Eagerly, buildConfigUi(null, null, CodexModels.Idle))
+    ) { detail, summary, catalogs, _ ->
+        buildConfigUi(detail, summary, catalogs)
+    }.stateIn(scope, SharingStarted.Eagerly, buildConfigUi(null, null, ConfigCatalogs()))
 
     // ------------------------------------------------- conversation history --
 
@@ -915,6 +1263,30 @@ class ChatViewModel(
     /** Whether a scratchlist store is wired — gates the badge and park affordances. */
     val scratchlistEnabled: Boolean = scratchlist != null
 
+    /** Single-flight guard for the park pipeline (web `parkPending`). */
+    private val parkPending = AtomicBoolean(false)
+
+    /** Chat-upload seams for scratchlist promote staging (see [ScratchlistPromoter]). */
+    private val queueStagingUploader = ScratchlistPromoter.ChatUploader { id, filename, bytes, mimeType ->
+        try {
+            val response = api.uploadFile(id, filename, chatUploadBase64(bytes), mimeType)
+            if (response.success) response.path else null
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            null
+        }
+    }
+    private val queueStagingDeleter = ScratchlistPromoter.ChatUploadDeleter { id, path ->
+        try {
+            api.deleteUpload(id, path)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            // Best-effort by contract.
+        }
+    }
+
     // ------------------------------------------------------------ lifecycle --
 
     /** Idempotent; the conversation host starts this, the holder calls [stop] on exit. */
@@ -947,6 +1319,13 @@ class ChatViewModel(
                     scheduleHistoryPump()
                 }
             }
+            coldRetryObserver?.cancel()
+            coldRetryObserver = uiScope.launch {
+                combine(store.state, detailLoadFailed) { window, detailFailed -> window to detailFailed }
+                    .collect { (window, detailFailed) ->
+                        updateColdOpenAutoRetry(store, window, detailFailed)
+                    }
+            }
 
             // Subscribe only after the window exists: every routed message
             // event / gap resync then finds a peekable window, and the
@@ -978,6 +1357,38 @@ class ChatViewModel(
         // Badge count + SSE-triggered refetches while this chat is on screen.
         scratchlist?.open(sessionId)
 
+        // Cursor reopen gate: (re)probe on every rising edge of applicability
+        // (web mounts the query per chat open, staleTime 5s). Re-entering an
+        // applicable session after stop() restarts this collector, so a fresh
+        // open re-probes rather than trusting a stale onDisk verdict.
+        cursorProbeJob = scope.launch {
+            cursorProbeApplicability()
+                .distinctUntilChanged()
+                .collect { applicable -> if (applicable) runCursorChatStoreProbe() }
+        }
+
+        // …and a probe that failed while the session's machine was stopped
+        // (hub 503 no_machine_online) is transient: whenever applicability or
+        // the machine's online state (re)emits with the machine online and the
+        // last probe failed, re-probe so a definitive verdict can unlock (or
+        // hard-block) reopen instead of the unverified soft-allow. The
+        // collector keys on those two flows only, not on the probe state: a
+        // machine that was online all along costs one extra probe per start
+        // (the first emission lands after the first failure), and a retry
+        // that fails again does not loop (#1084).
+        cursorMachineProbeJob = scope.launch {
+            combine(
+                cursorProbeApplicability().distinctUntilChanged(),
+                cursorProbeMachineOnline().distinctUntilChanged(),
+            ) { applicable, machineOnline -> applicable to machineOnline }
+                .collect { (applicable, machineOnline) ->
+                    if (applicable && machineOnline == true &&
+                        cursorChatStoreProbe.value is CursorChatStoreProbe.Failed
+                    ) {
+                        runCursorChatStoreProbe()
+                    }
+                }
+        }
     }
 
     /** Tears the session pipe down (engine keeps the resume cursor). */
@@ -986,14 +1397,28 @@ class ChatViewModel(
         started = false
         historyObserver?.cancel()
         historyObserver = null
+        coldRetryObserver?.cancel()
+        coldRetryObserver = null
+        coldRetryJob?.cancel()
+        coldRetryJob = null
+        coldRetryAttempt = 0
         sseJob?.cancel()
         sseJob = null
         initJob?.cancel()
+        cursorProbeJob?.cancel()
+        cursorProbeJob = null
+        cursorMachineProbeJob?.cancel()
+        cursorMachineProbeJob = null
+        // A new open re-probes (web staleTime 5s): never carry a settled
+        // onDisk verdict across screen exits.
+        cursorChatStoreProbe.value = CursorChatStoreProbe.Idle
         cancelHistory()
         jumpJob?.cancel()
         jumpJob = null
         mutableJumpingLatest.value = false
         flushPendingDraft()
+        lastSeenStore.flush(sessionId)
+        windowStore.value?.flushSnapshotsAsync()
         sseEngine.unsubscribe(subscriptionKey)
         sessionStore.releaseDetail(sessionId)
         scratchlist?.release(sessionId)
@@ -1016,8 +1441,11 @@ class ChatViewModel(
         }
     }
 
-    /** Initial-load error state → try again (detail + tail). */
+    /** Initial-load error state → try again immediately and reset automatic backoff. */
     fun retry() {
+        coldRetryJob?.cancel()
+        coldRetryJob = null
+        coldRetryAttempt = 0
         sseEngine.requestReconnect(subscriptionKey)
         requestFeatures()
         scope.launch {
@@ -1026,12 +1454,113 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * Exponential backoff auto-retry (`2s / 4s / 8s / 16s / 30s`) while a cold
+     * open sits in the empty-and-failed state, gated on page active + process
+     * foreground.
+     */
+    private fun updateColdOpenAutoRetry(
+        store: MessageWindowStore,
+        window: MessageWindowState,
+        detailFailed: Boolean,
+    ) {
+        if (!started || coldOpenRetryDelaysMs.isEmpty()) {
+            coldRetryJob?.cancel()
+            coldRetryJob = null
+            return
+        }
+        val syncSettled = window.syncGeneration > 0 && !window.isSyncingTail
+        val isColdFailed = window.messages.isEmpty() && syncSettled && (window.warning != null || detailFailed)
+        if (!isColdFailed) {
+            if (!window.isSyncingTail) {
+                // Settled without cold-open failure (or rows arrived): clear backoff.
+                coldRetryJob?.cancel()
+                coldRetryJob = null
+                coldRetryAttempt = 0
+            }
+            return
+        }
+        if (coldRetryJob?.isActive == true) return
+        val delayMs = coldOpenRetryDelaysMs[coldRetryAttempt.coerceAtMost(coldOpenRetryDelaysMs.lastIndex)]
+        coldRetryJob = uiScope.launch {
+            val self = coroutineContext[Job]
+            try {
+                awaitForegroundAndOnline()
+                delay(delayMs)
+                awaitForegroundAndOnline()
+                if (!started) return@launch
+                coldRetryAttempt += 1
+                withContext(workerContext) {
+                    loadDetail()
+                    runCatching { store.syncTail(ensureAfterCurrent = true) }
+                }
+            } finally {
+                if (coldRetryJob === self) coldRetryJob = null
+            }
+            // If the retry settled back into cold-open failure, arm the next step.
+            val current = store.state.value
+            updateColdOpenAutoRetry(store, current, detailLoadFailed.value)
+        }
+    }
+
+    private suspend fun awaitForegroundAndOnline() {
+        combine(lifecycleForeground, globalConnectionNotice) { visible, notice ->
+            visible && notice !is GlobalConnectionNotice.Offline
+        }.first { it }
+    }
+
     /** Explicit retry/continue. Ordinary paging is driven by viewport coverage. */
     @MainThread
     fun loadOlder() {
         mutableHistoryPaging.value = mutableHistoryPaging.value.resume()
         historyDemand = true
         scheduleHistoryPump()
+    }
+
+    /**
+     * One bounded page of history on behalf of the outline sheet. Unlike
+     * [loadOlder], this never leaves the transcript's persistent demand on:
+     * while the reader sits at the tail, [readingViewportChanged] only
+     * republishes on a change, so a plain `historyDemand = true` would let
+     * every layout acknowledgement start another page until the 800-row
+     * retention limit dropped the live tail (review on #2196). The request
+     * enters history mode (so the window keeps its tail and grows backwards)
+     * and is consumed by the first page that is applied; [dismissOutlinePaging]
+     * drops it when the sheet closes without one.
+     */
+    @MainThread
+    fun loadOlderForOutline() {
+        if (!transcriptVisible) return
+        mutableHistoryPaging.value = mutableHistoryPaging.value.resume()
+        outlinePageBudget = 1
+        enterHistoryMode()
+        scheduleHistoryPump()
+    }
+
+    /** The outline sheet closed: forget a page it asked for that has not landed yet. */
+    @MainThread
+    fun dismissOutlinePaging() {
+        if (outlinePageBudget > 0) {
+            outlinePageBudget = 0
+            if (!historyDemand) cancelHistory()
+        }
+    }
+
+    /**
+     * History mode keeps the window's newest rows and pages in behind them.
+     * Only the window's view mode changes: whether the reader follows the
+     * tail stays what the transcript last published. A reader at the tail
+     * stays one (the transcript republishes only on a change), so the next
+     * rendered tail is still marked as displayed.
+     */
+    private fun enterHistoryMode() {
+        val store = windowStore.value ?: return
+        if (mutableJumpingLatest.value) return
+        val previous = windowModeJob
+        windowModeJob = uiScope.launch {
+            previous?.join()
+            withContext(workerContext) { store.setViewMode(MessageViewMode.History) }
+        }
     }
 
     @MainThread
@@ -1085,9 +1614,12 @@ class ChatViewModel(
     private fun pumpHistory() {
         val store = windowStore.value ?: return
         val window = store.state.value
-        if (!started || !transcriptVisible || mutableJumpingLatest.value || !historyDemand || !window.hasMore ||
+        if (!started || !transcriptVisible || mutableJumpingLatest.value ||
+            !(historyDemand || outlinePageBudget > 0) || !window.hasMore ||
             window.isSyncingTail || window.isLoadingMore || olderJob != null ||
             mutableHistoryPaging.value.phase != ChatHistoryPagingState.Phase.Idle) return
+        // An outline page is bounded: this request is the one it asked for.
+        val forOutline = !historyDemand && outlinePageBudget > 0
         val request = mutableHistoryPaging.value.begin()
         mutableHistoryPaging.value = request
         val gate = AtomicBoolean(true)
@@ -1103,6 +1635,7 @@ class ChatViewModel(
             olderJob = null
             historyGate = null
             mutableHistoryPaging.value = mutableHistoryPaging.value.received(outcome, request.generation)
+            if (forOutline && outcome is OlderLoadOutcome.Applied) outlinePageBudget = 0
             acknowledgeHistoryLayout()
             // Tail sync may have completed while olderJob blocked observer
             // pumps. An invalidated page has no layout callback to wake us.
@@ -1144,6 +1677,7 @@ class ChatViewModel(
         val store = windowStore.value ?: return
         cancelHistory()
         historyDemand = false
+        outlinePageBudget = 0
         mutableJumpingLatest.value = true
         val cancellation = historyCancellation
         val modeChange = windowModeJob
@@ -1329,27 +1863,221 @@ class ChatViewModel(
     }
 
     /**
-     * Scratchlist "Park from composer" (B-M4d): the current draft becomes a
-     * scratchlist entry and the composer clears (store-optimistic; the
-     * composer clears only after the hub accepts, so a failed park cannot
-     * lose the draft).
+     * Scratchlist "Send to queue" promote (web `handlePromoteToQueue`):
+     * stage every entry attachment through the chat upload pipeline (a hub
+     * scratchlist path is not a valid send path), then deliver the entry
+     * text as a durable-queue send. Returns true when the hub accepted —
+     * the caller removes the entry; a false keeps it, retryable.
+     */
+    suspend fun sendScratchlistEntryToQueue(entry: ScratchlistEntry): Boolean {
+        val text = entry.text.trim()
+        if (text.isEmpty() && entry.attachments.isEmpty()) return false
+        val fetcher = scratchlistBlobFetcher
+        val staged = if (entry.attachments.isEmpty() || fetcher == null) {
+            null
+        } else {
+            ScratchlistPromoter.stageForQueueSend(
+                sessionId,
+                entry.attachments,
+                fetcher,
+                queueStagingUploader,
+                queueStagingDeleter,
+            ) ?: run {
+                _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistPromoteStagingFailed))
+                return false
+            }
+        }
+        if (text.isEmpty() && staged.isNullOrEmpty()) return false
+        val accepted = performSend(
+            text = text,
+            localId = localIdGenerator(),
+            createdAt = now(),
+            deliveryMode = "queue",
+            attachments = staged,
+            isRetry = false,
+        )
+        if (accepted) scratchlistMode.value = false
+        return accepted
+    }
+
+    /**
+     * Scratchlist "Copy into composer" promote (web
+     * `handlePromoteToComposer`): the entry text lands in the composer and
+     * every attachment rehydrates as a fresh composer pick (hub blob fetch →
+     * the tray re-uploads through the normal chat pipeline). Copy, not move
+     * — the entry itself stays. Scratchlist composer mode is left first so
+     * the next Send delivers the promoted draft instead of re-parking it
+     * (web flushSync exit order). The rehydration is registered
+     * synchronously, before any suspension: between the insert and the
+     * chips appearing there is no other pending state, so Send and park are
+     * gated on it (see [promoteRehydrationPending]).
+     */
+    fun promoteScratchlistEntryToComposer(entry: ScratchlistEntry) {
+        scratchlistMode.value = false
+        insertComposerText(entry.text)
+        val fetcher = scratchlistBlobFetcher
+        val preparer = scratchlistPickPreparer
+        if (fetcher == null || preparer == null || entry.attachments.isEmpty()) return
+        // Atomic read-modify-write: overlapping promotions finish on
+        // Dispatchers.Default workers, and a plain `value -= n` could read
+        // the same count twice and leave the flag stuck on.
+        promoteRehydrationPending.update { it + entry.attachments.size }
+        scope.launch {
+            try {
+                val picks = ScratchlistPromoter.rehydrateToComposer(sessionId, entry.attachments, fetcher, preparer)
+                picks.forEach { attachments.add(it) }
+                if (picks.size < entry.attachments.size) {
+                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistRehydratePartial))
+                }
+            } finally {
+                promoteRehydrationPending.update { it - entry.attachments.size }
+            }
+        }
+    }
+
+    /**
+     * Scratchlist "Park from composer" (B-M4d + attachment migration): the
+     * current draft becomes a scratchlist entry and the composer clears only
+     * after the hub accepts, so a failed park cannot lose the draft. Ready
+     * attachment chips migrate into hub scratchlist storage first (their chat
+     * upload paths are not valid entry attachments); any rejection frees the
+     * migrated hub blobs so a retry can re-migrate from the intact chips.
+     * The launch snapshot (text + chip ids) is re-validated after the
+     * migration, mirroring the web park flow's `composerParkSnapshotUnchanged`:
+     * a draft edited while the POSTs ran aborts the park instead of splitting
+     * it into an old-text entry plus a chip-less composer.
      */
     fun parkComposerDraft() {
         val store = scratchlist ?: return
+        if (!parkPending.compareAndSet(false, true)) return
+        if (attachments.hasUnsettled()) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.AttachmentsUploading))
+            parkPending.set(false)
+            return
+        }
+        // A park mid-rehydration would split the promoted draft: the entry
+        // keeps the text while the fetched chips land in the next draft.
+        if (promoteRehydrationPending.value > 0) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.PromotedAttachmentsLoading))
+            parkPending.set(false)
+            return
+        }
         val text = composerDraft.value.text
-        if (text.isBlank()) return
+        val chips = attachments.parkableChips()
+        if (text.isBlank() && chips.isEmpty()) {
+            parkPending.set(false)
+            return
+        }
         scope.launch {
-            when (val result = store.createEntry(sessionId, text)) {
-                is ScratchlistCreateResult.Created -> {
-                    // Clear only when the draft is still what we parked (the
-                    // operator may have kept typing while the POST ran).
-                    if (composerDraft.value.text == text) setComposerText("")
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.DraftParked))
+            try {
+                // 1. Migrate Ready chips into hub scratchlist storage; the
+                //    tray stays untouched until the entry write is accepted.
+                val migrated = mutableListOf<ScratchlistAttachment>()
+                var migrationFailed = false
+                for (chip in chips) {
+                    val uploaded = try {
+                        store.uploadAttachment(sessionId, chip.filename, chip.bytes, chip.mimeType)
+                    } catch (cancellation: CancellationException) {
+                        // Holder cancellation mid-migration (leaving chat):
+                        // blobs uploaded so far are unreferenced — the entry
+                        // write never ran. Free them out-of-band before the
+                        // cancellation propagates; storage.ts counts these
+                        // pending files against the session's byte quota, so
+                        // repeated cancellations must not strand them.
+                        if (migrated.isNotEmpty()) {
+                            freeMigratedBlobs(store, migrated)
+                        }
+                        throw cancellation
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val attachment = (uploaded as? ScratchlistUploadResult.Uploaded)?.attachment
+                    if (attachment == null) {
+                        migrationFailed = true
+                        break
+                    } else {
+                        migrated += attachment
+                    }
                 }
-                ScratchlistCreateResult.AtCap ->
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistFull))
-                is ScratchlistCreateResult.Failed ->
+                if (migrationFailed) {
+                    freeMigratedBlobs(store, migrated)
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistParkFailed))
+                    return@launch
+                }
+                // 2. Validate the launch snapshot before the irreversible
+                //    entry write (web `composerParkSnapshotUnchanged`): a
+                //    draft edited while the migration POSTs ran must not
+                //    split into an old-text entry plus a chip-less composer.
+                //    Text, chip ids, or a new chip still settling — any
+                //    change aborts the park: blobs freed, nothing written,
+                //    the whole (possibly edited) draft stays retryable.
+                val snapshotChanged = composerDraft.value.text != text ||
+                    attachments.hasUnsettled() ||
+                    attachments.parkableChips().map { it.id } != chips.map { it.id }
+                if (snapshotChanged) {
+                    freeMigratedBlobs(store, migrated)
+                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistParkFailed))
+                    return@launch
+                }
+                // 3. Persist the entry (text + migrated attachments).
+                val created = try {
+                    store.createEntry(sessionId, text, migrated)
+                } catch (cancellation: CancellationException) {
+                    // Holder cancellation while the entry POST is suspended:
+                    // when the write did not persist, the migrated blobs are
+                    // unreferenced and still count against the session's byte
+                    // quota — free them before the cancellation propagates.
+                    // A write that did land keeps them referenced; the retry
+                    // re-migrates from the intact chips either way.
+                    freeMigratedBlobs(store, migrated)
+                    throw cancellation
+                } catch (error: Exception) {
+                    ScratchlistCreateResult.Failed(error)
+                }
+                when (created) {
+                    is ScratchlistCreateResult.Created -> {
+                        // Clear only when the draft is still what we parked:
+                        // the snapshot was validated just before the entry
+                        // POST, but the POST itself can race another edit —
+                        // keep the diverged draft whole (its chips' local
+                        // uploads are still referenced, so nothing orphans).
+                        if (composerDraft.value.text == text) {
+                            setComposerText("")
+                            attachments.removeParked(chips.map { it.id }.toSet())
+                        }
+                        _events.tryEmit(ChatEvent.Notice(ChatNotice.DraftParked))
+                    }
+                    ScratchlistCreateResult.AtCap -> {
+                        freeMigratedBlobs(store, migrated)
+                        _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistFull))
+                    }
+                    is ScratchlistCreateResult.Failed -> {
+                        freeMigratedBlobs(store, migrated)
+                        _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistParkFailed))
+                    }
+                }
+            } finally {
+                parkPending.set(false)
+            }
+        }
+    }
+
+    /**
+     * Rejected park: drop the migrated hub blobs so retry re-migrates from
+     * the chips. Runs under [NonCancellable] — the owning scope may already
+     * be cancelling (holder cleared mid-migration or mid-cleanup), and every
+     * delete must still reach the hub.
+     */
+    private suspend fun freeMigratedBlobs(store: SessionScratchlist, migrated: List<ScratchlistAttachment>) {
+        withContext(NonCancellable) {
+            migrated.forEach { attachment ->
+                try {
+                    store.deleteAttachment(sessionId, attachment.id)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    // Best-effort.
+                }
             }
         }
     }
@@ -1429,7 +2157,7 @@ class ChatViewModel(
      * registration happen with no interleaving point between them.
      */
     private fun applyPendingScheduleLocked(pending: PendingSchedule?) {
-        if (pending != null && attachments.items.value.isNotEmpty()) return
+        if (pending != null && (attachments.items.value.isNotEmpty() || promoteRehydrationPending.value > 0)) return
         pendingScheduleExpiryJob?.cancel()
         pendingScheduleExpiryJob = null
         mutablePendingSchedule.value = pending
@@ -1500,6 +2228,20 @@ class ChatViewModel(
             _events.tryEmit(ChatEvent.Notice(ChatNotice.AttachmentsUploading))
             return
         }
+        // Promoted attachments are still rehydrating: the text alone must
+        // not go out (and must not park text-only either).
+        if (promoteRehydrationPending.value > 0) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.PromotedAttachmentsLoading))
+            return
+        }
+        // Web `shouldRouteToScratchlist` park interception: in scratchlist
+        // mode Send parks the draft (both tap and steer long-press — the web
+        // interceptor runs before any intent handling). A pending schedule
+        // keeps the real send contract instead of parking.
+        if (scratchlistSendRouting(scratchlistMode.value, schedulePending = mutablePendingSchedule.value != null)) {
+            parkComposerDraft()
+            return
+        }
         val text = composerDraft.value.text.trim()
         val scheduledAt = ScheduleSend.resolvePendingSchedule(mutablePendingSchedule.value, now())
         // Mutual exclusion, checked BEFORE the draft clears or the tray
@@ -1540,7 +2282,7 @@ class ChatViewModel(
                     sendInFlight.value = true
                     try {
                         val result = api.clearConversation(sessionId)
-                        _events.tryEmit(ChatEvent.SessionSuperseded(result.sessionId))
+                        emitSuperseded(result.sessionId)
                     } catch (cancellation: CancellationException) {
                         throw cancellation
                     } catch (error: Exception) {
@@ -1608,6 +2350,11 @@ class ChatViewModel(
         return SendPayload(text, attachments)
     }
 
+    /**
+     * Optimistic send pipeline. Returns true when the hub accepted the send
+     * (directly or after an inactive-session resume) — the scratchlist
+     * promote-to-queue contract for deleting the entry.
+     */
     private suspend fun performSend(
         text: String,
         localId: String,
@@ -1616,7 +2363,7 @@ class ChatViewModel(
         attachments: List<AttachmentMetadata>? = null,
         scheduledAt: Long? = null,
         isRetry: Boolean,
-    ) {
+    ): Boolean {
         // Wire constraint (SendMessageRequestSchema): scheduled sends exclude
         // attachments (and steer). No Android surface can produce the combo
         // today — this trips loudly if a scheduled-send UI ever forgets it.
@@ -1645,9 +2392,10 @@ class ChatViewModel(
                 scheduledAt = scheduledAt,
                 deliveryMode = deliveryMode,
             )
-            try {
+            return try {
                 api.sendMessage(sessionId, request)
                 store.updateStatus(localId, successStatus())
+                true
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
@@ -1655,6 +2403,7 @@ class ChatViewModel(
                     resumeAndRetry(store, request, localId)
                 } else {
                     store.updateStatus(localId, MessageStatus.Failed)
+                    false
                 }
             }
         } finally {
@@ -1671,13 +2420,31 @@ class ChatViewModel(
      * `router.tsx`): one `POST /resume`, then retry the send against the id
      * the hub returns. A different id supersedes this session — seed the new
      * window from this one, migrate the draft, retarget the optimistic row,
-     * and tell the screen to renavigate.
+     * and tell the screen to renavigate. Returns the retry's outcome.
      */
     private suspend fun resumeAndRetry(
         store: MessageWindowStore,
         request: SendMessageRequest,
         localId: String,
-    ) {
+    ): Boolean {
+        // Web `resolveSessionId` refuses the resume before the POST when the
+        // session can't come back (cursor store gone — #1084). Same surface
+        // as a failed resume: row Failed + notice, no request sent. Only a
+        // known refusal counts: with the detail unloaded (`GET /sessions/:id`
+        // failed on open) the metadata is unknown, not missing — the hub
+        // decides, as on main, so a retry is never stranded.
+        val detail = currentDetail()
+        if (detail != null && !inactiveSessionCanResume(
+                active = false,
+                metadata = detail.metadata,
+                userMessageCount = store.state.value.messages.count { !it.isQueuedForInvocation },
+                cursorChatOnDisk = (cursorChatStoreProbe.value as? CursorChatStoreProbe.Loaded)?.onDisk,
+            )
+        ) {
+            store.updateStatus(localId, MessageStatus.Failed)
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
+            return false
+        }
         val targetSessionId = try {
             api.resumeSession(sessionId, currentDetail()?.permissionMode).sessionId
         } catch (cancellation: CancellationException) {
@@ -1685,7 +2452,7 @@ class ChatViewModel(
         } catch (error: Exception) {
             store.updateStatus(localId, MessageStatus.Failed)
             _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
-            return
+            return false
         }
 
         val optimisticRow = store.state.value.messages.firstOrNull { it.localId == localId }
@@ -1706,17 +2473,20 @@ class ChatViewModel(
         sessionStore.updateDetailLocal(sessionId) { it.copy(active = true) }
         sessionStore.scheduleRefresh()
 
+        var accepted = false
         try {
             api.sendMessage(targetSessionId, request)
             targetStore.updateStatus(localId, successStatus())
+            accepted = true
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
             targetStore.updateStatus(localId, MessageStatus.Failed)
         }
         if (targetSessionId != sessionId) {
-            _events.tryEmit(ChatEvent.SessionSuperseded(targetSessionId))
+            emitSuperseded(targetSessionId)
         }
+        return accepted
     }
 
     /** `POST /abort` — confirm-free stop of the active turn. */
@@ -1866,7 +2636,7 @@ class ChatViewModel(
                 if (response.sessionId != sessionId) {
                     messageWindows.seed(sessionId, response.sessionId)
                     drafts?.let { runCatching { it.move(sessionId, response.sessionId) } }
-                    _events.tryEmit(ChatEvent.SessionSuperseded(response.sessionId))
+                    emitSuperseded(response.sessionId)
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -1964,7 +2734,9 @@ class ChatViewModel(
             }
             historyDialog.value = null
             rewindFallbackLocalId.value = null
-            _events.tryEmit(ChatEvent.SessionSuperseded(response.sessionId))
+            // Retained like every supersession: an in-flight fork can return
+            // after the operator left the chat for the scratchlist route.
+            emitSuperseded(response.sessionId)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
@@ -2259,6 +3031,12 @@ class ChatViewModel(
                     permissionOverrides.update { it - requestId }
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionRequestFailed(error.message)))
                 }
+                // Refresh session detail (`agentState.requests`) best-effort so a
+                // permission that settled elsewhere or via a timed-out POST clears
+                // even when SSE is down or lagged.
+                scope.launch(workerContext) {
+                    runCatching { sessionStore.loadSessionDetail(sessionId) }
+                }
             }
         }
     }
@@ -2419,7 +3197,8 @@ class ChatViewModel(
 
     /**
      * Effort switch, flavor-routed: claude → `POST /effort`; codex/opencode →
-     * `POST /model-reasoning-effort`. Null clears.
+     * `POST /model-reasoning-effort`. Null clears. Pi's rows toggle off by
+     * posting null when the clicked row is already selected (web parity).
      */
     fun setEffort(effort: String?) {
         val usesReasoningEffort = currentFlavor() == "codex" || currentFlavor() == "opencode"
@@ -2437,37 +3216,240 @@ class ChatViewModel(
         )
     }
 
-    /** Fetch the codex/cursor model catalog for the picker (no-op for other flavors). */
+    /**
+     * `POST /service-tier` (codex Fast mode) — `'fast' | 'standard'`; an
+     * explicit `'standard'` persists Fast-off distinctly from an untouched
+     * session. Optimistic flip with the shared rollback.
+     */
+    fun setServiceTier(serviceTier: String) {
+        runConfigChange(
+            optimistic = { it.copy(serviceTier = serviceTier) },
+            call = { api.setServiceTier(sessionId, serviceTier) },
+        )
+    }
+
+    /** Flavors whose config sheet needs a dynamic catalog fetch. */
+    private val configCatalogFlavors = setOf("codex", "opencode", "grok", "pi", "cursor")
+
+    /**
+     * Fetch the session flavor's dynamic config catalogs (codex models +
+     * efforts, opencode/grok reasoning-effort options, pi models, cursor
+     * session+machine catalogs). One load per flavor: a failure leaves
+     * `loadedFlavor` null so the next sheet open retries. OpenCode is the
+     * exception — its effort options are model-scoped, so a loaded cache is
+     * only reused while the session selection still matches the one it was
+     * fetched for; a model switch (this client or another) refetches. An
+     * OpenCode load in flight is likewise tied to its selection: a switch
+     * while it is pending cancels it and fetches for the latest selection
+     * right away, instead of letting the obsolete response land and leave
+     * the section empty until the sheet is reopened. Other flavors are a
+     * no-op (static/no catalog).
+     */
     fun loadModelOptions() {
-        val flavor = currentFlavor()
-        if (flavor != "codex" && flavor != "cursor") return
-        if (codexModels.value !is CodexModels.Idle && codexModels.value !is CodexModels.Failed) return
-        codexModels.value = CodexModels.Loading
-        scope.launch {
-            codexModels.value = try {
-                var error: String? = null
-                val loaded = if (flavor == "cursor") {
-                    val response = api.getSessionCursorModels(sessionId)
-                    error = response.error
-                    response.availableModels?.takeIf { response.success }?.let {
-                        CodexModels.CursorLoaded(CursorModelCatalog.groups(it, response.cliModelSkus.orEmpty()))
-                    }
-                } else {
-                    val response = api.getSessionCodexModels(sessionId)
-                    error = response.error
-                    response.models?.takeIf { response.success }?.let { CodexModels.Loaded(it) }
-                }
-                loaded ?: run {
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error)))
-                    CodexModels.Failed
-                }
+        val flavor = currentFlavor() ?: return
+        if (flavor !in configCatalogFlavors) return
+        val state = catalogs.value
+        val key = flavor to if (flavor == "opencode") opencodeSelectionKey() else null
+        if (state.loading) {
+            if (configLoadKey == key) return
+            configLoadJob?.cancel()
+        }
+        if (state.loadedFlavor == flavor && !state.loading) {
+            // Selection-keyed reuse for opencode: a cache fetched for another
+            // selection is stale — refetch instead of serving it (web polls
+            // the same RPC until the effective model's options land).
+            if (flavor != "opencode" || opencodeCacheIsCurrent(state)) return
+        }
+        configLoadKey = key
+        catalogs.value = ConfigCatalogs(loading = true)
+        configLoadJob = scope.launch {
+            val loaded = when (flavor) {
+                "codex" -> loadCodexCatalogs()
+                "opencode" -> loadOpencodeCatalogs()
+                "grok" -> loadGrokCatalogs()
+                "pi" -> loadPiCatalogs()
+                "cursor" -> loadCursorCatalogs()
+                else -> ConfigCatalogs()
+            }
+            // Discard an obsolete result: a superseding load (new flavor or
+            // OpenCode selection) owns the slot now, whether or not the
+            // cancellation reached the transport in time.
+            if (configLoadKey == key) catalogs.value = loaded
+        }
+    }
+
+    /** The session's current OpenCode selection (null = Default). */
+    private fun opencodeSelectionKey(): String? = currentDetail()?.model
+
+    /**
+     * The cached opencode efforts belong to the session's current selection
+     * — true only while the selection they were fetched for equals it,
+     * including Default-vs-explicit in either direction (web
+     * `optionsAreCurrent`).
+     */
+    private fun opencodeCacheIsCurrent(state: ConfigCatalogs): Boolean =
+        state.opencodeEffortsSelection == opencodeSelectionKey()
+
+    private suspend fun loadCodexCatalogs(): ConfigCatalogs {
+        val response = try {
+            api.getSessionCodexModels(sessionId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error.message)))
+            return ConfigCatalogs()
+        }
+        val models = response.models
+        return if (response.success && models != null) {
+            ConfigCatalogs(loadedFlavor = "codex", codexModels = models)
+        } else {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error)))
+            ConfigCatalogs()
+        }
+    }
+
+    /**
+     * Silent-hide on failure — the opencode section simply stays absent (web
+     * parity). A response whose `currentModelId` still names the previous
+     * model (a requested switch has not been applied by the backend yet)
+     * describes the OLD model's variants: it is never cached. Instead the
+     * loader polls with bounded budgets — mismatched until the switch
+     * settles, empty/failed lists during discovery — mirroring
+     * `useOpencodeReasoningEffortOptions`. When the budget runs out the
+     * section simply stays hidden (`loadedFlavor` null, so the next sheet
+     * open retries); nothing is marked permanently loaded on stale data.
+     */
+    private suspend fun loadOpencodeCatalogs(): ConfigCatalogs {
+        val sessionModel = currentDetail()?.model
+        var mismatchPolls = 0
+        var discoveryPolls = 0
+        while (true) {
+            val response = try {
+                api.getSessionOpencodeReasoningEffortOptions(sessionId)
             } catch (cancellation: CancellationException) {
                 throw cancellation
-            } catch (error: Exception) {
-                _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error.message)))
-                CodexModels.Failed
+            } catch (_: Exception) {
+                return ConfigCatalogs()
             }
+            val options = response.options
+            // Web `targetModelId = data?.targetModelId ?? sessionModel`: the
+            // model the options must describe for them to be current.
+            val targetModel = response.targetModelId ?: sessionModel
+            val mismatched = response.currentModelId != null &&
+                targetModel != null &&
+                response.currentModelId != targetModel
+            when {
+                response.success && !mismatched && !options.isNullOrEmpty() -> return ConfigCatalogs(
+                    loadedFlavor = "opencode",
+                    opencodeEfforts = options,
+                    opencodeEffortsModel = targetModel,
+                    opencodeEffortsSelection = sessionModel,
+                )
+                response.success && !mismatched ->
+                    // Variant-less model or a transient empty list — bounded
+                    // discovery polling, then hidden (web parity).
+                    if (++discoveryPolls >= MAX_OPENCODE_EFFORT_DISCOVERY_POLLS) {
+                        return ConfigCatalogs()
+                    }
+                mismatched ->
+                    // The backend still reports the previous model (this
+                    // includes a variant-less previous model with no options).
+                    if (++mismatchPolls >= MAX_OPENCODE_EFFORT_MISMATCH_POLLS) {
+                        return ConfigCatalogs()
+                    }
+                else ->
+                    // success:false — retry within the discovery budget.
+                    if (++discoveryPolls >= MAX_OPENCODE_EFFORT_DISCOVERY_POLLS) {
+                        return ConfigCatalogs()
+                    }
+            }
+            delay(OPENCODE_EFFORT_POLL_INTERVAL_MS)
         }
+    }
+
+    /** Silent-hide on failure — the grok section stays absent (web parity). */
+    private suspend fun loadGrokCatalogs(): ConfigCatalogs {
+        val response = try {
+            api.getSessionGrokReasoningEffortOptions(sessionId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            return ConfigCatalogs()
+        }
+        val options = response.options
+        return if (response.success && options != null) {
+            ConfigCatalogs(loadedFlavor = "grok", grokEfforts = options)
+        } else {
+            ConfigCatalogs()
+        }
+    }
+
+    /** Silent-hide on failure — pi thinking levels need the resolved model row. */
+    private suspend fun loadPiCatalogs(): ConfigCatalogs {
+        val response = try {
+            api.getSessionPiModels(sessionId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            return ConfigCatalogs()
+        }
+        val models = response.availableModels
+        return if (response.success && models != null) {
+            ConfigCatalogs(loadedFlavor = "pi", piModels = models)
+        } else {
+            ConfigCatalogs()
+        }
+    }
+
+    /**
+     * Session catalog first (authoritative); the machine catalog merges in to
+     * fill display names and extra CLI skus — its failure is tolerated (web
+     * parity: `useCursorModelsForMachine` error only downgrades readiness).
+     * Builds the two-level [CursorModelGroup] rows rendered by the Cursor
+     * model picker in [SessionConfigSheet].
+     */
+    private suspend fun loadCursorCatalogs(): ConfigCatalogs {
+        val session = try {
+            api.getSessionCursorModels(sessionId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error.message)))
+            return ConfigCatalogs()
+        }
+        val sessionModels = session.availableModels
+        if (!session.success || sessionModels == null) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(session.error)))
+            return ConfigCatalogs()
+        }
+
+        val machineId = currentDetail()?.metadata?.machineId
+        val machine = if (machineId != null) {
+            try {
+                api.getMachineCursorModels(machineId)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val machineModels = if (machine?.success == true) machine.availableModels.orEmpty() else emptyList()
+        val machineSkus = if (machine?.success == true) machine.cliModelSkus.orEmpty() else emptyList()
+        val mergedAvailable = CursorModels.mergeSessionModels(
+            primary = sessionModels,
+            secondary = machineModels,
+            currentWireId = session.currentModelId ?: currentDetail()?.model,
+        )
+        val mergedSkus = CursorModels.mergeCliSkus(
+            machineSkus,
+            session.cliModelSkus.orEmpty(),
+        )
+        return ConfigCatalogs(
+            loadedFlavor = "cursor",
+            cursorModelGroups = CursorModelCatalog.groups(mergedAvailable, mergedSkus),
+        )
     }
 
     private fun runConfigChange(optimistic: (Session) -> Session, call: suspend () -> Unit) {
@@ -2489,7 +3471,11 @@ class ChatViewModel(
         }
     }
 
-    private fun buildConfigUi(detail: Session?, summary: SessionSummary?, models: CodexModels): SessionConfigUi {
+    private fun buildConfigUi(
+        detail: Session?,
+        summary: SessionSummary?,
+        catalogs: ConfigCatalogs,
+    ): SessionConfigUi {
         val flavor = detail?.metadata?.flavor ?: summary?.metadata?.flavor
         val model = detail?.model
         val modelOptions: List<CatalogOption>?
@@ -2497,6 +3483,8 @@ class ChatViewModel(
         var cursorModelGroups: List<CursorModelGroup>? = null
         var effort: String? = null
         var effortOptions: List<CatalogOption>? = null
+        var serviceTier: String? = null
+        var fastModeAvailable = false
 
         when (flavor) {
             "claude" -> {
@@ -2505,35 +3493,72 @@ class ChatViewModel(
                 effortOptions = ModelCatalog.claudeEffortOptions(effort)
             }
             "codex" -> {
-                when (models) {
-                    is CodexModels.Loaded -> {
-                        modelOptions = models.models.map { summaryRow ->
-                            CatalogOption(
-                                value = summaryRow.id,
-                                label = summaryRow.displayName + if (summaryRow.isDefault) " · default" else "",
-                            )
-                        }
-                        val selected = models.models.firstOrNull { it.id == model }
-                            ?: models.models.firstOrNull { it.isDefault }
-                        val efforts = selected?.supportedReasoningEfforts.orEmpty()
-                        if (efforts.isNotEmpty()) {
-                            effort = detail?.modelReasoningEffort
-                            effortOptions = listOf(CatalogOption(null, "Default")) + efforts.map { level ->
-                                CatalogOption(level, level.replaceFirstChar { it.uppercaseChar() })
-                            }
-                        }
+                val models = if (catalogs.loadedFlavor == "codex") catalogs.codexModels else null
+                if (models != null) {
+                    modelOptions = models.map { summaryRow ->
+                        CatalogOption(
+                            value = summaryRow.id,
+                            label = summaryRow.displayName + if (summaryRow.isDefault) " · default" else "",
+                        )
                     }
-                    is CodexModels.Loading -> {
-                        modelOptions = emptyList()
-                        modelOptionsLoading = true
-                    }
-                    else -> modelOptions = emptyList()
+                } else {
+                    modelOptions = emptyList()
+                    modelOptionsLoading = catalogs.loading
                 }
+                // Codex efforts come from the active model's advertised list
+                // (selection, else default row); presets when it advertises
+                // none — the section is never hidden (web parity).
+                effort = detail?.modelReasoningEffort
+                effortOptions = SessionConfigSections.codexReasoningEffortOptions(
+                    effort,
+                    models?.let { SessionConfigSections.codexModelReasoningEfforts(it, model) },
+                )
+                fastModeAvailable = SessionConfigSections.advertisesFastTier(model, models)
+                // Web `getEffectiveCodexServiceTier`: an explicit session
+                // override decides, else the active catalog model's
+                // `defaultServiceTier` (e.g. priority accounts show Fast
+                // selected even with no override — passing the raw null here
+                // would wrongly render Standard with Fast disabled).
+                serviceTier = SessionConfigSections.effectiveServiceTier(detail?.serviceTier, model, models)
+            }
+            "opencode" -> {
+                modelOptions = null // Model picker stays create-form only.
+                effort = detail?.modelReasoningEffort
+                // Options cached for another model (a switch landed after the
+                // load — from this client or another) are stale: hide them
+                // until the refetch for the new model lands (web filters
+                // mismatched responses the same way).
+                val effortsCurrent = catalogs.loadedFlavor == "opencode" && opencodeCacheIsCurrent(catalogs)
+                effortOptions = if (effortsCurrent) {
+                    SessionConfigSections.opencodeReasoningEffortOptions(effort, catalogs.opencodeEfforts)
+                } else {
+                    null
+                }
+            }
+            "grok" -> {
+                modelOptions = null
+                effort = detail?.effort
+                effortOptions = if (catalogs.loadedFlavor == "grok") {
+                    SessionConfigSections.grokReasoningEffortOptions(catalogs.grokEfforts)
+                } else {
+                    null
+                }
+            }
+            "pi" -> {
+                modelOptions = null
+                effort = detail?.effort
+                val piModels = if (catalogs.loadedFlavor == "pi") catalogs.piModels else null
+                effortOptions = SessionConfigSections.piThinkingOptions(
+                    effort,
+                    piModels?.let {
+                        SessionConfigSections.piSelectedModel(it, model, detail?.metadata?.piSelectedModel)
+                    },
+                )
             }
             "cursor" -> {
                 modelOptions = emptyList()
-                modelOptionsLoading = models is CodexModels.Loading
-                cursorModelGroups = (models as? CodexModels.CursorLoaded)?.groups
+                modelOptionsLoading = catalogs.loading
+                cursorModelGroups = if (catalogs.loadedFlavor == "cursor") catalogs.cursorModelGroups else null
             }
             else -> modelOptions = null // Generic fallback: hide the picker.
         }
@@ -2550,6 +3575,8 @@ class ChatViewModel(
             cursorModelGroups = cursorModelGroups,
             effort = effort,
             effortOptions = effortOptions,
+            serviceTier = serviceTier,
+            fastModeAvailable = fastModeAvailable,
         )
     }
 
@@ -2669,6 +3696,25 @@ class ChatViewModel(
 
         val agentState = inputs.detail?.agentState
         val reduced = reduceChatBlocks(normalized, agentState)
+        // Derived before projection: the visible blocks below drop tool
+        // results and children, but the status derivation needs both.
+        val sessionStatus = buildSessionStatusData(
+            goal = reduced.latestGoal,
+            tasks = inputs.detail?.todos,
+            blocks = reduced.blocks,
+            messages = normalized,
+            backgroundTaskCount = inputs.detail?.backgroundTaskCount,
+            backgroundTasks = inputs.detail?.backgroundTasks,
+        )
+        // Team state is hub-owned session data, not derived from messages:
+        // decode the stored element, hide the panel on any decode failure.
+        val teamRoster = inputs.detail?.teamState
+            ?.let(::decodeTeamState)
+            ?.toTeamRosterModel()
+        // Outline entries come from the same reduced tree the transcript
+        // renders; user blocks survive projection untouched, so every
+        // entry's target block keeps its row and position in the list.
+        val outlineItems = buildConversationOutline(reduced.blocks)
         val visibleBlocks = buildVisibleChatBlocks(
             filterEmptyReasoning(reduced.blocks),
             ToolGroupingOptions(hasMoreMessages = window.hasMore, previousGroups = previousGroups),
@@ -2728,6 +3774,9 @@ class ChatViewModel(
             contextUsage = contextUsage,
             shareTurnInfo = buildShareTurnInfo(inputs),
             historyGate = buildHistoryGate(inputs, visibleBlocks),
+            sessionStatus = sessionStatus,
+            teamRoster = teamRoster,
+            conversationOutline = outlineItems,
         )
     }
 
@@ -2836,6 +3885,8 @@ class ChatViewModel(
             active = detail?.active ?: summary?.active ?: false,
             thinking = detail?.thinking ?: summary?.thinking ?: false,
             translateInput = effectiveTranslateInput(detail?.metadata?.translateInput, inputs.translateInputByDefault),
+            terminalSupported = detail?.metadata?.capabilities?.terminal ?: true,
+            agentPty = detail?.metadata?.startingMode == "pty",
         )
     }
 
@@ -2888,11 +3939,31 @@ class ChatViewModel(
 
     private fun positiveTimestamp(value: Long?): Long? = value?.takeIf { it > 0 }
 
-    private companion object {
+    companion object {
         /** Web-equivalent render batching for the pipeline (the "sample(100ms)"). */
-        const val PIPELINE_INTERVAL_MS: Long = 100
+        internal const val PIPELINE_INTERVAL_MS: Long = 100
 
-        const val DRAFT_SAVE_DEBOUNCE_MS: Long = 300
+        internal const val DRAFT_SAVE_DEBOUNCE_MS: Long = 300
+
+        /** Cold-open auto-retry exponential backoff ladder: 2s / 4s / 8s / 16s / 30s. */
+        val DEFAULT_COLD_OPEN_RETRY_DELAYS_MS: List<Long> = listOf(
+            2_000L,
+            4_000L,
+            8_000L,
+            16_000L,
+            30_000L,
+        )
+
+        /**
+         * OpenCode effort-option refresh (web
+         * `useOpencodeReasoningEffortOptions`): while the backend still
+         * reports the previous model's options (a switch has not settled),
+         * poll at 1s — bounded so an idle session that never turns again
+         * does not poll forever.
+         */
+        const val OPENCODE_EFFORT_POLL_INTERVAL_MS: Long = 1_000
+        const val MAX_OPENCODE_EFFORT_MISMATCH_POLLS = 60
+        const val MAX_OPENCODE_EFFORT_DISCOVERY_POLLS = 10
 
         fun Exception.isSessionInactive(): Boolean =
             this is ApiError && status == 409 && code == "session_inactive"
@@ -2902,12 +3973,15 @@ class ChatViewModel(
          * family or cursor flavor, or a codex-dialect tool name.
          */
         fun isCodexPermissionUx(flavor: String?, toolName: String?): Boolean =
-            Flavors.isCodexFamily(flavor) ||
-                flavor == "cursor" ||
-                toolName?.let { name ->
-                    name.startsWith("Codex") || name.startsWith("Gemini") ||
-                        name.startsWith("OpenCode") || name.startsWith("Copilot") ||
-                        name.startsWith("Cursor")
-                } == true
+            // A Cursor plan proposal is a one-shot Allow/Deny.
+            toolName != "CursorCreatePlan" && (
+                Flavors.isCodexFamily(flavor) ||
+                    flavor == "cursor" ||
+                    toolName?.let { name ->
+                        name.startsWith("Codex") || name.startsWith("Gemini") ||
+                            name.startsWith("OpenCode") || name.startsWith("Copilot") ||
+                            name.startsWith("Cursor")
+                    } == true
+                )
     }
 }

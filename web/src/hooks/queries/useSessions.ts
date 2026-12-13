@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { compareSessionSummaries, mergeReadState } from '@hapi/protocol'
+import { compareSessionSummaries } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 import { beginInitialSessionSchedules, isNewerSessionListEvent, reconcileSessionSchedule, type CachedSessionsResponse } from '@/lib/sessionSchedule'
+import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 import { reconcileAttachedJobsFromCache } from './reconcileAttachedJobs'
 
 export type UseSessionsOptions = {
@@ -32,17 +33,16 @@ export function useSessions(api: ApiClient | null, options: UseSessionsOptions =
             const sessions: CachedSessionsResponse['sessions'] = response.sessions.map(session => {
                 const prior = cached.get(session.id)
                 cached.delete(session.id)
-                const reconciled = reconcileSessionSchedule(session, response.sessionScheduleCursor, prior)
-                return {
-                    ...reconcileSessionSchedule(
-                        reconciled,
-                        reconciled.sessionScheduleEventId ?? response.sessionScheduleCursor,
-                        initialSchedules?.take(session.id, response.sessionScheduleCursor)
-                    ),
-                    lastUserMessageAt: Math.max(prior?.lastUserMessageAt ?? 0, session.lastUserMessageAt ?? 0) || undefined,
-                    contentRevision: Math.max(prior?.contentRevision ?? 0, session.contentRevision ?? 0),
-                    readState: mergeReadState(prior?.readState, session.readState)
-                }
+                const reconciled = reconcileSessionSchedule(
+                    reconcileDelayedListSession(prior, session),
+                    response.sessionScheduleCursor,
+                    prior
+                )
+                return reconcileSessionSchedule(
+                    reconciled,
+                    reconciled.sessionScheduleEventId ?? response.sessionScheduleCursor,
+                    initialSchedules?.take(session.id, response.sessionScheduleCursor)
+                )
             })
             // Only rows inserted after this snapshot can legitimately be missing from it.
             for (const session of cached.values()) {

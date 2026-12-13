@@ -1,7 +1,24 @@
 import { logger } from '@/ui/logger'
 
-// Match the grace period for Antigravity's launcher settlement.
 const SHUTDOWN_SETTLE_MS = 5_000
+
+export async function waitForAcpShutdownSettlement(
+    running: Promise<void>,
+    timeoutMs = SHUTDOWN_SETTLE_MS
+): Promise<'settled' | 'timed-out'> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+        const result = await Promise.race([
+            running,
+            new Promise<'timed-out'>((resolve) => {
+                timer = setTimeout(() => resolve('timed-out'), timeoutMs)
+            })
+        ])
+        return result ?? 'settled'
+    } finally {
+        clearTimeout(timer)
+    }
+}
 
 export async function settleAcpLauncherShutdown(options: {
     logTag: string
@@ -30,18 +47,7 @@ export async function settleAcpLauncherShutdown(options: {
         }
     }
 
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-        await Promise.race([
-            teardown(),
-            new Promise<void>((resolve) => {
-                timer = setTimeout(() => {
-                    logger.debug(`[${logTag}] Timed out waiting for shutdown`)
-                    resolve()
-                }, SHUTDOWN_SETTLE_MS)
-            })
-        ])
-    } finally {
-        clearTimeout(timer)
+    if (await waitForAcpShutdownSettlement(teardown()) === 'timed-out') {
+        logger.debug(`[${logTag}] Timed out waiting for shutdown`)
     }
 }

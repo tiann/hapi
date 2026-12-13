@@ -2,11 +2,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
+import { toSessionSummaryMetadata } from '@hapi/protocol'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
 import { markSessionSeen, getSessionLastSeenSnapshot } from '@/lib/sessionLastSeen'
-import { SessionList } from './SessionList'
+import { SessionList, prepareSidebarSessions } from './SessionList'
 
 afterEach(() => cleanup())
 
@@ -168,18 +169,29 @@ describe('SessionList mark all as read', () => {
                 </ToastProvider>
             </QueryClientProvider>
         )
+        // Built as the hub builds list rows, so both carry the same dedup identity.
+        const duplicateMetadata = (name: string) => toSessionSummaryMetadata({
+            path: '/work/shared',
+            host: 'localhost',
+            name,
+            flavor: 'codex',
+            machineId: 'm1',
+            codexSessionId: 'native-1'
+        })
         const initialSessions = [
             makeSession({
                 id: 'visibleWinner',
                 updatedAt: 2000,
-                metadata: { path: '/work/shared', name: 'Visible winner', agentSessionId: 'native-1', flavor: 'codex' }
+                metadata: duplicateMetadata('Visible winner')
             }),
             makeSession({
                 id: 'hiddenDuplicate',
                 updatedAt: 1000,
-                metadata: { path: '/work/shared', name: 'Hidden duplicate', agentSessionId: 'native-1', flavor: 'codex' }
+                metadata: duplicateMetadata('Hidden duplicate')
             }),
         ]
+        // The list hides the duplicate before anything is marked read.
+        expect(prepareSidebarSessions(initialSessions).map((session) => session.id)).toEqual(['visibleWinner'])
         const view = render(renderTree(initialSessions))
 
         fireEvent.click(screen.getByRole('button', { name: 'Mark all as read (1)' }))

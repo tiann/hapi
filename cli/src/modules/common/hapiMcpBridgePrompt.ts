@@ -1,4 +1,5 @@
 import { trimIdent } from '@/utils/trimIdent';
+import { buildAgentTitleSteer, isNameOnceAgentTitlePolicy } from '@/modules/common/agentTitlePolicy';
 import { buildTitleInstruction } from './titleInstruction';
 
 /** Shell fallback for `hapi doctor inline-media` only — not injected into agent prompts. */
@@ -10,8 +11,14 @@ export const INLINE_MEDIA_SHELL_FALLBACK = trimIdent(`
 `);
 
 /**
- * Title instructions for OpenCode first-prompt /
+ * Default (allow_rename) title instructions for OpenCode first-prompt /
  * hapi-instructions.md. Cursor uses native MCP overlay + tool descriptions instead
  * (no user-turn prepend — that path was prompt-taint).
  */
 export const HAPI_MCP_BRIDGE_PROMPT = buildTitleInstruction('hapi_change_title');
+
+/** Resolve title steer for the active hub/env agentTitlePolicy (tiann/hapi#271). */
+export function getHapiMcpBridgePrompt(env: NodeJS.ProcessEnv = process.env): string {
+    if (!isNameOnceAgentTitlePolicy(env)) return HAPI_MCP_BRIDGE_PROMPT
+    return trimIdent(buildAgentTitleSteer('hapi_change_title', env))
+}

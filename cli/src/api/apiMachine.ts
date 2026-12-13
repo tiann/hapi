@@ -694,6 +694,9 @@ export class ApiMachineClient {
                         errorMessage: result.errorMessage,
                         code: result.code,
                         agent: result.agent,
+                        // Only an explicit false lets the hub delete the
+                        // preallocated stub; omitted means a child may exist.
+                        ...(result.childStarted === false ? { childStarted: false } : {}),
                     }
             }
         })

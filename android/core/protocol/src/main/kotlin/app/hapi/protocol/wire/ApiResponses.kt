@@ -163,6 +163,31 @@ data class ReopenSessionResponse(
 )
 
 /**
+ * `GET /api/sessions/:id/cursor-chat-store` (`CursorChatStoreStatusSchema`,
+ * `shared/src/apiTypes.ts`) — the runner capability probe behind the Cursor
+ * reopen gate (`cursor-chat-store-status` RPC relayed through the hub). Only
+ * a definitive [onDisk] `false` blocks reopen; probe errors surface as
+ * soft-allow + unverified hint (#1084). Runners without the capability make
+ * the endpoint answer an error, which callers treat as "unknown".
+ */
+@Serializable
+data class CursorChatStoreStatus(
+    val onDisk: Boolean,
+    /** `'legacy' | 'acp'`; null when the store is gone. */
+    val store: String? = null,
+)
+
+/**
+ * `POST /api/sessions/:id/title-suggestion`
+ * (`SessionTitleSuggestionResponseSchema`, 1–255 chars). Hub-side AI title —
+ * gated by the hub health capability `titleSuggestion`.
+ */
+@Serializable
+data class SessionTitleSuggestionResponse(
+    val title: String,
+)
+
+/**
  * `DELETE /api/sessions/:id/messages/:messageId`
  * (`CancelMessageResponseSchema` — discriminated on [status]):
  * `'cancelled'` carries [localId]; `'invoked'` (too late) carries [message].
@@ -479,6 +504,41 @@ data class PiModelSummary(
     val contextWindow: Long? = null,
     val reasoning: Boolean? = null,
     val thinkingLevelMap: Map<String, String?>? = null,
+)
+
+/**
+ * `GET /api/sessions/:id/grok-reasoning-effort-options` — RPC-wrapped.
+ * Ported from `GrokReasoningEffortResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class GrokReasoningEffortResponse(
+    val success: Boolean,
+    val options: List<GrokReasoningEffortOption>? = null,
+    val currentValue: String? = null,
+    val error: String? = null,
+)
+
+/** `OpencodeReasoningEffortOption` (`shared/src/apiTypes.ts`). */
+@Serializable
+data class OpencodeReasoningEffortOption(
+    val value: String,
+    val name: String? = null,
+)
+
+/**
+ * `GET /api/sessions/:id/opencode-reasoning-effort-options` — RPC-wrapped.
+ * [currentModelId] lets clients detect a pending model switch (the backend
+ * still reports the previous model's options). Ported from
+ * `OpencodeReasoningEffortResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class OpencodeReasoningEffortResponse(
+    val success: Boolean,
+    val options: List<OpencodeReasoningEffortOption>? = null,
+    val currentValue: String? = null,
+    val currentModelId: String? = null,
+    val targetModelId: String? = null,
+    val error: String? = null,
 )
 
 /** `POST /api/sessions/:id/upload` (RPC-wrapped: check [success]). */

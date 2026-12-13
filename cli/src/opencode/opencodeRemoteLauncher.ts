@@ -9,8 +9,9 @@ import type { AcpSdkBackend } from '@/agent/backends/acp';
 import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpStallStderrError } from '@/agent/backends/acp/acpStderrErrors';
+import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers';
 import { convertAgentMessage } from '@/agent/messageConverter';
-import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
+import type { AgentMessage, PromptContent } from '@/agent/types';
 import { RemoteLauncherBase, type RemoteLauncherDisplayContext, type RemoteLauncherExitReason } from '@/modules/common/remote/RemoteLauncherBase';
 import type { OpencodeSession } from './session';
 import type { OpencodeMode, PermissionMode } from './types';
@@ -1285,8 +1286,18 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // Keep /compact's dequeue-time consumption and cancellation
                     // semantics separate and unchanged (see runOpencode.ts's
                     // "No manual emitMessagesConsumed" comment).
+                    //
+                    // `maintenance`: this acknowledgement fires when the
+                    // command is DEQUEUED, before compaction starts, and it
+                    // consumes a command rather than delivering a prompt. The
+                    // hub was reading it as an answer and clearing an
+                    // unanswered blocker — and if the operator then cancelled
+                    // during setup, the second acknowledgement consumed no
+                    // rows, so the blocker stayed gone (#1717). Deliberately
+                    // NOT `clearQueuedThinkingGrace`: /compact must keep that
+                    // grace for the prompts queued behind it.
                     batchSettled = true;
-                    session.queue.commitBatch(batch);
+                    session.queue.commitBatch(batch, { maintenance: true });
                 }
                 const compactAbortController = isCompactBatch ? new AbortController() : null;
                 if (compactAbortController) {
@@ -3388,15 +3399,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         await this.requestExit('switch', () => this.handleAbort(true));
         } finally { release(); }
     }
-}
-
-function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
-    return Object.entries(config).map(([name, entry]) => ({
-        name,
-        command: entry.command,
-        args: entry.args,
-        env: []
-    }));
 }
 
 export async function opencodeRemoteLauncher(

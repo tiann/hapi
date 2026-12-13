@@ -95,4 +95,39 @@ struct DiffReviewStoreTests {
         let r40 = prompt.range(of: "**Line 40**")!.lowerBound
         #expect(r10 < r40)
     }
+
+    @Test(arguments: [true, false])
+    func reviewSendKeepsUnsentDraftsOnTheReplacementSession(accepted: Bool) async {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = DiffReviewStore(scope: "resume", defaults: defaults)
+        func draft(_ line: Int, _ text: String) -> DiffReviewComment {
+            DiffReviewComment(path: "A.swift", staged: false, lineNumber: line, lineKind: .context,
+                              snippet: "", comment: text)
+        }
+        store.upsert(draft(1, "Submitted"), sessionId: "old")
+        var edited = draft(2, "Old wording")
+        store.upsert(edited, sessionId: "old")
+        store.upsert(draft(2, "Existing target draft"), sessionId: "new")
+
+        await store.send(sessionId: "old") { prompt, source in
+            #expect(source == "old")
+            #expect(prompt.contains("Old wording"))
+            await store.send(sessionId: "old") { _, _ in
+                Issue.record("A review send is already in progress")
+                return (false, "old")
+            }
+            edited.comment = "New wording"
+            store.upsert(edited, sessionId: "old")
+            return (accepted, "new")
+        }
+        store.upsert(draft(3, "Saved from the open editor"), sessionId: "old")
+
+        let reloaded = DiffReviewStore(scope: "resume", defaults: defaults)
+        #expect(reloaded.comments(forSession: "old").isEmpty)
+        let expected = ["Existing target draft"] + (accepted ? [] : ["Submitted"])
+            + ["New wording", "Saved from the open editor"]
+        #expect(reloaded.comments(forSession: "new").map(\.comment) == expected)
+        #expect(store.sendFailed(sessionId: "new") == !accepted)
+    }
 }
