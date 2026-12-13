@@ -169,6 +169,7 @@ import { SessionRowSummary } from '@/components/SessionRowSummary'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
     getPrimaryGithubPrRef,
+    isMachineScopedNativeIdField,
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
 import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/SessionPrChip'
@@ -635,19 +636,20 @@ type MachineGroup = {
 export const UNKNOWN_MACHINE_ID = '__unknown__'
 export const GROUP_SESSION_PREVIEW_LIMIT = DEFAULT_SESSION_PREVIEW_LIMIT
 
-const MACHINE_LOCAL_AGENT_FLAVORS = new Set(['codex', 'claude', 'pi', 'opencode'])
-
 export function getSessionDedupKey(session: SessionSummary): string | null {
-    const agentId = session.metadata?.agentSessionId?.trim()
-    if (!agentId) return null
-    // Scope by flavor: agentSessionId is flattened from native ids and can retain a
-    // stale cross-flavor value (codexSessionId ?? claudeSessionId ?? ...).
-    const flavor = session.metadata?.flavor ?? 'unknown'
+    // Collapse rows by the raw native id identity the hub resolved from full
+    // metadata, compared exactly as the hub compares it: by field (not the
+    // display flavor), raw value, machine and runtime binding. DSH rows carry
+    // no such identity: the hub merges confirmed DSH duplicates itself, and
+    // the list shows both rows until it does.
+    const identity = session.metadata?.nativeIdDedup
+    if (!identity) return null
     // These native ids live in one machine's local store, and the hub keeps
     // sessions recorded on different machines apart: hiding one behind the
     // other would make an imported session look deleted.
-    const machineId = MACHINE_LOCAL_AGENT_FLAVORS.has(flavor) ? session.metadata?.machineId : undefined
-    return machineId ? `${flavor}:${machineId}:${agentId}` : `${flavor}:${agentId}`
+    if (isMachineScopedNativeIdField(identity.field) && identity.machineId === null) return null
+    // Serialized as a tuple: machine and native ids may contain any delimiter.
+    return JSON.stringify([identity.field, identity.machineId, identity.value, identity.bindingId])
 }
 
 export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selectedSessionId?: string | null): SessionSummary[] {
@@ -680,14 +682,17 @@ export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selecte
             if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
             return b.updatedAt - a.updatedAt
         })
-        const winner = group[0]!
+        // A preferred inactive row the sidebar would hide as an empty stub must
+        // not hide a visible member of its group: the hub keeps both rows, and
+        // the list would otherwise show neither.
+        const winner = group.find(session => shouldShowSessionInSidebar(session, selectedSessionId)) ?? group[0]!
         result.push(winner)
-        // Hub skips merge when two rows stay active — keep job-bearing losers so the
-        // outliving meter is not hidden behind a jobless duplicate winner.
-        // A second live Claude row is a real process the hub will not merge;
-        // hiding it would leave no way to reach (or stop) it.
-        for (const duplicate of group.slice(1)) {
-            if (hasRunningAttachedJob(duplicate) || (duplicate.active && duplicate.metadata?.flavor === 'claude')) {
+        // The hub skips merge when two rows stay active, so no live member may
+        // disappear behind its group's preferred row. Keep job-bearing losers
+        // too: their outliving meter must remain reachable.
+        for (const duplicate of group) {
+            if (duplicate === winner) continue
+            if (duplicate.active || hasRunningAttachedJob(duplicate)) {
                 result.push(duplicate)
             }
         }
