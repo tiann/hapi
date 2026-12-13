@@ -1899,7 +1899,11 @@ export class SyncEngine {
                 void this.automaticTitleSuggestionService.onTurnCompleted(event.sessionId)
                 // The `ready` row and the reply before it are already in the transcript when
                 // this event is handled (the socket handler writes before it emits).
-                this.receiptService?.onTurnEndMarker(event.sessionId as string)
+                // Pi's `ready` is only a notification hint (it can come early); its
+                // receipts settle from `thinking`, which Pi reports reliably.
+                if (this.getSession(event.sessionId)?.metadata?.flavor !== 'pi') {
+                    this.receiptService?.onTurnEndMarker(event.sessionId as string)
+                }
             } else if (this.titleTurnCompletedIds.has(event.sessionId) && !this.getSession(event.sessionId)?.thinking) {
                 void this.automaticTitleSuggestionService.onTurnCompleted(event.sessionId)
             }
