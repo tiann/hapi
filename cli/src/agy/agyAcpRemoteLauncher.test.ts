@@ -1306,6 +1306,71 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(roundSummaries(client)[0]!.agy_usage).toMatchObject({ input_tokens: 150, output_tokens: 11 });
     });
 
+    it('reuses the last positive contextWindow when a used-only update arrives on the same session and model', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 10_704, contextWindow: 1_048_576 });
+            // Used-only session_info_update without size on the same session and model.
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 18_200 });
+            onUpdate({ type: 'text', text: 'done' });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('hello', REVIEW, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const tokenCounts = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as { type: string; info?: { contextTokens?: number; modelContextWindow?: number } })
+            .filter((message) => message.type === 'token_count');
+        expect(tokenCounts).toHaveLength(2);
+        expect(tokenCounts[1]!.info).toMatchObject({
+            contextTokens: 18_200,
+            modelContextWindow: 1_048_576
+        });
+    });
+
+    it('re-emits an unchanged context snapshot after a long turn so cold reopen stays within the latest page', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 24_000, contextWindow: 1_048_576 });
+            // Emit >20 persisted tool/text messages after the live snapshot.
+            for (let i = 0; i < 12; i += 1) {
+                onUpdate({ type: 'tool_call', id: `call-${i}`, name: 'read_file', input: { Path: `/f${i}` }, status: 'in_progress' });
+                onUpdate({ type: 'tool_result', id: `call-${i}`, output: 'ok', status: 'completed' });
+            }
+            onUpdate({ type: 'text', text: 'all done' });
+            // Prompt resolves with the same context snapshot attached to processed usage.
+            onUpdate({
+                type: 'usage',
+                inputTokens: 20_000,
+                outputTokens: 500,
+                totalTokens: 20_500,
+                contextTokens: 24_000,
+                contextWindow: 1_048_576
+            });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('long task', REVIEW, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const sent = client.sendAgentMessage.mock.calls.map(([message]) => message as { type: string; info?: { contextTokens?: number; modelContextWindow?: number } });
+        const tokenCountIndices = sent
+            .map((message, index) => (message.type === 'token_count' ? index : -1))
+            .filter((index) => index >= 0);
+        expect(tokenCountIndices).toHaveLength(2);
+        // The second snapshot sits within the latest 20 messages (right near the tail of the turn).
+        expect(sent.length - 1 - tokenCountIndices[1]!).toBeLessThan(20);
+        expect(sent[tokenCountIndices[1]!]!.info).toMatchObject({
+            contextTokens: 24_000,
+            modelContextWindow: 1_048_576
+        });
+    });
+
     it('restores a prompt agy never started and relaunches after the process dies', async () => {
         const { session, queue, client } = makeSession();
         const first = new FakeAgyBackend();

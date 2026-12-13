@@ -76,6 +76,10 @@ const KILL_SETTLE_MS = 5_000;
 const PROMPT_SEND_POLL_MS = 50;
 const ECHO_BUFFER_LIMIT = 64 * 1024;
 const REACTIVE_POLL_MS = 350;
+// Cold web opens load only the latest 20 messages; re-emit an unchanged
+// context snapshot once enough persisted messages have followed it so the
+// composer meter stays inside the latest page on reopen.
+const CONTEXT_USAGE_REEMIT_AFTER_MESSAGES = 12;
 const REACTIVE_SETTLE_MS = 250;
 const REACTIVE_TOOL_PARK_MS = 1_500;
 const REACTIVE_SLOW_TOOL_PARK_MS = 10_000;
@@ -413,6 +417,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private defaultModelId: string | null = null;
     private currentModelId: string | null = null;
     private lastContextUsage: { contextTokens: number; contextWindow: number | undefined; model: string | null } | null = null;
+    private messagesSinceContextUsage = 0;
     private turnPermissionMode: PermissionMode | undefined = undefined;
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
@@ -1180,6 +1185,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.pausedWakeupStepIndex = null;
                 this.lastTurnTranscriptState = null;
                 this.lastContextUsage = null;
+                this.messagesSinceContextUsage = 0;
             }
             this.acpSessionId = acpSessionId;
             const reportedCommands = backend.getAvailableCommands?.(acpSessionId) ?? [];
@@ -1577,9 +1583,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.turn === turn) this.turn = null;
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
             this.turnPermissionMode = undefined;
-            // agy's usage adds up every model call of a request, so it is not a
-            // context size: it goes to the response footer, not the context
-            // indicator (no token_count).
+            // agy's processed turn usage adds up every model call of a request,
+            // so it goes to the response footer; ACP context snapshots are
+            // forwarded separately as zero-token `token_count` events.
             if (turn.usage) {
                 // agy's own time: HAPI's waits before sending and for late
                 // output are not part of it.
@@ -1588,6 +1594,22 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     : null;
                 const generationMs = turn.generation.generationMs(turn.sentAt, turn.answeredAt);
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
+                this.messagesSinceContextUsage += 1;
+            }
+            if (
+                this.lastContextUsage
+                && this.lastContextUsage.model === this.currentModelId
+                && this.messagesSinceContextUsage >= CONTEXT_USAGE_REEMIT_AFTER_MESSAGES
+            ) {
+                this.forwardContextUsage({
+                    type: 'usage',
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    contextTokens: this.lastContextUsage.contextTokens,
+                    ...(this.lastContextUsage.contextWindow !== undefined
+                        ? { contextWindow: this.lastContextUsage.contextWindow }
+                        : {})
+                });
             }
             session.onThinkingChange(false);
             await this.permissionHandler?.cancelAll('Prompt finished');
@@ -2372,21 +2394,25 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private forwardContextUsage(message: AgentMessage): void {
         if (message.type !== 'usage' || !hasContextUsage(message)) return;
         const contextTokens = message.contextTokens!;
-        const contextWindow = typeof message.contextWindow === 'number'
+        const model = this.currentModelId;
+        const reportedWindow = typeof message.contextWindow === 'number'
             && Number.isFinite(message.contextWindow)
             && message.contextWindow > 0
             ? message.contextWindow
             : undefined;
-        const model = this.currentModelId;
-        if (
-            this.lastContextUsage
+        // Reuse the last positive window for a used-only update on the same
+        // session and model so the composer does not drop the limit/percentage.
+        const contextWindow = reportedWindow
+            ?? (this.lastContextUsage?.model === model ? this.lastContextUsage.contextWindow : undefined);
+        const unchanged = this.lastContextUsage !== null
             && this.lastContextUsage.contextTokens === contextTokens
             && this.lastContextUsage.contextWindow === contextWindow
-            && this.lastContextUsage.model === model
-        ) {
+            && this.lastContextUsage.model === model;
+        if (unchanged && this.messagesSinceContextUsage < CONTEXT_USAGE_REEMIT_AFTER_MESSAGES) {
             return;
         }
         this.lastContextUsage = { contextTokens, contextWindow, model };
+        this.messagesSinceContextUsage = 0;
         this.forwardAgentMessage({
             type: 'usage',
             inputTokens: 0,
@@ -2398,7 +2424,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private forwardAgentMessage(message: AgentMessage): void {
         const converted = convertAgentMessage(this.toCanonicalToolMessage(message), this.currentModelId);
-        if (converted) this.session.sendAgentMessage(converted);
+        if (converted) {
+            this.session.sendAgentMessage(converted);
+            const isLiveSnapshot = (message.type === 'text' || message.type === 'reasoning') && message.live === true;
+            if (converted.type !== 'token_count' && !isLiveSnapshot) {
+                this.messagesSinceContextUsage += 1;
+            }
+        }
 
         switch (message.type) {
             case 'text':
