@@ -464,6 +464,22 @@ export function inspectAgyReactiveSteps(
     return { state: 'running', latestStepIndex: last.step_index };
 }
 
+/** Tools whose work agy keeps `session/prompt` open for after its final reply. */
+const AGY_PROMPT_HOLDING_TOOLS = new Set(['invoke_subagent', 'swarm', 'swarm_wait', 'schedule']);
+
+/**
+ * True when this turn's transcript ends in a finished reply that leaves agy
+ * nothing to wait for: the last step is a DONE reply without tool calls,
+ * nothing is RUNNING, and no subagent, swarm or schedule ran.
+ */
+export function isAgyTurnDoneInTranscript(stepsAfterTurnStart: AgyTranscriptStep[]): boolean {
+    const last = stepsAfterTurnStart.at(-1);
+    if (!last || last.source !== 'MODEL' || last.type !== 'PLANNER_RESPONSE' || last.status !== 'DONE') return false;
+    if (last.tool_calls?.length) return false;
+    return stepsAfterTurnStart.every((step) => step.status !== 'RUNNING'
+        && !step.tool_calls?.some((call) => AGY_PROMPT_HOLDING_TOOLS.has(call.name)));
+}
+
 function stripAgyStepTimestamps(content: string): string {
     return content.replace(/^(?:Created At: [^\n]*\n(?:Completed At: [^\n]*\n)?)+/, '');
 }

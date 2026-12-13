@@ -337,12 +337,13 @@ function makeSession(sessionId: string | null = null) {
 function launch(
     session: AgySession,
     backends: FakeAgyBackend[],
-    opts: { cancelHardStopMs?: number; killSettleMs?: number; brainDir?: string } = {}
+    opts: { cancelHardStopMs?: number; stalledTurnMs?: number; killSettleMs?: number; brainDir?: string } = {}
 ) {
     const created: FakeAgyBackend[] = [];
     const launcher = new AgyAcpRemoteLauncher(session, {
         steerCancelGraceMs: 50,
         cancelHardStopMs: opts.cancelHardStopMs ?? 2_000,
+        stalledTurnMs: opts.stalledTurnMs,
         killSettleMs: opts.killSettleMs,
         brainDir: opts.brainDir,
         createBackend: () => {
@@ -1652,6 +1653,48 @@ describe('AgyAcpRemoteLauncher Stop', () => {
         await run;
         expect(created).toHaveLength(2);
         expect(second.resumeCalls).toEqual(['agy-conv-new']);
+    });
+
+    it('ends a turn agy finished but never answered, then resumes agy for the next prompt', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-stalled-'));
+        try {
+            const { session, queue, client } = makeSession();
+            const first = new FakeAgyBackend();
+            first.promptScripts.push(async (onUpdate) => {
+                onUpdate({ type: 'text', text: 'final answer' });
+                const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+                mkdirSync(logsDir, { recursive: true });
+                writeFileSync(join(logsDir, 'transcript.jsonl'), [
+                    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' },
+                    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'final answer' }
+                ].map((step) => `${JSON.stringify(step)}\n`).join(''));
+                // agy never answers session/prompt; only stopping it ends the request.
+                await new Promise<void>((_resolve, reject) => {
+                    first.onDisconnect = () => reject(new Error('ACP transport closed'));
+                });
+            });
+            const second = new FakeAgyBackend();
+            queue.push('question', REVIEW, 'a');
+            const { run, created } = launch(session, [first, second], { brainDir, stalledTurnMs: 50 });
+
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(first.disconnected).toBe(true);
+            expect(sessionEvents(client)).toContainEqual({
+                type: 'message',
+                message: 'Antigravity finished but did not end the turn; restarting it.'
+            });
+            expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
+            expect(sessionEvents(client)).not.toContainEqual({ type: 'abort-restore', text: 'question' });
+
+            queue.push('next', REVIEW, 'b');
+            await vi.waitFor(() => expect(second.prompts).toHaveLength(1));
+            queue.close();
+            await run;
+            expect(created).toHaveLength(2);
+            expect(second.resumeCalls).toEqual(['agy-conv-new']);
+        } finally {
+            rmSync(brainDir, { recursive: true, force: true });
+        }
     });
 });
 

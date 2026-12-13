@@ -19,6 +19,7 @@ import {
     convertAgyReactiveSteps,
     decodeAgyTranscriptArgs,
     inspectAgyReactiveSteps,
+    isAgyTurnDoneInTranscript,
     readAgyTranscriptStepsAfter,
     readLatestAgyTranscriptStepIndex,
     resolveAgyBackgroundTaskIds,
@@ -239,6 +240,26 @@ describe('agyReactiveWakeup pure helpers', () => {
             Overwrite: false,
             Plain: 'raw-string'
         });
+    });
+
+    it('treats a turn as finished only when its DONE reply leaves agy nothing to wait for', () => {
+        const user: AgyTranscriptStep = { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' };
+        const reply: AgyTranscriptStep = { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE' };
+        const toolStep = (status: string): AgyTranscriptStep => ({ step_index: 3, source: 'MODEL', type: 'RUN_COMMAND', status });
+        const plannerCalling = (name: string): AgyTranscriptStep => ({
+            step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name, args: {} }]
+        });
+
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file'), toolStep('DONE'), reply])).toBe(true);
+        expect(isAgyTurnDoneInTranscript([])).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, { ...reply, status: 'GENERATING' }])).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file')])).toBe(false);
+        // A background command keeps running after the reply.
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), toolStep('RUNNING'), reply])).toBe(false);
+        // agy keeps the prompt open while subagents, swarms or schedules work.
+        for (const name of ['invoke_subagent', 'swarm', 'swarm_wait', 'schedule']) {
+            expect(isAgyTurnDoneInTranscript([user, plannerCalling(name), toolStep('DONE'), reply])).toBe(false);
+        }
     });
 
     it('ignores incomplete trailing JSONL lines and upgrades truncated steps from transcript_full.jsonl', () => {
