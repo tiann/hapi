@@ -5,7 +5,7 @@ import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
-import { DissolveGroupDialog, getGroupDissolveTargets } from '@/components/DissolveGroupDialog'
+import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -25,7 +25,7 @@ import { LinkPrDialog } from '@/components/LinkPrDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
-import { isArchivable, ProjectGroupRow } from '@/components/ProjectGroupRow'
+import { ProjectGroupRow } from '@/components/ProjectGroupRow'
 import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, PinOffIcon } from '@/components/icons'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
@@ -2294,13 +2294,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     }
     const sessionName = getSessionTitle(s)
     // Read only while the menu is open: it consults the unconfirmed-archive store.
-    // A running leader whose members are all archived is just Archive, so it
-    // only counts when it is owed a retry (it reads archived but is unconfirmed).
-    const dissolveTargets = menuOpen && api && groupMembers && groupMembers.length > 0
-        ? getGroupDissolveTargets(s, groupMembers, api.getReadStateScope?.() ?? null)
-        : null
-    const canDissolveGroup = dissolveTargets
-        ? dissolveTargets.members.length > 0 || (dissolveTargets.leader.length > 0 && !isArchivable(s))
+    const canDissolve = menuOpen && api && groupMembers && groupMembers.length > 0
+        ? canDissolveGroup(s, groupMembers, api.getReadStateScope?.() ?? null, api.hubClock?.now() ?? Date.now())
         : false
     const primaryPrRef = getPrimaryGithubPrRef(s.metadata?.externalRefs)
     const linkedPr = useMemo(() => {
@@ -2520,7 +2515,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     }
                     : undefined}
                 onArchive={() => setArchiveOpen(true)}
-                onDissolveGroup={canDissolveGroup ? () => setDissolveOpen(true) : undefined}
+                onDissolveGroup={canDissolve ? () => setDissolveOpen(true) : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
