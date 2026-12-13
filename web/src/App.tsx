@@ -338,7 +338,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     // is now in this browser. Clear the previous audience if no newer account
     // has replaced the shared marker since this exchange started.
     useEffect(() => {
-        if (identityChangeReloading || everHadTokenRef.current || token || isAuthSourceLoading || isAuthLoading || discoveryFailed) return
+        if (identityChangeReloading || token || isAuthSourceLoading || isAuthLoading || discoveryFailed) return
         if (!accessDeniedSnapshot || accessDeniedSnapshot.baseUrl !== baseUrl) return
         if (
             readLastIdentityKey(baseUrl) !== accessDeniedSnapshot.identity

@@ -202,7 +202,7 @@ describe('App — push audience clearing only on proven identity change', () => 
             const path = new URL(String(input), window.location.href).pathname
             if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
             if (path === '/api/auth/cloudflare') {
-                if (state.revoked) return jsonResponse({ error: 'Access denied' }, 403)
+                if (state.revoked) return jsonResponse({ error: 'Invalid Cloudflare Access assertion' }, 401)
                 return jsonResponse({ token: fakeJwt('alice'), user: { id: 1, firstName: 'Alice' } })
             }
             if (path === '/api/sessions') {
@@ -305,5 +305,41 @@ describe('App — push audience clearing only on proven identity change', () => 
 
         expect(pushAudienceMocks.post.mock.calls.some(([aud]) => aud === null)).toBe(false)
         expect(readLastIdentityKey(window.location.origin)).toBe(bobMarker)
+    })
+
+    it('clears another tab audience when a previously authenticated tab receives a Hub 403 Access denied', async () => {
+        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const state = { rejectNextSessions: false, denied: false }
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                if (state.denied) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ token: fakeJwt('alice'), user: { id: 1, firstName: 'Alice' } })
+            }
+            if (path === '/api/sessions') {
+                if (state.rejectNextSessions) {
+                    state.rejectNextSessions = false
+                    return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                return jsonResponse({ sessions: [] })
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything()))
+
+        // Bob takes over in another tab, then an unlisted account triggers 403 in Alice's tab.
+        const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1'])
+        writeLastIdentityKey(window.location.origin, bobMarker)
+        pushAudienceMocks.post.mockClear()
+
+        state.denied = true
+        state.rejectNextSessions = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+
+        await waitFor(() => expect(pushAudienceMocks.post.mock.calls.some(([aud]) => aud === null)).toBe(true))
+        expect(readLastIdentityKey(window.location.origin)).toBeNull()
     })
 })
