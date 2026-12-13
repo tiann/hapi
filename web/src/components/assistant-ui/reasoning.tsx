@@ -204,7 +204,7 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
     }, [])
 
     return (
-        <div data-hapi-share-exclude="true" className="aui-reasoning-group my-3 overflow-hidden rounded-2xl bg-[var(--app-reasoning-bg)]">
+        <div data-hapi-share-exclude="true" className="aui-reasoning-group my-3 overflow-hidden rounded-2xl border border-[var(--app-border)] bg-[var(--app-reasoning-bg)]">
             <button
                 type="button"
                 onClick={handleToggle}

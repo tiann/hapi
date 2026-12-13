@@ -42,9 +42,10 @@ describe('useSidebarResize', () => {
 
     it('keeps the default left-sidebar behavior', () => {
         const { result } = renderHook(() => useSidebarResize())
-        expect(result.current.width).toBe(400)
+        // ZCode desktop parity: default sidebar width is 360 (renderer R5n).
+        expect(result.current.width).toBe(360)
 
-        act(() => startDrag(result.current.onPointerDown, 400))
+        act(() => startDrag(result.current.onPointerDown, 360))
         act(() => { document.dispatchEvent(pointer('pointermove', 450)) })
         expect(result.current.width).toBe(450)
     })

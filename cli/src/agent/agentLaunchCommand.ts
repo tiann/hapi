@@ -17,6 +17,10 @@ const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
     kimi: 'kimi',
     opencode: 'opencode',
     pi: 'pi',
+    // ZCode ships as an Electron app; the real spawn resolution (node + bundled
+    // zcode.cjs, or HAPI_ZCODE_PATH) lives in zcode/utils/config.ts. This entry
+    // satisfies the Record<AgentFlavor, string> shape and serves as the PATH fallback.
+    zcode: 'zcode',
 }
 
 /** Command source shared by availability preflight and agent launchers. */

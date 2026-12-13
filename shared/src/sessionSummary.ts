@@ -124,6 +124,8 @@ export type SessionSummaryMetadata = {
     name?: string
     titleLocked?: boolean
     path: string
+    /** Display-only project folder (launcher git-root probe) — folder labels. */
+    projectPath?: string | null
     machineId?: string
     summary?: { text: string }
     promptTitle?: string
@@ -443,7 +445,8 @@ const AGENT_SESSION_ID_FIELD_BY_FLAVOR: Partial<Record<AgentFlavor, keyof Metada
     kimi: 'kimiSessionId',
     copilot: 'copilotSessionId',
     pi: 'piSessionId',
-    dsh: 'dshSessionId'
+    dsh: 'dshSessionId',
+    zcode: 'zcodeSessionId'
 }
 
 function getSummaryAgentSessionId(metadata: Metadata): string | undefined {
@@ -479,6 +482,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         name: metadata.name,
         titleLocked: metadata.titleLocked,
         path: metadata.path,
+        projectPath: metadata.projectPath ?? undefined,
         machineId: metadata.machineId ?? undefined,
         summary: metadata.summary ? { text: metadata.summary.text } : undefined,
         promptTitle: metadata.promptTitle,

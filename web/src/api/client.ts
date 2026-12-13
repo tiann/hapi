@@ -65,6 +65,7 @@ import type {
     GitCommandResponse,
     GrokModelsResponse,
     KimiModelsResponse,
+    ZcodeModelsResponse,
     CopilotModelsResponse,
     GrokReasoningEffortResponse,
     CopilotReasoningEffortResponse,
@@ -1490,6 +1491,12 @@ export class ApiClient {
     async getSessionKimiModels(sessionId: string): Promise<KimiModelsResponse> {
         return await this.request<KimiModelsResponse>(
             `/api/sessions/${encodeURIComponent(sessionId)}/kimi-models`
+        )
+    }
+
+    async getSessionZcodeModels(sessionId: string): Promise<ZcodeModelsResponse> {
+        return await this.request<ZcodeModelsResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/zcode-models`
         )
     }
 

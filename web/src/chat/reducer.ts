@@ -6,6 +6,7 @@ import { dedupeAgentEvents, foldApiErrorEvents } from '@/chat/reducerEvents'
 import { collectTitleChanges, ensureToolBlock, getPermissions } from '@/chat/reducerTools'
 import { reduceTimeline } from '@/chat/reducerTimeline'
 import { isRedundantGoalStatusMessageText } from '@hapi/protocol/messages'
+import type { SubagentDigest } from '@/chat/sessionStatus'
 
 // Calculate context size from usage data
 function calculateContextSize(usage: UsageData): number {
@@ -77,6 +78,26 @@ function getLatestThreadGoal(normalized: NormalizedMessage[]): ThreadGoal | null
     return null
 }
 
+// F4: latest structured subagent digest (zcode launcher session/subagents wire
+// message). Mirrors getLatestThreadGoal — scans backwards for the newest
+// 'subagents-updated' event.
+function getLatestSubagentDigest(normalized: NormalizedMessage[]): SubagentDigest | null {
+    for (let i = normalized.length - 1; i >= 0; i--) {
+        const msg = normalized[i]
+        if (msg.role !== 'event') continue
+        const event = msg.content as AgentEvent
+        if (event.type === 'subagents-updated') {
+            const digest = event as { running?: number; ended?: number; childSessionIds?: string[] }
+            return {
+                running: digest.running ?? 0,
+                ended: digest.ended ?? 0,
+                childSessionIds: digest.childSessionIds ?? []
+            }
+        }
+    }
+    return null
+}
+
 function isRedundantGoalStatusMessage(event: AgentEvent): boolean {
     if (event.type !== 'message') return false
     return isRedundantGoalStatusMessageText(event.message)
@@ -113,7 +134,7 @@ export function reduceChatBlocks(
     normalized: NormalizedMessage[],
     agentState: AgentState | null | undefined,
     options: ReduceChatBlocksOptions = {}
-): { blocks: ChatBlock[]; hasReadyEvent: boolean; latestUsage: LatestUsage | null; latestGoal: ThreadGoal | null } {
+): { blocks: ChatBlock[]; hasReadyEvent: boolean; latestUsage: LatestUsage | null; latestGoal: ThreadGoal | null; latestSubagentDigest: SubagentDigest | null } {
     const permissionsById = getPermissions(agentState)
     const titleChangesByToolUseId = collectTitleChanges(normalized)
 
@@ -217,6 +238,7 @@ export function reduceChatBlocks(
         blocks: filterSilentGoalBlocks(dedupeAgentEvents(foldApiErrorEvents(rootResult.blocks))),
         hasReadyEvent,
         latestUsage,
-        latestGoal: getLatestThreadGoal(options.goalStateMessages ?? normalized)
+        latestGoal: getLatestThreadGoal(options.goalStateMessages ?? normalized),
+        latestSubagentDigest: getLatestSubagentDigest(options.goalStateMessages ?? normalized)
     }
 }

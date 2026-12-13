@@ -2,13 +2,18 @@ import { getPathDisplayName } from '@/utils/path'
 
 export type SessionProjectMetadata = {
     path?: string | null
+    /** Display-only project folder (launcher git-root probe) — wins over path. */
+    projectPath?: string | null
     worktree?: {
         basePath?: string | null
     } | null
 }
 
-/** Use the repository path for worktrees and the session path otherwise. */
+/** Use the probed project folder, worktree repo path, or the session path. */
 export function getSessionProjectPath(metadata: SessionProjectMetadata | null | undefined): string | null {
+    if (metadata?.projectPath?.trim()) {
+        return metadata.projectPath.trim()
+    }
     if (metadata?.worktree) {
         return metadata.worktree.basePath?.trim() || null
     }

@@ -1,4 +1,4 @@
-import type { GrokModelSummary, KimiModelSummary } from '@/types/api'
+import type { GrokModelSummary, KimiModelSummary, ZcodeModelSummary } from '@/types/api'
 import type { AgentType } from './types'
 
 export function shouldEnableGrokModelDiscovery(args: {
@@ -85,6 +85,18 @@ export function buildKimiModelOptions(
  */
 export function buildKimiSessionModelOptions(
     availableModels: KimiModelSummary[]
+): Array<{ value: string | null; label: string }> {
+    return [
+        { value: null, label: 'Default' },
+        ...availableModels.map((model) => ({
+            value: model.modelId,
+            label: model.provider ? `${model.provider} — ${model.name ?? model.modelId}` : (model.name ?? model.modelId)
+        }))
+    ]
+}
+
+export function buildZcodeSessionModelOptions(
+    availableModels: ZcodeModelSummary[]
 ): Array<{ value: string | null; label: string }> {
     return [
         { value: null, label: 'Default' },

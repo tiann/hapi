@@ -88,83 +88,99 @@
 }
 
 [data-theme="dark"] {
-    /* Primary colors - override fallbacks for non-Telegram browsers */
-    --app-bg: var(--tg-theme-bg-color, #1c1c1e);
-    --app-fg: var(--tg-theme-text-color, #ffffff);
-    --app-hint: var(--tg-theme-hint-color, #8e8e93);
-    --app-link: var(--tg-theme-link-color, #ffffff);
-    --app-button: var(--tg-theme-button-color, #ffffff);
-    --app-button-text: var(--tg-theme-button-text-color, #111827);
-    --app-banner-bg: var(--tg-theme-button-color, #3A3A3C);
-    --app-banner-text: var(--tg-theme-button-text-color, #ffffff);
-    --app-secondary-bg: var(--tg-theme-secondary-bg-color, #2C2C2E);
+    /* ZCode desktop alignment — Catppuccin Mocha (Omarchy skin .theme-zai-dark).
+     * Mirrors ~/.local/opt/ZCode/resources/app/omarchy.css: base #1e1e2e ·
+     * mantle #181825 · crust #11111b · surface0 #313244 · surface1 #45475a ·
+     * text #cdd6f4 · subtext0 #a6adc8 · primary #f9e2af · blue #89b4fa ·
+     * green #a6e3a1 · red #f38ba8 · teal #94e2d5 · mauve #cba6f7 · pink #f5c2e7.
+     * Telegram --tg-theme-* stay as fallbacks (tg wins when present). */
+    --app-bg: var(--tg-theme-bg-color, #1e1e2e);
+    --app-fg: var(--tg-theme-text-color, #cdd6f4);
+    --app-hint: var(--tg-theme-hint-color, #a6adc8);
+    --app-link: var(--tg-theme-link-color, #89b4fa);
+    --app-button: var(--tg-theme-button-color, #f9e2af);
+    --app-button-text: var(--tg-theme-button-text-color, #1e1e2e);
+    --app-banner-bg: var(--tg-theme-button-color, #313244);
+    --app-banner-text: var(--tg-theme-button-text-color, #cdd6f4);
+    --app-secondary-bg: var(--tg-theme-secondary-bg-color, #313244);
 
-    --app-dialog-bg: #202226;
-    --app-chat-user-bg: #2b2f34;
-    --app-chat-user-surface-bg: var(--app-chat-user-bg);
-    --app-chat-user-fg: #f5f7fa;
-    --app-chat-user-chip-bg: rgba(37, 99, 235, 0.22);
-    --app-chat-user-chip-fg: #93c5fd;
-    --app-chat-user-chip-action-bg: #171f32;
-    --app-chat-user-chip-action-fg: #7088aa;
-    --app-chat-user-chip-action-hover-fg: #f87171;
-    --app-tool-card-bg: #2b2f34;
+    --app-dialog-bg: #181825;
+    --app-chat-user-bg: #313244;
+    --app-chat-user-surface-bg: rgba(205, 214, 244, 0.07);
+    --app-chat-user-fg: #cdd6f4;
+    --app-chat-user-chip-bg: rgba(137, 180, 250, 0.18);
+    --app-chat-user-chip-fg: #89b4fa;
+    --app-chat-user-chip-action-bg: #181825;
+    --app-chat-user-chip-action-fg: #a6adc8;
+    --app-chat-user-chip-action-hover-fg: #f38ba8;
+    --app-tool-card-bg: #313244;
     --app-tool-group-bg: var(--app-tool-card-bg);
-    --app-tool-card-hover-bg: #343a41;
-    --app-tool-card-accent: #b8c0cb;
-    --app-tool-card-muted-action-fg: #7f8792;
-    --app-tool-card-subtitle: #b3bac5;
-    --app-code-header-bg: #353b43;
-    --app-code-header-fg: #c4cbd6;
-    --app-code-copy-hover-bg: rgba(255, 255, 255, 0.08);
+    --app-tool-card-hover-bg: #45475a;
+    --app-tool-card-accent: #bac2de;
+    --app-tool-card-muted-action-fg: #7f849c;
+    --app-tool-card-subtitle: #a6adc8;
+    --app-code-header-bg: #181825;
+    --app-code-header-fg: #a6adc8;
+    --app-code-copy-hover-bg: rgba(205, 214, 244, 0.08);
     --app-inline-code-border: transparent;
-    --app-inline-code-fg: #f5f7fa;
-    --app-md-quote-bg: #31363d;
-    --app-md-quote-border: #6b7481;
-    --app-md-quote-fg: #d7dde6;
-    --app-md-table-bg: #2a2f35;
-    --app-md-table-head-bg: #353b43;
-    --app-reasoning-bg: #2b3036;
-    --app-mermaid-node-fill: #323843;
-    --app-mermaid-node-border: #7aa2ff;
-    --app-mermaid-cluster-fill: #2d3440;
-    --app-mermaid-text: #edf1f5;
-    --app-link-muted: rgba(255, 255, 255, 0.2);
-    --app-scrollbar-thumb: rgba(196, 203, 214, 0.28);
-    --app-scrollbar-thumb-hover: rgba(196, 203, 214, 0.42);
-    --app-search-match-bg: rgba(250, 204, 21, 0.3);
-    --app-search-match-fg: #fef08a;
-    --app-search-match-outline: #facc15;
+    --app-inline-code-fg: #f5c2e7;
 
-    --app-border: rgba(255, 255, 255, 0.08);
-    --app-divider: rgba(255, 255, 255, 0.08);
-    --app-subtle-bg: rgba(255, 255, 255, 0.05);
-    --app-code-bg: #2a2f35;
-    --app-inline-code-bg: #383e47;
+    --app-md-quote-bg: #181825;
+    --app-md-quote-border: #45475a;
+    --app-md-quote-fg: #bac2de;
+    --app-md-table-bg: #181825;
+    --app-md-table-head-bg: #313244;
+    --app-reasoning-bg: rgba(205, 214, 244, 0.07);
+    --app-mermaid-node-fill: #313244;
+    --app-mermaid-node-border: #89b4fa;
+    --app-mermaid-cluster-fill: #181825;
+    --app-mermaid-text: #cdd6f4;
+    --app-link-muted: rgba(205, 214, 244, 0.18);
+    --app-scrollbar-thumb: rgba(205, 214, 244, 0.24);
+    --app-scrollbar-thumb-hover: rgba(205, 214, 244, 0.38);
+    --app-search-match-bg: rgba(249, 226, 175, 0.28);
+    --app-search-match-fg: #f9e2af;
+    --app-search-match-outline: #f9e2af;
 
-    /* Diff colors (dark) - from hapi-app */
-    --app-diff-added-bg: #0d2e1f;
-    --app-diff-added-text: #c9d1d9;
-    --app-diff-removed-bg: #3f1b23;
-    --app-diff-removed-text: #c9d1d9;
+    --app-border: rgba(205, 214, 244, 0.12);
+    --app-divider: rgba(205, 214, 244, 0.1);
+    --app-subtle-bg: rgba(205, 214, 244, 0.05);
+    --app-code-bg: #181825;
+    /* surface1 (one step up from the reasoning-card fill) so inline-code chips
+     * separate from prose at phone width instead of dissolving into it. */
+    --app-inline-code-bg: #45475a;
 
-    /* Git status colors (dark) */
-    --app-git-staged-color: #4ade80;
-    --app-git-unstaged-color: #f59e0b;
-    --app-git-deleted-color: #f87171;
-    --app-git-renamed-color: #60a5fa;
-    --app-git-untracked-color: #9ca3af;
+    /* Diff colors (dark) — Mocha green/red tints */
+    --app-diff-added-bg: rgba(166, 227, 161, 0.14);
+    --app-diff-added-text: #a6e3a1;
+    --app-diff-removed-bg: rgba(243, 139, 168, 0.14);
+    --app-diff-removed-text: #f38ba8;
 
-    /* Badge colors (dark) */
-    --app-badge-warning-bg: rgba(251, 191, 36, 0.2);
-    --app-badge-warning-text: #fbbf24;
-    --app-badge-warning-border: rgba(251, 191, 36, 0.3);
-    --app-badge-success-bg: rgba(74, 222, 128, 0.2);
-    --app-badge-success-text: #4ade80;
-    --app-badge-success-border: rgba(74, 222, 128, 0.3);
-    --app-badge-error-bg: rgba(248, 113, 113, 0.2);
-    --app-badge-error-text: #fca5a5;
-    --app-badge-error-border: rgba(248, 113, 113, 0.35);
+    /* Git status colors (dark) — Mocha */
+    --app-git-staged-color: #a6e3a1;
+    --app-git-unstaged-color: #f9e2af;
+    --app-git-deleted-color: #f38ba8;
+    --app-git-renamed-color: #89b4fa;
+    --app-git-untracked-color: #a6adc8;
+
+    /* Badge colors (dark) — Mocha */
+    --app-badge-warning-bg: rgba(249, 226, 175, 0.16);
+    --app-badge-warning-text: #f9e2af;
+    --app-badge-warning-border: rgba(249, 226, 175, 0.3);
+    --app-badge-success-bg: rgba(166, 227, 161, 0.16);
+    --app-badge-success-text: #a6e3a1;
+    --app-badge-success-border: rgba(166, 227, 161, 0.3);
+    --app-badge-error-bg: rgba(243, 139, 168, 0.16);
+    --app-badge-error-text: #f38ba8;
+    --app-badge-error-border: rgba(243, 139, 168, 0.32);
+
+    /* ZCode trajectory accents (desktop --color-trajectory-*, Omarchy skin) —
+     * consumed by the assistant message components for per-part color coding. */
+    --app-trajectory-user: #89b4fa;
+    --app-trajectory-assistant: #a6e3a1;
+    --app-trajectory-reasoning: #cba6f7;
+    --app-trajectory-tool-call: #f9e2af;
+    --app-trajectory-tool-result: #94e2d5;
 }
 
 [data-theme="oled"] {
@@ -362,7 +378,7 @@ html:has(.chat-scroll-y) #root {
 .file-preview-scroll-content {
     position: relative;
     width: calc(100% + var(--file-preview-scrollbar-compensation, 0px));
-    max-width: calc(var(--content-max-w, 960px) + var(--file-preview-scrollbar-compensation, 0px));
+    max-width: calc(var(--content-max-w, 900px) + var(--file-preview-scrollbar-compensation, 0px));
     left: var(--file-preview-scroll-content-offset, 0px);
 }
 
@@ -475,7 +491,9 @@ html:has(.chat-scroll-y) #root {
 }
 
 .session-list-row:has(> .session-list-item[aria-current="page"]) {
-    background-color: color-mix(in srgb, var(--app-fg) 16%, var(--app-bg));
+    /* ZCode desktop parity: selected row uses the blue --color-selected tint
+     * (rgba(137,180,250,0.14)) rather than a neutral fg mix. */
+    background-color: color-mix(in srgb, var(--app-link) 14%, var(--app-bg));
     --app-hint: color-mix(in srgb, var(--app-fg) 75%, var(--app-bg));
 }
 
@@ -557,7 +575,7 @@ html:has(.chat-scroll-y) #root {
  * container (the chat pane, the sidebar), so it would inset every one of them. */
 @media (min-width: 1280px) {
     :root {
-        --content-max-w: 1200px;
+        --content-max-w: 900px;
     }
 }
 

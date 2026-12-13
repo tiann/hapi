@@ -219,6 +219,33 @@
                 "tone": "danger"
             }
         ],
-        "pi": []
+        "pi": [],
+        "zcode": [
+            {
+                "label": "Default",
+                "mode": "default",
+                "tone": "neutral"
+            },
+            {
+                "label": "Accept Edits",
+                "mode": "acceptEdits",
+                "tone": "warning"
+            },
+            {
+                "label": "Plan Mode",
+                "mode": "plan",
+                "tone": "info"
+            },
+            {
+                "label": "Yolo",
+                "mode": "yolo",
+                "tone": "danger"
+            },
+            {
+                "label": "Auto",
+                "mode": "autoReview",
+                "tone": "warning"
+            }
+        ]
     }
 }

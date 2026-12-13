@@ -53,6 +53,9 @@ export const MODEL_OPTIONS: Record<AgentType, { value: string; label: string }[]
     opencode: [],
     grok: [],
     pi: [],
+    // ZCode models are discovered at runtime (session-scoped listZcodeModels
+    // RPC from the backend state cache) — no static creation presets.
+    zcode: [],
 }
 
 export const CODEX_REASONING_EFFORT_OPTIONS: { value: CodexReasoningEffort; label: string }[] = [
