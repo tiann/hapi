@@ -24,6 +24,9 @@ const harness = vi.hoisted(() => ({
     pendingApproval: false,
     extensionCalls: [] as Array<{ method: string; params: unknown }>,
     interject: null as null | ((params: unknown) => unknown),
+    promptInFlight: false,
+    beforeSteerOpen: null as null | (() => Promise<void>),
+    afterSteerClose: null as null | (() => Promise<void>),
 }))
 
 vi.mock('./utils/grokBackend', async (importOriginal) => ({
@@ -80,6 +83,7 @@ vi.mock('./utils/grokBackend', async (importOriginal) => ({
         hasAvailableCommand: vi.fn((_sessionId: string, command: string) => (
             command === 'auto' && harness.autoCommandAvailable
         )),
+        isPromptRequestInFlight: vi.fn(() => harness.promptInFlight),
         sendExtensionRequest: vi.fn(async (method: string, params: Record<string, unknown>) => {
             harness.extensionCalls.push({ method, params })
             if (method === '_x.ai/interject') {
@@ -136,7 +140,7 @@ function createSession(keepQueueOpen = false) {
             updateMetadata: vi.fn(),
             getMetadata: vi.fn(() => null),
             updateAgentState: vi.fn(),
-            setSteerDeliveryState: vi.fn(async () => true),
+            setSteerDeliveryState: vi.fn(async (_ids?: string[], _state?: 'queued' | 'dispatching') => true),
             emitMessagesConsumed: vi.fn(),
             emitSteerIndeterminate: vi.fn(),
             sendAgentMessage: vi.fn(),
@@ -324,6 +328,9 @@ describe('grokRemoteLauncher runtime config', () => {
         harness.pendingApproval = false
         harness.extensionCalls = []
         harness.interject = null
+        harness.promptInFlight = false
+        harness.beforeSteerOpen = null
+        harness.afterSteerClose = null
     })
 
     it('switches model and effort between turns and exposes session catalogs', async () => {
@@ -588,9 +595,12 @@ describe('grokRemoteLauncher steer', () => {
         harness.pendingApproval = false
         harness.extensionCalls = []
         harness.interject = null
+        harness.promptInFlight = false
+        harness.beforeSteerOpen = null
+        harness.afterSteerClose = null
     })
 
-    async function holdUserPrompt(text: string) {
+    async function holdUserPrompt(text: string, mode: GrokMode = sameMode) {
         const { session, rpcHandlers } = createSession(true)
         const before = harness.backends.length
         const running = grokRemoteLauncher(session as never, { model: 'grok-a', effort: 'low' })
@@ -599,13 +609,24 @@ describe('grokRemoteLauncher steer', () => {
             expect(harness.backends.length).toBeGreaterThan(before)
             return harness.backends.at(-1)!
         })
-        backend.prompt.mockImplementation(async (_sessionId: string, content: unknown[]) => {
+        backend.prompt.mockImplementation(async (_sessionId: string, content: unknown[], _onUpdate?: unknown, options?: { timing?: { onSent?: () => void; onAnswered?: () => void } }) => {
             harness.prompts.push(content)
             const body = promptText(content)
-            if (body.includes('/always-approve') || body.includes('/auto')) return
-            if (body.includes(text)) return prompt.promise
+            if (body.includes('/always-approve') || body.includes('/auto')) return true
+            if (!body.includes(text)) return true
+            if (harness.beforeSteerOpen) await harness.beforeSteerOpen()
+            harness.promptInFlight = true
+            options?.timing?.onSent?.()
+            try {
+                await prompt.promise
+            } finally {
+                harness.promptInFlight = false
+                options?.timing?.onAnswered?.()
+            }
+            if (harness.afterSteerClose) await harness.afterSteerClose()
+            return true
         })
-        session.queue.push(text, sameMode, 'turn-1')
+        session.queue.push(text, mode, 'turn-1')
         await vi.waitFor(() => expect(promptText(harness.prompts.at(-1))).toContain(text))
         return { session, rpcHandlers, running, prompt, backend }
     }
@@ -743,6 +764,118 @@ describe('grokRemoteLauncher steer', () => {
             prompt.resolve()
             session.queue.close()
             await running
+        }
+    })
+
+    it('does not steer before the prompt is on the wire', async () => {
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        harness.beforeSteerOpen = () => gate
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        try {
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' }))
+                .resolves.toEqual({ steered: false, error: 'No active steerable turn' })
+            expect(interjectCalls()).toEqual([])
+            expect(session.queue.queue.map((item) => item.localId)).toContain('steer-1')
+        } finally {
+            release()
+            prompt.resolve()
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('does not steer after the prompt request has been answered', async () => {
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        harness.afterSteerClose = () => gate
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        try {
+            prompt.resolve()
+            await vi.waitFor(() => expect(harness.promptInFlight).toBe(false))
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' }))
+                .resolves.toEqual({ steered: false, error: 'No active steerable turn' })
+            expect(interjectCalls()).toEqual([])
+            expect(session.queue.queue.map((item) => item.localId)).toContain('steer-1')
+        } finally {
+            release()
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('steers a follow-up that names the discovered model onto a turn queued without one', async () => {
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes', {
+            permissionMode: 'default',
+            effort: 'low',
+        })
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        try {
+            await expect(rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' }))
+                .resolves.toEqual({ steered: true })
+            expect(interjectCalls()).toEqual([{ sessionId: 'grok-new-session', text: 'PIVOT' }])
+        } finally {
+            prompt.resolve()
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('keeps a later row behind a steer whose acknowledgement is still pending', async () => {
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        let releaseAck!: (value: boolean) => void
+        const ack = new Promise<boolean>((resolve) => { releaseAck = resolve })
+        vi.mocked(session.client.setSteerDeliveryState).mockImplementation(async (_ids?: string[], state?: 'queued' | 'dispatching') => {
+            if (state === 'dispatching') return ack
+            return true
+        })
+        session.queue.push('FIRST', sameMode, 'steer-1')
+        session.queue.push('SECOND', sameMode, 'later')
+        const steering = rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' })
+        try {
+            await vi.waitFor(() => expect(releaseAck).toBeTypeOf('function'))
+            prompt.resolve()
+            await new Promise<void>((resolve) => setImmediate(resolve))
+            expect(harness.prompts.map(promptText).some((body) => body.includes('SECOND'))).toBe(false)
+            releaseAck(true)
+            await expect(steering).resolves.toEqual({ steered: false, error: 'No active steerable turn' })
+            await vi.waitFor(() => {
+                expect(harness.prompts.map(promptText).some((body) => body.includes('FIRST') && body.includes('SECOND'))).toBe(true)
+            })
+            const combined = harness.prompts.map(promptText).find((body) => body.includes('FIRST') && body.includes('SECOND')) ?? ''
+            expect(combined.indexOf('FIRST')).toBeLessThan(combined.indexOf('SECOND'))
+        } finally {
+            releaseAck?.(true)
+            prompt.resolve()
+            session.queue.close()
+            await running.catch(() => undefined)
+        }
+    })
+
+    it('returns an unsent steer to queued when local handoff resets the queue', async () => {
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        let releaseAck!: (value: boolean) => void
+        vi.mocked(session.client.setSteerDeliveryState).mockImplementation(async (_ids?: string[], state?: 'queued' | 'dispatching') => {
+            if (state === 'dispatching') return await new Promise<boolean>((resolve) => { releaseAck = resolve })
+            return true
+        })
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        const steering = rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' })
+        try {
+            await vi.waitFor(() => expect(releaseAck).toBeTypeOf('function'))
+            session.queue.reset()
+            releaseAck(true)
+            await expect(steering).resolves.toEqual({ steered: false, error: 'Steer cancelled' })
+            expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
+            expect(session.client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'queued')
+            expect(interjectCalls()).toEqual([])
+        } finally {
+            releaseAck?.(true)
+            prompt.resolve()
+            session.queue.close()
+            await running.catch(() => undefined)
         }
     })
 })

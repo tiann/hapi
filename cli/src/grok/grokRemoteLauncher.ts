@@ -13,7 +13,7 @@ import {
 } from '@/modules/common/remote/RemoteLauncherBase'
 import { GrokDisplay } from '@/ui/ink/GrokDisplay'
 import type { GrokSession } from './session'
-import type { PermissionMode } from './types'
+import type { GrokMode, PermissionMode } from './types'
 import {
     createGrokBackend,
     formatGrokError,
@@ -55,8 +55,19 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
     private defaultBackendEffort: string | null = null
     private currentBackendPermissionMode: 'default' | 'auto' | null = null
     private instructionsSent = false
-    /** Set only while a non-slash `session/prompt` is in flight. Idle `_x.ai/interject` starts another turn. */
-    private steerTurn: { acpSessionId: string; modeHash: string } | null = null
+    /**
+     * Set only after `session/prompt` is on the wire, cleared when that request
+     * is answered. The SDK still drains before the send and after the answer;
+     * `_x.ai/interject` during either of those starts a separate turn.
+     */
+    private steerTurn: {
+        acpSessionId: string
+        permissionMode: PermissionMode
+        model: string | null
+        effort: string | null
+    } | null = null
+    /** In-flight steer handlers. The next drain waits so a restore cannot land behind a later row. */
+    private readonly steerDrains = new Set<Promise<void>>()
     private readonly conversationHistory = new GrokConversationHistory(() => this.backend)
 
     constructor(
@@ -267,7 +278,16 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         )
         session.client.rpcHandlerManager.registerHandler(
             RPC_METHODS.SteerQueuedMessage,
-            async (payload: unknown) => await this.handleSteer(payload)
+            async (payload: unknown) => {
+                const done = this.handleSteer(payload)
+                const settled = done.then(() => {}, () => {})
+                this.steerDrains.add(settled)
+                try {
+                    return await done
+                } finally {
+                    this.steerDrains.delete(settled)
+                }
+            }
         )
         this.applyDisplayMode(session.getPermissionMode() as PermissionMode | undefined)
         this.messageBuffer.addMessage(`[MODEL:${this.currentBackendModel ?? 'default'}]`, 'system')
@@ -280,6 +300,10 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         () => { if (this.abortController.signal.aborted) this.abortController = new AbortController() })
 
         while (!this.shouldExit) {
+            if (this.steerDrains.size > 0) {
+                await Promise.all([...this.steerDrains])
+                continue
+            }
             await this.waitForAbortBarrier();
             if (this.shouldExit) break
             const waitSignal = this.abortController.signal
@@ -448,15 +472,28 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 // bail-out requeues the batch and the retry re-injects.
                 this.instructionsSent = true
             }
-            if (!isSlashCommand) {
-                this.steerTurn = { acpSessionId, modeHash: batch.hash }
-                this.publishSteering(true)
-                steeringPublished = true
-            }
-
             try {
                 await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                     this.handleAgentMessage(message)
+                }, isSlashCommand ? undefined : {
+                    timing: {
+                        onSent: () => {
+                            this.steerTurn = {
+                                acpSessionId,
+                                permissionMode: batch.mode.permissionMode,
+                                model: this.currentBackendModel,
+                                effort: this.currentBackendEffort,
+                            }
+                            this.publishSteering(true)
+                            steeringPublished = true
+                        },
+                        onAnswered: () => {
+                            this.steerTurn = null
+                            if (!steeringPublished) return
+                            steeringPublished = false
+                            this.publishSteering(false)
+                        },
+                    },
                 })
                 if (localId && nextPromptIndex != null) {
                     this.conversationHistory.rememberPromptIndex(localId, nextPromptIndex)
@@ -642,6 +679,13 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         this.currentBackendPermissionMode = 'default'
     }
 
+    private queuedSettingsMatchTurn(mode: GrokMode, turn: NonNullable<GrokRemoteLauncher['steerTurn']>): boolean {
+        // null means "the discovered default"; omitted means "leave the current value".
+        const model = mode.model === null ? this.defaultBackendModel : (mode.model ?? turn.model)
+        const effort = mode.effort === null ? this.defaultBackendEffort : (mode.effort ?? turn.effort)
+        return mode.permissionMode === turn.permissionMode && model === turn.model && effort === turn.effort
+    }
+
     private publishSteering(active: boolean): void {
         this.session.client.updateAgentState((state) => ({ ...state, steeringActive: active }))
     }
@@ -667,13 +711,21 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         const reserved = reserveQueuedSteer(
             this.session.queue,
             localId,
-            (item) => item.modeHash === turn.modeHash,
+            (item) => this.queuedSettingsMatchTurn(item.mode, turn),
             (message) => message.trimStart().startsWith('/')
         )
         if ('error' in reserved) return reserved
         const { reservation: taken } = reserved
         const session = this.session
+        // A local handoff resets the queue before any native request. The row
+        // was never sent, so the hub copy goes back to queued.
+        const unsentReset = async (): Promise<boolean> => {
+            if (taken.cancelReason !== 'queue-reset' || taken.originIndeterminate) return false
+            await session.client.setSteerDeliveryState([localId], 'queued')
+            return true
+        }
         if (!await session.client.setSteerDeliveryState([localId], 'dispatching')) {
+            if (await unsentReset()) return { steered: false, error: 'Steer cancelled' }
             session.queue.markReservationIndeterminate(taken)
             session.client.emitSteerIndeterminate([localId])
             return { steered: false, error: 'Steer state is indeterminate' }
@@ -682,6 +734,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         const restoreQueued = async (): Promise<void> => {
             if (resolved) return
             resolved = true
+            if (await unsentReset()) return
             if (!taken.originIndeterminate
                 && !await session.client.setSteerDeliveryState([localId], 'queued')) {
                 if (session.queue.markReservationIndeterminate(taken)) {
@@ -694,12 +747,12 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             }
         }
         if (taken.state !== 'dispatching') {
-            session.client.emitSteerIndeterminate([localId])
+            if (!await unsentReset()) session.client.emitSteerIndeterminate([localId])
             return { steered: false, error: 'Steer cancelled' }
         }
-        if (this.steerTurn !== turn || this.backend !== backend || this.shouldExit) {
+        if (this.steerTurn !== turn || this.backend !== backend || this.shouldExit || !backend.isPromptRequestInFlight()) {
             await restoreQueued()
-            return { steered: false, error: 'Active turn changed' }
+            return { steered: false, error: 'No active steerable turn' }
         }
         if (this.permissionHandler?.hasPendingRequests()) {
             await restoreQueued()
@@ -709,6 +762,10 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         if (!text.trim()) {
             await restoreQueued()
             return { steered: false, error: 'Failed to steer into the active turn' }
+        }
+        if (this.steerTurn !== turn || this.backend !== backend || this.shouldExit || !backend.isPromptRequestInFlight()) {
+            await restoreQueued()
+            return { steered: false, error: 'No active steerable turn' }
         }
         try {
             const result = await backend.sendExtensionRequest<{ status?: unknown }>(
