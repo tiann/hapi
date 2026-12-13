@@ -1,15 +1,32 @@
+import * as fs from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as processUtils from '@/utils/process';
 import { captureDetachedScope, refreshDetachedScope, stopDetachedScope, type DetachedScope } from './detachedScope';
 
+vi.mock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, readdirSync: vi.fn(actual.readdirSync), readFileSync: vi.fn(actual.readFileSync), statSync: vi.fn(actual.statSync) };
+});
+
 describe.skipIf(process.platform !== 'linux')('runner detached session scope', () => {
+    beforeEach(async () => {
+        const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+        vi.mocked(fs.readdirSync).mockImplementation(actual.readdirSync);
+        vi.mocked(fs.readFileSync).mockImplementation(actual.readFileSync);
+        vi.mocked(fs.statSync).mockImplementation(actual.statSync);
+    });
     const children: ChildProcess[] = [];
     const scopes: DetachedScope[] = [];
     afterEach(async () => {
         vi.restoreAllMocks();
+        vi.resetAllMocks();
+        const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+        vi.mocked(fs.readdirSync).mockImplementation(actual.readdirSync);
+        vi.mocked(fs.readFileSync).mockImplementation(actual.readFileSync);
+        vi.mocked(fs.statSync).mockImplementation(actual.statSync);
         for (const child of children.splice(0)) {
             if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
         }
@@ -38,6 +55,49 @@ describe.skipIf(process.platform !== 'linux')('runner detached session scope', (
         if (refresh) expect(refreshDetachedScope(scope)).toBe('owned');
         return { child, scope };
     }
+
+    function mockScan() {
+        const bootId = randomUUID();
+        vi.spyOn(processUtils, 'getSystemBootId').mockReturnValue(bootId);
+        const scope = { pid: 700, bootId, scopeId: randomUUID(), members: { '700': '1' } };
+        const stat = (sid: number, marker: string) => `701 (worker) S 1 1 ${sid} ` + Array(15).fill('0').join(' ') + ` ${marker}`;
+        return { scope, stat };
+    }
+
+    it('retries an unstable empty scan and finds a newly forked descendant', () => {
+        const { scope, stat } = mockScan();
+        vi.spyOn(fs, 'readdirSync').mockReturnValueOnce(['700'] as never).mockReturnValue(['701'] as never);
+        vi.spyOn(fs, 'readFileSync').mockImplementation((path) => {
+            if (String(path) === '/proc/700/stat') throw Object.assign(new Error(), { code: 'ENOENT' });
+            if (String(path).endsWith('/environ')) return `HAPI_RUNNER_DSH_SCOPE_ID=${scope.scopeId}`;
+            return stat(700, '2');
+        });
+        expect(refreshDetachedScope(scope)).toBe('owned');
+    });
+
+    it('keeps continuously unstable scans unconfirmed with bounded retries', () => {
+        const { scope } = mockScan();
+        const scan = vi.spyOn(fs, 'readdirSync').mockReturnValue(['700'] as never);
+        vi.spyOn(fs, 'readFileSync').mockImplementation(() => { throw Object.assign(new Error(), { code: 'ENOENT' }); });
+        expect(refreshDetachedScope(scope)).toBe('unknown');
+        expect(scan.mock.calls.length).toBeLessThanOrEqual(3);
+    });
+
+    it.each([false, true])('ignores denied stat only for a proven other UID (same UID: %s)', sameUid => {
+        const { scope } = mockScan();
+        vi.spyOn(fs, 'readdirSync').mockReturnValue(['900'] as never);
+        vi.spyOn(fs, 'readFileSync').mockImplementation(() => { throw Object.assign(new Error(), { code: 'EACCES' }); });
+        vi.spyOn(fs, 'statSync').mockReturnValue({ uid: process.getuid!() + (sameUid ? 0 : 1) } as never);
+        expect(refreshDetachedScope(scope)).toBe(sameUid ? 'unknown' : 'empty');
+    });
+
+    it('does not discard a retained member whose stat is denied even after UID changes', () => {
+        const { scope } = mockScan();
+        vi.spyOn(fs, 'readdirSync').mockReturnValue(['700'] as never);
+        vi.spyOn(fs, 'readFileSync').mockImplementation(() => { throw Object.assign(new Error(), { code: 'EACCES' }); });
+        vi.spyOn(fs, 'statSync').mockReturnValue({ uid: process.getuid!() + 1 } as never);
+        expect(refreshDetachedScope(scope)).toBe('unknown');
+    });
 
     it('reaps owned descendants after leader exit and leaves another detached session alive', async () => {
         const target = await startTree();

@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import { getSystemBootId } from '@/utils/process';
 
@@ -51,16 +51,36 @@ function membersOf(scope: DetachedScope): Member[] | null {
     const bootId = getSystemBootId();
     if (!bootId) return null;
     if (scope.bootId !== bootId) return [];
-    try {
-        const members = readdirSync('/proc').filter(name => /^\d+$/.test(name))
-            .map(name => readMember(Number(name))).filter((member): member is Member => member?.sid === scope.pid);
-        const live = members.filter(member => !member.zombie);
-        if (live.length === 0) return [];
-        if (!members.some(member => scope.members[member.pid] === member.marker
-            || hasScopeIdentity(member, scope))) return null;
-        scope.members = Object.fromEntries(members.map(member => [member.pid, member.marker]));
-        return live;
-    } catch { return null; }
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            let vanished = false;
+            const members: Member[] = [];
+            for (const name of readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
+                let member: Member | null;
+                try { member = readMember(Number(name)); }
+                catch (error) {
+                    // hidepid exposes other users' PID directories but denies stat.
+                    // Only discard a denial when directory ownership proves it unrelated.
+                    if (['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')
+                        && !Object.hasOwn(scope.members, name)
+                        && process.getuid && statSync(`/proc/${name}`).uid !== process.getuid()) continue;
+                    throw error;
+                }
+                if (!member) vanished = true;
+                else if (member.sid === scope.pid) members.push(member);
+            }
+            const live = members.filter(member => !member.zombie);
+            if (live.length === 0) {
+                if (vanished) continue;
+                return [];
+            }
+            if (!members.some(member => scope.members[member.pid] === member.marker
+                || hasScopeIdentity(member, scope))) return null;
+            scope.members = Object.fromEntries(members.map(member => [member.pid, member.marker]));
+            return live;
+        } catch { return null; }
+    }
+    return null;
 }
 
 export function refreshDetachedScope(scope: DetachedScope): 'empty' | 'owned' | 'unknown' {

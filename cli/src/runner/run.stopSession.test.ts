@@ -203,12 +203,37 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: sessionId })
         mocks.stopScope.mockResolvedValue(true)
         vi.clearAllMocks()
+        mocks.refreshScope.mockReturnValue('empty')
         await expect(stopSession(`PID-${pid}`, marker ? { processStartMarker: marker } : undefined)).resolves.toBe('unknown')
         expect(mocks.stopScope).not.toHaveBeenCalled()
         expect(mocks.kill).not.toHaveBeenCalled()
         mocks.alive.mockReturnValue(false)
         await expect(stopSession(`PID-${pid}`, { processStartMarker: 'generation' })).resolves.toBe('already_gone')
         expect(mocks.stopScope).toHaveBeenCalled()
+    })
+
+    it.skipIf(process.platform !== 'linux').each(['empty', 'owned'])('confirms a %s DSH scope despite an unreadable unrelated Codex record', async state => {
+        record.sessions = {}
+        const child = Object.assign(new EventEmitter(), {
+            pid: state === 'owned' ? 4251 : 4250, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => reportSession(`registry-dsh-${state}`, { hostPid: child.pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: `registry-dsh-${state}` })
+        child.emit('exit', 0, null)
+        mocks.alive.mockReturnValue(false)
+        mocks.refreshScope.mockReturnValue(state)
+        mocks.stopScope.mockResolvedValue(true)
+        if (state === 'owned') {
+            record.pid = child.pid
+            record.sessions = { sibling: { threadId: 'other', namespace: 'test', active: true } }
+            await stopSession(`registry-dsh-${state}`)
+            expect(mocks.stopScope).not.toHaveBeenCalled()
+        }
+        mocks.readRuntimes.mockRejectedValue(new Error('malformed unrelated record'))
+        await expect(stopSession(`registry-dsh-${state}`)).resolves.toBe('stopped')
     })
 
     it('does not capture a native scope for an externally started terminal session', () => {

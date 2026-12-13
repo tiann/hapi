@@ -148,6 +148,10 @@ export async function runDsh(opts: {
     })
     lifecycle.registerProcessHandlers()
     registerKillSessionHandler(session.rpcHandlerManager, lifecycle, session)
+    if (lifecycleClosing) {
+        await lifecycle.cleanupAndExit()
+        return
+    }
     registerLocalHandoffHandler(session.rpcHandlerManager, lifecycle)
 
     const dshSession = new DshSession({

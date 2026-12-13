@@ -131,6 +131,23 @@ describe('runDsh', () => {
         return () => lifecycle
     }
 
+    it('does not construct or launch DSH when hub archive was latched during bootstrap', async () => {
+        await useRealLifecycle()
+        const { registerKillSessionHandler } = await vi.importActual<typeof import('@/claude/registerKillSessionHandler')>('@/claude/registerKillSessionHandler')
+        harness.registerKillSessionHandler.mockImplementationOnce(registerKillSessionHandler)
+        Object.assign(harness.session, { hubArchived: true })
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+        try {
+            await runDsh({ workingDirectory: '/tmp/project' })
+            expect(harness.launcherConstructor).not.toHaveBeenCalled()
+            expect(harness.launcherLaunch).not.toHaveBeenCalled()
+            expect(harness.session.sendSessionDeath).toHaveBeenCalledExactlyOnceWith('terminated')
+        } finally {
+            Object.assign(harness.session, { hubArchived: false })
+            exit.mockRestore()
+        }
+    })
+
     it('emits terminated when lifecycle archive ends the launcher', async () => {
         const getLifecycle = await useRealLifecycle()
         let finishLaunch!: () => void

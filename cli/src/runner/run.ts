@@ -1815,15 +1815,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       opts?: { processStartMarker?: string }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
       refreshDetachedScopes();
+      // Raw aliases may use retained scope evidence only for their own generation.
+      // Otherwise the normal stop path must check current OS liveness and marker.
       const entries = [...detachedScopes.values()].filter(entry =>
-        entry.sessionIds.includes(sessionId) || sessionId === `PID-${entry.pid}`);
-      // A raw alias identifies no HAPI row. It may signal a retained scope only
-      // when the request also identifies the wrapper generation that created it.
-      if (sessionId.startsWith('PID-') && entries.some(entry =>
-        !opts?.processStartMarker || entry.wrapperStartMarker !== opts.processStartMarker)) {
-        return entries.every(entry => entry.scope && refreshDetachedScope(entry.scope) === 'empty')
-          ? 'already_gone' : 'unknown';
-      }
+        sessionId.startsWith('PID-')
+          ? sessionId === `PID-${entry.pid}` && Boolean(opts?.processStartMarker)
+            && entry.wrapperStartMarker === opts?.processStartMarker
+          : entry.sessionIds.includes(sessionId));
       let scopeReadRequired = process.platform === 'linux' && !scopeRecordsReadable;
       if (scopeReadRequired && !entries.length) {
         const knownOtherFlavor = nonDshExitSessions.has(sessionId) || [...pidToTrackedSession.values()].some(session => {
@@ -1852,14 +1850,20 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           rememberVerifiedExit(sessionId);
         }
         if (!entries.length) return result;
-        const runtimes = await readRuntimes({ strict: true }).catch(() => null);
-        if (runtimes === null) return 'still_alive';
         let reaped = false;
         for (const entry of entries) {
           const tracked = pidToTrackedSession.get(entry.pid);
-          if (wrapperHasActiveSiblingRoots(runtimes, sessionId, entry.pid)
-              || Object.keys(tracked?.sharedSessions ?? {}).some(id => id !== sessionId)) continue;
-          if (!entry.scope || !await stopDetachedScope(entry.scope)) return 'still_alive';
+          if (!entry.scope) return 'still_alive';
+          const ownership = refreshDetachedScope(entry.scope);
+          if (ownership !== 'empty') {
+            if (Object.keys(tracked?.sharedSessions ?? {}).some(id => id !== sessionId)) continue;
+            const runtimes = await readRuntimes({ strict: true }).catch(() => null);
+            // A verified DSH scope owns its members independently of Codex records.
+            // Preserve sibling evidence when available; unknown ownership stays closed.
+            if (runtimes === null && ownership !== 'owned') return 'still_alive';
+            if (runtimes && wrapperHasActiveSiblingRoots(runtimes, sessionId, entry.pid)) continue;
+          }
+          if (!await stopDetachedScope(entry.scope)) return 'still_alive';
           for (const id of entry.sessionIds) rememberVerifiedExit(id);
           rememberVerifiedExit(`PID-${entry.pid}`);
           detachedScopes.delete(entry.pid);
