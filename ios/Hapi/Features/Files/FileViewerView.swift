@@ -14,16 +14,16 @@ import UIKit
 struct FileViewerView: View {
     private let session: HubSession
     private let sessionId: String
-    private let onSendReviewPrompt: ((String) -> Void)?
+    private let onSendReviewPrompt: DiffReviewPromptSender?
     @State private var model: FileViewerModel
     @State private var selectedDiffLine: DiffLineSelection?
+    @State private var selectedDiffComment: DiffReviewComment?
     @State private var scrollToFocusTrigger = 0
-    @Environment(\.dismiss) private var dismiss
 
     init(
         session: HubSession,
         route: FileViewerRoute,
-        onSendReviewPrompt: ((String) -> Void)? = nil
+        onSendReviewPrompt: DiffReviewPromptSender? = nil
     ) {
         self.session = session
         self.sessionId = route.sessionId
@@ -37,10 +37,6 @@ struct FileViewerView: View {
             requester: session.api,
             hasRenderableDiff: { !UnifiedDiffParser.parse($0).isEmpty }
         ))
-    }
-
-    private var sessionReviewComments: [DiffReviewComment] {
-        session.diffReview.comments(forSession: sessionId)
     }
 
     private var fileCommentedLineKeys: Set<String> {
@@ -85,18 +81,7 @@ struct FileViewerView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !sessionReviewComments.isEmpty {
-                DiffReviewBar(
-                    comments: sessionReviewComments,
-                    onSend: sendReviewComments,
-                    onDelete: { id in
-                        session.diffReview.delete(id: id, sessionId: sessionId)
-                    },
-                    onClearAll: {
-                        session.diffReview.clear(sessionId: sessionId)
-                    }
-                )
-            }
+            DiffReviewBar(session: session, sessionId: sessionId, onSendReviewPrompt: onSendReviewPrompt)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -118,13 +103,7 @@ struct FileViewerView: View {
         }
         .sheet(item: $selectedDiffLine) { selection in
             let kind = reviewLineKind(for: selection.line.kind)
-            let existing = session.diffReview.comment(
-                forSession: sessionId,
-                path: model.path,
-                staged: model.staged,
-                lineNumber: selection.lineNumber,
-                lineKind: kind
-            )
+            let existing = selectedDiffComment
             DiffReviewCommentSheet(
                 selection: selection,
                 path: model.path,
@@ -168,23 +147,6 @@ struct FileViewerView: View {
         case .addition: .addition
         case .deletion: .deletion
         case .context, .noNewlineMarker: .context
-        }
-    }
-
-    private func sendReviewComments() {
-        let comments = sessionReviewComments
-        let prompt = DiffReviewStore.formatReviewPrompt(comments)
-        guard !prompt.isEmpty else { return }
-        session.diffReview.clear(sessionId: sessionId)
-        if let onSendReviewPrompt {
-            onSendReviewPrompt(prompt)
-        } else {
-            let api = session.api
-            let sessionId = self.sessionId
-            Task {
-                _ = try? await api.sendMessage(sessionId: sessionId, text: prompt)
-            }
-            dismiss()
         }
     }
 
@@ -303,6 +265,13 @@ struct FileViewerView: View {
                     unifiedDiff: unifiedDiff,
                     commentedLineKeys: fileCommentedLineKeys,
                     onSelectLine: { selection in
+                        selectedDiffComment = session.diffReview.comment(
+                            forSession: sessionId,
+                            path: model.path,
+                            staged: model.staged,
+                            lineNumber: selection.lineNumber,
+                            lineKind: reviewLineKind(for: selection.line.kind)
+                        )
                         selectedDiffLine = selection
                     }
                 )
