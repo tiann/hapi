@@ -477,7 +477,7 @@ describe('machines routes', () => {
         })
 
         for (const agent of ['dsh', undefined]) {
-            for (const permissionMode of ['read-only', 'default']) {
+            for (const permissionMode of ['read-only', 'default', 'safe-yolo', 'yolo']) {
                 expect((await spawn({ agent, permissionMode, yolo: true })).status).toBe(200)
                 const args = spawnSession.mock.calls.at(-1)!
                 expect(args[2]).toBe('dsh')
@@ -486,7 +486,7 @@ describe('machines routes', () => {
         }
 
         const accepted = spawnSession.mock.calls.length
-        for (const permissionMode of ['yolo', 'safe-yolo', 'bypassPermissions', 'plan']) {
+        for (const permissionMode of ['bypassPermissions', 'plan']) {
             const response = await spawn({ permissionMode })
             expect(response.status).toBe(400)
             expect(await response.json()).toMatchObject({ code: 'invalid_permission_mode' })

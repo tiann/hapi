@@ -13,7 +13,7 @@ import {
     type PeerSpawnDefaults,
     type ResolvedPeerSpawnDefaults
 } from '@hapi/protocol/peerSpawnDefaults'
-import { getPermissionModesForFlavor } from '@hapi/protocol/modes'
+import { Flavors, getPermissionModesForFlavor } from '@hapi/protocol/modes'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import { readPeerSpawnDefaults } from '../../config/peerSpawnDefaults'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
@@ -276,13 +276,9 @@ export function createMachinesRoutes(
         ) {
             return c.json({ error: `${effectiveAgent.toUpperCase()} only supports remote mode` }, 400)
         }
-        // DSH supports explicit spawn-time sandbox modes, not runtime mode switching.
-        const spawnPermissionModes = effectiveAgent === 'dsh'
-            ? ['read-only', 'default']
-            : getPermissionModesForFlavor(effectiveAgent)
         if (
             parsed.data.permissionMode !== undefined
-            && !spawnPermissionModes.includes(parsed.data.permissionMode)
+            && !Flavors[effectiveAgent].allowsLaunchPermissionMode(parsed.data.permissionMode)
         ) {
             return c.json({
                 error: `permission mode ${parsed.data.permissionMode} is not supported by ${effectiveAgent}`,
@@ -300,16 +296,13 @@ export function createMachinesRoutes(
         // When the caller supplies an explicit yolo boolean without a native
         // permissionMode, preserve the runner's boolean path — injecting a hub
         // mode would override yolo:false (runner prioritizes permissionMode).
-        // DSH only forwards an explicitly requested spawn-time mode; keep its
-        // omitted-mode/boolean path rather than injecting a resolved UI default.
+        // Launch-only catalogs do not supply a runtime UI default.
         const permissionModeForSpawn =
-            resolved.agent === 'dsh'
+            parsed.data.permissionMode !== undefined
                 ? parsed.data.permissionMode
-                : parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
+                : parsed.data.yolo !== undefined || getPermissionModesForFlavor(resolved.agent).length === 0
                     ? undefined
-                    : getPermissionModesForFlavor(resolved.agent).length === 0
-                        ? undefined
-                        : resolved.permissionMode
+                    : resolved.permissionMode
 
         // Apply hub model only when the caller omitted agent+model (full defaults
         // path). An explicit agent with model omitted means native Default —
