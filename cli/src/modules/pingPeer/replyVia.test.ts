@@ -70,12 +70,14 @@ describe('settlePeerReply', () => {
         expect(result.mode).toBe('caller')
         expect(result.note).toBe("; the hub would not take the receipt (register reply receipt failed: HTTP 404) — this session's hapi process watches instead: its reply will be posted here")
 
-        // A caller that cannot report a turn's end gets no watch either; it is told so.
-        const unsupported = harness({ registerReceipt: vi.fn(async () => { throw refused(403, 'not allowed') }) })
+        // A peer that cannot report a turn's end gets no watch either; it is told so, and the hub is asked only once.
+        const unsupportedRegister = vi.fn(async () => { throw refused(403, 'not allowed') })
+        const unsupported = harness({ registerReceipt: unsupportedRegister })
         const r = await settlePeerReply(unsupported.base)
-        expect(r.mode).toBe('unsupported')
+        expect(r.mode).toBe('unavailable')
+        expect(unsupportedRegister).toHaveBeenCalledTimes(1)
         expect(unsupported.forward).not.toHaveBeenCalled()
-        expect(r.note).toBe("; the hub would not take the receipt (register reply receipt failed: not allowed) — this session's hapi process watches instead: claude peers do not report turn ends, so check the reply with inspect_peer")
+        expect(r.note).toBe('; the hub would not take the receipt (register reply receipt failed: not allowed), so the reply will NOT be posted back — check the peer later with inspect_peer')
     })
 
     it('explains instead of watching when the hub refused and the caller cannot keep a watch (shell)', async () => {
@@ -143,17 +145,23 @@ describe('settlePeerReply', () => {
         })
     })
 
-    it("replyVia 'caller' forwards only for agents that report a turn's end", async () => {
+    it("replyVia 'caller' forwards for agents that report a turn's end, and lets the hub wait for the others", async () => {
         const ok = harness({ via: 'caller', flavorSupported: true })
         expect(await settlePeerReply(ok.base)).toEqual({ mode: 'caller', forwarded: true, note: '; its reply will be posted here' })
         expect(ok.forward).toHaveBeenCalledTimes(1)
         expect(ok.registerReceipt).not.toHaveBeenCalled()
 
-        const nope = harness({ via: 'caller', flavorSupported: false, task: { sessionId: 'c', localId: 'l', flavor: 'pi' } })
-        const r = await settlePeerReply(nope.base)
-        expect(r.mode).toBe('unsupported')
-        expect(r.note).toBe('; pi peers do not report turn ends, so check the reply with inspect_peer')
-        expect(nope.forward).not.toHaveBeenCalled()
+        const pi = harness({ via: 'caller', flavorSupported: false, task: { sessionId: 'c', localId: 'l', flavor: 'pi' } })
+        expect(await settlePeerReply(pi.base)).toEqual(hubNote)
+        expect(pi.registerReceipt).toHaveBeenCalledWith('c', { parentSessionId: 'home-1', taskLocalId: 'l' })
+        expect(pi.forward).not.toHaveBeenCalled()
+
+        const register = vi.fn(async () => { throw refused(404) })
+        const refusedPi = harness({ via: 'caller', flavorSupported: false, registerReceipt: register, task: { sessionId: 'c', localId: 'l', flavor: 'pi' } })
+        const r = await settlePeerReply(refusedPi.base)
+        expect(r.mode).toBe('unavailable')
+        expect(register).toHaveBeenCalledTimes(1)
+        expect(refusedPi.forward).not.toHaveBeenCalled()
     })
 
     it('refuses when the message could not be identified or the calling session is unknown', async () => {

@@ -3,7 +3,8 @@
  *
  * - `'caller'`: this session's hapi process watches the peer and posts the
  *   reply when its turn ends. What `waitForReply` has always done; it needs a
- *   process that stays up, and only some agents report a turn's end that way.
+ *   process that stays up, and only some agents report a turn's end that way;
+ *   for the others the hub waits instead.
  * - `'hub'`: the hub posts the reply into this session when the peer's turn
  *   ends. The wait is the hub's, so it outlives this process, and it works
  *   for a peer of any agent.
@@ -19,7 +20,7 @@ export const PEER_REPLY_VIA_VALUES: readonly PeerReplyVia[] = ['caller', 'hub']
 export const PEER_RECEIPT_FLAG_HELP =
     '--receipt hub|caller   Where the peer\'s reply is awaited. hub: the hub posts it into this session when the ' +
     'peer\'s turn ends (any agent flavor; survives restarts; needs HAPI_SESSION_ID). caller: this process waits for the ' +
-    'peer and posts the reply itself (may block for hours; only for agents that report a turn\'s end). ' +
+    'peer and posts the reply itself (may block for hours; for agents that do not report a turn\'s end the hub waits instead). ' +
     'Without it no reply is posted.'
 
 export function parseReplyVia(value: string | undefined): PeerReplyVia | undefined {
@@ -65,7 +66,7 @@ export type SettlePeerReplyOptions = {
      * reply twice.
      */
     onHubRefusal: 'forward' | 'report'
-    /** Whether `'caller'` can watch at all: the peer's agent reports a turn's end. */
+    /** Whether `'caller'` can watch at all: the peer's agent reports a turn's end. Otherwise the hub waits instead. */
     flavorSupported: boolean
     /** Perform the in-process watch. Resolve when it has *started* (MCP) or *finished* (shell). */
     forward: (task: { peerSessionId: string; taskLocalId: string; callerSessionId: string }) => Promise<void>
@@ -75,7 +76,7 @@ export type SettlePeerReplyOptions = {
 export type SettlePeerReplyResult = {
     /** Suffix for the tool result or command line; empty when nothing is awaited. */
     note: string
-    mode: 'none' | 'hub' | 'caller' | 'unsupported' | 'unavailable'
+    mode: 'none' | 'hub' | 'caller' | 'unavailable'
     /** True when `forward` was invoked. */
     forwarded: boolean
 }
@@ -128,7 +129,7 @@ export async function settlePeerReply(options: SettlePeerReplyOptions): Promise<
         // allowed there, …): fall back to the in-process watch where one can
         // be kept, and only explain where it cannot.
         const reason = refusal instanceof Error ? refusal.message : String(refusal)
-        if (options.onHubRefusal === 'report') {
+        if (options.onHubRefusal === 'report' || !options.flavorSupported) {
             return {
                 mode: 'unavailable',
                 forwarded: false,
@@ -143,11 +144,9 @@ export async function settlePeerReply(options: SettlePeerReplyOptions): Promise<
     }
 
     if (!options.flavorSupported) {
-        return {
-            mode: 'unsupported',
-            forwarded: false,
-            note: `; ${task.flavor ?? 'unknown'} peers do not report turn ends, so check the reply with inspect_peer`
-        }
+        // This process cannot see the peer's turn end, but the hub can (it
+        // watches `thinking`, for any agent).
+        return settlePeerReply({ ...options, via: 'hub' })
     }
     await options.forward({ peerSessionId: task.sessionId, taskLocalId: task.localId, callerSessionId })
     return { mode: 'caller', forwarded: true, note: '; its reply will be posted here' }
