@@ -440,6 +440,12 @@ function collectProcessTree(pid: number): number[] | 'scan_failed' {
   return pids;
 }
 
+export function collectProcessTreePids(pid: number): number[] | 'scan_failed' {
+  const n = typeof pid === 'number' ? pid : Number(pid);
+  if (!Number.isFinite(n) || n <= 0) return 'scan_failed';
+  return isWindows() ? collectWindowsProcessTree(n) : collectProcessTree(n);
+}
+
 /**
  * Kills a process and all its descendants.
  * Signals are sent synchronously (children first) to work in exit handlers,
