@@ -91,6 +91,7 @@ export function useAuth(
     error: string | null
     errorStatus: number | null
     accessDeniedSnapshot: AccessDeniedSnapshot | null
+    exchangeSnapshot: AccessDeniedSnapshot | null
     needsBinding: boolean
     connectionError: AuthConnectionFailure | null
     retryConnection: () => void
@@ -104,6 +105,7 @@ export function useAuth(
         user: AuthResponse['user']
         authSource: AuthSource
         baseUrl: string
+        exchangeSnapshot: AccessDeniedSnapshot | null
     } | null>(null)
     const [connectionFailure, setConnectionFailure] = useState<{ source: AuthSource; baseUrl: string; failure: AuthConnectionFailure } | null>(null)
     const connectionError = connectionFailure?.source === authSource && connectionFailure.baseUrl === baseUrl ? connectionFailure.failure : null
@@ -132,13 +134,18 @@ export function useAuth(
         session.baseUrl === baseUrl
     const token = isCurrentSession ? session.token : null
     const user = isCurrentSession ? session.user : null
+    const exchangeSnapshot = isCurrentSession ? session.exchangeSnapshot : null
 
     // Stable reference for auth source to use in effects
     const authSourceRef = useRef(authSource)
     authSourceRef.current = authSource
     tokenRef.current = token
 
-    const applyAuthenticatedSession = useCallback((auth: AuthResponse, source: AuthSource): boolean => {
+    const applyAuthenticatedSession = useCallback((
+        auth: AuthResponse,
+        source: AuthSource,
+        snapshot: AccessDeniedSnapshot | null = null,
+    ): boolean => {
         const nextIdentity = decodeJwtIdentityKey(auth.token)
         const previousIdentity = activeIdentityRef.current.key
         // Replace the identity handle before exposing the new token. Any proven
@@ -164,7 +171,7 @@ export function useAuth(
             return false
         }
         tokenRef.current = auth.token
-        setSession({ token: auth.token, user: auth.user, authSource: source, baseUrl })
+        setSession({ token: auth.token, user: auth.user, authSource: source, baseUrl, exchangeSnapshot: snapshot })
         setError(null)
         setAccessDeniedSnapshot(null)
         setConnectionFailure(null)
@@ -254,7 +261,10 @@ export function useAuth(
                 transientFailureCountRef.current = 0
                 nextTransientRetryAtRef.current = 0
                 lastErrorKindRef.current = null
-                const applied = applyAuthenticatedSession(auth, currentSource)
+                const snapshot = currentSource.type === 'cloudflareAccess'
+                    ? { baseUrl, identity: startIdentity, revision: startRevision }
+                    : null
+                const applied = applyAuthenticatedSession(auth, currentSource, snapshot)
                 setTransientRetryTick(0)
                 return applied ? auth.token : null
             } catch (error) {
@@ -625,5 +635,5 @@ export function useAuth(
         authAbortRef.current = null
         refreshPromiseRef.current = null
     }, [])
-    return { token, user, api, isLoading, error, errorStatus, accessDeniedSnapshot, needsBinding, connectionError, retryConnection, cancelRecovery, bind, retry, handleSseClosed }
+    return { token, user, api, isLoading, error, errorStatus, accessDeniedSnapshot, exchangeSnapshot, needsBinding, connectionError, retryConnection, cancelRecovery, bind, retry, handleSseClosed }
 }

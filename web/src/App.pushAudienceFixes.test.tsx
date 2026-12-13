@@ -386,4 +386,59 @@ describe('App — push audience clearing only on proven identity change', () => 
         expect(pushAudienceMocks.post).not.toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything())
         expect(readLastIdentityKey(window.location.origin)).toBe(bobMarker)
     })
+
+    it('rechecks the exchange snapshot at boot reconciliation if another tab commits between useAuth and App effect', async () => {
+        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const aliceJwt = fakeJwt('alice')
+        const encode = (value: unknown) => btoa(JSON.stringify(value))
+            .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        const bobJwt = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+            uid: 1, ns: 'work', authMethod: 'cloudflareAccess',
+            cfAccessSub: 'bob', cfAccessEmail: 'bob@example.com',
+            exp: Math.floor(Date.now() / 1000) + 3600
+        })}.signature`
+        const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob', 'bob@example.com', '1'])
+
+        let cfExchangeCalls = 0
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                cfExchangeCalls += 1
+                if (cfExchangeCalls === 1) {
+                    return jsonResponse({ token: aliceJwt, user: { id: 1, firstName: 'Alice' } })
+                }
+                return jsonResponse({ token: bobJwt, user: { id: 1, firstName: 'Bob' } })
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+
+        // Simulate Bob committing in another tab immediately after useAuth's own
+        // final post-exchange revision read (3rd read) and before App's boot
+        // reconciliation effect executes.
+        const originalGetItem = Storage.prototype.getItem
+        let revisionReads = 0
+        let bobCommitted = false
+        const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+            const value = originalGetItem.call(this, key)
+            if (this === localStorage && key === `hapi:last-identity-rev:${window.location.origin}`) {
+                revisionReads += 1
+                if (!bobCommitted && cfExchangeCalls === 1 && revisionReads === 3) {
+                    bobCommitted = true
+                    writeLastIdentityKey(window.location.origin, bobMarker)
+                }
+            }
+            return value
+        })
+
+        try {
+            renderApp()
+            await waitFor(() => expect(cfExchangeCalls).toBe(2))
+            await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'work', sub: 'bob' }, expect.anything()))
+            expect(pushAudienceMocks.post).not.toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything())
+            expect(readLastIdentityKey(window.location.origin)).toBe(bobMarker)
+        } finally {
+            getItemSpy.mockRestore()
+        }
+    })
 })

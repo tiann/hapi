@@ -112,6 +112,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const bootReconciledRef = useRef(false)
     const identityChangeDetectedRef = useRef(false)
     const lastValidatedIdentityRef = useRef<string | null>(null)
+    const revalidatedExchangeRef = useRef<string | null>(null)
     // Boot reconciliation runs exactly once per document, only against the
     // identity the hub proves: the settled effect below reconciles before any
     // identity-scoped consumer mounts, so the authenticated tree stays gated
@@ -163,6 +164,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     }, [baseUrl])
     const handleIdentityChange = useCallback((nextIdentity?: string | null): boolean => {
         if (identityChangeDetectedRef.current) return true
+        if (!bootReconciledRef.current && lastValidatedIdentityRef.current === null) return false
         if (!identityChangeNeedsReload(baseUrl, nextIdentity ?? null)) return false
         // Retire in-flight enrollment work and advance the shared marker to a
         // cleared revision before leaving this document (preserving any newer
@@ -184,7 +186,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
-    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, accessDeniedSnapshot, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
+    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, accessDeniedSnapshot, exchangeSnapshot, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
         onIdentityChange: handleIdentityChange
     })
     useEffect(() => {
@@ -235,6 +237,22 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             || (Boolean(authError) && everHadTokenRef.current) || !authSource
         if (!hasProvenIdentity) return
         const currentIdentity = token ? decodeJwtIdentityKey(token) : null
+        // Recheck the Access exchange snapshot right before committing the
+        // boot identity: if another tab took ownership between useAuth's check
+        // and this effect commit, revalidate instead of overwriting it.
+        if (token && !bootReady && currentIdentity !== null && exchangeSnapshot && exchangeSnapshot.baseUrl === baseUrl) {
+            const currentShared = readLastIdentityKey(baseUrl)
+            const currentRev = readLastIdentityRevision(baseUrl)
+            const sharedMoved = currentShared !== exchangeSnapshot.identity
+                || currentRev !== exchangeSnapshot.revision
+            if (sharedMoved && currentShared !== currentIdentity) {
+                if (revalidatedExchangeRef.current !== token) {
+                    revalidatedExchangeRef.current = token
+                    void retryAuth()
+                }
+                return
+            }
+        }
         if (!bootReconciledRef.current) {
             bootReconciledRef.current = true
             if (token && currentIdentity === null) {
@@ -295,7 +313,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         reconcileIdentityOnBoot(baseUrl, currentIdentity, queryClient, clearAudienceForBoot)
         lastValidatedIdentityRef.current = currentIdentity
         setBootReady(true)
-    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, queryClient, clearAudienceForBoot, bootReady])
+    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, exchangeSnapshot, retryAuth, queryClient, clearAudienceForBoot, bootReady])
 
     // Draft helpers without a mounted composer (file/terminal composers,
     // dictation, send cleanup) use the same partition as the chat composer.
