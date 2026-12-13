@@ -276,6 +276,128 @@ describe('file RPC handlers', () => {
         expect(vi.getTimerCount()).toBe(0)
     })
 
+    it.each([
+        { location: 'optional', maxBytes: undefined },
+        { location: 'optional', maxBytes: 1024 },
+        { location: 'absolute', maxBytes: undefined },
+        { location: 'absolute', maxBytes: 1024 },
+        { location: 'workspace symlink', maxBytes: undefined },
+        { location: 'workspace symlink', maxBytes: 1024 },
+    ])('bounds $location content reads and skips pending retries with maxBytes=$maxBytes', async ({ location, maxBytes }) => {
+        const slowRoot = join(fixtureDir, 'slow-root')
+        await mkdir(slowRoot)
+        await writeFile(join(slowRoot, 'notes.md'), 'slow')
+        const slowCanonical = await realpath(join(slowRoot, 'notes.md'))
+        await symlink(slowRoot, join(rootDir, 'linked-root'), process.platform === 'win32' ? 'junction' : 'dir')
+        await mkdir(join(readRoot, 'linked-root'))
+        await writeFile(join(readRoot, 'linked-root', 'notes.md'), 'allowed')
+        await writeFile(join(readRoot, 'notes.md'), 'allowed')
+        vi.stubEnv('HAPI_READ_ROOTS', [slowRoot, readRoot].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let markStarted!: () => void
+        let finishSlow!: () => void
+        const started = new Promise<void>(resolve => { markStarted = resolve })
+        const slowHandle = maxBytes === undefined ? undefined : await fs.open(slowCanonical, 'r')
+        const closeSlow = slowHandle && vi.spyOn(slowHandle, 'close')
+        const handleStat = slowHandle && vi.spyOn(slowHandle, 'stat')
+        const slowRead = vi.fn(async () => {
+            markStarted()
+            await new Promise<void>(resolve => { finishSlow = resolve })
+            return Buffer.from('slow')
+        })
+        vi.mocked(readFile).mockImplementation((path, options) => {
+            return String(path) === slowCanonical ? slowRead() : fs.readFile(path, options)
+        })
+        if (slowHandle) {
+            const originalRead = slowHandle.read
+            vi.spyOn(slowHandle, 'read').mockImplementation(async (...args) => {
+                await slowRead()
+                return Reflect.apply(originalRead, slowHandle, args)
+            })
+            vi.mocked(open).mockImplementation((path, flags, mode) => {
+                return String(path) === slowCanonical ? Promise.resolve(slowHandle) : fs.open(path, flags, mode)
+            })
+        }
+        vi.useFakeTimers()
+        const requestPath = location === 'absolute' ? join(slowRoot, 'notes.md')
+            : location === 'optional' ? 'notes.md' : join('linked-root', 'notes.md')
+        let result: FileReadResponse | undefined
+        const response = read(requestPath, maxBytes).then(value => { result = value; return value })
+        await started
+        try {
+            await vi.advanceTimersByTimeAsync(5000)
+            await vi.waitFor(() => expect(result).toBeDefined())
+            const expected = location === 'absolute'
+                ? { success: false, error: expect.stringContaining('ETIMEDOUT') }
+                : { success: true, content: Buffer.from('allowed').toString('base64') }
+            expect(result).toMatchObject(expected)
+            expect(await read(requestPath, maxBytes)).toMatchObject(location === 'absolute'
+                ? { success: false }
+                : expected)
+            expect(slowRead).toHaveBeenCalledOnce()
+            if (slowHandle) expect(closeSlow).not.toHaveBeenCalled()
+        } finally {
+            finishSlow()
+            await response
+            if (slowHandle) {
+                await vi.waitFor(() => expect(closeSlow).toHaveBeenCalledOnce())
+                expect(handleStat).toHaveBeenCalledOnce()
+            }
+        }
+    })
+
+    it('waits for healthy concurrent optional reads instead of skipping the root', async () => {
+        await writeFile(join(readRoot, 'notes.md'), 'allowed')
+        const canonicalFile = await realpath(join(readRoot, 'notes.md'))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let finishFirst!: () => void
+        let markStarted!: () => void
+        const started = new Promise<void>(resolve => { markStarted = resolve })
+        let reads = 0
+        vi.mocked(readFile).mockImplementation(async (path, options) => {
+            if (String(path) === canonicalFile && reads++ === 0) {
+                markStarted()
+                await new Promise<void>(resolve => { finishFirst = resolve })
+            }
+            return fs.readFile(path, options)
+        })
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        const first = read('notes.md')
+        await started
+        const second = read('notes.md')
+        try {
+            await vi.waitFor(() => {
+                expect(vi.mocked(realpath).mock.calls.filter(([path]) => String(path) === rootDir)).toHaveLength(2)
+            })
+        } finally {
+            finishFirst()
+        }
+        for (const result of await Promise.all([first, second])) {
+            expect(result).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+        }
+        expect(reads).toBe(2)
+    })
+
+    it.each([undefined, 1024])('continues past optional EIO and preserves it without a match with maxBytes=%s', async maxBytes => {
+        await writeFile(join(readRoot, 'notes.md'), 'unreadable')
+        const laterRoot = join(fixtureDir, 'later-root')
+        await mkdir(laterRoot)
+        await writeFile(join(laterRoot, 'notes.md'), 'allowed')
+        const failedCanonical = await realpath(join(readRoot, 'notes.md'))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        const error = Object.assign(new Error('EIO: input/output error'), { code: 'EIO' })
+        vi.mocked(readFile).mockImplementation((path, options) => {
+            return String(path) === failedCanonical ? Promise.reject(error) : fs.readFile(path, options)
+        })
+        vi.mocked(open).mockImplementation((path, flags, mode) => {
+            return String(path) === failedCanonical ? Promise.reject(error) : fs.open(path, flags, mode)
+        })
+        vi.stubEnv('HAPI_READ_ROOTS', [readRoot, laterRoot].join(delimiter))
+        expect(await read('notes.md', maxBytes)).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+        await rm(join(laterRoot, 'notes.md'))
+        expect(await read('notes.md', maxBytes)).toMatchObject({ success: false, error: expect.stringContaining('EIO') })
+    })
+
     it.each([undefined, 1024])('skips an escaped symlink but preserves denial without a later match with maxBytes=%s', async maxBytes => {
         const outsideRoot = join(fixtureDir, 'outside')
         await mkdir(outsideRoot)

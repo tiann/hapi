@@ -35,6 +35,28 @@ interface WriteFileResponse {
 }
 
 const OPTIONAL_ROOT_PROBE_BUDGET_MS = 10_000
+const pendingOptionalOperations = new Map<string, { pending: Promise<unknown>; signal: AbortSignal }>()
+
+function optionalOperation<T>(root: string, probe: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    const active = pendingOptionalOperations.get(root)
+    if (active) {
+        if (active.signal.aborted) {
+            return Promise.reject(Object.assign(new Error('Optional read root has pending I/O (ETIMEDOUT)'), { code: 'ETIMEDOUT' }))
+        }
+        return active.pending.catch(() => {}).then(() => {
+            signal.throwIfAborted()
+            return optionalOperation(root, probe, signal)
+        })
+    }
+    const pending = Promise.resolve().then(probe)
+    const operation = { pending, signal }
+    pendingOptionalOperations.set(root, operation)
+    const release = () => {
+        if (pendingOptionalOperations.get(root) === operation) pendingOptionalOperations.delete(root)
+    }
+    void pending.then(release, release)
+    return pending
+}
 
 async function readFileFromRoots(path: string, workingDirectory: string, extraRoots: string[], maxBytes?: number): Promise<ReadFileResponse> {
     const cwd = resolve(workingDirectory)
@@ -49,16 +71,21 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
     async function resolveRoot(root: typeof roots[number]): Promise<string | null> {
         if (root.realPath !== undefined) return root.realPath
         let timeout: ReturnType<typeof setTimeout> | undefined
+        const controller = new AbortController()
         try {
             // Divide the request budget equally so a stalled root leaves time
             // for later roots without changing their lookup order.
             root.realPath = await Promise.race([
-                (async () => {
+                optionalOperation(root.path, async () => {
                     const canonical = await realpath(root.path)
+                    controller.signal.throwIfAborted()
                     return (await stat(canonical)).isDirectory() ? canonical : null
-                })(),
+                }, controller.signal),
                 new Promise<null>(resolve => {
-                    timeout = setTimeout(() => resolve(null), OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1))
+                    timeout = setTimeout(() => {
+                        controller.abort()
+                        resolve(null)
+                    }, OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1))
                 })
             ])
         } catch {
@@ -79,19 +106,20 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         const candidate = resolve(root.path, path)
         if (attempted.includes(candidate)) continue
         attempted.push(candidate)
-        let lexicalRootAllowed = false
+        let grantingRoot: typeof roots[number] | undefined
         for (const allowedRoot of roots) {
             if (validatePath(candidate, allowedRoot.path).valid && await resolveRoot(allowedRoot)) {
-                lexicalRootAllowed = true
+                grantingRoot = allowedRoot
                 break
             }
         }
-        if (!lexicalRootAllowed) {
+        if (!grantingRoot) {
             throw fail('Access denied: path is outside the allowed read roots')
         }
         // Root authorization has its own probe budgets. Charge only this
         // candidate's filesystem operations against its remaining time.
-        let remainingCandidateMs = root === roots[0] ? undefined : OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
+        let remainingCandidateMs = grantingRoot === roots[0] ? undefined : OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
+        const candidateController = new AbortController()
         async function probeCandidate<T>(probe: () => Promise<T>): Promise<T> {
             if (remainingCandidateMs === undefined) return probe()
             const timeoutError = () => Object.assign(new Error('Optional read candidate timed out (ETIMEDOUT)'), { code: 'ETIMEDOUT' })
@@ -100,8 +128,13 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             let timer: ReturnType<typeof setTimeout> | undefined
             try {
                 return await Promise.race([
-                    probe(),
-                    new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(timeoutError()), remainingCandidateMs) })
+                    optionalOperation(grantingRoot!.path, probe, candidateController.signal),
+                    new Promise<never>((_resolve, reject) => {
+                        timer = setTimeout(() => {
+                            candidateController.abort()
+                            reject(timeoutError())
+                        }, remainingCandidateMs)
+                    })
                 ])
             } finally {
                 remainingCandidateMs -= Date.now() - started
@@ -123,6 +156,10 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 // case-sensitive directories on Windows.
                 if (canonicalRoot && (realPath === canonicalRoot || realPath.startsWith(canonicalRoot.endsWith(sep) ? canonicalRoot : canonicalRoot + sep))) {
                     canonicalRootAllowed = true
+                    if (allowedRoot !== roots[0]) {
+                        grantingRoot = allowedRoot
+                        remainingCandidateMs ??= OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
+                    }
                     break
                 }
             }
@@ -137,7 +174,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             }
             const buffer = maxBytes === undefined
                 ? await probeCandidate(() => readFile(realPath))
-                : await probeCandidate(() => readBoundedRegularFile(realPath, maxBytes))
+                : await probeCandidate(() => readBoundedRegularFile(realPath, maxBytes, candidateController.signal))
             const finalStats = maxBytes === undefined ? stats : await probeCandidate(() => stat(realPath))
             return {
                 success: true,
@@ -148,7 +185,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code
             if (code === 'ENOENT' || code === 'ENOTDIR') continue
-            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT') {
+            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT' || (code === 'EIO' && grantingRoot !== roots[0])) {
                 lookupError ??= getErrorMessage(error, 'Failed to read file')
                 continue
             }
