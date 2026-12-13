@@ -39,8 +39,8 @@ describe('AcpSdkBackend form elicitation', () => {
             sessionId: 'session-1',
             // The call's lifetime id, so the card shows on that call.
             toolCallId: expect.stringMatching(/^call-1#[0-9a-f-]{36}$/),
-            // The first question of a call uses the call's id.
-            requestId: expect.stringMatching(/^call-1#[0-9a-f-]{36}$/),
+            // The first question's request id is the lifetime id made URL-safe (no `#`).
+            requestId: expect.stringMatching(/^call-1_[0-9a-f-]{36}$/),
             message: 'Questions',
             requestedSchema: formParams.requestedSchema
         });
