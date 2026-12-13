@@ -107,8 +107,11 @@ export type ReceiptSignal = 'look' | 'turn-end' | 'final'
 
 type ReceiptTimerKind = 'look' | 'retry'
 
-/** What a child's turn ended on, and the transcript row the reply was read from. */
-type HeldTurnEnd = { outcome: SessionReceiptOutcome | null; replyId: string | null }
+/**
+ * What a child's turn ended on, and the transcript row the reply was read from. `sawLaterPrompt`: the child
+ * has taken a newer prompt since, so this turn end is not the task's.
+ */
+type HeldTurnEnd = { outcome: SessionReceiptOutcome | null; replyId: string | null; sawLaterPrompt?: boolean }
 
 /**
  * What the child did with the message a receipt answers. Null while the
@@ -132,7 +135,7 @@ export function computeSessionReceiptOutcome(
 function findSessionReceiptReply(
     store: Pick<Store, 'messages'>,
     input: { childSessionId: string; taskLocalId: string; childActive: boolean }
-): { outcome: SessionReceiptOutcome | null; replyId: string | null } {
+): { outcome: SessionReceiptOutcome | null; replyId: string | null; sawLaterPrompt?: boolean } {
     const { childSessionId, taskLocalId } = input
     const lookup = store.messages.lookupQueuedMessage(childSessionId, taskLocalId)
     if (lookup.status === 'absent') return { outcome: { type: 'canceled' }, replyId: null }
@@ -185,7 +188,7 @@ function findSessionReceiptReply(
         const last = page[page.length - 1]!
         cursor = { at: last.invokedAt ?? last.createdAt, seq: last.seq }
     }
-    if (reply !== null && reply.trim().length > 0) return { outcome: { type: 'replied', text: reply }, replyId }
+    if (reply !== null && reply.trim().length > 0) return { outcome: { type: 'replied', text: reply }, replyId, sawLaterPrompt }
     return {
         outcome: input.childActive ? { type: 'no-reply' } : { type: 'died', reason: 'it stopped before replying' },
         replyId: null
@@ -465,11 +468,14 @@ export class SessionReceiptService {
         // (sending now, or waiting to retry): handled once that is out (#2930).
         for (const receiptId of this.watched.get(sessionId) ?? []) {
             const receipt = this.store.sessionReceipts.get(receiptId)
-            if (receipt && (receipt.outcome || this.inFlight.has(receiptId))) this.heldTurnEnds.set(receiptId, this.replyNow(receipt))
+            const turnEnd = receipt && (receipt.outcome || this.inFlight.has(receiptId)) ? this.replyNow(receipt) : null
+            if (turnEnd && !turnEnd.sawLaterPrompt) this.heldTurnEnds.set(receiptId, turnEnd)
         }
         if (this.watched.has(sessionId)) this.settleFromTranscript(sessionId)
         for (const receipt of this.store.sessionReceipts.listDeliveredForChild(sessionId, since)) {
             const turnEnd = this.replyNow(receipt)
+            // A turn end after a newer prompt is that prompt's: what came before it may be unfinished.
+            if (turnEnd.sawLaterPrompt) continue
             if (this.inFlight.has(`follow-up:${receipt.id}`)) this.heldTurnEnds.set(receipt.id, turnEnd)
             else void this.followUp(receipt, turnEnd)
         }
@@ -703,6 +709,7 @@ export class SessionReceiptService {
         // A previous attempt may have persisted the message and then failed before recording it: the message is the record.
         if (this.store.messages.lookupQueuedMessage(receipt.parentSessionId, buildSessionReceiptMessageLocalId(receiptId)).status !== 'absent') {
             this.store.sessionReceipts.settleDelivered(receiptId, now)
+            this.releaseHeldTurnEnd(receiptId)
             this.untrack(receiptId)
             return
         }

@@ -737,17 +737,14 @@ describe('SessionReceiptService: what the child reports itself', () => {
         expect(h.wakes).toEqual([])
         h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
 
-        // Once someone sends the worker a new prompt, its later turns answer that, not this task. (The note
-        // held back while the parent was down still goes out with this turn end.)
+        // Once someone sends the worker a new prompt, its later turn ends are that prompt's: nothing more for
+        // this task, not even text from before the prompt, which may be from a turn that never finished.
         h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'next task' } }, 'task-2', null, 950)
         h.store.messages.markMessagesInvoked('worker', ['task-2'], 950)
         h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Next task done.' } }, undefined, null, 960)
         h.service.onTurnEndMarker('worker')
-        h.service.onTurnEndMarker('worker')
         await settle()
-        expect(h.sent).toHaveLength(3)
-        expect(h.sent[2].text).toContain('One more note.')
-        expect(h.sent[2].text).not.toContain('Next task done.')
+        expect(h.sent).toHaveLength(2)
     })
 
     it('a follow-up stops at a later prompt with no text, and a reply that comes back to an earlier one still goes out', async () => {
@@ -817,6 +814,36 @@ describe('SessionReceiptService: what the child reports itself', () => {
 
         online = true
         h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+        h.fire()
+        await settle()
+        await settle()
+        expect(h.sent.map((m) => m.text.includes('Final.') ? 'Final.' : 'Interim.')).toEqual(['Interim.', 'Final.'])
+    })
+
+    it('a held turn end survives the first receipt being found already sent on its retry', async () => {
+        let finishWake: (ok: boolean) => void = () => {}
+        const h = makeHarness({ wake: () => new Promise<boolean>((resolve) => { finishWake = resolve }) })
+        session(h, 'home', { active: false })
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+
+        // The first receipt is stored, then its send reports a failure: the retry finds it already there.
+        const deps = (h.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+        const send = deps.sendMessage
+        deps.sendMessage = async (...args: unknown[]) => {
+            deps.sendMessage = send
+            await send(...args)
+            throw new Error('ack lost')
+        }
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+        finishWake(true)
+        await settle()
         h.fire()
         await settle()
         await settle()
