@@ -465,6 +465,7 @@ export async function runPi(opts: {
         reject: (error: Error) => void;
     };
     let activeAbortGuard: ActiveAbortGuard | null = null;
+    let readyPending = false;
 
     const maybeResolveAbortGuard = (): void => {
         const guard = activeAbortGuard;
@@ -553,7 +554,18 @@ export async function runPi(opts: {
             && piSession.piIsStreaming;
         if (!canInterrupt && (piSession.piIsStreaming || promptCommandInFlight)) return;
         const dequeued = promptQueue.dequeue();
-        if (!dequeued) return;
+        if (!dequeued) {
+            // Idle with nothing queued: tell the hub the turn is over (push
+            // notification, title suggestion), as other agents' launchers do.
+            // ponytail: one ready per idle pump after a prompt; an autonomous
+            // Pi lifecycle or an abort can make it early or late. Peer replies
+            // do not depend on it (the hub watches `thinking` for those).
+            if (readyPending) {
+                readyPending = false;
+                piSession.sendSessionEvent({ type: 'ready' });
+            }
+            return;
+        }
         if (isPiSpecialQueued(dequeued)) {
             // Slash commands share the prompt FIFO so dispatch order matches
             // arrival order; execute out-of-band while the pump stays blocked.
@@ -597,6 +609,7 @@ export async function runPi(opts: {
             return;
         }
         setPromptCommandInFlight(true);
+        readyPending = true;
         activePromptLocalId = dequeued.localId;
         agentLifecycleStarted = false;
         const promptId = randomUUID();

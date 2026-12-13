@@ -499,6 +499,39 @@ describe('Pi abort queue boundary', () => {
         await running;
     });
 
+    it('posts ready once, when the last queued prompt has settled', async () => {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
+        await completeHistoryInitialization();
+        const readyCalls = () => harness.session.sendSessionEvent.mock.calls.filter(([event]) => event?.type === 'ready').length;
+        expect(readyCalls()).toBe(0);
+
+        const userMessage = (text: string) => ({ role: 'user', content: { type: 'text', text } });
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: ReturnType<typeof userMessage>, localId: string) => void;
+        onUserMessage(userMessage('first'), 'first-id');
+        onUserMessage(userMessage('second'), 'second-id');
+        let entriesSeen = 2;
+        for (const text of ['first', 'second']) {
+            await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: text })));
+            const prompt = harness.sent.find((item) => (item as { message?: string }).message === text) as { id: string };
+            harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: true });
+            harness.onEvent!({ type: 'agent_start' });
+            harness.onEvent!({ type: 'agent_settled' });
+            entriesSeen += 1;
+            await replyToHistoryCommand('get_entries', entriesSeen, { entries: [], leafId: null });
+            if (text === 'first') {
+                await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'second' })));
+                expect(readyCalls()).toBe(0);
+            }
+        }
+        await vi.waitFor(() => expect(readyCalls()).toBe(1));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+        expect(readyCalls()).toBe(1);
+    });
+
     it('does not pump the next prompt when cleanup rejects a pending settlement sync', async () => {
         const running = runPi({ workingDirectory: '/work' });
         await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
