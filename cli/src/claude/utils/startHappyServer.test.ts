@@ -1561,7 +1561,8 @@ describe('startHappyServer bridge authorization & auth', () => {
         expect(mockUpsertSessionExternalRef).not.toHaveBeenCalled()
     })
 
-    it('aborts link_pr and display_image preflight before publishing when cancelled', async () => {
+    it.each(['client', 'launcher'])('aborts link_pr and display_image preflight on %s cancellation', async (source) => {
+        let launcher = new AbortController()
         let releaseAwareness!: (enabled: boolean) => void
         let releaseMediaRead!: (bytes: Buffer) => void
         const signals: AbortSignal[] = []
@@ -1576,6 +1577,7 @@ describe('startHappyServer bridge authorization & auth', () => {
         const registerSpy = vi.spyOn(generatedImages, 'registerGeneratedImage')
 
         const server = await startHappyServer(makeSessionClient(), {
+            captureToolCallScope: () => ({ signal: launcher.signal }),
             syncLinkPrOnRequest: false,
             authorizeToolCall: (_name, _args, context) => {
                 if (context.signal) signals.push(context.signal)
@@ -1596,12 +1598,14 @@ describe('startHappyServer bridge authorization & auth', () => {
             { signal: ac1.signal }
         ).catch((error: unknown) => error)
         await vi.waitFor(() => expect(releaseAwareness).toBeDefined())
-        ac1.abort()
+        if (source === 'launcher') launcher.abort()
+        else ac1.abort()
         await vi.waitFor(() => expect(signals[0]?.aborted).toBe(true))
         releaseAwareness(true)
         await linkPromise
         expect(mockUpsertSessionExternalRef).not.toHaveBeenCalled()
 
+        launcher = new AbortController()
         const ac2 = new AbortController()
         const mediaPromise = client.callTool(
             { name: 'display_image', arguments: { path: '/tmp/chart.png' } },
@@ -1609,7 +1613,8 @@ describe('startHappyServer bridge authorization & auth', () => {
             { signal: ac2.signal }
         ).catch((error: unknown) => error)
         await vi.waitFor(() => expect(releaseMediaRead).toBeDefined())
-        ac2.abort()
+        if (source === 'launcher') launcher.abort()
+        else ac2.abort()
         await vi.waitFor(() => expect(signals[1]?.aborted).toBe(true))
         // Minimal PNG header
         releaseMediaRead(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))

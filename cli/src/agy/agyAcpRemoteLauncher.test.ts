@@ -213,6 +213,7 @@ class FakeAgyBackend {
     onCancel: (() => void) | null = null;
     readonly steerPrompts: PromptContent[][] = [];
     steerDispatchError: Error | null = null;
+    steerDispatchGate?: Promise<void>;
     steerStartError: Error | null = null;
     steerCompletions: Array<{
         resolve: (stopReason: string | null) => void;
@@ -239,7 +240,7 @@ class FakeAgyBackend {
         const answered = new Promise<void>((res) => { answer = res; });
         void completed.then(answer, answer);
         this.steerCompletions.push({ resolve, reject, answer, onUsage: options?.onUsage });
-        const dispatched = this.steerDispatchError ? Promise.reject(this.steerDispatchError) : Promise.resolve();
+        const dispatched = this.steerDispatchError ? Promise.reject(this.steerDispatchError) : this.steerDispatchGate ?? Promise.resolve();
         void dispatched.catch(() => {});
         return { dispatched, answered, completed };
     }
@@ -3627,7 +3628,7 @@ describe('AgyAcpRemoteLauncher bridge authorization gate', () => {
         args: Record<string, unknown>,
         context: { signal?: AbortSignal; onSettled?: (cleanup: () => void) => void }
     ) => Promise<{ approved: boolean; reason?: string }>;
-    type BridgeScopeFn = () => { isCurrent?: () => boolean };
+    type BridgeScopeFn = () => { isCurrent?: () => boolean; signal: AbortSignal };
 
     beforeEach(() => {
         mcpBridgeHarness.calls.length = 0;
@@ -3692,6 +3693,34 @@ describe('AgyAcpRemoteLauncher bridge authorization gate', () => {
             queue.close();
             await run;
         }
+    });
+
+    it('opens the foreground window only after a late steer dispatches', async () => {
+        const { session, queue, client } = makeSession();
+        const mode = { permissionMode: 'always-proceed' } as const;
+        session.setPermissionMode(mode.permissionMode);
+        const backend = new FakeAgyBackend();
+        backend.postResponseDrainMs = 300;
+        let dispatch!: () => void;
+        backend.steerDispatchGate = new Promise<void>((resolve) => { dispatch = resolve; });
+        queue.push('first', mode, 'first');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        await vi.waitFor(() => expect(backend.promptInFlight).toBe(false));
+        queue.push('late', mode, 'late');
+        const steering = client.rpcHandlerManager.handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'late' });
+        await vi.waitFor(() => expect(backend.steerPrompts).toHaveLength(1));
+        const inspect = () => latestBridgeAuthorizer()('inspect_peer', { sessionIdPrefix: 'peer' }, {});
+        const pending = inspect();
+        const requestId = await waitForPendingBridgeRequest(client, 'inspect_peer');
+        await answerPermission(client, requestId, 'approved');
+        await expect(pending).resolves.toEqual({ approved: true });
+        dispatch();
+        await expect(steering).resolves.toEqual({ steered: true });
+        await expect(inspect()).resolves.toEqual({ approved: true });
+        backend.steerCompletions[0]!.resolve('end_turn');
+        queue.close();
+        await run;
     });
 
     it('auto-approves sensitive tools only in confirmed always-proceed foreground turns and honors downgrades', async () => {
@@ -3854,7 +3883,10 @@ describe('AgyAcpRemoteLauncher bridge authorization gate', () => {
         const pendingSensitive = authorize('ping_peer', { sessionIdPrefix: 'p', message: 'x' }, {});
         await waitForPendingBridgeRequest(client, 'ping_peer');
 
+        const inProgress = latestScopeCapturer()();
         await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
+        expect(inProgress.signal.aborted).toBe(true);
+        expect(latestScopeCapturer()().signal.aborted).toBe(false);
         await expect(pendingSensitive).resolves.toMatchObject({ approved: false });
         await expect(authorize('session_waiting', { action: 'enter', reason: 'late' }, {})).resolves.toEqual({
             approved: false,

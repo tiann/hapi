@@ -110,6 +110,7 @@ export type HapiMcpToolApprovalResult =
     | { approved: false; reason?: string };
 
 export type HapiMcpToolCallScope = {
+    signal?: AbortSignal;
     isCurrent?: () => boolean;
 };
 
@@ -239,7 +240,7 @@ function createHapiMcpServer(
         return async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
             const request = requestScopeStorage?.getStore();
             const signal = AbortSignal.any(
-                [serverAbortSignal, extra?.signal, request?.disconnect]
+                [serverAbortSignal, extra?.signal, request?.disconnect, request?.scope?.signal]
                     .filter((source): source is AbortSignal => source !== undefined)
             );
             const isSuperseded = () => request?.scope?.isCurrent?.() === false;

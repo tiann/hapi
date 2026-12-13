@@ -328,6 +328,7 @@ type AgyTurn = {
     mainAnswered: Promise<void>;
     answerMain: () => void;
     steerAnswers: Set<Promise<void>>;
+    dispatchedSteers: Set<Promise<void>>;
     // agy echoes the prompt first, and that echo may contain a steer's text.
     promptEcho: { text: string; echo: string; done: boolean };
     unechoedSteers: Array<{ text: string; echo: string; accept: () => void }>;
@@ -356,6 +357,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private acpMcpServers: McpServerStdio[] = [];
     private exposedHapiMcpTools: readonly HapiMcpToolName[] = getDefaultAgyHapiMcpTools();
     private bridgeEpoch = 0;
+    private bridgeStop = new AbortController();
     private activeBridgeCalls = 0;
     private wakeOnBridgeIdle: (() => void) | null = null;
     private readonly sessionApprovedBridgeTools = new Set<string>();
@@ -770,7 +772,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             skillLookup: { workingDirectory: this.session.path, flavor: 'agy' },
             captureToolCallScope: () => {
                 const epoch = this.bridgeEpoch;
-                return { isCurrent: () => epoch === this.bridgeEpoch };
+                return { isCurrent: () => epoch === this.bridgeEpoch, signal: this.bridgeStop.signal };
             },
             authorizeToolCall: (toolName, args, context) => this.authorizeHapiMcpTool(toolName, args, context)
         });
@@ -790,7 +792,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private activeForegroundTurn(): AgyTurn | null {
         const turn = this.turn;
         if (!turn || turn.internalWakeup || turn.aborted || turn.sentAt === null) return null;
-        return this.backend?.isPromptRequestInFlight() || turn.steerAnswers.size > 0 ? turn : null;
+        return this.backend?.isPromptRequestInFlight() || turn.dispatchedSteers.size > 0 ? turn : null;
     }
 
     private currentForegroundGrantScope(): string | null {
@@ -1532,6 +1534,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             mainAnswered,
             answerMain,
             steerAnswers: new Set(),
+            dispatchedSteers: new Set(),
             promptEcho: { text: normalizeEcho(message), echo: '', done: false },
             unechoedSteers: [],
             answeredSteers: [],
@@ -2008,6 +2011,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         turn.steerAnswers.add(steerAnswer);
         void steerAnswer.finally(() => {
             turn.steerAnswers.delete(steerAnswer);
+            turn.dispatchedSteers.delete(steerAnswer);
         });
         // agy echoes a steer (user_message_chunk) when it folds it into the
         // turn, which is the moment it belongs in the transcript; the request
@@ -2028,6 +2032,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
         try {
             await steer.dispatched;
+            if (turn.steerAnswers.has(steerAnswer)) turn.dispatchedSteers.add(steerAnswer);
         } catch (error) {
             if (isAcpIndeterminateError(error)) {
                 markIndeterminate();
@@ -2560,6 +2565,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const wakeupAbort = this.reactiveWakeupAbort;
         const hadPendingBridge = this.permissionHandler?.hasPendingBridgeApprovals() === true;
         this.bridgeEpoch++;
+        this.bridgeStop.abort();
+        this.bridgeStop = new AbortController();
         if (wakeupAbort) {
             this.reactiveWakeupAbort = null;
             wakeupAbort.abort();
