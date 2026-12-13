@@ -552,6 +552,112 @@ describe('AcpStdioTransport closed stdin writes', () => {
         expect(seen.map((error) => error.type)).toEqual([type]);
     });
 
+    test('keeps Chromium framework log lines off onStderrError', async () => {
+        // An agent CLI shipped inside an Electron app prints base-logging lines
+        // at every start (codesign checks, console messages). Their message
+        // part carries words the keyword rules classify — read as errors they
+        // landed in DSH conversations, one per child start.
+        const transport = await AcpStdioTransport.create({ command: 'agent' });
+        const seen: Array<{ type: string; message: string; raw: string }> = [];
+        transport.onStderrError((error) => seen.push(error));
+        const proc = (transport as unknown as { process: {
+            stderr: { on: ReturnType<typeof vi.fn> };
+        } }).process;
+        const handlers = (proc.stderr.on as ReturnType<typeof vi.fn>).mock.calls
+            .filter((call) => call[0] === 'data')
+            .map((call) => call[1] as (value: string) => void);
+
+        const codeSign = '[1205/133553.123456:ERROR:electron/shell/common/mac/codesign_util.cc(87)] ' +
+            'SecCodeCheckValidity: Error Domain=NSOSStatusErrorDomain Code=-67054 "(null)" (-67054)';
+        for (const handler of handlers) {
+            handler(`${codeSign}\n`);
+            // the same line arriving in pieces, without its newline yet
+            handler(codeSign.slice(0, 31));
+            handler(`${codeSign.slice(31)}\n`);
+            handler('[1205/133553.123456:INFO:CONSOLE(12)] "Failed to load resource: the server responded with a status of 404"\n');
+            handler('[1205/133553.123456:ERROR:auth.cc(3)] Authentication required\n');
+            // a real report from the agent, right after the noise
+            handler('Error: url is not supported for stdio\n');
+        }
+
+        expect(seen).toEqual([{
+            type: 'unknown',
+            message: 'Error: url is not supported for stdio',
+            raw: 'Error: url is not supported for stdio'
+        }]);
+    });
+
+    test('does not report a newline-free Chromium log line as an error', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'agent' });
+        const seen: Array<{ type: string }> = [];
+        transport.onStderrError((error) => seen.push(error));
+        const proc = (transport as unknown as { process: {
+            stderr: { on: ReturnType<typeof vi.fn> };
+        } }).process;
+        const handlers = (proc.stderr.on as ReturnType<typeof vi.fn>).mock.calls
+            .filter((call) => call[0] === 'data')
+            .map((call) => call[1] as (value: string) => void);
+
+        for (const handler of handlers) {
+            handler('[1205/133553.123456:ERROR:electron/shell/common/mac/codesign_util.cc(87)] ' +
+                'SecCodeCheckValidity: Error Domain=NSOSStatusErrorDomain Code=-67054 "(null)" (-67054)');
+        }
+
+        expect(seen).toEqual([]);
+    });
+
+    test('reports only the real error when noise and reports arrive in one chunk', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'agent' });
+        const seen: Array<{ type: string; message: string; raw: string }> = [];
+        transport.onStderrError((error) => seen.push(error));
+        const proc = (transport as unknown as { process: {
+            stderr: { on: ReturnType<typeof vi.fn> };
+        } }).process;
+        const handlers = (proc.stderr.on as ReturnType<typeof vi.fn>).mock.calls
+            .filter((call) => call[0] === 'data')
+            .map((call) => call[1] as (value: string) => void);
+
+        // framework noise, a real report, more noise — including one whose
+        // message alone would have read as an authentication failure.
+        for (const handler of handlers) {
+            handler('[72341:72343:1205/133553.123456:ERROR:electron/shell/common/mac/codesign_util.cc:149] ' +
+                'SecCodeCheckValidity: Error Domain=NSOSStatusErrorDomain Code=-67054 "(null)" (-67054)\n' +
+                'Error: url is not supported for stdio\n' +
+                '[1205/133553.123456:ERROR:network_service.cc:87] permission denied\n');
+        }
+
+        expect(seen).toEqual([{
+            type: 'unknown',
+            message: 'Error: url is not supported for stdio',
+            raw: 'Error: url is not supported for stdio'
+        }]);
+    });
+
+    test('drops a bare Error: line, and does not report it early while its message is still arriving', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'agent' });
+        const seen: Array<{ type: string; message: string; raw: string }> = [];
+        transport.onStderrError((error) => seen.push(error));
+        const proc = (transport as unknown as { process: {
+            stderr: { on: ReturnType<typeof vi.fn> };
+        } }).process;
+        const handlers = (proc.stderr.on as ReturnType<typeof vi.fn>).mock.calls
+            .filter((call) => call[0] === 'data')
+            .map((call) => call[1] as (value: string) => void);
+
+        for (const handler of handlers) handler('Error:\n');
+        expect(seen).toEqual([]);
+
+        // the same line cut after the word: nothing yet, the full line once
+        for (const handler of handlers) handler('Error:');
+        expect(seen).toEqual([]);
+        for (const handler of handlers) handler(' url is not supported for stdio\n');
+        expect(seen).toEqual([{
+            type: 'unknown',
+            message: 'Error: url is not supported for stdio',
+            raw: 'Error: url is not supported for stdio'
+        }]);
+    });
+
     test('reports a completed non-HTTP/2 cancellation record', async () => {
         const transport = await AcpStdioTransport.create({ command: 'agent' });
         const seen: Array<{ type: string; message: string; raw: string }> = [];

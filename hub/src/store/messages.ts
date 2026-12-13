@@ -1928,9 +1928,7 @@ export function mergeSessionMessages(
     const oldMaxSeq = getMaxSeq(db, fromSessionId)
     const newMaxSeq = getMaxSeq(db, toSessionId)
 
-    try {
-        db.exec('BEGIN')
-
+    return db.transaction(() => {
         if (newMaxSeq > 0 && oldMaxSeq > 0) {
             // Only `seq` moves. Nothing the notify ordering depends on is a
             // position any more, precisely because this renumbering makes
@@ -2008,12 +2006,8 @@ export function mergeSessionMessages(
             bumpMessageEpoch(db, toSessionId)
         }
 
-        db.exec('COMMIT')
         return { moved: result.changes, oldMaxSeq, newMaxSeq }
-    } catch (error) {
-        db.exec('ROLLBACK')
-        throw error
-    }
+    })()
 }
 
 /**

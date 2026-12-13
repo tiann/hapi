@@ -71,14 +71,14 @@ data class SessionMetadata(
     val zcodeSessionId: String? = null,
     val piSessionId: String? = null,
     /**
-     * `cursorMigrationState` (`MetadataSchema`, tiann/hapi#873) — drives the
-     * migration banner while a legacy stream-json Cursor store is transplanted
-     * to ACP: `'in_progress'` = banner spinner, `'ambiguous'` = migrator
-     * refused (manual review), absent = no migration in flight. The hub clears
-     * it in the same metadata write that flips `cursorSessionProtocol`, so the
-     * banner disappears in the same SSE patch that re-renders the chat as ACP.
-     * Nullable-with-default per the fork-extension precedent: older hubs never
-     * send it and unknown future values stay opaque strings.
+     * `metadata.codexRuntime` — an attached external Codex runtime. Only the
+     * binding is modeled: it is part of the Codex dedup identity
+     * ([NativeIdDedup]).
+     */
+    val codexRuntime: CodexRuntimeBinding? = null,
+    /**
+     * Hub-owned "translate my messages to English" toggle; written only via
+     * `PATCH /api/sessions/:id {translateInput}`. Absent ⇒ off.
      */
     val cursorMigrationState: String? = null,
     /**
@@ -231,4 +231,10 @@ data class ConversationHistoryCapabilities(
     val forkAtMessage: Boolean? = null,
     val rewindToMessage: Boolean? = null,
     val forkLatestCompleted: Boolean? = null,
+)
+
+/** `metadata.codexRuntime` subset: the binding id only. */
+@Serializable
+data class CodexRuntimeBinding(
+    val bindingId: String? = null,
 )

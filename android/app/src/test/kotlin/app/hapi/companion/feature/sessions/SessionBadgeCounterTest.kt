@@ -4,6 +4,8 @@ import app.hapi.data.store.LastSeenState
 import app.hapi.data.store.LastSeenStore
 import app.hapi.data.store.SessionListRefreshState
 import app.hapi.protocol.wire.SessionReadState
+import app.hapi.protocol.wire.NativeIdDedup
+import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 import kotlin.test.Test
@@ -41,6 +43,15 @@ class SessionBadgeCounterTest {
 
     private fun row(id: String, active: Boolean = false, agentId: String? = null, visible: Boolean = true) = SessionSummary(
         id = id, active = active, updatedAt = 10, contentRevision = 10, hasConversationContent = visible,
-        metadata = agentId?.let { SessionSummaryMetadata(path = "/workspace", flavor = "claude", agentSessionId = it) },
+        metadata = agentId?.let {
+            SessionSummaryMetadata(
+                path = "/workspace",
+                flavor = "claude",
+                agentSessionId = it,
+                nativeIdDedup = NativeIdDedup.resolve(
+                    SessionMetadata(path = "/workspace", host = "h", flavor = "claude", machineId = "m1").copy(claudeSessionId = it),
+                ),
+            )
+        },
     )
 }

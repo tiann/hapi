@@ -156,6 +156,7 @@ object SummaryPatching {
             flavor = metadata.flavor,
             worktree = metadata.worktree,
             agentSessionId = summaryAgentSessionId(metadata),
+            nativeIdDedup = NativeIdDedup.resolve(metadata),
             lifecycleState = metadata.lifecycleState,
             hapiMcpUrl = metadata.hapiMcpUrl,
             codexImportedAt = metadata.codexImportedAt,
@@ -329,6 +330,8 @@ object SummaryPatching {
             && current.summary?.text == next.summary?.text
             && current.flavor == next.flavor
             && current.agentSessionId == next.agentSessionId
+            // The list deduplicates by this identity; it can change while the shown id stays.
+            && current.nativeIdDedup == next.nativeIdDedup
             && current.lifecycleState == next.lifecycleState
             && current.conversationHistory == next.conversationHistory
             && current.worktree?.basePath == next.worktree?.basePath

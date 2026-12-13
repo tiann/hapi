@@ -2,6 +2,7 @@ package app.hapi.companion.feature.chat.composer
 
 import app.hapi.companion.feature.sessions.SessionListFilters
 import app.hapi.protocol.wire.FileSearchItem
+import app.hapi.protocol.wire.NativeIdDedup
 import app.hapi.protocol.wire.SessionSummary
 import java.text.BreakIterator
 import java.util.Locale
@@ -401,17 +402,15 @@ object Mentions {
     /**
      * Sidebar dedupe (`deduplicateSessionsByAgentId`), borrowed whole rather
      * than copied: the `@` list must pool the same rows the sidebar lists —
-     * one representative per dedup key (`flavor:agentSessionId`, with the
-     * machine in it for the flavors whose ids are local to one machine), plus
-     * the losing views that hold work the sidebar keeps too (a job still
-     * reporting on an unarchived session). The empty-stub gate below then
-     * decides which of those are mentionable at all.
+     * one representative per dedup key, plus the losing views that hold work
+     * the sidebar keeps too (a job still reporting on an unarchived session).
      */
     private fun deduplicateSessionsByAgentId(
         sessions: List<SessionSummary>,
         selectedSessionId: String?,
-        nowMs: Long = System.currentTimeMillis(),
-    ): List<SessionSummary> = SessionListFilters.deduplicateSessionsByAgentId(sessions, selectedSessionId, nowMs)
+        nowMs: Long,
+    ): List<SessionSummary> =
+        SessionListFilters.deduplicateSessionsByAgentId(sessions, selectedSessionId, nowMs)
 
     /** Searchable fields — web diverges by also matching worktree/machine labels. */
     private fun sessionSearchFields(session: SessionSummary): List<String> {

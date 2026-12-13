@@ -2,6 +2,7 @@ package app.hapi.companion.feature.sessions
 
 import app.hapi.data.store.LastSeenState
 import app.hapi.data.store.LastSeenStore
+import app.hapi.protocol.wire.NativeIdDedup
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 
@@ -41,34 +42,19 @@ object SessionListFilters {
     }
 
     /**
-     * Flavors whose `agentSessionId` is a name in *one machine's* local store
-     * (web `MACHINE_LOCAL_AGENT_FLAVORS`): the same id on two machines is two
-     * sessions, not one seen twice.
+     * Dedup key from the hub-resolved identity (`nativeIdDedup`), compared
+     * exactly as the hub compares it ([NativeIdDedup.key]). The flattened
+     * `agentSessionId` loses which field it came from, so it cannot tell
+     * whether a row is eligible; null when the row never collapses.
      */
-    val MACHINE_LOCAL_AGENT_FLAVORS: Set<String> = setOf("codex", "claude", "pi", "opencode")
-
-    /**
-     * Dedup identity: `flavor:agentSessionId`, or null when the session has no
-     * agent id. Scoped by flavor — `agentSessionId` is flattened from native
-     * ids and can retain a stale cross-flavor value
-     * (`codexSessionId ?? claudeSessionId ?? …`), and scoped by machine for the
-     * flavors whose ids are local to one machine ([MACHINE_LOCAL_AGENT_FLAVORS]):
-     * `codex:m-1:thread-1` is not `codex:m-2:thread-1`, because the hub keeps
-     * sessions recorded on different machines apart — hiding one behind the
-     * other would make an imported session look deleted (web, same key).
-     */
-    fun getSessionDedupKey(session: SessionSummary): String? {
-        val agentId = session.metadata?.agentSessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val flavor = session.metadata?.flavor?.takeIf { it.isNotEmpty() } ?: "unknown"
-        val machineId = session.metadata?.machineId
-            ?.takeIf { it.isNotEmpty() && flavor in MACHINE_LOCAL_AGENT_FLAVORS }
-        return if (machineId != null) "$flavor:$machineId:$agentId" else "$flavor:$agentId"
-    }
+    fun getSessionDedupKey(session: SessionSummary): String? =
+        NativeIdDedup.key(session.metadata?.nativeIdDedup)
 
     /**
      * Collapse rows that are multiple views of one agent session (resume
      * chains, reopen supersessions). The winner per dedup key: active session
-     * (it is the live connection) → selected one → explicit pin → recency.
+     * (it is the live connection) → selected one → explicit pin → recency,
+     * skipping members the sidebar would hide while a visible one remains.
      * Keyless sessions pass through untouched.
      *
      * Losing views are dropped — except the ones the operator could not reach
@@ -95,15 +81,29 @@ object SessionListFilters {
                 byAgentId.getOrPut(key) { mutableListOf() } += session
             }
         }
-        val result = passthrough
+        // A preferred inactive row the sidebar would hide as an empty stub must
+        // not hide a visible member of its group: the hub keeps both rows, and
+        // the list would otherwise show neither.
+        val result = mutableListOf<SessionSummary>()
         for (group in byAgentId.values) {
-            val ordered = group.sortedWith(winnerOrder(selectedSessionId))
-            result += ordered.first()
-            for (duplicate in ordered.drop(1)) {
-                if (keepsDuplicateRow(duplicate, nowMs)) result += duplicate
+            val sorted = group.sortedWith(winnerOrder(selectedSessionId))
+            val winner = sorted.firstOrNull { shouldShowSessionInSidebar(it, selectedSessionId) } ?: sorted.first()
+            result += winner
+            // The hub does not merge two live sessions, so no active member
+            // may disappear behind its group's preferred row.
+            for (duplicate in sorted) {
+                if (duplicate === winner) continue
+                // The hub does not merge two live sessions — except Codex,
+                // whose duplicates it does merge — and a losing view that
+                // still carries live work stays reachable.
+                val flavor = duplicate.metadata?.flavor
+                val liveSurvives = duplicate.active && flavor != "codex"
+                if (liveSurvives || keepsDuplicateRow(duplicate, nowMs)) {
+                    result += duplicate
+                }
             }
         }
-        return result
+        return passthrough + result
     }
 
     /** `hasRunningAttachedJob(duplicate) || (duplicate.active && flavor === 'claude')`, read live (see [deduplicateSessionsByAgentId]). */

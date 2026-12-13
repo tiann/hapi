@@ -42,7 +42,7 @@ function ReadAction({ session, className, onClose }: { session: ReadTarget; clas
     return (
         <>
             {unread && <button ref={actionRef} type="button" role="menuitem" className={className} onClick={markRead}>
-                <CheckIcon className="text-[var(--app-hint)]" />
+                <CheckIcon className="h-[18px] w-[18px] text-[var(--app-hint)]" />
                 {t('session.action.markRead')}
             </button>}
             {!manual && <button ref={actionRef} type="button" role="menuitem" className={className} onClick={markUnread}>
