@@ -3,6 +3,9 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { logger } from '@/ui/logger';
 import { convertAgentMessage } from '@/agent/messageConverter';
+import { resolveZcodeDaemonEndpoint } from '@/zcode/shared/attached';
+import { ZCodeDaemonClient } from '@/zcode/zcodeDaemonClient';
+import { ZcodeDaemonTransport } from '@/zcode/zcodeDaemonTransport';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
@@ -218,10 +221,27 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         if (this.shouldExit) return;
 
         const launch = resolveZcodeLaunch();
+        // Path-A attach mode (HAPI_ZCODE_ATTACH_DAEMON=1): ride the runtime
+        // daemon's WS /ws instead of spawning a private `zcode app-server` — a
+        // turn sent through this backend then runs in the same session engine
+        // the desktop window observes (live sync). loadSession/subscribeToSession
+        // flow through the adapter's session/resume + event-tail mappings.
+        // # shortcut: env-flag gate; wire session-metadata attach detection when
+        //   the ② local-identity host-mismatch bypass lands.
+        let daemonTransport: ZcodeDaemonTransport | undefined;
+        if (process.env.HAPI_ZCODE_ATTACH_DAEMON === '1') {
+            const endpoint = await resolveZcodeDaemonEndpoint();
+            daemonTransport = new ZcodeDaemonTransport({
+                client: new ZCodeDaemonClient({ url: endpoint.url, token: endpoint.token, channel: 'zcode-agent' }),
+                workspacePath: session.path,
+                runtimePolicy: 'start-if-needed',
+            });
+        }
         const backend = createZcodeBackend({
             command: launch.command,
             args: [...launch.args, 'app-server', '--surface', 'terminal'],
             spawnCwd: session.path,
+            ...(daemonTransport ? { transport: daemonTransport } : {}),
         });
         this.backend = backend;
 

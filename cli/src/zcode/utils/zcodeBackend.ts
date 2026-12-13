@@ -12,6 +12,7 @@ import type {
     PromptContent,
 } from '@/agent/types'
 import { ZCodeTransport, ZCodeRpcError } from '../zcodeTransport'
+import type { ZCodeBackendTransport } from '../zcodeDaemonTransport'
 import { convertZCodeEvent } from '../zcodeEventConverter'
 import {
     convertZCodePermissionRequest,
@@ -55,6 +56,13 @@ export interface ZCodeSdkBackendOptions {
     env?: Record<string, string>
     spawnCwd?: string
     replyLanguage?: string
+    /**
+     * Path-A attach: an already-built transport (e.g. `ZcodeDaemonTransport` riding
+     * the runtime daemon WS `/ws`). When set, the backend uses it instead of
+     * spawning `zcode app-server` over stdio. `command`/`args`/`spawnCwd` are then
+     * ignored.
+     */
+    transport?: ZCodeBackendTransport
 }
 
 /**
@@ -70,7 +78,7 @@ export interface ZCodeSdkBackendOptions {
  *    terminal `turn_complete` message)
  */
 export class ZCodeSdkBackend implements AgentBackend {
-    private readonly transport: ZCodeTransport
+    private readonly transport: ZCodeBackendTransport
     private readonly options: ZCodeSdkBackendOptions
     private permissionHandler: ((request: PermissionRequest) => void) | null = null
     private readonly pendingPermissions = new Map<string, ZCodePermissionContext>()
@@ -113,7 +121,7 @@ export class ZCodeSdkBackend implements AgentBackend {
 
     constructor(options: ZCodeSdkBackendOptions) {
         this.options = options
-        this.transport = new ZCodeTransport({
+        this.transport = options.transport ?? new ZCodeTransport({
             command: options.command,
             args: options.args ?? ['app-server', '--surface', 'terminal'],
             cwd: options.spawnCwd ?? process.cwd(),
@@ -137,7 +145,7 @@ export class ZCodeSdkBackend implements AgentBackend {
             this.turnDone?.resolve()
         })
 
-        this.transport.start()
+        await this.transport.start()
     }
 
     // -------------------------------------------------------------------------

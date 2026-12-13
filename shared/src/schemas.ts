@@ -246,6 +246,13 @@ export const MetadataSchema = z.object({
         bindingId: z.string().uuid(),
         state: z.enum(['attached', 'detached', 'unavailable', 'history-changed'])
     }).optional(),
+    // Path-A bridge to the runtime daemon's live session engine (codexRuntime analogue).
+    zcodeRuntime: z.object({
+        kind: z.literal('attached'),
+        bindingId: z.string().uuid(),
+        nativeSessionId: z.string(),
+        state: z.enum(['attached', 'detached', 'unavailable'])
+    }).optional(),
     // 原始 Codex thread id。导入 Codex 历史后，HAPI 会 fork 出自己的续写 thread；
     // codexSessionId 保存 fork 后的 thread，codexSourceSessionId 保留来源 thread 便于同步/展示。
     codexSourceSessionId: z.string().optional(),
