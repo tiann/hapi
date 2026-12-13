@@ -597,6 +597,15 @@ describe('SessionList dissolve group', () => {
         expect(within(screen.getByRole('dialog')).getByText(/Archive the 3 running sessions/)).toBeInTheDocument()
     })
 
+    it('offers no dissolve on a running leader whose members are all archived', () => {
+        const [leader, ...members] = groupSessions()
+        renderWithApi([leader!, ...members.map(archived)], async () => {})
+
+        openLeaderMenu()
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+    })
+
     it('offers nothing to dissolve once the whole group is archived', () => {
         const archivedGroup = groupSessions().map(session => ({
             ...session,

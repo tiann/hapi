@@ -25,7 +25,7 @@ import { LinkPrDialog } from '@/components/LinkPrDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
-import { ProjectGroupRow } from '@/components/ProjectGroupRow'
+import { isArchivable, ProjectGroupRow } from '@/components/ProjectGroupRow'
 import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, PinOffIcon } from '@/components/icons'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
@@ -2294,8 +2294,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     }
     const sessionName = getSessionTitle(s)
     // Read only while the menu is open: it consults the unconfirmed-archive store.
-    const canDissolveGroup = menuOpen && api && groupMembers && groupMembers.length > 0
-        ? getGroupDissolveTargets(s, groupMembers, api.getReadStateScope?.() ?? null).live.length > 0
+    // A running leader whose members are all archived is just Archive, so it
+    // only counts when it is owed a retry (it reads archived but is unconfirmed).
+    const dissolveTargets = menuOpen && api && groupMembers && groupMembers.length > 0
+        ? getGroupDissolveTargets(s, groupMembers, api.getReadStateScope?.() ?? null)
+        : null
+    const canDissolveGroup = dissolveTargets
+        ? dissolveTargets.members.length > 0 || (dissolveTargets.leader.length > 0 && !isArchivable(s))
         : false
     const primaryPrRef = getPrimaryGithubPrRef(s.metadata?.externalRefs)
     const linkedPr = useMemo(() => {
