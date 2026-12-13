@@ -210,14 +210,46 @@ export function useAuth(
             authAbortRef.current = controller
             let timedOut = false
             const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AUTH_REQUEST_TIMEOUT_MS)
-            const startIdentity = currentSource.type === 'cloudflareAccess' ? readLastIdentityKey(baseUrl) : undefined
-            const startRevision = currentSource.type === 'cloudflareAccess' ? readLastIdentityRevision(baseUrl) : undefined
+            let startIdentity = currentSource.type === 'cloudflareAccess' ? readLastIdentityKey(baseUrl) : undefined
+            let startRevision = currentSource.type === 'cloudflareAccess' ? readLastIdentityRevision(baseUrl) : undefined
             try {
                 const client = new ApiClient('', { baseUrl })
-                const auth = await authenticateWith(client, currentSource, controller.signal)
+                let auth = await authenticateWith(client, currentSource, controller.signal)
                 if (controller.signal.aborted) throw controller.signal.reason
                 if (authEpochRef.current !== epoch) {
                     return null
+                }
+                if (currentSource.type === 'cloudflareAccess') {
+                    // If another tab validated a different identity while this
+                    // exchange was in flight, revalidate against the current
+                    // Access cookie so a delayed response cannot restore an
+                    // older push audience.
+                    for (let attempt = 0; attempt < 2; attempt += 1) {
+                        const nextIdentity = decodeJwtIdentityKey(auth.token)
+                        const currentShared = readLastIdentityKey(baseUrl)
+                        const currentRev = readLastIdentityRevision(baseUrl)
+                        const sharedMoved = currentShared !== startIdentity || currentRev !== startRevision
+                        if (nextIdentity === null || !sharedMoved || currentShared === nextIdentity) {
+                            break
+                        }
+                        startIdentity = currentShared
+                        startRevision = currentRev
+                        auth = await authenticateWith(client, currentSource, controller.signal)
+                        if (controller.signal.aborted) throw controller.signal.reason
+                        if (authEpochRef.current !== epoch) {
+                            return null
+                        }
+                    }
+                    const finalIdentity = decodeJwtIdentityKey(auth.token)
+                    const finalShared = readLastIdentityKey(baseUrl)
+                    const finalRev = readLastIdentityRevision(baseUrl)
+                    if (
+                        finalIdentity !== null
+                        && (finalShared !== startIdentity || finalRev !== startRevision)
+                        && finalShared !== finalIdentity
+                    ) {
+                        return null
+                    }
                 }
                 transientFailureCountRef.current = 0
                 nextTransientRetryAtRef.current = 0

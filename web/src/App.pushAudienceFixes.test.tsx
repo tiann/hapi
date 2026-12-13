@@ -342,4 +342,48 @@ describe('App — push audience clearing only on proven identity change', () => 
         await waitFor(() => expect(pushAudienceMocks.post.mock.calls.some(([aud]) => aud === null)).toBe(true))
         expect(readLastIdentityKey(window.location.origin)).toBeNull()
     })
+
+    it('revalidates a delayed Access exchange instead of overwriting a newer tab audience', async () => {
+        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const aliceJwt = fakeJwt('alice')
+        const encode = (value: unknown) => btoa(JSON.stringify(value))
+            .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        const bobJwt = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+            uid: 1, ns: 'work', authMethod: 'cloudflareAccess',
+            cfAccessSub: 'bob', cfAccessEmail: 'bob@example.com',
+            exp: Math.floor(Date.now() / 1000) + 3600
+        })}.signature`
+        const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob', 'bob@example.com', '1'])
+
+        let finishFirstExchange!: (res: Response) => void
+        const firstExchange = new Promise<Response>((resolve) => { finishFirstExchange = resolve })
+        let cfExchangeCalls = 0
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                cfExchangeCalls += 1
+                if (cfExchangeCalls === 1) return firstExchange
+                return jsonResponse({ token: bobJwt, user: { id: 1, firstName: 'Bob' } })
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await waitFor(() => expect(cfExchangeCalls).toBe(1))
+
+        // Another tab signs in as Bob while this tab's Alice exchange is still in flight.
+        writeLastIdentityKey(window.location.origin, bobMarker)
+
+        // The delayed Alice response finally arrives; the tab must revalidate instead of publishing Alice.
+        await act(async () => {
+            finishFirstExchange(jsonResponse({ token: aliceJwt, user: { id: 1, firstName: 'Alice' } }))
+            await firstExchange
+        })
+
+        await waitFor(() => expect(cfExchangeCalls).toBe(2))
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'work', sub: 'bob' }, expect.anything()))
+        expect(pushAudienceMocks.post).not.toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything())
+        expect(readLastIdentityKey(window.location.origin)).toBe(bobMarker)
+    })
 })
