@@ -42,6 +42,7 @@ import { readSharedCursorModelsCache } from '@/modules/common/cursorModelsShared
 import type { AcpSdkBackend } from '@/agent/backends/acp';
 import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
+import { watchGrokSelfTurns } from '@/agent/backends/acp/grokSelfTurns';
 import { createAcpSessionTitleSync, registerAcpSessionTitleSync } from '@/agent/acpSessionTitle';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import {
@@ -394,6 +395,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             (message) => this.handleAgentMessage(message),
             () => this.handleCreatePlanAccepted()
         );
+        this.wireGrokSelfTurns(backend);
         this.extensionAdapter = extensionAdapter;
 
         this.permissionAdapter = new PermissionAdapter(
@@ -457,6 +459,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             (message) => this.handleAgentMessage(message),
                             () => this.handleCreatePlanAccepted()
                         );
+                        this.wireGrokSelfTurns(backend);
                         this.permissionAdapter = new PermissionAdapter(
                             session.client,
                             backend,
@@ -520,6 +523,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             (message) => this.handleAgentMessage(message),
                             () => this.handleCreatePlanAccepted()
                         );
+                        this.wireGrokSelfTurns(backend);
                         this.permissionAdapter = new PermissionAdapter(
                             session.client,
                             backend,
@@ -1657,6 +1661,34 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
+    /**
+     * Grok Build (the engine behind this flavor) starts turns by itself when a
+     * background task finishes (#2930). Show that work, and mark its end like
+     * any other turn so a peer waiting on the reply hears it. Speech after a
+     * done close stays silenced (#2267), and so does its turn end.
+     */
+    private wireGrokSelfTurns(backend: AcpSdkBackend): void {
+        const session = this.session;
+        watchGrokSelfTurns(backend, {
+            promptInFlight: () => this.promptInFlight,
+            onStart: () => {
+                if (shouldSuppressPostCloseHarnessThinking(this.postCloseHarnessGate, {
+                    softSteerOutstanding: this.softSteerOutstanding(),
+                    thinking: true
+                })) return;
+                session.onThinkingChange(true);
+            },
+            onEnd: async () => {
+                await backend.flushPendingMessageBuffers();
+                if (this.promptInFlight || this.backend !== backend) return;
+                session.onThinkingChange(false);
+                if (!this.postCloseHarnessGate.closedWithDone && !this.turnHasModelError && session.queue.size() === 0) {
+                    session.sendSessionEvent({ type: 'ready' });
+                }
+            }
+        });
+    }
+
     private wireAgentActivityThinking(backend: AcpSdkBackend, session: CursorSession): void {
         backend.setAgentActivityListener((thinking, source) => {
             if (source === 'state_update_running' && !this.promptInFlight) {
@@ -2588,6 +2620,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             (message) => this.handleAgentMessage(message),
             () => this.handleCreatePlanAccepted()
         );
+        this.wireGrokSelfTurns(backend);
         this.permissionAdapter = new PermissionAdapter(
             session.client,
             backend,

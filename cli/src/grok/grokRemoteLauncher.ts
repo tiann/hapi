@@ -5,6 +5,7 @@ import { logger } from '@/ui/logger'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { convertAgentMessage } from '@/agent/messageConverter'
 import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers'
+import { watchGrokSelfTurns } from '@/agent/backends/acp/grokSelfTurns'
 import type { AgentMessage, PromptContent } from '@/agent/types'
 import {
     RemoteLauncherBase,
@@ -53,6 +54,8 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
     private defaultBackendEffort: string | null = null
     private currentBackendPermissionMode: 'default' | 'auto' | null = null
     private instructionsSent = false
+    /** A HAPI prompt owns the turn: from setup to its end. */
+    private promptInFlight = false
     private readonly conversationHistory = new GrokConversationHistory(() => this.backend)
 
     constructor(
@@ -135,6 +138,17 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
 
         await backend.initialize()
         if (this.shouldExit) return
+        // Turns Grok starts by itself after a background task (#2930): show the work and mark the end.
+        watchGrokSelfTurns(backend, {
+            promptInFlight: () => this.promptInFlight,
+            onStart: () => session.onThinkingChange(true),
+            onEnd: async () => {
+                await backend.flushPendingMessageBuffers()
+                if (this.promptInFlight || this.shouldExit) return
+                session.onThinkingChange(false)
+                if (session.queue.size() === 0) session.sendSessionEvent({ type: 'ready' })
+            }
+        })
 
         const acpMcpServers = toAcpMcpServers(mcpServers)
         // Fork children must load the exact native id hub forked. Falling back to
@@ -301,6 +315,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 // for the dispatch commit point so an aborted setup never
                 // flickers the hub UI.
                 this.conversationHistory.setBusy(true)
+                this.promptInFlight = true
                 try {
                 const requestedModel = batch.mode.model === null
                     ? this.defaultBackendModel
@@ -469,6 +484,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             }
             } finally {
                 this.conversationHistory.setBusy(false)
+                this.promptInFlight = false
                 session.onThinkingChange(false)
                 await this.permissionHandler?.cancelAll('Prompt finished')
                 if (session.queue.size() === 0 && !this.shouldExit) {
