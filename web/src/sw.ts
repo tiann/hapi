@@ -207,6 +207,20 @@ function normalizePushAudience(value: unknown): PushAudience | null {
     return { ns: candidate.ns, sub: candidate.sub }
 }
 
+async function dismissMismatchedAccessNotifications(currentAudience: PushAudience | null): Promise<void> {
+    if (typeof self.registration.getNotifications !== 'function') return
+    const notifications = await self.registration.getNotifications().catch(() => [])
+    for (const notification of notifications) {
+        const notifAudience = normalizePushAudience(
+            (notification.data as { __hapiAudience?: unknown } | undefined)?.__hapiAudience
+        )
+        if (!notifAudience) continue
+        if (!currentAudience || currentAudience.ns !== notifAudience.ns || currentAudience.sub !== notifAudience.sub) {
+            notification.close()
+        }
+    }
+}
+
 self.addEventListener('message', (event) => {
     if (event.data?.type === 'SKIP_WAITING') {
         self.skipWaiting()
@@ -219,12 +233,17 @@ self.addEventListener('message', (event) => {
         event.waitUntil?.(clearApiCachesFromServiceWorker(preserveIdentity))
     } else if (event.data?.type === PUSH_AUDIENCE_MESSAGE_TYPE) {
         // Persist the app's current identity so tagged pushes can be compared
-        // against it even after this worker is replaced.
+        // against it even after this worker is replaced, and dismiss already
+        // visible detailed Access notifications that no longer match.
         const audience = normalizePushAudience(event.data.audience)
         const revision = typeof event.data.revision === 'number' && Number.isFinite(event.data.revision)
             ? event.data.revision
             : undefined
-        event.waitUntil?.(setStoredPushAudience(audience, revision).catch(() => {}))
+        event.waitUntil?.((async () => {
+            await setStoredPushAudience(audience, revision).catch(() => {})
+            const current = await getStoredPushAudience().catch(() => null)
+            await dismissMismatchedAccessNotifications(current)
+        })())
     }
 })
 
@@ -267,7 +286,9 @@ self.addEventListener('push', (event) => {
         const body = content.body ?? ''
         const icon = content.icon ?? '/pwa-192x192.png'
         const badge = content.badge ?? '/pwa-64x64.png'
-        const data = content.data
+        const data = payload.audience
+            ? { ...(content.data ?? {}), __hapiAudience: payload.audience }
+            : content.data
         const tag = content.tag
 
         await self.registration.showNotification(title, {

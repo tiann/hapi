@@ -221,9 +221,16 @@ function createFakeIndexedDB(control: { failPut?: boolean } = {}): unknown {
     }
 }
 
+type MockShownNotification = {
+    title: string
+    data: unknown
+    close: ReturnType<typeof vi.fn>
+}
+
 type SwHarness = {
     caches: MemoryCacheStorage
     showNotification: ReturnType<typeof vi.fn>
+    activeNotifications: MockShownNotification[]
     dispatchFetch: (request: Request) => Promise<Response>
     dispatchMessage: (data: unknown, ports?: Pick<MessagePort, 'postMessage'>[]) => Promise<void>
     dispatchPush: (payload: unknown) => Promise<void>
@@ -248,8 +255,20 @@ async function createSwHarness(): Promise<SwHarness> {
     vi.stubGlobal('addEventListener', addEventListener)
     vi.stubGlobal('skipWaiting', vi.fn())
     vi.stubGlobal('clients', { claim: vi.fn(async () => {}) })
-    const showNotification = vi.fn(async () => {})
-    vi.stubGlobal('registration', { scope: 'http://hub.test/', showNotification })
+    const activeNotifications: MockShownNotification[] = []
+    const showNotification = vi.fn(async (title: string, options?: { data?: unknown }) => {
+        const entry: MockShownNotification = {
+            title,
+            data: options?.data,
+            close: vi.fn(() => {
+                const index = activeNotifications.indexOf(entry)
+                if (index >= 0) activeNotifications.splice(index, 1)
+            }),
+        }
+        activeNotifications.push(entry)
+    })
+    const getNotifications = vi.fn(async () => [...activeNotifications])
+    vi.stubGlobal('registration', { scope: 'http://hub.test/', showNotification, getNotifications })
 
     await import('./sw')
 
@@ -288,7 +307,7 @@ async function createSwHarness(): Promise<SwHarness> {
         await event.drain()
     }
 
-    return { caches, showNotification, dispatchFetch, dispatchMessage, dispatchPush }
+    return { caches, showNotification, activeNotifications, dispatchFetch, dispatchMessage, dispatchPush }
 }
 
 describe('Service Worker API cache isolation across Access identity switches', () => {
@@ -597,7 +616,7 @@ describe('Service Worker push audience gating', () => {
             body: 'agent is waiting',
             icon: '/pwa-192x192.png',
             badge: '/pwa-64x64.png',
-            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' },
+            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1', __hapiAudience: aliceAudience },
             tag: 'session-1'
         })
     })
@@ -782,7 +801,7 @@ describe('Service Worker push audience gating', () => {
             body: 'agent is waiting in secret-session',
             icon: '/pwa-192x192.png',
             badge: '/pwa-64x64.png',
-            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' },
+            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1', __hapiAudience: aliceAudience },
             tag: 'session-1'
         })
 
@@ -795,5 +814,53 @@ describe('Service Worker push audience gating', () => {
             badge: '/pwa-64x64.png',
             tag: 'push-audience-mismatch'
         })
+    })
+
+    it('dismisses visible detailed notifications from an outgoing Access account on audience switch or clear', async () => {
+        const sw = await createSwHarness()
+        await sw.dispatchMessage({ type: 'push-audience', audience: aliceAudience, revision: 100 })
+
+        await sw.dispatchPush({
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: aliceAudience,
+            details: {
+                title: 'Ready for input',
+                body: 'alice secret session',
+                tag: 'session-alice',
+                data: { type: 'input-request', sessionId: 'session-alice', url: '/sessions/session-alice' }
+            }
+        })
+        await sw.dispatchPush({
+            title: 'Untagged',
+            body: 'token session',
+            tag: 'session-token',
+            data: { type: 'input-request', sessionId: 'session-token', url: '/sessions/session-token' }
+        })
+        const [aliceNotif, untaggedNotif] = sw.activeNotifications
+
+        // Switching to Bob dismisses Alice's detailed notification but leaves untagged ones.
+        await sw.dispatchMessage({ type: 'push-audience', audience: bobAudience, revision: 200 })
+        expect(aliceNotif.close).toHaveBeenCalledTimes(1)
+        expect(untaggedNotif.close).not.toHaveBeenCalled()
+
+        await sw.dispatchPush({
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: bobAudience,
+            details: { title: 'Bob alert', body: 'bob session', tag: 'session-bob' }
+        })
+        const bobNotif = sw.activeNotifications.find((item) => item.title === 'Bob alert')!
+
+        // A rejected stale revision must not dismiss Bob's notification.
+        await sw.dispatchMessage({ type: 'push-audience', audience: aliceAudience, revision: 100 })
+        expect(bobNotif.close).not.toHaveBeenCalled()
+
+        // Clearing the audience dismisses Bob's detailed notification while leaving untagged ones.
+        await sw.dispatchMessage({ type: 'push-audience', audience: null, revision: 300 })
+        expect(bobNotif.close).toHaveBeenCalledTimes(1)
+        expect(untaggedNotif.close).not.toHaveBeenCalled()
     })
 })
