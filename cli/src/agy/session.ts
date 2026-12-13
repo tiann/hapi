@@ -19,6 +19,8 @@ type LocalLaunchFailure = {
 export class AgySession extends AgentSessionBase<AgyMode> {
     readonly startedBy: 'runner' | 'terminal';
     localLaunchFailure: LocalLaunchFailure | null = null;
+    /** Set by runAgy: adopts the model `agy acp` reports when none was requested. */
+    adoptReportedModel: (modelId: string) => void = () => {};
 
     constructor(opts: {
         api: ApiClient;
