@@ -486,11 +486,10 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             } finally {
                 this.conversationHistory.setBusy(false)
                 this.promptInFlight = false
-                // A self-started turn still running past this prompt keeps the session busy and marks its own end.
-                const selfTurnRunning = this.selfTurns?.running() === true
-                session.onThinkingChange(selfTurnRunning)
+                // A self-started turn still running past this prompt keeps the session busy; it marks its own end too.
+                session.onThinkingChange(this.selfTurns?.running() === true)
                 await this.permissionHandler?.cancelAll('Prompt finished')
-                if (session.queue.size() === 0 && !this.shouldExit && !selfTurnRunning) {
+                if (session.queue.size() === 0 && !this.shouldExit) {
                     session.sendSessionEvent({ type: 'ready' })
                 }
             }

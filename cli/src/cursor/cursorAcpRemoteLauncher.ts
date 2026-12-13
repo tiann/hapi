@@ -1440,8 +1440,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 // have NotificationHub announce a normal completion for a turn
                 // that never ran — the false completion this path exists to
                 // prevent — even if the retry then fails.
-                // A Grok self-started turn still running marks its own end (#2930).
-                if (!requeueBatch && session.queue.size() === 0 && !this.shouldExit && !this.grokSelfTurnRunning()) {
+                if (!requeueBatch && session.queue.size() === 0 && !this.shouldExit) {
                     sendReady();
                 }
             }
@@ -1686,7 +1685,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.selfTurnSpoke = false;
                 if (this.promptInFlight || this.backend !== backend) return;
                 session.onThinkingChange(false);
-                if (spoke && !this.turnHasModelError && session.queue.size() === 0) {
+                // An inline model failure in the wakeup is not a normal completion.
+                if (spoke && !this.turnHasModelError && !this.pendingTextFailure && session.queue.size() === 0) {
                     session.sendSessionEvent({ type: 'ready' });
                 }
             }
