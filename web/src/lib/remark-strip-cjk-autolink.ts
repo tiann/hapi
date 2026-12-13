@@ -38,7 +38,11 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
     const hostnameEnd = hostname?.[0].length ?? 0
     for (let i = 0; i < url.length; i++) {
         if (!CJK_PUNCT.test(url[i])) continue
-        if (i >= hostnameStart && i < hostnameEnd && /[。．｡]/u.test(url[i])) continue
+        if (i >= hostnameStart && i < hostnameEnd && /[。．｡]/u.test(url[i])) {
+            const labels = url.slice(hostnameStart, i).split(/[.。．｡]/u)
+            const ipv4 = labels.length === 4 && labels.every((label) => /^\d{1,3}$/.test(label) && Number(label) <= 255)
+            if (!ipv4 || !/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(url.slice(i + 1))) continue
+        }
         const closer = BRACKET_PAIRS[url[i]]
         if (closer) {
             let depth = 1
@@ -53,7 +57,7 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
             const afterClosing = closing ? continuation.slice(closing.length).replace(/^[.,:;!?'"]+/, '') : ''
             const closesEmphasis = closing && (afterClosing === '' || CJK_PUNCT.test(afterClosing[0]))
                 && isClosingEmphasis(closing, end + 1 + closing.length)
-            if (depth === 0 && (/^(?:[/?#]|(?:[-_][\p{L}\p{N}._-]+)?\.[\p{L}\p{N}]|[-_][\p{L}\p{N}])/u.test(continuation)
+            if (depth === 0 && (/^(?:[/?#]|(?:[-_－][\p{L}\p{N}._－-]+)?\.[\p{L}\p{N}]|[-_－][\p{L}\p{N}])/u.test(continuation)
                 || (inQuery && /^(?:$|&[\p{L}\p{N}._~-]+=|[、。，．；：！？　…｡､])/u.test(continuation))
                 || closesEmphasis)) {
                 i = end

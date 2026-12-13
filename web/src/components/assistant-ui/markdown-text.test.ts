@@ -131,6 +131,16 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
     })
 
+    it.each(['。', '．', '｡'])('ends an IPv4 link before %s and following prose', (separator) => {
+        for (const hostname of ['192.0.2.10', `192${separator}0${separator}2${separator}10`]) {
+            const url = `http://${hostname}`
+            expect(render(`预览 ${url}${separator}继续阅读`)).toBe(
+                `<p>预览 <a href="${encodeURI(url)}">${url}</a>${separator}继续阅读</p>`
+            )
+            expect(render(`${url}/preview，`)).toBe(`<p><a href="${encodeURI(url)}/preview">${url}/preview</a>，</p>`)
+        }
+    })
+
     it.each(['。', '．', '｡'])('preserves hostname separator %s after a combining mark', (separator) => {
         const url = `https://cafe\u0301${separator}com/docs`
         expect(render(`${url}，`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，</p>`)
@@ -147,6 +157,8 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
     it.each([
         'https://example.com/資料（改訂版）.pdf',
         'https://example.com/資料（改訂版）-final.pdf',
+        'https://example.com/files/資料（改訂版）－最終.pdf',
+        'https://example.com/releases/build（arm64）－v2',
         'https://example.com/資料（改訂版）_v2.pdf',
         'https://example.com/releases/build（arm64）-v2',
         'https://example.com/releases/build（arm64）_v2',
