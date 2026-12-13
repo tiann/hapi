@@ -139,18 +139,33 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         // the user starts fresh after switching accounts.
         clearTransientIdentityStores(queryClient)
     }, [queryClient])
+    const postCheckedPushAudience = useCallback((audience: PushAudience | null, expectedIdentity: string | null) => {
+        const revision = readLastIdentityRevision(baseUrl)
+        const shouldPost = () => {
+            const shared = readLastIdentityKey(baseUrl)
+            if (shared !== undefined && shared !== expectedIdentity) return false
+            if (revision !== undefined && readLastIdentityRevision(baseUrl) !== revision) return false
+            return true
+        }
+        if (!shouldPost()) return
+        postPushAudience(audience, { revision, shouldPost })
+    }, [baseUrl])
     const handleIdentityChange = useCallback((nextIdentity?: string | null): boolean => {
         if (identityChangeDetectedRef.current) return true
         if (!identityChangeNeedsReload(baseUrl, nextIdentity ?? null)) return false
-        // Retire in-flight enrollment work before leaving this document. No
-        // persistent state is touched here: the boot after reload owns cleanup,
-        // so an outgoing component or promise cannot write into the new account.
+        // Retire in-flight enrollment work and clear the outgoing push audience
+        // before leaving this document (preserving any newer shared audience).
         resetPushEnrollment()
+        const outgoingIdentity = lastValidatedIdentityRef.current
+        if (outgoingIdentity !== null) {
+            postCheckedPushAudience(null, outgoingIdentity)
+            lastPostedPushAudienceRef.current = null
+        }
         identityChangeDetectedRef.current = true
         setIdentityChangeReloading(true)
         reloadForIdentityChange()
         return true
-    }, [baseUrl, resetPushEnrollment])
+    }, [baseUrl, postCheckedPushAudience, resetPushEnrollment])
     const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
@@ -183,18 +198,6 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             revision,
             shouldPost: () => revision === undefined || readLastIdentityRevision(baseUrl) === revision,
         })
-    }, [baseUrl])
-
-    const postCheckedPushAudience = useCallback((audience: PushAudience | null, expectedIdentity: string | null) => {
-        const revision = readLastIdentityRevision(baseUrl)
-        const shouldPost = () => {
-            const shared = readLastIdentityKey(baseUrl)
-            if (shared !== undefined && shared !== expectedIdentity) return false
-            if (revision !== undefined && readLastIdentityRevision(baseUrl) !== revision) return false
-            return true
-        }
-        if (!shouldPost()) return
-        postPushAudience(audience, { revision, shouldPost })
     }, [baseUrl])
 
     // The only boot reconciliation, run once per document once the hub has

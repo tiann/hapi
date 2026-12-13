@@ -173,6 +173,21 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
     })
 
     it('retires the outgoing authenticated tree and prevents replacement JWT use when reload is suppressed', async () => {
+        const swPostMessage = vi.fn()
+        const originalSw = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
+        Object.defineProperty(navigator, 'serviceWorker', {
+            configurable: true,
+            value: {
+                controller: { postMessage: swPostMessage },
+                register: vi.fn(async () => ({
+                    update: vi.fn(async () => {}),
+                    addEventListener: vi.fn(),
+                    removeEventListener: vi.fn(),
+                })),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+            },
+        })
         const aliceToken = fakeJwt('alice')
         const encode = (value: unknown) => btoa(JSON.stringify(value))
             .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -204,18 +219,36 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
             return jsonResponse({ error: 'Not Found' }, 404)
         }))
 
-        renderApp()
-        await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
-        const outgoingApi = reloadMocks.lastApi!
+        try {
+            renderApp()
+            await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
+            await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'push-audience',
+                audience: { ns: 'default', sub: 'alice' },
+            })))
+            swPostMessage.mockClear()
+            const outgoingApi = reloadMocks.lastApi!
 
-        activeJwt.current = bobSameNsToken
-        rejectNextSessions = true
-        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
-        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+            activeJwt.current = bobSameNsToken
+            rejectNextSessions = true
+            await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+            await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
 
-        expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
-        authHeadersSeen.length = 0
-        await outgoingApi.sendMessage('shared', 'alice draft').catch(() => {})
-        expect(authHeadersSeen).not.toContain(`Bearer ${bobSameNsToken}`)
+            expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
+            expect(swPostMessage).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'push-audience',
+                audience: null,
+            }))
+            authHeadersSeen.length = 0
+            await outgoingApi.sendMessage('shared', 'alice draft').catch(() => {})
+            expect(authHeadersSeen).not.toContain(`Bearer ${bobSameNsToken}`)
+        } finally {
+            cleanup()
+            if (originalSw) {
+                Object.defineProperty(navigator, 'serviceWorker', originalSw)
+            } else {
+                Reflect.deleteProperty(navigator, 'serviceWorker')
+            }
+        }
     })
 })
