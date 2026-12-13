@@ -298,7 +298,7 @@ describe('SessionReceiptService: what settles a receipt', () => {
 
         // The background work ending is itself a reason to look again sooner.
         const other = h.service.register('worker', { ...request(), taskLocalId: 'task-2' })
-        childTakes(h, 'worker', 'task-2', ['Second one done.'])
+        childTakes(h, 'worker', 'task-2', ['Second one done.'], 600)
         beat(h, 'worker', false, true, { background: true })
         await settle()
         expect(h.pendingTimers()).toEqual([RECEIPT_BACKGROUND_IDLE_MS])
@@ -748,6 +748,77 @@ describe('SessionReceiptService: what the child reports itself', () => {
         expect(h.sent).toHaveLength(3)
         expect(h.sent[2].text).toContain('One more note.')
         expect(h.sent[2].text).not.toContain('Next task done.')
+    })
+
+    it('a follow-up stops at a later prompt with no text, and a reply that comes back to an earlier one still goes out', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Blocked.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        for (const [at, text] of [[600, 'Retrying.'], [700, 'Blocked.']] as const) {
+            h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text } }, undefined, null, at)
+            h.service.onTurnEndMarker('worker')
+            await settle()
+        }
+        expect(h.sent.map((m) => m.text.includes('Retrying.') ? 'Retrying.' : 'Blocked.')).toEqual(['Blocked.', 'Retrying.', 'Blocked.'])
+
+        // An attachment-only prompt is still a new prompt: its answer is not this task's.
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: '', attachments: [{ id: 'a', filename: 'x.png' }] } }, 'task-2', null, 800)
+        h.store.messages.markMessagesInvoked('worker', ['task-2'], 800)
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Nice picture.' } }, undefined, null, 810)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(3)
+    })
+
+    it('a turn that ends while the first receipt is still going out is followed up once it went', async () => {
+        let finishWake: (ok: boolean) => void = () => {}
+        const h = makeHarness({ wake: () => new Promise<boolean>((resolve) => { finishWake = resolve }) })
+        session(h, 'home', { active: false })
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.wakes).toEqual(['home'])
+
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+        finishWake(true)
+        await settle()
+        await settle()
+        expect(h.sent.map((m) => m.text.includes('Final.') ? 'Final.' : 'Interim.')).toEqual(['Interim.', 'Final.'])
+    })
+
+    it('a follow-up the parent refused for a moment is tried again', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+
+        const deps = (h.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+        const send = deps.sendMessage
+        deps.sendMessage = async () => { throw new Error('history action in progress') }
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(h.pendingTimers()).toEqual([15_000])
+
+        deps.sendMessage = send
+        h.fire()
+        await settle()
+        expect(h.sent).toHaveLength(2)
+        expect(h.sent[1].text).toContain('Final.')
+        expect(h.pendingTimers()).toEqual([])
     })
 
     it('reports a worker that read the message and then died without a word when its session ends', async () => {

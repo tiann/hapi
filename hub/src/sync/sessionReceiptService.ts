@@ -4,6 +4,7 @@ import {
     extractSearchableMessageText,
     formatSessionReceiptMessage,
     SESSION_RECEIPT_MAX_AGE_MS,
+    unwrapRoleWrappedRecordEnvelope,
     type RegisterSessionReceiptRequest,
     type SessionReceipt,
     type SessionReceiptOutcome
@@ -60,6 +61,7 @@ export const RECEIPT_BACKGROUND_IDLE_MS = 10 * 60_000
 export const RECEIPT_RECHECK_MS = 10 * 60_000
 const RETRY_BASE_MS = 15_000
 const RETRY_MAX_MS = 60_000
+const FOLLOW_UP_MAX_RETRIES = 5
 
 export type ReceiptSessionView = {
     id: string
@@ -149,6 +151,12 @@ export function computeSessionReceiptOutcome(
         if (page.length === 0) break
         for (const row of page) {
             if (isTranscriptEcho(row.content)) continue
+            // Any later prompt ends the turn, one with no searchable text too (attachments only).
+            if (unwrapRoleWrappedRecordEnvelope(row.content)?.role === 'user'
+                && row.invokedAt != null && row.invokedAt !== task.invokedAt) {
+                sawLaterPrompt = true
+                break
+            }
             const extracted = extractSearchableMessageText(row.content)
             if (!extracted) continue
             if (extracted.role === 'user') {
@@ -455,13 +463,15 @@ export class SessionReceiptService {
                 childActive: true
             })
             if (outcome?.type !== 'replied') continue
-            if (receipt.outcome.type === 'replied' && receipt.outcome.text === outcome.text) continue
+            const previous = receipt.outcome.type === 'replied' ? receipt.outcome.text : ''
+            if (previous === outcome.text) continue
             this.inFlight.add(key)
             try {
                 // Not woken for this: a delivered receipt outlives its parent being archived, and an archived
                 // session must not be resumed. A parent that stopped since can still inspect_peer.
                 if (!this.deps.getSession(receipt.parentSessionId)?.active) continue
-                const hash = createHash('sha256').update(outcome.text).digest('hex').slice(0, 16)
+                // Keyed on the change, not the text alone: a reply that comes back to an earlier one is still news.
+                const hash = createHash('sha256').update(previous).update('\0').update(outcome.text).digest('hex').slice(0, 16)
                 const localId = `${buildSessionReceiptMessageLocalId(receipt.id)}:${hash}`
                 if (this.store.messages.lookupQueuedMessage(receipt.parentSessionId, localId).status === 'absent') {
                     const text = formatSessionReceiptMessage({
@@ -472,11 +482,22 @@ export class SessionReceiptService {
                     await this.deps.sendMessage(receipt.parentSessionId, { text, localId })
                 }
                 this.store.sessionReceipts.updateDeliveredOutcome(receipt.id, outcome)
+                this.failures.delete(key)
             } catch (error) {
-                this.deps.log?.('[session-receipt] follow-up failed', {
+                // A send can be refused for a moment (the parent mid history action): try again a few times.
+                const failures = (this.failures.get(key) ?? 0) + 1
+                this.failures.set(key, failures)
+                const delay = Math.min(RETRY_BASE_MS * 2 ** (failures - 1), RETRY_MAX_MS)
+                this.deps.log?.('[session-receipt] follow-up deferred', {
                     receiptId: receipt.id,
-                    reason: error instanceof Error ? error.message : String(error)
+                    reason: error instanceof Error ? error.message : String(error),
+                    retryInMs: failures <= FOLLOW_UP_MAX_RETRIES ? delay : null
                 })
+                if (failures <= FOLLOW_UP_MAX_RETRIES) {
+                    this.setTimer(key, delay, () => void this.followUp(childSessionId), 'retry')
+                } else {
+                    this.failures.delete(key)
+                }
             } finally {
                 this.inFlight.delete(key)
             }
@@ -697,6 +718,9 @@ export class SessionReceiptService {
             }
             this.store.sessionReceipts.markDelivered(receiptId, this.now())
             this.untrack(receiptId)
+            // The child may have finished another turn while this was going out (a slow wake): its marker found
+            // the receipt mid-delivery and passed it by.
+            if (!this.deps.getSession(childId)?.thinking) void this.followUp(childId)
         } catch (error) {
             this.defer(receiptId, error instanceof Error ? error.message : String(error))
         } finally {
