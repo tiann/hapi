@@ -22,7 +22,7 @@ const harness = vi.hoisted(() => ({
     loadSessionError: null as Error | null,
     newSessionCalls: 0,
     pendingApproval: false,
-    extensionCalls: [] as Array<{ method: string; params: unknown }>,
+    extensionCalls: [] as Array<{ method: string; params: unknown; options?: { timeoutMs?: number } }>,
     interject: null as null | ((params: unknown) => unknown),
     promptInFlight: false,
     beforeSteerOpen: null as null | (() => Promise<void>),
@@ -84,8 +84,8 @@ vi.mock('./utils/grokBackend', async (importOriginal) => ({
             command === 'auto' && harness.autoCommandAvailable
         )),
         isPromptRequestInFlight: vi.fn(() => harness.promptInFlight),
-        sendExtensionRequest: vi.fn(async (method: string, params: Record<string, unknown>) => {
-            harness.extensionCalls.push({ method, params })
+        sendExtensionRequest: vi.fn(async (method: string, params: Record<string, unknown>, options?: { timeoutMs?: number }) => {
+            harness.extensionCalls.push({ method, params, options })
             if (method === '_x.ai/interject') {
                 if (harness.interject) return await harness.interject(params)
                 return { status: 'queued' }
@@ -871,6 +871,113 @@ describe('grokRemoteLauncher steer', () => {
             expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
             expect(session.client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'queued')
             expect(interjectCalls()).toEqual([])
+        } finally {
+            releaseAck?.(true)
+            prompt.resolve()
+            session.queue.close()
+            await running.catch(() => undefined)
+        }
+    })
+
+    it('does not let a missing interject reply block local handoff', async () => {
+        const interject = Promise.withResolvers<unknown>()
+        harness.interject = () => interject.promise
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        const steering = rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' })
+        try {
+            await vi.waitFor(() => expect(interjectCalls()).toHaveLength(1))
+            expect(harness.extensionCalls.at(-1)?.options).toEqual({ timeoutMs: 20_000 })
+            prompt.resolve()
+            await vi.waitFor(() => expect(session.thinking).toBe(false))
+            await rpcHandlers.get(RPC_METHODS.Switch)!()
+            await expect(running).resolves.toBe('switch')
+            const error = new Error('ACP request timed out')
+            Object.defineProperty(error, ACP_INDETERMINATE_SYMBOL, { value: true })
+            interject.reject(error)
+            await expect(steering).resolves.toEqual({ steered: false, error: 'Steer outcome is being reconciled' })
+            expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1'])
+            expect(harness.prompts.map(promptText).some((body) => body.includes('PIVOT'))).toBe(false)
+        } finally {
+            interject.reject(new Error('test cleanup'))
+            prompt.resolve()
+            session.queue.close()
+            await running.catch(() => undefined)
+        }
+    })
+
+    it('consumes a steer Grok accepted after local handoff reset the queue', async () => {
+        const interject = Promise.withResolvers<{ status: string }>()
+        harness.interject = () => interject.promise
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        const steering = rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' })
+        try {
+            await vi.waitFor(() => expect(interjectCalls()).toHaveLength(1))
+            session.queue.reset()
+            interject.resolve({ status: 'queued' })
+            await expect(steering).resolves.toEqual({ steered: true })
+            expect(session.client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true })
+            expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
+        } finally {
+            interject.resolve({ status: 'queued' })
+            prompt.resolve()
+            session.queue.close()
+            await running.catch(() => undefined)
+        }
+    })
+
+    it('keeps an acknowledged queue restore queued when handoff lands during the ack', async () => {
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        let releaseDispatch!: (value: boolean) => void
+        let releaseQueued!: (value: boolean) => void
+        vi.mocked(session.client.setSteerDeliveryState).mockImplementation(async (_ids?: string[], state?: 'queued' | 'dispatching') => {
+            if (state === 'dispatching') return await new Promise<boolean>((resolve) => { releaseDispatch = resolve })
+            if (state === 'queued') return await new Promise<boolean>((resolve) => { releaseQueued = resolve })
+            return true
+        })
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        const steering = rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' })
+        try {
+            await vi.waitFor(() => expect(releaseDispatch).toBeTypeOf('function'))
+            prompt.resolve()
+            releaseDispatch(true)
+            await vi.waitFor(() => expect(releaseQueued).toBeTypeOf('function'))
+            session.queue.reset()
+            releaseQueued(true)
+            await expect(steering).resolves.toEqual({ steered: false, error: 'No active steerable turn' })
+            expect(session.client.emitSteerIndeterminate).not.toHaveBeenCalled()
+            expect(interjectCalls()).toEqual([])
+            expect(session.client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'queued')
+        } finally {
+            releaseDispatch?.(true)
+            releaseQueued?.(true)
+            prompt.resolve()
+            session.queue.close()
+            await running.catch(() => undefined)
+        }
+    })
+
+    it('does not announce ready while a steer reservation is still settling', async () => {
+        const { session, rpcHandlers, running, prompt } = await holdUserPrompt('list primes')
+        let releaseAck!: (value: boolean) => void
+        vi.mocked(session.client.setSteerDeliveryState).mockImplementation(async (_ids?: string[], state?: 'queued' | 'dispatching') => {
+            if (state === 'dispatching') return await new Promise<boolean>((resolve) => { releaseAck = resolve })
+            return true
+        })
+        session.queue.push('PIVOT', sameMode, 'steer-1')
+        const steering = rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' })
+        const ready = () => session.sendSessionEvent.mock.calls.some((call) => (call[0] as { type?: string }).type === 'ready')
+        try {
+            await vi.waitFor(() => expect(releaseAck).toBeTypeOf('function'))
+            prompt.resolve()
+            await new Promise<void>((resolve) => setImmediate(resolve))
+            expect(ready()).toBe(false)
+            releaseAck(true)
+            await expect(steering).resolves.toEqual({ steered: false, error: 'No active steerable turn' })
+            await vi.waitFor(() => {
+                expect(harness.prompts.map(promptText).some((body) => body.includes('PIVOT'))).toBe(true)
+            })
         } finally {
             releaseAck?.(true)
             prompt.resolve()

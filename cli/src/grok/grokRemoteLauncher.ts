@@ -31,6 +31,9 @@ import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 const PLAN_MODE_INSTRUCTION =
     'Work in plan-only mode. Analyze and propose a plan, but do not execute commands or modify files.'
 
+/** Hub `SteerQueuedMessage` times out at 30s. An unanswered interject has to settle inside that. */
+const GROK_INTERJECT_TIMEOUT_MS = 20_000
+
 type GrokRemoteLauncherOptions = {
     model?: string
     effort?: string
@@ -68,6 +71,8 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
     } | null = null
     /** In-flight steer handlers. The next drain waits so a restore cannot land behind a later row. */
     private readonly steerDrains = new Set<Promise<void>>()
+    /** Wakes a drain wait when local handoff starts, without abandoning the interject reply. */
+    private steerDrainRelease: (() => void) | null = null
     private readonly conversationHistory = new GrokConversationHistory(() => this.backend)
 
     constructor(
@@ -301,7 +306,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
 
         while (!this.shouldExit) {
             if (this.steerDrains.size > 0) {
-                await Promise.all([...this.steerDrains])
+                await this.waitForSteerDrains()
                 continue
             }
             await this.waitForAbortBarrier();
@@ -524,6 +529,9 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 this.conversationHistory.setBusy(false)
                 session.onThinkingChange(false)
                 await this.permissionHandler?.cancelAll('Prompt finished')
+                // A reserved follow-up is already out of size(). Wait until it is
+                // restored or consumed before telling the user the queue is idle.
+                await this.waitForSteerDrains()
                 if (session.queue.size() === 0 && !this.shouldExit) {
                     session.sendSessionEvent({ type: 'ready' })
                 }
@@ -691,6 +699,30 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
     }
 
     /**
+     * Wait until in-flight steers settle. Local handoff releases the wait so a
+     * missing interject reply cannot pin the launcher; the handler still settles
+     * the hub row when the reply arrives.
+     */
+    private waitForSteerDrains(): Promise<void> {
+        if (this.steerDrains.size === 0 || this.shouldExit) return Promise.resolve()
+        const pending = Promise.all([...this.steerDrains]).then(() => {}, () => {})
+        return new Promise((resolve) => {
+            let settled = false
+            const finish = () => {
+                if (settled) return
+                settled = true
+                if (this.steerDrainRelease === release) this.steerDrainRelease = null
+                resolve()
+            }
+            const release = () => {
+                if (this.shouldExit) finish()
+            }
+            this.steerDrainRelease = release
+            void pending.then(finish)
+        })
+    }
+
+    /**
      * Hub RPC returns when Grok accepts the text. `_x.ai/interject` answers
      * immediately with `{ status: 'queued' }` (accepted into the running turn,
      * not "wait until the turn ends"). Calling it with no prompt in flight
@@ -724,10 +756,17 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             await session.client.setSteerDeliveryState([localId], 'queued')
             return true
         }
+        const reportAmbiguous = (): void => {
+            // Grok is outside the hub's dispatch-owner reconciliation. A handoff
+            // that already cancelled the local reservation still has to tell the
+            // hub, or the row stays dispatching after this backend is gone.
+            if (session.queue.markReservationIndeterminate(taken) || taken.cancelReason === 'queue-reset') {
+                session.client.emitSteerIndeterminate([localId])
+            }
+        }
         if (!await session.client.setSteerDeliveryState([localId], 'dispatching')) {
             if (await unsentReset()) return { steered: false, error: 'Steer cancelled' }
-            session.queue.markReservationIndeterminate(taken)
-            session.client.emitSteerIndeterminate([localId])
+            reportAmbiguous()
             return { steered: false, error: 'Steer state is indeterminate' }
         }
         let resolved = false
@@ -737,11 +776,12 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             if (await unsentReset()) return
             if (!taken.originIndeterminate
                 && !await session.client.setSteerDeliveryState([localId], 'queued')) {
-                if (session.queue.markReservationIndeterminate(taken)) {
-                    session.client.emitSteerIndeterminate([localId])
-                }
+                reportAmbiguous()
                 return
             }
+            // The hub accepted the queued restore. A handoff during that ack
+            // must not overwrite it with indeterminate.
+            if (taken.cancelReason === 'queue-reset') return
             if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken)) {
                 session.client.emitSteerIndeterminate([localId])
             }
@@ -770,7 +810,8 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         try {
             const result = await backend.sendExtensionRequest<{ status?: unknown }>(
                 '_x.ai/interject',
-                { sessionId: turn.acpSessionId, text }
+                { sessionId: turn.acpSessionId, text },
+                { timeoutMs: GROK_INTERJECT_TIMEOUT_MS }
             )
             if (!isObject(result) || result.status !== 'queued') {
                 await restoreQueued()
@@ -780,9 +821,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             if (isAcpIndeterminateError(error)) {
                 if (!resolved) {
                     resolved = true
-                    if (session.queue.markReservationIndeterminate(taken)) {
-                        session.client.emitSteerIndeterminate([localId])
-                    }
+                    reportAmbiguous()
                 }
                 return { steered: false, error: 'Steer outcome is being reconciled' }
             }
@@ -802,6 +841,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         this.steerTurn = null
         this.publishSteering(false)
         if (leavingRemote) {
+            this.steerDrainRelease?.()
             // Terminal switch/exit must unpark a waiting loop iteration
             // before the teardown's awaits: a batch arriving meanwhile would
             // otherwise be dequeued and hub-ACKed against the still-live
@@ -843,6 +883,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         // un-aborted signal and start() never reaches cleanup().
         this.session.queue.reset()
         this.abortController.abort()
+        this.steerDrainRelease?.()
     }
 }
 
