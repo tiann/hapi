@@ -67,6 +67,7 @@ vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }))
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 
 type PromptScript = (onUpdate: (message: AgentMessage) => void) => Promise<void>;
+type FakeAnswerBoundary = (succeeded: boolean, stopReason?: string) => ((flush: () => void) => void) | undefined;
 
 class FakeAgyBackend {
     readonly calls: string[] = [];
@@ -160,16 +161,22 @@ class FakeAgyBackend {
     get processingMessage(): boolean {
         return this.promptInFlight || this.draining || this.openSteers > 0;
     }
+    mainAnswerBoundary: FakeAnswerBoundary | null = null;
+    fireAnswerBoundary(boundary: FakeAnswerBoundary | null | undefined, succeeded: boolean, stopReason?: string): void {
+        const mark = boundary?.(succeeded, stopReason);
+        if (mark) queueMicrotask(() => mark(() => {}));
+    }
     async prompt(
         _sessionId: string,
         content: PromptContent[],
         onUpdate: (message: AgentMessage) => void,
         options?: {
             shouldSend?: () => boolean
-            timing?: { onSent?: () => void; onAnswered?: () => void }
+            timing?: { onSent?: () => void; onAnswered?: () => void; onAnswerBoundary?: FakeAnswerBoundary }
         }
     ): Promise<void> {
         const timing = options?.timing;
+        this.mainAnswerBoundary = timing?.onAnswerBoundary ?? null;
         if (this.preSendDelayMs) await new Promise((resolve) => setTimeout(resolve, this.preSendDelayMs));
         if (this.disconnected) {
             const error = new Error('ACP transport closed');
@@ -211,12 +218,13 @@ class FakeAgyBackend {
         // agy answered, but HAPI is still draining late output.
         answer: () => void;
         onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void;
+        onAnswerBoundary?: FakeAnswerBoundary;
     }> = [];
     abortSoftSteersCalls = 0;
     beginSoftSteerPrompt(
         _sessionId: string,
         content: PromptContent[],
-        options?: { onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void }
+        options?: { onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void; onAnswerBoundary?: FakeAnswerBoundary }
     ) {
         if (this.steerStartError) throw this.steerStartError;
         if (!this.processingMessage) throw new Error('No active ACP prompt to soft-steer into');
@@ -229,7 +237,7 @@ class FakeAgyBackend {
         let answer!: () => void;
         const answered = new Promise<void>((res) => { answer = res; });
         void completed.then(answer, answer);
-        this.steerCompletions.push({ resolve, reject, answer, onUsage: options?.onUsage });
+        this.steerCompletions.push({ resolve, reject, answer, onUsage: options?.onUsage, onAnswerBoundary: options?.onAnswerBoundary });
         const dispatched = this.steerDispatchError ? Promise.reject(this.steerDispatchError) : Promise.resolve();
         void dispatched.catch(() => {});
         return { dispatched, answered, completed };
@@ -1710,6 +1718,85 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         ]));
         queue.close();
         await run;
+    });
+
+    it('restores the open request after a rejected steer and suppresses same-read rejections', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        queue.push('rejected first', REVIEW, 'steer-1');
+        expect(await steerRpc(client)({ localId: 'steer-1' })).toEqual({ steered: true });
+        backend.fireAnswerBoundary(backend.steerCompletions[0]!.onAnswerBoundary, false);
+        backend.steerCompletions[0]!.reject(rejected());
+        await vi.waitFor(() => expect(queue.size()).toBe(1));
+
+        queue.push('retry steer', REVIEW, 'steer-2');
+        expect(await steerRpc(client)({ localId: 'steer-2' })).toEqual({ steered: true });
+        backend.fireAnswerBoundary(backend.mainAnswerBoundary, true, 'end_turn');
+        await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-2'], { steered: true }));
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalledWith(['steer-1'], { steered: true });
+        release();
+        backend.steerCompletions[1]!.resolve('end_turn');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        queue.close();
+        await run;
+
+        const sameRead = new FakeAgyBackend();
+        const second = await heldTurn(sameRead);
+        second.queue.push('same read reject', REVIEW, 'steer-3');
+        expect(await steerRpc(second.client)({ localId: 'steer-3' })).toEqual({ steered: true });
+        sameRead.fireAnswerBoundary(sameRead.mainAnswerBoundary, true, 'end_turn');
+        sameRead.fireAnswerBoundary(sameRead.steerCompletions[0]!.onAnswerBoundary, false);
+        sameRead.steerCompletions[0]!.reject(rejected());
+        await vi.waitFor(() => expect(second.queue.size()).toBe(1));
+        expect(second.client.emitMessagesConsumed).not.toHaveBeenCalledWith(['steer-3'], { steered: true });
+        second.release();
+        await vi.waitFor(() => expect(sameRead.prompts).toHaveLength(2));
+        second.queue.close();
+        await second.run;
+    });
+
+    it('confirms sequential unechoed steers early while keeping overlapping, cancelled, and echoed turns on fallback', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        queue.push('first steer', REVIEW, 's1');
+        expect(await steerRpc(client)({ localId: 's1' })).toEqual({ steered: true });
+        backend.fireAnswerBoundary(backend.mainAnswerBoundary, true, 'end_turn');
+        await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['s1'], { steered: true }));
+
+        queue.push('second steer', REVIEW, 's2');
+        expect(await steerRpc(client)({ localId: 's2' })).toEqual({ steered: true });
+        backend.fireAnswerBoundary(backend.steerCompletions[0]!.onAnswerBoundary, true, 'end_turn');
+        await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['s2'], { steered: true }));
+
+        queue.push('overlap a', REVIEW, 's3');
+        queue.push('overlap b', REVIEW, 's4');
+        expect(await steerRpc(client)({ localId: 's3' })).toEqual({ steered: true });
+        expect(await steerRpc(client)({ localId: 's4' })).toEqual({ steered: true });
+        backend.fireAnswerBoundary(backend.steerCompletions[1]!.onAnswerBoundary, true, 'end_turn');
+        await Promise.resolve();
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalledWith(['s3'], { steered: true });
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalledWith(['s4'], { steered: true });
+        release();
+        for (const steer of backend.steerCompletions) steer.resolve('end_turn');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await run;
+
+        for (const mode of ['cancelled', 'echoed'] as const) {
+            const guard = new FakeAgyBackend();
+            const turn = await heldTurn(guard);
+            if (mode === 'echoed') guard.echo!('run the tests');
+            turn.queue.push('guarded', REVIEW, 'sg');
+            expect(await steerRpc(turn.client)({ localId: 'sg' })).toEqual({ steered: true });
+            guard.fireAnswerBoundary(guard.mainAnswerBoundary, mode === 'echoed', mode === 'cancelled' ? 'cancelled' : 'end_turn');
+            await Promise.resolve();
+            expect(turn.client.emitMessagesConsumed).not.toHaveBeenCalledWith(['sg'], { steered: true });
+            turn.release();
+            guard.steerCompletions[0]!.resolve(mode === 'cancelled' ? 'cancelled' : 'end_turn');
+            await vi.waitFor(() => expect(sessionEvents(turn.client)).toContainEqual({ type: 'ready' }));
+            turn.queue.close();
+            await turn.run;
+        }
     });
 
     it("does not take the prompt's own echo for a steer whose text it contains", async () => {
