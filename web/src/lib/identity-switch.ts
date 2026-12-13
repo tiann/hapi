@@ -5,9 +5,14 @@ import { clearAllMessageWindows } from '@/lib/message-window-store'
 import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
 
 const MARKER_PREFIX = 'hapi:last-identity:'
+const REVISION_PREFIX = 'hapi:last-identity-rev:'
 
 function markerKey(baseUrl: string): string {
     return `${MARKER_PREFIX}${baseUrl}`
+}
+
+function revisionKey(baseUrl: string): string {
+    return `${REVISION_PREFIX}${baseUrl}`
 }
 
 function readShared(key: string): string | null {
@@ -37,9 +42,18 @@ function parseMarker(raw: string | null): string | null | undefined {
     }
 }
 
+export function readLastIdentityRevision(baseUrl: string): number | undefined {
+    const raw = readShared(revisionKey(baseUrl))
+    if (raw === null) return undefined
+    const parsed = Number(raw)
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
 function writeShared(baseUrl: string, identityKey: string | null): void {
     try {
         localStorage.setItem(markerKey(baseUrl), JSON.stringify(identityKey))
+        const nextRevision = Math.max((readLastIdentityRevision(baseUrl) ?? 0) + 1, Date.now())
+        localStorage.setItem(revisionKey(baseUrl), String(nextRevision))
     } catch {
         // Storage errors are non-fatal: the current document still reloads.
     }

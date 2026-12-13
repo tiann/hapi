@@ -40,9 +40,16 @@ export function pushAudienceFromToken(token: string | null | undefined): PushAud
  * shows full content only while that stored identity matches the payload's
  * tag.
  */
-export function postPushAudience(audience: PushAudience | null): void {
+export type PostPushAudienceOptions = {
+    revision?: number
+    shouldPost?: () => boolean
+}
+
+export function postPushAudience(audience: PushAudience | null, options?: PostPushAudienceOptions): void {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
-    const message = { type: PUSH_AUDIENCE_MESSAGE_TYPE, audience }
+    const message = options?.revision !== undefined
+        ? { type: PUSH_AUDIENCE_MESSAGE_TYPE, audience, revision: options.revision }
+        : { type: PUSH_AUDIENCE_MESSAGE_TYPE, audience }
     try {
         const controller = navigator.serviceWorker.controller
         if (controller) {
@@ -54,6 +61,9 @@ export function postPushAudience(audience: PushAudience | null): void {
         // registration's active worker may still receive it.
     }
     void navigator.serviceWorker.ready
-        .then((registration) => { registration.active?.postMessage(message) })
+        .then((registration) => {
+            if (options?.shouldPost && !options.shouldPost()) return
+            registration.active?.postMessage(message)
+        })
         .catch(() => {})
 }

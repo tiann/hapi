@@ -216,7 +216,10 @@ self.addEventListener('message', (event) => {
         // Persist the app's current identity so tagged pushes can be compared
         // against it even after this worker is replaced.
         const audience = normalizePushAudience(event.data.audience)
-        event.waitUntil?.(setStoredPushAudience(audience).catch(() => {}))
+        const revision = typeof event.data.revision === 'number' && Number.isFinite(event.data.revision)
+            ? event.data.revision
+            : undefined
+        event.waitUntil?.(setStoredPushAudience(audience, revision).catch(() => {}))
     }
 })
 

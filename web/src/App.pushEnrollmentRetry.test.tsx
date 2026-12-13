@@ -72,6 +72,11 @@ vi.mock('@/lib/passkey', () => ({
     signInWithPasskey: vi.fn(async () => 'pk-session')
 }))
 
+vi.mock('@/lib/identity-switch', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
+    return { ...actual, reloadForIdentityChange: vi.fn() }
+})
+
 vi.mock('@/components/InstallPrompt', () => ({
     InstallPrompt: () => null
 }))
@@ -234,21 +239,28 @@ describe('App — push enrollment retry schedule', () => {
             expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', tokenFor('alice'))
             expect(pushMock.subscribe).toHaveBeenCalledTimes(1)
 
-            // Switch one second into Alice's backoff.
+            // Switch one second into Alice's backoff: outgoing tab retires and cancels Alice's schedule.
             await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
             activeAccount = 'bob'
             rejectNextSessions = true
             await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
             await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-            expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', tokenFor('bob'))
-            expect(pushMock.subscribe).toHaveBeenCalledTimes(2)
+            expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
+            expect(pushMock.subscribe).toHaveBeenCalledTimes(1)
 
             // Alice's cancelled backoff would have fired at t=2s.
             await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+            expect(pushMock.subscribe).toHaveBeenCalledTimes(1)
+
+            // After the reload completes, Bob starts his own enrollment cycle.
+            cleanup()
+            renderApp()
+            await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+            expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', tokenFor('bob'))
             expect(pushMock.subscribe).toHaveBeenCalledTimes(2)
 
             // Bob's own retry fires two seconds after his first attempt.
-            await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
             expect(pushMock.subscribe).toHaveBeenCalledTimes(3)
         } finally {
             vi.useRealTimers()
@@ -584,7 +596,13 @@ describe('App — push enrollment retry schedule', () => {
             // attempt of Bob's budget.
             expect(pushMock.subscribe).toHaveBeenCalledTimes(2)
 
-            // Commit the switch and let Bob run his own full cycle.
+            // Outgoing tab stays retired without enrolling Bob; after reload Bob runs his own full cycle.
+            await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+            expect(pushMock.subscribe).toHaveBeenCalledTimes(2)
+
+            cleanup()
+            renderApp()
+            await act(async () => { await vi.advanceTimersByTimeAsync(0) })
             await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
 
             // Bob still gets his full five-attempt budget: 1 (Alice) + 1 (Alice
@@ -615,10 +633,16 @@ describe('App — push enrollment retry schedule', () => {
             await act(async () => { await vi.advanceTimersByTimeAsync(4_000) })
             expect(pushMock.subscribe).toHaveBeenCalledTimes(3)
 
-            // Switching identities drops the spent budget: Bob starts at one.
+            // Switching identities retires the outgoing tab; after reload Bob starts at one.
             account.current = 'bob'
             hub.rejectNextSessions = true
             await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+            await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+            expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
+            expect(pushMock.subscribe).toHaveBeenCalledTimes(3)
+
+            cleanup()
+            renderApp()
             await act(async () => { await vi.advanceTimersByTimeAsync(0) })
             expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', tokenFor('bob'))
             expect(pushMock.subscribe).toHaveBeenCalledTimes(4)

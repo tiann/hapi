@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AuthProxyRedirectError } from '@/api/authProxy'
 import { ApiClient, ApiError } from '@/api/client'
 import { crossesIdentity, decodeJwtExpMs, decodeJwtIdentityKey, isCloudflareToken } from '@/lib/authIdentity'
+import { readLastIdentityKey, readLastIdentityRevision } from '@/lib/identity-switch'
 import type { AuthResponse } from '@/types/api'
 import { isAuthRejectionStatus, TELEGRAM_AUTH_DISABLED_MESSAGE, type AuthConnectionFailure } from '@/lib/authConnection'
 
@@ -72,10 +73,16 @@ function rememberAccessToken(baseUrl: string, accessToken: string): void {
     }
 }
 
+export type AccessDeniedSnapshot = {
+    baseUrl: string
+    identity: string | null | undefined
+    revision: number | undefined
+}
+
 export function useAuth(
     authSource: AuthSource | null,
     baseUrl: string,
-    options?: { onIdentityChange?: (nextIdentity: string | null) => void }
+    options?: { onIdentityChange?: (nextIdentity: string | null) => boolean | void }
 ): {
     token: string | null
     user: AuthResponse['user'] | null
@@ -83,6 +90,7 @@ export function useAuth(
     isLoading: boolean
     error: string | null
     errorStatus: number | null
+    accessDeniedSnapshot: AccessDeniedSnapshot | null
     needsBinding: boolean
     connectionError: AuthConnectionFailure | null
     retryConnection: () => void
@@ -103,6 +111,7 @@ export function useAuth(
     const [authError, setError] = useState<string | Error | null>(null)
     const error = authError instanceof Error ? authError.message : authError
     const errorStatus = authError instanceof ApiError ? authError.status : null
+    const [accessDeniedSnapshot, setAccessDeniedSnapshot] = useState<AccessDeniedSnapshot | null>(null)
     const [needsBinding, setNeedsBinding] = useState<boolean>(false)
     const [transientRetryTick, setTransientRetryTick] = useState<number>(0)
     const refreshPromiseRef = useRef<Promise<string | null> | null>(null)
@@ -129,7 +138,7 @@ export function useAuth(
     authSourceRef.current = authSource
     tokenRef.current = token
 
-    const applyAuthenticatedSession = useCallback((auth: AuthResponse, source: AuthSource) => {
+    const applyAuthenticatedSession = useCallback((auth: AuthResponse, source: AuthSource): boolean => {
         const nextIdentity = decodeJwtIdentityKey(auth.token)
         const previousIdentity = activeIdentityRef.current.key
         // Replace the identity handle before exposing the new token. Any proven
@@ -138,14 +147,29 @@ export function useAuth(
         if (identityChanged) {
             activeIdentityRef.current = { key: nextIdentity }
         }
-        if (previousIdentity !== null && identityChanged) {
-            onIdentityChangeRef.current?.(nextIdentity)
+        if (previousIdentity !== null && identityChanged && onIdentityChangeRef.current?.(nextIdentity) === true) {
+            authEpochRef.current += 1
+            authAbortRef.current?.abort()
+            authAbortRef.current = null
+            refreshPromiseRef.current = null
+            // Keep the outgoing identity key on a fresh object so the old
+            // ApiClient stays retired and any later retry still crosses it.
+            activeIdentityRef.current = { key: previousIdentity }
+            tokenRef.current = null
+            setSession(null)
+            setError(null)
+            setAccessDeniedSnapshot(null)
+            setConnectionFailure(null)
+            setNeedsBinding(false)
+            return false
         }
         tokenRef.current = auth.token
         setSession({ token: auth.token, user: auth.user, authSource: source, baseUrl })
         setError(null)
+        setAccessDeniedSnapshot(null)
         setConnectionFailure(null)
         setNeedsBinding(false)
+        return true
     }, [baseUrl])
 
     const refreshAuth = useCallback(async (options?: {
@@ -186,6 +210,8 @@ export function useAuth(
             authAbortRef.current = controller
             let timedOut = false
             const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AUTH_REQUEST_TIMEOUT_MS)
+            const startIdentity = currentSource.type === 'cloudflareAccess' ? readLastIdentityKey(baseUrl) : undefined
+            const startRevision = currentSource.type === 'cloudflareAccess' ? readLastIdentityRevision(baseUrl) : undefined
             try {
                 const client = new ApiClient('', { baseUrl })
                 const auth = await authenticateWith(client, currentSource, controller.signal)
@@ -196,9 +222,9 @@ export function useAuth(
                 transientFailureCountRef.current = 0
                 nextTransientRetryAtRef.current = 0
                 lastErrorKindRef.current = null
-                applyAuthenticatedSession(auth, currentSource)
+                const applied = applyAuthenticatedSession(auth, currentSource)
                 setTransientRetryTick(0)
-                return auth.token
+                return applied ? auth.token : null
             } catch (error) {
                 if (authEpochRef.current !== epoch) {
                     return null
@@ -228,6 +254,14 @@ export function useAuth(
                     tokenRef.current = null
                     setSession(null)
                     setNeedsBinding(false)
+                    setAccessDeniedSnapshot(
+                        currentSource.type === 'cloudflareAccess'
+                        && error instanceof ApiError
+                        && error.status === 403
+                        && error.code === 'Access denied'
+                            ? { baseUrl, identity: startIdentity, revision: startRevision }
+                            : null
+                    )
                     // Cloudflare-derived sessions surface the hub's specific
                     // rejection (revoked Access assertion, disabled config, ...)
                     // instead of the generic expired-session copy.
@@ -338,6 +372,7 @@ export function useAuth(
         }
         setIsLoading(true)
         setError(null)
+        setAccessDeniedSnapshot(null)
         setNeedsBinding(false)
         try {
             return await refreshAuth({ force: true })
@@ -381,6 +416,7 @@ export function useAuth(
         setTransientRetryTick(0)
         setSession(null)
         setError(null)
+        setAccessDeniedSnapshot(null)
         setConnectionFailure(null)
         setNeedsBinding(false)
 
@@ -557,5 +593,5 @@ export function useAuth(
         authAbortRef.current = null
         refreshPromiseRef.current = null
     }, [])
-    return { token, user, api, isLoading, error, errorStatus, needsBinding, connectionError, retryConnection, cancelRecovery, bind, retry, handleSseClosed }
+    return { token, user, api, isLoading, error, errorStatus, accessDeniedSnapshot, needsBinding, connectionError, retryConnection, cancelRecovery, bind, retry, handleSseClosed }
 }

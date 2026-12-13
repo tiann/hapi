@@ -28,13 +28,14 @@ import {
     clearTransientIdentityStores,
     identityChangeNeedsReload,
     readLastIdentityKey,
+    readLastIdentityRevision,
     reconcileIdentityOnBoot,
     reloadForIdentityChange,
     writeLastIdentityKey,
     writeTabIdentityKey,
 } from '@/lib/identity-switch'
 import { composerDraftIdentityScope, setComposerDraftScope } from '@/lib/composerDraftScope'
-import { postPushAudience, pushAudienceFromToken } from '@/lib/pushAudience'
+import { postPushAudience, pushAudienceFromToken, type PushAudience } from '@/lib/pushAudience'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useTranslation } from '@/lib/use-translation'
 import { translateInputRequestTitle } from '@/lib/input-request-toast'
@@ -116,6 +117,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     // identity-scoped consumer mounts, so the authenticated tree stays gated
     // until that run.
     const [bootReady, setBootReady] = useState(false)
+    const [identityChangeReloading, setIdentityChangeReloading] = useState(false)
     // The audience the service worker was last told about, as a dedupe key.
     // Starts as undefined (not null) so the initial state is always posted
     // once: a page loaded while signed out must clear an audience the worker
@@ -137,19 +139,22 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         // the user starts fresh after switching accounts.
         clearTransientIdentityStores(queryClient)
     }, [queryClient])
-    const handleIdentityChange = useCallback((nextIdentity?: string | null) => {
-        if (!identityChangeNeedsReload(baseUrl, nextIdentity ?? null)) return
+    const handleIdentityChange = useCallback((nextIdentity?: string | null): boolean => {
+        if (identityChangeDetectedRef.current) return true
+        if (!identityChangeNeedsReload(baseUrl, nextIdentity ?? null)) return false
         // Retire in-flight enrollment work before leaving this document. No
         // persistent state is touched here: the boot after reload owns cleanup,
         // so an outgoing component or promise cannot write into the new account.
         resetPushEnrollment()
         identityChangeDetectedRef.current = true
+        setIdentityChangeReloading(true)
         reloadForIdentityChange()
+        return true
     }, [baseUrl, resetPushEnrollment])
     const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
-    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
+    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, accessDeniedSnapshot, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
         onIdentityChange: handleIdentityChange
     })
     useEffect(() => {
@@ -162,7 +167,9 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         }
         if (hadTokenRef.current) {
             hadTokenRef.current = false
-            void clearAuthenticatedApiCaches()
+            if (!identityChangeDetectedRef.current) {
+                void clearAuthenticatedApiCaches()
+            }
         }
     }, [token])
 
@@ -170,9 +177,25 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     // switch, not by the switch itself: the outgoing document must not keep
     // writing behind a reload.
     const clearAudienceForBoot = useCallback(() => {
+        const revision = readLastIdentityRevision(baseUrl)
         lastPostedPushAudienceRef.current = null
-        postPushAudience(null)
-    }, [])
+        postPushAudience(null, {
+            revision,
+            shouldPost: () => revision === undefined || readLastIdentityRevision(baseUrl) === revision,
+        })
+    }, [baseUrl])
+
+    const postCheckedPushAudience = useCallback((audience: PushAudience | null, expectedIdentity: string | null) => {
+        const revision = readLastIdentityRevision(baseUrl)
+        const shouldPost = () => {
+            const shared = readLastIdentityKey(baseUrl)
+            if (shared !== undefined && shared !== expectedIdentity) return false
+            if (revision !== undefined && readLastIdentityRevision(baseUrl) !== revision) return false
+            return true
+        }
+        if (!shouldPost()) return
+        postPushAudience(audience, { revision, shouldPost })
+    }, [baseUrl])
 
     // The only boot reconciliation, run once per document once the hub has
     // proven an identity (an exchanged HAPI token) or a proven sign-out
@@ -274,6 +297,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     // still lands under the identity that wrote it.
     const composerScope = composerDraftIdentityScope(baseUrl, token)
     useEffect(() => {
+        if (identityChangeDetectedRef.current) return
         setComposerDraftScope(composerScope)
     }, [composerScope])
 
@@ -283,7 +307,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     // generic ones with no repost. Only proven sign-out states may clear.
     const accessDiscoveryPending = authSource?.type === 'cloudflareAccess' && !token && !authError
     const audienceProvenSignedOut = needsBinding || signedOut || (Boolean(authError) && everHadTokenRef.current)
-    const pushAudienceSettled = !isAuthSourceLoading && !isAuthLoading
+    const pushAudienceSettled = !identityChangeReloading && !isAuthSourceLoading && !isAuthLoading
         && !accessDiscoveryPending && !discoveryFailed
         && (Boolean(token) || audienceProvenSignedOut || !authSource)
     // Keep the service worker's stored audience in step with the app's active
@@ -301,12 +325,28 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         const audience = pushAudienceFromToken(token)
         const dedupeKey = audience ? `${audience.ns}\u0000${audience.sub}` : null
         if (lastPostedPushAudienceRef.current === dedupeKey) {
-            if (audience) postPushAudience(audience)
+            if (audience) postCheckedPushAudience(audience, currentIdentity)
             return
         }
         lastPostedPushAudienceRef.current = dedupeKey
-        postPushAudience(audience)
-    }, [token, pushAudienceSettled, baseUrl])
+        postCheckedPushAudience(audience, currentIdentity)
+    }, [token, pushAudienceSettled, baseUrl, postCheckedPushAudience])
+    // A Hub-issued 403 Access denied proves a verified, unlisted Access account
+    // is now in this browser. Clear the previous audience if no newer account
+    // has replaced the shared marker since this exchange started.
+    useEffect(() => {
+        if (identityChangeReloading || everHadTokenRef.current || token || isAuthSourceLoading || isAuthLoading || discoveryFailed) return
+        if (!accessDeniedSnapshot || accessDeniedSnapshot.baseUrl !== baseUrl) return
+        if (
+            readLastIdentityKey(baseUrl) !== accessDeniedSnapshot.identity
+            || readLastIdentityRevision(baseUrl) !== accessDeniedSnapshot.revision
+        ) {
+            return
+        }
+        writeLastIdentityKey(baseUrl, null)
+        writeTabIdentityKey(baseUrl, null)
+        clearAudienceForBoot()
+    }, [accessDeniedSnapshot, baseUrl, clearAudienceForBoot, discoveryFailed, identityChangeReloading, isAuthLoading, isAuthSourceLoading, token])
     // A record deleted while this tab is idle is repaired as soon as the tab
     // is seen again, without waiting for the next token refresh.
     useEffect(() => {
@@ -315,9 +355,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         if (!audience) return
         const currentIdentity = decodeJwtIdentityKey(token)
         const repost = () => {
-            const sharedIdentity = readLastIdentityKey(baseUrl)
-            if (sharedIdentity !== undefined && sharedIdentity !== currentIdentity) return
-            postPushAudience(audience)
+            postCheckedPushAudience(audience, currentIdentity)
         }
         const onVisibilityChange = () => {
             if (document.visibilityState === 'visible') repost()
@@ -328,7 +366,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             window.removeEventListener('focus', repost)
             document.removeEventListener('visibilitychange', onVisibilityChange)
         }
-    }, [token, pushAudienceSettled, baseUrl])
+    }, [token, pushAudienceSettled, baseUrl, postCheckedPushAudience])
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)
@@ -790,6 +828,14 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         subscriptionId: sessionSubscriptionId,
         enabled: sseEnabled && Boolean(sessionEventSubscription)
     })
+
+    if (identityChangeReloading) {
+        return withPwaBanner(
+            <div className="h-full flex items-center justify-center p-4">
+                <LoadingState label={t('authorizing')} className="text-sm" />
+            </div>,
+        )
+    }
 
     // Loading auth source
     if (isAuthSourceLoading) {

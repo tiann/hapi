@@ -93,7 +93,7 @@ describe('App — push audience clearing only on proven identity change', () => 
         vi.stubGlobal('fetch', fetchMock)
 
         renderApp()
-        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith(null))
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith(null, expect.anything()))
     })
 
     it('keeps another tab\'s audience when Cloudflare discovery fails transiently', async () => {
@@ -114,11 +114,11 @@ describe('App — push audience clearing only on proven identity change', () => 
         expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
     })
 
-    it('keeps another tab\'s audience when the initial token exchange fails', async () => {
+    it('keeps another tab\'s audience when the initial token exchange fails transiently', async () => {
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
             const path = new URL(String(input), window.location.href).pathname
             if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
-            if (path === '/api/auth/cloudflare') return jsonResponse({ error: 'Access denied' }, 403)
+            if (path === '/api/auth/cloudflare') return jsonResponse({ error: 'Authentication service unavailable' }, 503)
             return jsonResponse({ sessions: [] })
         }))
 
@@ -126,7 +126,7 @@ describe('App — push audience clearing only on proven identity change', () => 
         await act(async () => { await Promise.resolve() })
         await act(async () => { await Promise.resolve() })
 
-        expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
+        expect(pushAudienceMocks.post).not.toHaveBeenCalled()
     })
 
     it('repairs an externally deleted audience on focus and on a deduped token refresh', async () => {
@@ -147,12 +147,12 @@ describe('App — push audience clearing only on proven identity change', () => 
         }))
 
         renderApp()
-        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything()))
 
         // Simulate the worker record being deleted out from under this tab.
         pushAudienceMocks.post.mockClear()
         await act(async () => { window.dispatchEvent(new Event('focus')) })
-        expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' })
+        expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything())
 
         pushAudienceMocks.post.mockClear()
         // A same-identity refresh issues a new token string; the audience is
@@ -160,7 +160,7 @@ describe('App — push audience clearing only on proven identity change', () => 
         activeJwt.current = fakeJwt('alice', 7200)
         state.rejectNextSessions = true
         await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
-        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything()))
     })
 
     it('does not restore a stale audience after another tab validates a different account', async () => {
@@ -182,7 +182,7 @@ describe('App — push audience clearing only on proven identity change', () => 
         }))
 
         renderApp()
-        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything()))
 
         // Another tab validated a different account and now owns the shared marker.
         writeLastIdentityKey(window.location.origin, JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1']))
@@ -215,7 +215,7 @@ describe('App — push audience clearing only on proven identity change', () => 
         }))
 
         renderApp()
-        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything()))
 
         const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1'])
         writeLastIdentityKey(window.location.origin, bobMarker)
@@ -227,7 +227,7 @@ describe('App — push audience clearing only on proven identity change', () => 
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Fetch Sessions' })).not.toBeInTheDocument())
         expect(readLastIdentityKey(window.location.origin)).toBe(bobMarker)
-        expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null)
+        expect(pushAudienceMocks.post).not.toHaveBeenCalled()
     })
 
     it('posts the audience when the identity marker cannot be read back', async () => {
@@ -252,10 +252,57 @@ describe('App — push audience clearing only on proven identity change', () => 
 
         try {
             renderApp()
-            await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }))
+            await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything()))
         } finally {
             getItemSpy.mockRestore()
             setItemSpy.mockRestore()
         }
+    })
+
+    it('clears the previous push audience on a definitive Hub 403 Access denied unless a newer account replaced it', async () => {
+        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const aliceMarker = JSON.stringify(['cloudflareAccess', 'default', 'alice-sub', 'alice@example.com', '1'])
+        const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1'])
+
+        // Part 1: Fresh tab gets Hub-issued 403 Access denied while Alice's marker is still current.
+        writeLastIdentityKey(window.location.origin, aliceMarker)
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') return jsonResponse({ error: 'Access denied' }, 403)
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await waitFor(() => expect(pushAudienceMocks.post.mock.calls.some(([aud]) => aud === null)).toBe(true))
+        expect(readLastIdentityKey(window.location.origin)).toBeNull()
+
+        // Part 2: Another tab validates Bob while the 403 exchange is in flight; Bob's audience stays intact.
+        cleanup()
+        pushAudienceMocks.post.mockReset()
+        writeLastIdentityKey(window.location.origin, aliceMarker)
+        let finishExchange!: (res: Response) => void
+        const pendingExchange = new Promise<Response>((resolve) => { finishExchange = resolve })
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') return pendingExchange
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await Promise.resolve() })
+
+        // Sibling tab signs in as Bob before the 403 response returns.
+        writeLastIdentityKey(window.location.origin, bobMarker)
+        await act(async () => {
+            finishExchange(jsonResponse({ error: 'Access denied' }, 403))
+            await pendingExchange
+        })
+        await act(async () => { await Promise.resolve() })
+
+        expect(pushAudienceMocks.post.mock.calls.some(([aud]) => aud === null)).toBe(false)
+        expect(readLastIdentityKey(window.location.origin)).toBe(bobMarker)
     })
 })

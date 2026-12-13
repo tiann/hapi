@@ -164,21 +164,28 @@ function createFakeIndexedDB(control: { failPut?: boolean } = {}): unknown {
                     transaction: () => {
                         const transaction: Record<string, any> = {}
                         let settled = false
+                        let pending = 0
                         const finish = (handler: 'oncomplete' | 'onerror'): void => {
                             if (settled) return
                             settled = true
                             transaction[handler]?.()
                         }
+                        const doneRequest = () => {
+                            pending -= 1
+                            if (pending === 0) finish('oncomplete')
+                        }
                         transaction.objectStore = () => ({
                             get: (key: string) => {
+                                pending += 1
                                 const getRequest: Record<string, any> = { result: records.get(key) }
                                 setTimeout(() => {
                                     getRequest.onsuccess?.()
-                                    finish('oncomplete')
+                                    doneRequest()
                                 }, 0)
                                 return getRequest
                             },
                             put: (value: unknown, key: string) => {
+                                pending += 1
                                 const putRequest: Record<string, any> = { result: key }
                                 setTimeout(() => {
                                     if (control.failPut) {
@@ -188,16 +195,17 @@ function createFakeIndexedDB(control: { failPut?: boolean } = {}): unknown {
                                     }
                                     records.set(key, value)
                                     putRequest.onsuccess?.()
-                                    finish('oncomplete')
+                                    doneRequest()
                                 }, 0)
                                 return putRequest
                             },
                             delete: (key: string) => {
+                                pending += 1
                                 const deleteRequest: Record<string, any> = { result: undefined }
                                 setTimeout(() => {
                                     records.delete(key)
                                     deleteRequest.onsuccess?.()
-                                    finish('oncomplete')
+                                    doneRequest()
                                 }, 0)
                                 return deleteRequest
                             }
@@ -699,5 +707,58 @@ describe('Service Worker push audience gating', () => {
         expect(sw.showNotification).toHaveBeenCalledWith('Ready for input', expect.objectContaining({
             body: 'agent is waiting'
         }))
+    })
+
+    it('rejects a delayed push audience update from a stale tab after another tab validates a newer account', async () => {
+        const sw = await createSwHarness()
+        const { postPushAudience } = await import('./lib/pushAudience')
+        const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
+        let resolveReady!: (registration: { active: { postMessage: (msg: unknown) => void } }) => void
+        const ready = new Promise<{ active: { postMessage: (msg: unknown) => void } }>((resolve) => {
+            resolveReady = resolve
+        })
+        const delayedPost = vi.fn((msg: unknown) => {
+            void sw.dispatchMessage(msg)
+        })
+        Object.defineProperty(navigator, 'serviceWorker', {
+            configurable: true,
+            value: { controller: null, ready }
+        })
+
+        try {
+            let tabStillOwnsIdentity = true
+            postPushAudience(aliceAudience, {
+                revision: 100,
+                shouldPost: () => tabStillOwnsIdentity,
+            })
+
+            // Another tab validates Bob at a newer revision and updates the worker.
+            tabStillOwnsIdentity = false
+            await sw.dispatchMessage({ type: 'push-audience', audience: bobAudience, revision: 200 })
+
+            // Stale tab's serviceWorker.ready resolves late: fallback must recheck and skip posting.
+            resolveReady({ active: { postMessage: delayedPost } })
+            await Promise.resolve()
+            await Promise.resolve()
+            expect(delayedPost).not.toHaveBeenCalled()
+
+            // Even if a stale revision message was already in flight, the worker must discard it.
+            await sw.dispatchMessage({ type: 'push-audience', audience: aliceAudience, revision: 100 })
+
+            await sw.dispatchPush({
+                title: 'Alice secret session',
+                body: 'agent is waiting',
+                audience: aliceAudience
+            })
+            expect(sw.showNotification).toHaveBeenCalledWith('HAPI', expect.objectContaining({
+                body: 'New activity in another account'
+            }))
+        } finally {
+            if (originalDescriptor) {
+                Object.defineProperty(navigator, 'serviceWorker', originalDescriptor)
+            } else {
+                Reflect.deleteProperty(navigator, 'serviceWorker')
+            }
+        }
     })
 })

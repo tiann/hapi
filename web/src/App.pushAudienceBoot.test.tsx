@@ -110,7 +110,7 @@ describe('App — push audience waits for proven boot states', () => {
         }))
 
         renderApp()
-        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith(null), { timeout: 5_000 })
+        await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith(null, expect.anything()), { timeout: 5_000 })
     })
 
     it('does not clear a healthy audience before a stored credential is validated', async () => {

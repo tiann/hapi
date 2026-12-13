@@ -8,7 +8,7 @@ import { getAskUserQuestionDraft, saveAskUserQuestionDraft } from '@/lib/ask-use
 import { queryClient } from '@/lib/query-client'
 import { writeLastIdentityKey } from '@/lib/identity-switch'
 
-const reloadMocks = vi.hoisted(() => ({ reload: vi.fn() }))
+const reloadMocks = vi.hoisted(() => ({ reload: vi.fn(), lastApi: null as ReturnType<typeof useAppContext>['api'] | null }))
 
 vi.mock('@/lib/identity-switch', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
@@ -18,6 +18,7 @@ vi.mock('@/lib/identity-switch', async (importOriginal) => {
 vi.mock('@tanstack/react-router', () => ({
     Outlet: () => {
         const { api, token } = useAppContext()
+        reloadMocks.lastApi = api
         return (
             <div data-testid="shell" data-token={token}>
                 <div data-testid="boot-draft">{getAskUserQuestionDraft('shared:tool-1')?.fallbackText ?? 'none'}</div>
@@ -168,5 +169,52 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         await act(async () => { await Promise.resolve() })
 
         expect(reloadMocks.reload).not.toHaveBeenCalled()
+    })
+
+    it('retires the outgoing authenticated tree and prevents replacement JWT use when reload is suppressed', async () => {
+        const aliceToken = fakeJwt('alice')
+        const encode = (value: unknown) => btoa(JSON.stringify(value))
+            .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        const bobSameNsToken = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+            uid: 1, ns: 'default', authMethod: 'cloudflareAccess',
+            cfAccessSub: 'bob', cfAccessEmail: 'bob@example.com',
+            exp: Math.floor(Date.now() / 1000) + 3600
+        })}.signature`
+        const activeJwt = { current: aliceToken }
+        let rejectNextSessions = false
+        const authHeadersSeen: Array<string | null> = []
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') return jsonResponse({ token: activeJwt.current, user: { id: 1, firstName: 'Web User' } })
+            if (path === '/api/sessions') {
+                authHeadersSeen.push(new Headers(init?.headers).get('authorization'))
+                if (rejectNextSessions) {
+                    rejectNextSessions = false
+                    return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                return jsonResponse({ sessions: [] })
+            }
+            if (path === '/api/sessions/shared/messages') {
+                authHeadersSeen.push(new Headers(init?.headers).get('authorization'))
+                return jsonResponse({ ok: true })
+            }
+            if (path === '/health') return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        renderApp()
+        await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
+        const outgoingApi = reloadMocks.lastApi!
+
+        activeJwt.current = bobSameNsToken
+        rejectNextSessions = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+
+        expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
+        authHeadersSeen.length = 0
+        await outgoingApi.sendMessage('shared', 'alice draft').catch(() => {})
+        expect(authHeadersSeen).not.toContain(`Bearer ${bobSameNsToken}`)
     })
 })

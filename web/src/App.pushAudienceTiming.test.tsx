@@ -94,7 +94,7 @@ describe('App — push audience posting is gated on settled auth', () => {
             await exchange
         })
 
-        expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' })
+        expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything())
     })
 
     it('clears the audience once discovery settles to signed out', async () => {
@@ -106,6 +106,6 @@ describe('App — push audience posting is gated on settled auth', () => {
         renderApp()
         await act(async () => { await Promise.resolve() })
 
-        expect(pushAudienceMocks.post).toHaveBeenCalledWith(null)
+        expect(pushAudienceMocks.post).toHaveBeenCalledWith(null, expect.anything())
     })
 })

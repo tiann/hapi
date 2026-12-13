@@ -180,7 +180,8 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
             expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument()
         } else {
-            expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bob)
+            expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
+            expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
         }
     })
 
@@ -276,7 +277,8 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
 
         await act(async () => { draftButton.click() })
 
-        expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bob)
+        expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
+        expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
         expect(sendDraft).not.toHaveBeenCalled()
         expect(routerMocks.sendFailed).toHaveBeenCalledWith(expect.objectContaining({ status: 401 }))
     })
@@ -403,15 +405,15 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             ([message]) => (message as { type?: string }).type === 'CLEAR_API_CACHES'
         )).toHaveLength(clearCallsAfterBoot)
 
-        // Silent identity switch (Alice -> Bob): the outgoing document is not
-        // rewritten; the reload carries the switch and the next boot clears.
+        // Silent identity switch (Alice -> Bob): the outgoing document retires
+        // its authenticated shell; the reload carries the switch and the next boot clears.
         activeJwt = bobJwt
         rejectNextSessions = true
         await act(async () => {
             screen.getByRole('button', { name: 'Fetch Sessions' }).click()
         })
-        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bobJwt))
-        expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
+        await waitFor(() => expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1))
+        expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
         expect(queryClient.getQueryData(['machines'])).toEqual([{ id: 'alice-machine' }])
         expect(getMessageWindowState('alice-session').messages).toHaveLength(1)
         expect(swPostMessage.mock.calls.filter(
@@ -504,26 +506,29 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', aliceJwt))
         // The audience post happens in an effect that can land a tick after the
         // token commits, so each expectation polls instead of asserting once.
-        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({
+        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'push-audience',
             audience: { ns: 'default', sub: 'alice-sub' }
-        }))
+        })))
 
-        // Identity switch: the outgoing tab requests reload and must not overwrite
-        // the shared audience before the next boot records the new identity.
+        // Identity switch: the outgoing tab retires and requests reload without
+        // overwriting the shared audience before the next boot records Bob.
         activeJwt = bobJwt
         rejectNextSessions = true
         await act(async () => {
             screen.getByRole('button', { name: 'Fetch Sessions' }).click()
         })
-        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bobJwt))
-        expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
-        expect(swPostMessage).not.toHaveBeenCalledWith({
+        await waitFor(() => expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1))
+        expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
+        expect(swPostMessage).not.toHaveBeenCalledWith(expect.objectContaining({
             type: 'push-audience',
             audience: { ns: 'work', sub: 'bob-sub' }
-        })
+        }))
 
-        // Sign-out: the app holds no identity, so the worker must forget it.
+        // Reboot as Bob, then sign out: the worker must forget the audience.
+        cleanup()
+        renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bobJwt))
         const callsBeforeSignOut = swPostMessage.mock.calls.length
         revoked = true
         rejectNextSessions = true
@@ -533,10 +538,10 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         await waitFor(() => expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument())
         await waitFor(() => {
             const signOutCalls = swPostMessage.mock.calls.slice(callsBeforeSignOut)
-            expect(signOutCalls).toContainEqual([{
+            expect(signOutCalls).toContainEqual([expect.objectContaining({
                 type: 'push-audience',
                 audience: null
-            }])
+            })])
         })
     })
 
@@ -593,10 +598,10 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
 
         renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
         await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', aliceJwt))
-        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({
+        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'push-audience',
             audience: { ns: 'default', sub: 'alice-sub' }
-        }))
+        })))
 
         activeJwt = bobJwt
         rejectNextSessions = true
@@ -611,10 +616,10 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
         await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bobJwt))
 
-        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith({
+        await waitFor(() => expect(swPostMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'push-audience',
             audience: { ns: 'work', sub: 'bob-sub' }
-        }))
+        })))
     })
 
     it('clears user caches when Access rejection falls back to token sign-in in another namespace', async () => {
@@ -678,10 +683,11 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             fireEvent.click(screen.getByRole('button', { name: 'Sign In' }))
         })
 
-        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', otherNsTokenJwt))
-        // A different namespace is a different identity: the document reloads
-        // instead of rewriting itself, and the next boot drops the old stores.
-        expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
+        await waitFor(() => expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1))
+        // A different namespace is a different identity: the document retires
+        // and reloads instead of exposing the replacement session, and the next
+        // boot drops the old stores.
+        expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
         expect(queryClient.getQueryData(['machines'])).toEqual([{ id: 'alice-machine' }])
 
         cleanup()
@@ -753,8 +759,8 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             fireEvent.click(screen.getByRole('button', { name: 'Sign In' }))
         })
 
-        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', sameNsTokenJwt))
-        expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1)
+        await waitFor(() => expect(identitySwitchMocks.reload).toHaveBeenCalledTimes(1))
+        expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
         expect(queryClient.getQueryData(['machines'])).toEqual([{ id: 'alice-machine' }])
 
         cleanup()

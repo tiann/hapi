@@ -15,6 +15,7 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi_passkey_session::',
     'hapi_hub_url',
     'hapi:last-identity:',
+    'hapi:last-identity-rev:',
     'hapi.push.disabled',
     'hapi.push.vapidKey',
     'hapi-sidebar-width',
