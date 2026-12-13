@@ -433,6 +433,7 @@ async function publishPiTurnUsage(
 export type PiTransportEventController = {
     flush: () => void;
     cancelPendingExtensionUi: (reason: string, options?: { sendResponse?: boolean }) => void;
+    approvePendingConfirms: (title: string, reason: string) => void;
     terminatePendingRpc: (error: Error) => void;
     beginPromptLifecycle: (promptId: string) => void;
     abortPromptLifecycle: () => void;
@@ -906,6 +907,7 @@ export function wireTransportEvents(
     return {
         flush: flushAccumulator,
         cancelPendingExtensionUi: (reason, options) => extensionUi.cancelAll(reason, options),
+        approvePendingConfirms: (title, reason) => extensionUi.approvePendingConfirms(title, reason),
         terminatePendingRpc: (error) => session.rpcResolver?.rejectAll(error),
         beginPromptLifecycle,
         abortPromptLifecycle,

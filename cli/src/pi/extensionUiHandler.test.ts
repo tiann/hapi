@@ -141,6 +141,17 @@ describe('PiExtensionUiHandler', () => {
         expect(harness.state().completedRequests).toMatchObject({ 'confirm-1': { status: 'denied', decision: 'denied' } });
     });
 
+    it('approves only pending confirms with the given title', () => {
+        const harness = createHarness();
+        harness.handler.handle({ type: 'extension_ui_request', id: 'peer', method: 'confirm', title: 'Allow HAPI peer tool?', message: 'x' });
+        harness.handler.handle({ type: 'extension_ui_request', id: 'other', method: 'confirm', title: 'Proceed?', message: 'y' });
+        harness.handler.approvePendingConfirms('Allow HAPI peer tool?', 'yolo');
+        expect(harness.sendResponse).toHaveBeenCalledTimes(1);
+        expect(harness.sendResponse).toHaveBeenCalledWith({ type: 'extension_ui_response', id: 'peer', confirmed: true });
+        expect(harness.state().completedRequests).toMatchObject({ peer: { status: 'approved' } });
+        expect(harness.state().requests).toHaveProperty('other');
+    });
+
     it('preserves editor prefill and cancels timeout/session shutdown exactly once', async () => {
         vi.useFakeTimers();
         const harness = createHarness();
