@@ -1371,6 +1371,9 @@ export function HappyComposer(props: {
         props.onVoiceSessionResolved,
     ])
 
+    // Queue or Steer only differ while a turn is running; scheduled sends always queue.
+    const sendMenu = Boolean(props.thinking) && !pendingSchedule
+
     const flushAndSend = useCallback((intent: ComposerSendIntent = 'default') => {
         void handleSend(intent)
     }, [handleSend])
@@ -2612,6 +2615,7 @@ export function HappyComposer(props: {
 
                             <ComposerButtons
                                 canSend={canSend}
+                                sendMenu={sendMenu}
                                 controlsDisabled={controlsDisabled}
                                 showSettingsButton={showSettingsButton}
                                 settingsButtonRef={settingsButtonRef}
@@ -2682,6 +2686,7 @@ export function HappyComposer(props: {
                                 dictationCanDirectSend={dictationCanDirectSend}
                                 controlsDisabled={controlsDisabled}
                                 onSend={handleSend}
+                                sendMenu={sendMenu}
                                 onVoiceToggle={effectiveVoiceToggle ?? (() => {})}
                                 voiceLabel={voiceLabel}
                                 fillHeight={primaryFillHeight}
