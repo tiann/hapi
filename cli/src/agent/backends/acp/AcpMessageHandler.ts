@@ -525,11 +525,18 @@ function mayBeUnfinishedControlEnvelope(text: string): boolean {
     return CONTROL_ENVELOPE_TYPES.includes(value);
 }
 
+/** Maximum tracked entries in `toolCalls` / `nativeTools` per handler. */
+export const MAX_TRACKED_TOOL_CALLS = 500;
+
 export class AcpMessageHandler {
     private readonly toolCalls = new Map<string, ToolCallInput>();
     // The agent's own tool name and args by call id (agy sends `name`/`args`
     // on every tool_call and tool_call_update).
     private readonly nativeTools = new Map<string, { nativeName: string; nativeArgs: unknown }>();
+    // Insertion-ordered set of completed/failed toolCallIds for FIFO eviction once
+    // tracked calls exceed `maxTrackedToolCalls`.
+    private readonly completedToolCallOrder = new Set<string>();
+    private readonly maxTrackedToolCalls: number;
     private acceptingUpdates = true;
     private bufferedText = '';
     // Stable stream id for a text segment that has already been emitted by an
@@ -556,12 +563,23 @@ export class AcpMessageHandler {
 
     constructor(
         onMessage: (message: AgentMessage) => void,
-        private readonly options: { textChunkMode?: AcpTextChunkMode; flavor?: string; textIdleFlushMs?: number } = {}
+        private readonly options: {
+            textChunkMode?: AcpTextChunkMode;
+            flavor?: string;
+            textIdleFlushMs?: number;
+            maxTrackedToolCalls?: number;
+        } = {}
     ) {
         this.onMessage = (message) => {
             if (this.acceptingUpdates) onMessage(message);
         };
         this.textChunkMode = this.options.textChunkMode ?? 'dedupe';
+        this.maxTrackedToolCalls = Math.max(1, Math.floor(this.options.maxTrackedToolCalls ?? MAX_TRACKED_TOOL_CALLS));
+    }
+
+    /** @internal Exposed for memory-cap unit tests. */
+    getTrackedToolCallCounts(): { toolCalls: number; nativeTools: number } {
+        return { toolCalls: this.toolCalls.size, nativeTools: this.nativeTools.size };
     }
 
     /** Drop late updates from a cancelled prompt before the next handler exists. */
@@ -572,6 +590,55 @@ export class AcpMessageHandler {
         this.clearTextIdleFlushTimer();
         this.bufferedReasoning = [];
         this.resetReasoningState();
+        this.toolCalls.clear();
+        this.nativeTools.clear();
+        this.completedToolCallOrder.clear();
+    }
+
+    private setTrackedToolCall(toolCallId: string, entry: ToolCallInput): void {
+        this.toolCalls.set(toolCallId, entry);
+        this.evictTrackedToolsIfNeeded();
+    }
+
+    private setTrackedNativeTool(toolCallId: string, entry: { nativeName: string; nativeArgs: unknown }): void {
+        this.nativeTools.set(toolCallId, entry);
+        this.evictTrackedToolsIfNeeded();
+    }
+
+    private markToolCallCompleted(toolCallId: string): void {
+        this.completedToolCallOrder.delete(toolCallId);
+        this.completedToolCallOrder.add(toolCallId);
+        this.evictTrackedToolsIfNeeded();
+    }
+
+    private evictTrackedToolsIfNeeded(): void {
+        // First evict the oldest completed/failed calls in FIFO order so active
+        // in-flight calls retain their arguments and native metadata.
+        while (
+            (this.toolCalls.size > this.maxTrackedToolCalls || this.nativeTools.size > this.maxTrackedToolCalls)
+            && this.completedToolCallOrder.size > 0
+        ) {
+            const oldestCompleted = this.completedToolCallOrder.values().next().value;
+            if (oldestCompleted === undefined) break;
+            this.completedToolCallOrder.delete(oldestCompleted);
+            this.toolCalls.delete(oldestCompleted);
+            this.nativeTools.delete(oldestCompleted);
+        }
+
+        // Hard-cap fallback if every tracked entry is still non-terminal.
+        while (this.toolCalls.size > this.maxTrackedToolCalls) {
+            const oldest = this.toolCalls.keys().next().value;
+            if (oldest === undefined) break;
+            this.toolCalls.delete(oldest);
+            this.nativeTools.delete(oldest);
+            this.completedToolCallOrder.delete(oldest);
+        }
+        while (this.nativeTools.size > this.maxTrackedToolCalls) {
+            const oldest = this.nativeTools.keys().next().value;
+            if (oldest === undefined) break;
+            this.nativeTools.delete(oldest);
+            this.completedToolCallOrder.delete(oldest);
+        }
     }
 
     /**
@@ -980,7 +1047,7 @@ export class AcpMessageHandler {
     private nativeToolFields(toolCallId: string, update: Record<string, unknown>): { nativeName?: string; nativeArgs?: unknown } {
         const nativeName = asString(update.name);
         if (nativeName) {
-            this.nativeTools.set(toolCallId, {
+            this.setTrackedNativeTool(toolCallId, {
                 nativeName,
                 nativeArgs: update.args !== undefined ? update.args : update.rawInput
             });
@@ -1029,7 +1096,7 @@ export class AcpMessageHandler {
             input = canonical.input;
         }
 
-        this.toolCalls.set(toolCallId, { name, input });
+        this.setTrackedToolCall(toolCallId, { name, input });
 
         this.onMessage({
             type: 'tool_call',
@@ -1041,6 +1108,9 @@ export class AcpMessageHandler {
             ...(asString(update.kind) ? { kind: asString(update.kind)! } : {}),
             ...this.nativeToolFields(toolCallId, update)
         });
+        if (status === 'completed' || status === 'failed') {
+            this.markToolCallCompleted(toolCallId);
+        }
     }
 
     private handleToolCallUpdate(update: Record<string, unknown>): void {
@@ -1059,7 +1129,7 @@ export class AcpMessageHandler {
             ? hoistCursorDiffInput(update.content, update.rawInput, existing)
             : null;
         if (cursorDiff) {
-            this.toolCalls.set(toolCallId, cursorDiff);
+            this.setTrackedToolCall(toolCallId, cursorDiff);
             this.onMessage({ type: 'tool_call', id: toolCallId, ...cursorDiff, status, ...presentation });
         } else if (isUsableRawInput(update.rawInput)) {
             const derivedName = deriveToolNameFromUpdate(update);
@@ -1073,7 +1143,7 @@ export class AcpMessageHandler {
                 name = canonical.name;
                 input = canonical.input;
             }
-            this.toolCalls.set(toolCallId, { name, input });
+            this.setTrackedToolCall(toolCallId, { name, input });
             this.onMessage({
                 type: 'tool_call',
                 id: toolCallId,
@@ -1109,7 +1179,7 @@ export class AcpMessageHandler {
                         name = this.selectToolNameForUpdate(existing.name ?? null, derivedName);
                     }
                     input = nextInput;
-                    this.toolCalls.set(toolCallId, { name, input });
+                    this.setTrackedToolCall(toolCallId, { name, input });
                     rederived = true;
                 }
             }
@@ -1141,7 +1211,7 @@ export class AcpMessageHandler {
             if (status === 'completed' && !cursorDiff && !isUsableRawInput(update.rawInput) && existing) {
                 const hoisted = hoistDiffContentIntoInput(update.content);
                 if (hoisted) {
-                    this.toolCalls.set(toolCallId, { name: hoisted.name, input: hoisted.input });
+                    this.setTrackedToolCall(toolCallId, { name: hoisted.name, input: hoisted.input });
                     this.onMessage({
                         type: 'tool_call',
                         id: toolCallId,
@@ -1152,6 +1222,8 @@ export class AcpMessageHandler {
                     });
                 }
             }
+
+            this.markToolCallCompleted(toolCallId);
 
             const output = resolveToolResultOutput(update.rawOutput, update.content);
             this.onMessage({

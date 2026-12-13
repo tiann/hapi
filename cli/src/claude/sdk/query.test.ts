@@ -181,4 +181,127 @@ describe('Query', () => {
         child.stdout.end()
         child.emit('close', 0)
     })
+
+    it('always drains child.stderr without DEBUG and retains an 8 KiB rolling tail on non-zero exit', async () => {
+        const originalDebug = process.env.DEBUG
+        delete process.env.DEBUG
+        const child = createFakeChild()
+        spawnMock.mockReturnValueOnce(child)
+        process.env.HAPI_CLAUDE_PATH = 'claude'
+
+        try {
+            const { query, STDERR_TAIL_BUFFER_BYTES } = await import('./query')
+            const q = query({ prompt: 'hello' })
+
+            // Write > 64 KiB to stderr (would deadlock a real POSIX pipe if no data listener is attached)
+            expect(child.stderr.listenerCount('data')).toBeGreaterThan(0)
+            const bigNoise = 'A'.repeat(70 * 1024)
+            const marker = 'FATAL_TAIL_DIAGNOSTIC_MARKER'
+            child.stderr.write(bigNoise)
+            child.stderr.write(marker)
+            child.stdout.end()
+            child.emit('close', 1)
+
+            await expect(q.next()).rejects.toSatisfy((error: unknown) => {
+                expect(error).toBeInstanceOf(Error)
+                const msg = (error as Error).message
+                expect(msg).toContain('Claude Code process exited with code 1')
+                expect(msg).toContain(marker)
+                // Tail attached is strictly bounded to 8 KiB (+ header prefix)
+                expect(Buffer.byteLength(msg, 'utf8')).toBeLessThanOrEqual(STDERR_TAIL_BUFFER_BYTES + 128)
+                return true
+            })
+        } finally {
+            if (originalDebug !== undefined) process.env.DEBUG = originalDebug
+        }
+    })
+
+    it('enforces 15s default control request timeout and 8s interrupt timeout', async () => {
+        vi.useFakeTimers()
+        try {
+            const { Query, DEFAULT_CONTROL_REQUEST_TIMEOUT_MS, INTERRUPT_CONTROL_REQUEST_TIMEOUT_MS } = await import('./query')
+            expect(DEFAULT_CONTROL_REQUEST_TIMEOUT_MS).toBe(15_000)
+            expect(INTERRUPT_CONTROL_REQUEST_TIMEOUT_MS).toBe(8_000)
+
+            const stdin = new PassThrough()
+            const stdout = new PassThrough()
+            const q = new Query(stdin, stdout, new Promise(() => {}))
+
+            const interruptPromise = q.interrupt()
+            const usagePromise = q.getContextUsage()
+            const interruptAssertion = expect(interruptPromise).rejects.toThrow("Control request 'interrupt' timed out after 8000ms")
+            const usageAssertion = expect(usagePromise).rejects.toThrow("Control request 'get_context_usage' timed out after 15000ms")
+
+            await vi.advanceTimersByTimeAsync(8_000)
+            await interruptAssertion
+
+            await vi.advanceTimersByTimeAsync(7_000)
+            await usageAssertion
+
+            stdout.end()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('rejects all pending control requests on setError and on stdout close / readMessages finally', async () => {
+        const { Query } = await import('./query')
+
+        // 1) setError rejects pending control responses immediately
+        const stdin1 = new PassThrough()
+        const stdout1 = new PassThrough()
+        const q1 = new Query(stdin1, stdout1, new Promise(() => {}))
+        const pending1 = q1.setPermissionMode('plan')
+        const pending1Assertion = expect(pending1).rejects.toThrow('transport died')
+        q1.setError(new Error('transport died'))
+        await pending1Assertion
+        stdout1.end()
+
+        // 2) Clean stdout close (readMessages finally / cleanupControllers) rejects pending control responses
+        const stdin2 = new PassThrough()
+        const stdout2 = new PassThrough()
+        const q2 = new Query(stdin2, stdout2, Promise.resolve())
+        const pending2 = q2.getContextUsage()
+        const pending2Assertion = expect(pending2).rejects.toThrow('Claude Code query closed before control response arrived')
+        stdout2.end()
+        await pending2Assertion
+    })
+
+    it('applies backpressure to child.stdout at 512 messages and resumes at 128', async () => {
+        const { Query } = await import('./query')
+        const stdout = new PassThrough()
+        const pauseSpy = vi.spyOn(stdout, 'pause')
+        const resumeSpy = vi.spyOn(stdout, 'resume')
+        const q = new Query(null, stdout, Promise.resolve())
+
+        // Write 550 messages without consuming them
+        let payload = ''
+        for (let i = 0; i < 550; i += 1) {
+            payload += JSON.stringify({ type: 'stream_event', seq: i }) + '\n'
+        }
+        stdout.write(payload)
+
+        await vi.waitFor(() => {
+            expect(pauseSpy).toHaveBeenCalled()
+        })
+
+        // Consume enough messages to drop below the 128 low watermark
+        const resumeCallsBefore = resumeSpy.mock.calls.length
+        for (let i = 0; i < 400; i += 1) {
+            const item = await q.next()
+            expect(item.done).toBe(false)
+            expect((item.value as { seq: number }).seq).toBe(i)
+        }
+        expect(resumeSpy.mock.calls.length).toBeGreaterThan(resumeCallsBefore)
+
+        stdout.end()
+        // Drain remaining 150 messages
+        let remaining = 0
+        for (;;) {
+            const item = await q.next()
+            if (item.done) break
+            remaining += 1
+        }
+        expect(remaining).toBe(150)
+    })
 })

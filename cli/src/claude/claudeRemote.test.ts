@@ -2661,3 +2661,106 @@ describe('claudeRemote spawn baseline signal', () => {
         }
     });
 });
+
+describe('claudeRemote high-frequency stream delta log suppression', () => {
+    const originalLogDeltas = process.env.HAPI_LOG_STREAM_DELTAS;
+
+    afterEach(() => {
+        if (originalLogDeltas === undefined) delete process.env.HAPI_LOG_STREAM_DELTAS;
+        else process.env.HAPI_LOG_STREAM_DELTAS = originalLogDeltas;
+    });
+
+    it('suppresses per-event logs for stream_event and thinking_tokens by default and emits one turn summary', async () => {
+        delete process.env.HAPI_LOG_STREAM_DELTAS;
+        const { logger } = await import('@/lib');
+        const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        const largeJsonSpy = vi.spyOn(logger, 'debugLargeJson').mockImplementation(() => {});
+        const querySpy = vi.spyOn(claudeSdk, 'query').mockImplementation(queryMock as typeof claudeSdk.query);
+        const { claudeRemote } = await import('./claudeRemote');
+
+        queryMock.mockReturnValueOnce(createAsyncStream([
+            { type: 'stream_event', event: { type: 'content_block_delta', delta: { text: 'a' } } } as unknown as SDKMessage,
+            { type: 'stream_event', event: { type: 'content_block_delta', delta: { text: 'b' } } } as unknown as SDKMessage,
+            { type: 'system', subtype: 'thinking_tokens', count: 120 } as unknown as SDKMessage,
+            { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'ab' }] } } as unknown as SDKMessage,
+            { type: 'result', subtype: 'success' } as unknown as SDKMessage,
+        ]));
+
+        let nextCallCount = 0;
+        try {
+            await claudeRemote({
+                sessionId: null,
+                path: process.cwd(),
+                mcpServers: {},
+                claudeEnvVars: {},
+                allowedTools: [],
+                hookSettingsPath: '/tmp/hook.json',
+                canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+                nextMessage: async () => nextCallCount++ === 0
+                    ? { message: 'hello', mode: { permissionMode: 'default' } }
+                    : null,
+                onReady: () => {},
+                isAborted: () => false,
+                onSessionFound: () => {},
+                onMessage: () => {},
+            });
+
+            const debugLines = debugSpy.mock.calls.map((c) => String(c[0]));
+            expect(debugLines.some((line) => line.includes('type=stream_event'))).toBe(false);
+            expect(debugLines.some((line) => line.includes('subtype=thinking_tokens'))).toBe(false);
+            expect(debugLines.some((line) => line.includes('turn summary result=#1 streamEventCount=3'))).toBe(true);
+            const largeJsonMsgs = largeJsonSpy.mock.calls.map((c) => String(c[0]));
+            expect(largeJsonMsgs.some((msg) => msg.includes('stream_event'))).toBe(false);
+        } finally {
+            queryMock.mockReset();
+            querySpy.mockRestore();
+            debugSpy.mockRestore();
+            largeJsonSpy.mockRestore();
+        }
+    });
+
+    it('logs individual stream_event and thinking_tokens when HAPI_LOG_STREAM_DELTAS=1', async () => {
+        process.env.HAPI_LOG_STREAM_DELTAS = '1';
+        const { logger } = await import('@/lib');
+        const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        const largeJsonSpy = vi.spyOn(logger, 'debugLargeJson').mockImplementation(() => {});
+        const querySpy = vi.spyOn(claudeSdk, 'query').mockImplementation(queryMock as typeof claudeSdk.query);
+        const { claudeRemote } = await import('./claudeRemote');
+
+        queryMock.mockReturnValueOnce(createAsyncStream([
+            { type: 'stream_event', event: { type: 'content_block_delta' } } as unknown as SDKMessage,
+            { type: 'system', subtype: 'thinking_tokens', count: 50 } as unknown as SDKMessage,
+            { type: 'result', subtype: 'success' } as unknown as SDKMessage,
+        ]));
+
+        let nextCallCount = 0;
+        try {
+            await claudeRemote({
+                sessionId: null,
+                path: process.cwd(),
+                mcpServers: {},
+                claudeEnvVars: {},
+                allowedTools: [],
+                hookSettingsPath: '/tmp/hook.json',
+                canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+                nextMessage: async () => nextCallCount++ === 0
+                    ? { message: 'hello', mode: { permissionMode: 'default' } }
+                    : null,
+                onReady: () => {},
+                isAborted: () => false,
+                onSessionFound: () => {},
+                onMessage: () => {},
+            });
+
+            const debugLines = debugSpy.mock.calls.map((c) => String(c[0]));
+            expect(debugLines.some((line) => line.includes('type=stream_event'))).toBe(true);
+            expect(debugLines.some((line) => line.includes('subtype=thinking_tokens'))).toBe(true);
+            expect(debugLines.some((line) => line.includes('turn summary result=#1 streamEventCount=2'))).toBe(true);
+        } finally {
+            queryMock.mockReset();
+            querySpy.mockRestore();
+            debugSpy.mockRestore();
+            largeJsonSpy.mockRestore();
+        }
+    });
+});

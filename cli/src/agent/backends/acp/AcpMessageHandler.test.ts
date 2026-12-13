@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentMessage } from '@/agent/types';
-import { AcpMessageHandler } from './AcpMessageHandler';
+import { AcpMessageHandler, MAX_TRACKED_TOOL_CALLS } from './AcpMessageHandler';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
 import { clearGeneratedImages } from '@/modules/common/generatedImages';
 
@@ -3411,5 +3411,98 @@ describe('AcpMessageHandler idle text flush', () => {
         expect(text[0].id).toEqual(expect.any(String));
         expect(text[1].id).toEqual(text[0].id);
         expect(text[1].text).toEqual('```js\nconst a = 1;\nconsole.log(a);\n```');
+    });
+});
+
+describe('AcpMessageHandler tracked tool call cap', () => {
+    it('caps toolCalls and nativeTools maps at MAX_TRACKED_TOOL_CALLS and evicts oldest completed entries FIFO while keeping active calls', async () => {
+        expect(MAX_TRACKED_TOOL_CALLS).toBe(500);
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message), {
+            maxTrackedToolCalls: 3
+        });
+
+        // Start call-1 (active, stays in progress), call-2 (completed), call-3 (completed).
+        await handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+            toolCallId: 'call-1',
+            name: 'native_read',
+            title: 'Read a.ts',
+            kind: 'read',
+            rawInput: { file_path: 'a.ts' },
+            status: 'in_progress'
+        });
+        for (const id of ['call-2', 'call-3']) {
+            await handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: id,
+                name: `native_${id}`,
+                title: `Run ${id}`,
+                kind: 'execute',
+                rawInput: { command: `echo ${id}` },
+                status: 'in_progress'
+            });
+            await handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+                toolCallId: id,
+                status: 'completed',
+                rawOutput: 'ok'
+            });
+        }
+
+        expect(handler.getTrackedToolCallCounts()).toEqual({ toolCalls: 3, nativeTools: 3 });
+
+        // Adding call-4 exceeds cap of 3: oldest completed (call-2) is evicted, active call-1 stays.
+        await handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+            toolCallId: 'call-4',
+            name: 'native_4',
+            title: 'Run call-4',
+            kind: 'execute',
+            rawInput: { command: 'echo 4' },
+            status: 'in_progress'
+        });
+        expect(handler.getTrackedToolCallCounts()).toEqual({ toolCalls: 3, nativeTools: 3 });
+
+        // Verify call-1 still retains its tracked input and nativeName on update.
+        messages.length = 0;
+        await handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+            toolCallId: 'call-1',
+            status: 'in_progress'
+        });
+        expect(messages).toContainEqual(expect.objectContaining({
+            type: 'tool_call',
+            id: 'call-1',
+            input: { file_path: 'a.ts' },
+            nativeName: 'native_read'
+        }));
+
+        // Even with 600 calls under default cap, maps never exceed MAX_TRACKED_TOOL_CALLS (500).
+        const defaultHandler = new AcpMessageHandler(() => {});
+        for (let i = 0; i < 600; i++) {
+            await defaultHandler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: `bulk-${i}`,
+                name: 'bulk_tool',
+                title: `Bulk ${i}`,
+                kind: 'execute',
+                rawInput: { command: `cmd ${i}` },
+                status: 'in_progress'
+            });
+            await defaultHandler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+                toolCallId: `bulk-${i}`,
+                status: 'completed',
+                rawOutput: 'done'
+            });
+        }
+        const counts = defaultHandler.getTrackedToolCallCounts();
+        expect(counts.toolCalls).toBeLessThanOrEqual(MAX_TRACKED_TOOL_CALLS);
+        expect(counts.nativeTools).toBeLessThanOrEqual(MAX_TRACKED_TOOL_CALLS);
+
+        // deactivate() releases all tracked entries.
+        defaultHandler.deactivate();
+        expect(defaultHandler.getTrackedToolCallCounts()).toEqual({ toolCalls: 0, nativeTools: 0 });
     });
 });
