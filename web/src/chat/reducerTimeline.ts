@@ -2,7 +2,7 @@ import type { AgentEventBlock, AgentReasoningBlock, AgentTextBlock, ChatBlock, C
 import type { TracedMessage } from '@/chat/tracer'
 import { createCliOutputBlock, isCliOutputText, mergeCliOutputBlocks } from '@/chat/reducerCliOutput'
 import { parseMessageAsEvent } from '@/chat/reducerEvents'
-import { bridgeDecisionEntry, collectTitleChanges, ensureToolBlock, extractTitleFromChangeTitleInput, isChangeTitleToolName, type PermissionEntry } from '@/chat/reducerTools'
+import { collectTitleChanges, ensureToolBlock, extractTitleFromChangeTitleInput, isChangeTitleToolName, type PermissionEntry } from '@/chat/reducerTools'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { asString, isObject } from '@hapi/protocol'
 
@@ -1166,9 +1166,7 @@ export function reduceTimeline(
                         continue
                     }
 
-                    const current = context.permissionsById.get(c.tool_use_id)
-                    const bridgeDecision = bridgeDecisionEntry(c.tool_use_id, c.content, current)
-                    const permissionEntry = bridgeDecision ?? current
+                    const permissionEntry = context.permissionsById.get(c.tool_use_id)
                     const permissionFromResult = c.permissions ? ({
                         id: c.tool_use_id,
                         status: c.permissions.result === 'approved' ? 'approved' : 'denied',
@@ -1217,7 +1215,7 @@ export function reduceTimeline(
                             executionDurationMs: c.commandExecution.durationMs ?? block.tool.executionDurationMs,
                             ...(!existing ? { startedAt: null, startUnavailable: true } : {})
                         } : {}),
-                        result: bridgeDecision ? undefined : c.content,
+                        result: c.content,
                         completedAt: msg.createdAt,
                         // Only a real Claude timestamp — never the hub receive
                         // time — so toolDurationMs never subtracts two clocks.

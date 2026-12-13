@@ -240,88 +240,106 @@ describe('AcpPermissionHandler questions for the user', () => {
 })
 
 describe('AcpPermissionHandler bridge tool approvals', () => {
-    function answerPermission(client: ReturnType<typeof setupWithHandler>['client'], response: Record<string, unknown>) {
+    function sendPermissionRpc(
+        client: ReturnType<typeof setupWithHandler>['client'],
+        response: Record<string, unknown>
+    ) {
         const register = client.rpcHandlerManager.registerHandler.mock.calls[0]!
         const permissionRpc = register[1] as (payload: unknown) => Promise<void>
         return permissionRpc(response)
     }
 
-    it('queues an interactive approval card and resolves on approve, deny, or abort', async () => {
-        const waits: string[] = []
-        const onAbort = vi.fn()
-        const { client, handler, backend } = setupWithHandler('request-review', {
-            onUserWait: () => {
-                waits.push('start')
-                return () => waits.push('end')
-            }
-        })
+    type AgentStateSnapshot = {
+        requests?: Record<string, unknown>
+        completedRequests?: Record<string, Record<string, unknown>>
+    }
 
-        const approvedPromise = handler.requestToolApproval('bridge-1', 'mcp__hapi__inspect_peer', { sessionIdPrefix: 'abc' })
+    function latestAgentState(client: ReturnType<typeof setupWithHandler>['client']): AgentStateSnapshot {
+        return client.updateAgentState.mock.calls.reduce<AgentStateSnapshot>(
+            (state, [fn]) => (fn as (s: AgentStateSnapshot) => AgentStateSnapshot)(state),
+            {}
+        )
+    }
+
+    it('handles Allow, Allow for Session, Deny, and Abort on bridge approvals', async () => {
+        const { client, handler, backend } = setupWithHandler('request-review')
+
+        const allowPromise = handler.requestToolApproval('b-allow', 'mcp__hapi__ping_peer', { message: 'hi' })
+        expect(handler.hasPendingBridgeApprovals()).toBe(true)
         expect(handler.hasPendingRequests()).toBe(true)
-        const update = client.updateAgentState.mock.calls.at(-1)![0] as (state: object) => { requests: Record<string, { tool: string; arguments: unknown }> }
-        expect(update({}).requests['bridge-1']).toMatchObject({
-            tool: 'mcp__hapi__inspect_peer',
-            arguments: { sessionIdPrefix: 'abc' }
-        })
+        await sendPermissionRpc(client, { id: 'b-allow', approved: true, decision: 'approved' })
+        await expect(allowPromise).resolves.toEqual({ approved: true, decision: 'approved' })
+        expect(handler.hasPendingBridgeApprovals()).toBe(false)
 
-        await answerPermission(client, { id: 'bridge-1', approved: true, decision: 'approved' })
-        await expect(approvedPromise).resolves.toEqual({ approved: true, decision: 'approved' })
-        expect(handler.hasPendingRequests()).toBe(false)
-        expect(backend.respondToPermission).not.toHaveBeenCalled()
-        expect(waits).toEqual(['start', 'end'])
+        const sessionPromise = handler.requestToolApproval('b-sess', 'mcp__hapi__ping_peer', { message: 'hi' })
+        await sendPermissionRpc(client, { id: 'b-sess', approved: true, decision: 'approved_for_session' })
+        await expect(sessionPromise).resolves.toEqual({ approved: true, decision: 'approved_for_session' })
 
-        const deniedPromise = handler.requestToolApproval('bridge-2', 'mcp__hapi__ping_peer', { sessionIdPrefix: 'abc', message: 'hi' })
-        await answerPermission(client, { id: 'bridge-2', approved: false, decision: 'denied', reason: 'Nope' })
-        await expect(deniedPromise).resolves.toEqual({ approved: false, decision: 'denied', reason: 'Nope' })
+        const denyPromise = handler.requestToolApproval('b-deny', 'mcp__hapi__spawn_peer', { directory: '/tmp' })
+        await sendPermissionRpc(client, { id: 'b-deny', approved: false, decision: 'denied', reason: 'Nope' })
+        await expect(denyPromise).resolves.toEqual({ approved: false, decision: 'denied', reason: 'Nope' })
 
-        const abortedPromise = handler.requestToolApproval('bridge-3', 'mcp__hapi__spawn_peer', { directory: '/tmp', message: 'go' }, { onAbort })
-        await answerPermission(client, { id: 'bridge-3', approved: false, decision: 'abort', reason: 'Stop now' })
-        await expect(abortedPromise).resolves.toEqual({ approved: false, decision: 'abort', reason: 'Stop now' })
+        const onAbort = vi.fn(async () => {})
+        const abortPromise = handler.requestToolApproval('b-abort', 'mcp__hapi__link_pr', { url: 'u' }, { onAbort })
+        await sendPermissionRpc(client, { id: 'b-abort', approved: false, decision: 'abort' })
+        await expect(abortPromise).resolves.toEqual({ approved: false, decision: 'abort' })
         expect(onAbort).toHaveBeenCalledOnce()
-
-        const failingAbort = vi.fn(async () => { throw new Error('transport closed') })
-        const abortThrowsPromise = handler.requestToolApproval('bridge-4', 'mcp__hapi__spawn_peer', { directory: '/tmp', message: 'go' }, { onAbort: failingAbort })
-        await answerPermission(client, { id: 'bridge-4', approved: false, decision: 'abort' })
-        await expect(abortThrowsPromise).resolves.toEqual({ approved: false, decision: 'abort' })
-        expect(failingAbort).toHaveBeenCalledOnce()
-        expect(handler.hasPendingRequests()).toBe(false)
+        expect(backend.respondToPermission).not.toHaveBeenCalled()
     })
 
-    it('cancels and finalizes a pending bridge approval when its AbortSignal fires', async () => {
-        const waits: string[] = []
-        const { client, handler } = setupWithHandler('request-review', {
-            onUserWait: () => {
-                waits.push('start')
-                return () => waits.push('end')
-            }
+    it('cancels and finalizes bridge approval when AbortSignal aborts or cancelBridgeApprovals runs', async () => {
+        const { client, handler } = setupWithHandler('request-review')
+        const ac = new AbortController()
+        const signalPromise = handler.requestToolApproval('b-sig', 'mcp__hapi__display_image', { path: '/a.png' }, {
+            signal: ac.signal
         })
-        const controller = new AbortController()
-        const pending = handler.requestToolApproval('bridge-abort', 'mcp__hapi__inspect_peer', { sessionIdPrefix: 'abc' }, { signal: controller.signal })
-        expect(handler.hasPendingRequests()).toBe(true)
-
-        controller.abort()
-
-        await expect(pending).resolves.toEqual({
+        ac.abort()
+        await expect(signalPromise).resolves.toEqual({
             approved: false,
             decision: 'abort',
             reason: 'MCP request cancelled'
         })
-        expect(handler.hasPendingRequests()).toBe(false)
-        expect(waits).toEqual(['start', 'end'])
-        const finalize = client.updateAgentState.mock.calls.at(-1)![0] as (state: object) => {
-            requests?: Record<string, unknown>
-            completedRequests?: Record<string, { status: string }>
-        }
-        const finalState = finalize({
-            requests: { 'bridge-abort': { tool: 'mcp__hapi__inspect_peer', arguments: {}, createdAt: 1 } }
+        expect(latestAgentState(client).completedRequests?.['b-sig']).toMatchObject({
+            status: 'canceled',
+            decision: 'abort',
+            reason: 'MCP request cancelled'
         })
-        expect(finalState.requests?.['bridge-abort']).toBeUndefined()
-        expect(finalState.completedRequests?.['bridge-abort']?.status).toBe('canceled')
 
-        // Already-aborted signals fail closed immediately without registering anything.
-        await expect(handler.requestToolApproval('bridge-pre', 'mcp__hapi__inspect_peer', {}, { signal: controller.signal }))
-            .resolves.toEqual({ approved: false, decision: 'abort', reason: 'MCP request cancelled' })
-        expect(handler.isUsed('bridge-pre')).toBe(false)
+        const bulkPromise = handler.requestToolApproval('b-bulk', 'mcp__hapi__ping_peer', { message: 'm' })
+        handler.cancelBridgeApprovals('Prompt preempted wakeup')
+        await expect(bulkPromise).resolves.toEqual({
+            approved: false,
+            decision: 'abort',
+            reason: 'Prompt preempted wakeup'
+        })
+        expect(latestAgentState(client).completedRequests?.['b-bulk']).toMatchObject({
+            status: 'canceled',
+            decision: 'abort',
+            reason: 'Prompt preempted wakeup'
+        })
     })
 
+    it('scopes cancelAll to bridgeOwner while preserving unowned wakeup approvals', async () => {
+        const { client, handler } = setupWithHandler('request-review')
+        const turnOwner = { id: 'turn-1' }
+
+        const fgPromise = handler.requestToolApproval('b-fg', 'mcp__hapi__ping_peer', {}, { owner: turnOwner })
+        const wakeupPromise = handler.requestToolApproval('b-wakeup', 'mcp__hapi__inspect_peer', {})
+
+        await handler.cancelAll('Prompt finished', { bridgeOwner: turnOwner })
+
+        await expect(fgPromise).resolves.toEqual({
+            approved: false,
+            decision: 'abort',
+            reason: 'Prompt finished'
+        })
+        expect(handler.hasPendingBridgeApprovals()).toBe(true)
+        const stateAfterFg = latestAgentState(client)
+        expect(stateAfterFg.requests?.['b-wakeup']).toBeDefined()
+        expect(stateAfterFg.requests?.['b-fg']).toBeUndefined()
+
+        await sendPermissionRpc(client, { id: 'b-wakeup', approved: true, decision: 'approved' })
+        await expect(wakeupPromise).resolves.toEqual({ approved: true, decision: 'approved' })
+        expect(handler.hasPendingBridgeApprovals()).toBe(false)
+    })
 })

@@ -25,7 +25,7 @@ import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
 import { isNameOnceTitleLockEnforced } from "@/modules/common/agentTitlePolicy";
 import { resolveSkill } from "@/modules/common/skills";
-import { PEER_STATUS_MESSAGE_SOURCE, SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
+import { SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -44,7 +44,7 @@ import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
 import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
-import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, supportsPeerReply, type PeerSubmissionStatus } from "@/modules/pingPeer/pingPeer";
+import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
 import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
@@ -89,7 +89,7 @@ import {
     sessionWaitingInputSchema,
     type SessionWaitingToolArgs,
 } from "@/modules/sessionWaiting/sessionWaitingMcp";
-import { SpawnPeerError, spawnPeer, type SpawnPeerStatus } from "@/modules/spawnPeer/spawnPeer";
+import { SpawnPeerError, spawnPeer } from "@/modules/spawnPeer/spawnPeer";
 
 export type HapiMcpToolName =
     | 'change_title'
@@ -106,17 +106,11 @@ export type HapiMcpToolName =
     | 'skill_lookup';
 
 export type HapiMcpToolApprovalResult =
-    | { approved: true; source?: 'user' }
+    | { approved: true }
     | { approved: false; reason?: string };
 
 export type HapiMcpToolCallScope = {
-    signal: AbortSignal;
-    isCurrent?: (name: HapiMcpToolName, decision?: HapiMcpToolApprovalResult) => boolean;
-};
-
-type CancellableToolContext = {
-    signal?: AbortSignal;
-    setCancellationNotice?: (message: string, correctionOnly?: boolean) => void;
+    isCurrent?: () => boolean;
 };
 
 export type HapiMcpToolAuthorizer = (
@@ -215,7 +209,7 @@ export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
 
 type LinkPrMode = boolean | 'dynamic'
 
-type McpRequestSignals = { disconnect: AbortSignal; turn?: HapiMcpToolCallScope };
+type McpRequestScope = { disconnect: AbortSignal; scope?: HapiMcpToolCallScope };
 
 function createHapiMcpServer(
     client: ApiSessionClient,
@@ -233,7 +227,7 @@ function createHapiMcpServer(
     onChangeTitle?: StartHappyServerOptions['onChangeTitle'],
     authorizeToolCall?: HapiMcpToolAuthorizer,
     serverAbortSignal?: AbortSignal,
-    requestAbortStorage?: AsyncLocalStorage<McpRequestSignals>
+    requestScopeStorage?: AsyncLocalStorage<McpRequestScope>
 ): {
     mcp: McpServer
     setLinkPrVisible?: (enabled: boolean) => void
@@ -243,68 +237,48 @@ function createHapiMcpServer(
             return toolHandler;
         }
         return async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
-            const request = requestAbortStorage?.getStore();
-            const signal = AbortSignal.any([serverAbortSignal, extra?.signal, request?.disconnect, request?.turn?.signal]
-                .filter((source): source is AbortSignal => source !== undefined));
-            const superseded = (decision?: HapiMcpToolApprovalResult) => request?.turn?.isCurrent?.(name, decision) === false;
+            const request = requestScopeStorage?.getStore();
+            const signal = AbortSignal.any(
+                [serverAbortSignal, extra?.signal, request?.disconnect]
+                    .filter((source): source is AbortSignal => source !== undefined)
+            );
+            const isSuperseded = () => request?.scope?.isCurrent?.() === false;
             const cancelled = (reason?: string) => ({
-                content: [{
-                    type: 'text' as const,
-                    text: reason?.trim() || (request?.turn?.signal.aborted ? 'Turn aborted' : `Request cancelled for ${name}`)
-                }],
+                content: [{ type: 'text' as const, text: reason?.trim() || `Request cancelled for ${name}` }],
                 isError: true
             });
             let onSettled: (() => void) | undefined;
-            let cancellationNotice: string | undefined;
-            let publishedNotice: string | undefined;
-            const publishCancellationNotice = () => {
-                if (!cancellationNotice || cancellationNotice === publishedNotice) return;
-                try {
-                    client.sendAgentMessage({ type: 'message', source: PEER_STATUS_MESSAGE_SOURCE, message: cancellationNotice });
-                    publishedNotice = cancellationNotice;
-                } catch (error) {
-                    logger.debug(`[hapiMCP] Failed to report stopped ${name} request:`, error);
-                }
-            };
             try {
                 try {
                     if (signal.aborted) return cancelled();
-                    if (superseded()) return cancelled('Prompt superseded this request');
+                    if (isSuperseded()) return cancelled('Prompt superseded this request');
                     const decision = await authorizeToolCall(name, args ?? {}, {
                         signal,
-                        onSettled: (callback) => { onSettled = callback; }
+                        onSettled: (cleanup) => { onSettled = cleanup; }
                     });
                     if (signal.aborted) return cancelled(decision.approved ? undefined : decision.reason);
                     if (!decision.approved) {
                         return {
                             content: [{ type: 'text' as const, text: decision.reason?.trim() || `Permission denied for ${name}` }],
-                            isError: true,
+                            isError: true
                         };
                     }
-                    if (superseded(decision)) return cancelled('Prompt superseded this request');
+                    if (isSuperseded()) return cancelled('Prompt superseded this request');
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
                     logger.debug(`[hapiMCP] Authorization failed for ${name}:`, message);
                     return {
                         content: [{ type: 'text' as const, text: `Permission check failed for ${name}: ${message}` }],
-                        isError: true,
+                        isError: true
                     };
                 }
-                signal.addEventListener('abort', publishCancellationNotice, { once: true });
-                const result = await toolHandler(args, {
-                    ...extra, signal,
-                    setCancellationNotice: (message: string, correctionOnly = false) => {
-                        cancellationNotice = correctionOnly && !publishedNotice ? undefined : message;
-                    }
-                });
+                const result = await toolHandler(args, { ...extra, signal });
                 return signal.aborted ? cancelled() : result;
             } catch (error) {
                 if (signal.aborted) return cancelled();
                 throw error;
             } finally {
-                signal.removeEventListener('abort', publishCancellationNotice);
                 onSettled?.();
-                if (signal.aborted) publishCancellationNotice();
             }
         };
     };
@@ -314,7 +288,7 @@ function createHapiMcpServer(
             mcp.registerTool<any, any>(name, config, wrapWithAuthorizer(name, handler));
         }
     };
-    const handler = async (title: string, signal?: AbortSignal) => {
+    const handler = async (title: string) => {
         logger.debug('[hapiMCP] Changing title to:', title);
         try {
             const normalized = normalizeSessionDisplayTitle(title);
@@ -331,8 +305,7 @@ function createHapiMcpServer(
                 // Parent-thread mcp_tool_call_end applies the rename later.
                 return { success: true };
             }
-            signal?.throwIfAborted();
-            if (!applySessionDisplayRename(client, title, { signal })) {
+            if (!applySessionDisplayRename(client, title)) {
                 return { success: false, error: 'Title must not be empty' };
             }
             if (!await client.flushMetadata()) {
@@ -350,7 +323,6 @@ function createHapiMcpServer(
                 return { success: false, error: 'Title update could not be confirmed by the Hub.' };
             }
             if (onChangeTitle) {
-                signal?.throwIfAborted();
                 onChangeTitle(normalized);
                 if (!await client.flushMetadata()) {
                     return { success: false, error: 'Title update could not be confirmed by the Hub.' };
@@ -408,15 +380,13 @@ function createHapiMcpServer(
      */
     const settleReply = async (
         args: { waitForReply?: boolean; replyVia?: PeerReplyVia },
-        task: { sessionId: string; localId?: string; flavor?: string | null },
-        signal?: AbortSignal
+        task: { sessionId: string; localId?: string; flavor?: string | null }
     ): Promise<string> => {
         const via = resolveReplyVia({ replyVia: args.replyVia, waitForReply: args.waitForReply });
         if (!via) return '';
         const settled = await settlePeerReply({
             via,
             task,
-            signal,
             callerSessionId: client.sessionId,
             onHubRefusal: 'forward',
             flavorSupported: supportsPeerReply(task.flavor),
@@ -532,8 +502,8 @@ function createHapiMcpServer(
             description: CHANGE_TITLE_TOOL_DESCRIPTION,
             title: 'Change Chat Title',
             inputSchema: changeTitleInputSchema,
-        }, async (args: { title: string }, extra?: { signal?: AbortSignal }) => {
-            const response = await handler(args.title, extra?.signal);
+        }, async (args: { title: string }) => {
+            const response = await handler(args.title);
             logger.debug('[hapiMCP] Response:', response);
             const displayTitle = normalizeSessionDisplayTitle(args.title) ?? args.title;
 
@@ -574,7 +544,7 @@ function createHapiMcpServer(
             description: 'Attach the current HAPI session to a GitHub pull request. Call as soon as you open, adopt, or are handed a PR for this session\'s work. Requires hub githubPrAwareness. Self-session only.',
             title: 'Link Pull Request',
             inputSchema: linkPrInputSchema,
-        }, wrapWithAuthorizer('link_pr', async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }, extra?: CancellableToolContext) => {
+        }, wrapWithAuthorizer('link_pr', async (args: { url?: string; repo?: string; number?: number; role?: 'primary' | 'secondary' }, extra?: { signal?: AbortSignal }) => {
             if (enableLinkPr === 'dynamic') {
                 const awarenessEnabled = await fetchGithubPrAwarenessEnabled();
                 if (!awarenessEnabled) {
@@ -609,13 +579,8 @@ function createHapiMcpServer(
 
             try {
                 extra?.signal?.throwIfAborted()
-                const link = `${ref.role} PR link for [${ref.repo}#${ref.number}](${ref.url})`
-                extra?.setCancellationNotice?.(`The ${link} is unconfirmed. Check this session's PR links before retrying.`)
                 const response = await upsertSessionExternalRef(client.sessionId, ref)
                 if (!response.ok) {
-                    if ([400, 401, 403, 404, 409].includes(response.status)) {
-                        extra?.setCancellationNotice?.(`The hub rejected the ${link}.`)
-                    }
                     throw new Error(response.error ?? `HTTP ${response.status}`)
                 }
                 const persisted = response.externalRefs?.some((candidate) =>
@@ -625,7 +590,6 @@ function createHapiMcpServer(
                 if (!persisted) {
                     throw new Error('Hub did not persist the PR link (awareness may be disabled)')
                 }
-                extra?.setCancellationNotice?.(`The hub confirmed the ${link}.`)
                 return {
                     content: [{
                         type: 'text' as const,
@@ -750,9 +714,9 @@ function createHapiMcpServer(
         description: SESSION_JOB_TOOL_DESCRIPTION,
         title: 'Session-Attached Job',
         inputSchema: sessionJobInputSchema,
-    }, async (args: SessionJobToolArgs, extra?: { signal?: AbortSignal }) => {
+    }, async (args: SessionJobToolArgs) => {
         logger.debug('[hapiMCP] session_job:', args.action, args.jobKey);
-        const result = await handleSessionJobTool(args, client.sessionId, extra?.signal);
+        const result = await handleSessionJobTool(args, client.sessionId);
         return {
             content: [{ type: 'text' as const, text: result.text }],
             isError: result.isError,
@@ -763,9 +727,9 @@ function createHapiMcpServer(
         description: SESSION_WAITING_TOOL_DESCRIPTION,
         title: 'Session Waiting (External Block)',
         inputSchema: sessionWaitingInputSchema,
-    }, async (args: SessionWaitingToolArgs, extra?: { signal?: AbortSignal }) => {
+    }, async (args: SessionWaitingToolArgs) => {
         logger.debug('[hapiMCP] session_waiting:', args.action, args.reason);
-        const result = await handleSessionWaitingTool(args, client, extra?.signal);
+        const result = await handleSessionWaitingTool(args, client);
         return {
             content: [{ type: 'text' as const, text: result.text }],
             isError: result.isError,
@@ -777,36 +741,16 @@ function createHapiMcpServer(
             description: PING_PEER_TOOL_DESCRIPTION,
             title: 'Ping Peer Session',
             inputSchema: pingPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }, extra?: CancellableToolContext) => {
+        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }) => {
             logger.debug('[hapiMCP] ping_peer:', args.sessionIdPrefix);
-            const recordSubmission = ({ sessionId, localId, acceptance, steerUnconfirmed }: PeerSubmissionStatus) => {
-                const peer = `[the peer](/sessions/${encodeURIComponent(sessionId)})`;
-                if (acceptance === 'rejected') {
-                    extra?.setCancellationNotice?.(`The hub rejected message \`${localId}\` for ${peer}.`, true);
-                    return;
-                }
-                const status = acceptance === 'confirmed'
-                    ? `The hub accepted message \`${localId}\` for ${peer}.`
-                    : `Hub acceptance is unknown for message \`${localId}\` to ${peer}.`;
-                const steer = steerUnconfirmed ? ' The steer outcome is unknown.' : '';
-                extra?.setCancellationNotice?.(`${status}${steer} Check the peer chat before retrying.`);
-            };
             try {
                 const result = await pingPeer({
                     sessionIdPrefix: args.sessionIdPrefix,
                     message: args.message,
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
-                    signal: extra?.signal,
-                    onSubmission: recordSubmission,
-                    onResumeRequested: (sessionId) => {
-                        extra?.setCancellationNotice?.(
-                            `The hub may have resumed [the peer](/sessions/${encodeURIComponent(sessionId)}). No message was sent.`
-                        );
-                    },
                 });
-                recordSubmission({ ...result, acceptance: 'confirmed' });
-                const replyNote = await settleReply(args, result, extra?.signal);
+                const replyNote = await settleReply(args, result);
                 return {
                     content: [
                         {
@@ -819,7 +763,6 @@ function createHapiMcpServer(
                     isError: false,
                 };
             } catch (error) {
-                if (error instanceof PingPeerError && error.submission) recordSubmission(error.submission);
                 const message = error instanceof PingPeerError
                     ? error.message
                     : error instanceof Error
@@ -854,38 +797,8 @@ function createHapiMcpServer(
             permissionMode?: string
             waitForReply?: boolean
             replyVia?: PeerReplyVia
-        }, extra?: CancellableToolContext) => {
+        }) => {
             logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
-            const recordChild = (child: SpawnPeerStatus, transcriptMatched = false) => {
-                if (!extra?.setCancellationNotice) return;
-                if (child === 'rejected') {
-                    extra.setCancellationNotice('The hub refused the spawn request. No peer was created.', true);
-                    return;
-                }
-                if (child === 'unconfirmed') {
-                    extra.setCancellationNotice(
-                        'A peer may have been created. The first message was not sent. Check your session list before retrying.'
-                    );
-                    return;
-                }
-                let status: string;
-                if (child.remit === 'not-sent') {
-                    status = 'The first message was not sent.';
-                } else if (child.remit === 'accepted') {
-                    status = `The hub accepted the first message \`${child.localId}\`.`;
-                } else {
-                    const id = child.localId ? ` \`${child.localId}\`` : '';
-                    status = `Hub acceptance is unknown for the first message${id}.`;
-                }
-                if (transcriptMatched) {
-                    status += ' Matching text was found in the transcript.';
-                } else if (child.remit === 'accepted') {
-                    status += ' Its presence in the transcript is unverified.';
-                }
-                extra.setCancellationNotice(
-                    `Spawn stopped after creating [a peer](/sessions/${encodeURIComponent(child.sessionId)}). ${status} Inspect the peer before retrying.`
-                );
-            };
             try {
                 const metadata = client.getMetadata()
                 const summaryMeta = toSessionSummaryMetadata(metadata)
@@ -910,23 +823,17 @@ function createHapiMcpServer(
                         agentSessionId: summaryMeta?.agentSessionId ?? null,
                     },
                     requireParent: true,
-                    signal: extra?.signal,
-                    onChildStatus: recordChild,
                 });
-                recordChild(result.localId
-                    ? { sessionId: result.sessionId, remit: 'accepted', localId: result.localId }
-                    : { sessionId: result.sessionId, remit: 'unconfirmed', localId: result.unconfirmedLocalId }, true);
                 return {
                     content: [
                         {
                             type: 'text' as const,
-                            text: `Spawned ${result.sessionId} (${result.name})${await settleReply(args, result, extra?.signal)}`,
+                            text: `Spawned ${result.sessionId} (${result.name})${await settleReply(args, result)}`,
                         },
                     ],
                     isError: false,
                 };
             } catch (error) {
-                if (error instanceof SpawnPeerError && error.child) recordChild(error.child);
                 const message = error instanceof SpawnPeerError
                     ? error.message
                     : error instanceof Error
@@ -949,13 +856,12 @@ function createHapiMcpServer(
             description: INSPECT_PEER_TOOL_DESCRIPTION,
             title: 'Inspect Peer Session',
             inputSchema: inspectPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; messageLimit?: number }, extra?: CancellableToolContext) => {
+        }, async (args: { sessionIdPrefix: string; messageLimit?: number }) => {
             logger.debug('[hapiMCP] inspect_peer:', args.sessionIdPrefix);
             try {
                 const result = await inspectPeer({
                     sessionIdPrefix: args.sessionIdPrefix,
                     messageLimit: args.messageLimit,
-                    signal: extra?.signal,
                 });
                 return {
                     content: [
@@ -989,7 +895,7 @@ function createHapiMcpServer(
             description: LIST_PEERS_TOOL_DESCRIPTION,
             title: 'List Peer Sessions',
             inputSchema: listPeersInputSchema,
-        }, async (args: { limit?: number; includeInactive?: boolean }, extra?: CancellableToolContext) => {
+        }, async (args: { limit?: number; includeInactive?: boolean }) => {
             logger.debug('[hapiMCP] list_peers');
             try {
                 const limit = args.limit ?? 30;
@@ -997,7 +903,6 @@ function createHapiMcpServer(
                 const sessions = await listPeerSessions({
                     limit: peerListFetchLimit(limit, { excludeCaller: true }),
                     includeInactive,
-                    signal: extra?.signal,
                 });
                 const peerCount = sessions.filter((session) => session.id !== client.sessionId).length;
                 return {
@@ -1127,7 +1032,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
     const serverAbortController = new AbortController();
-    const requestAbortStorage = new AsyncLocalStorage<McpRequestSignals>();
+    const requestScopeStorage = new AsyncLocalStorage<McpRequestScope>();
 
     const syncLinkPrVisibility = async (): Promise<void> => {
         if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
@@ -1149,7 +1054,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             options.onChangeTitle,
             options.authorizeToolCall,
             serverAbortController.signal,
-            requestAbortStorage
+            requestScopeStorage
         );
         if (setLinkPrVisible) {
             linkPrVisibilitySyncers.add(setLinkPrVisible);
@@ -1184,13 +1089,15 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             }
         }
         const httpAbortController = new AbortController();
-        const signals = { disconnect: httpAbortController.signal, turn: options.captureToolCallScope?.() };
-        const onResponseClose = () => {
+        const reqContext: McpRequestScope = {
+            disconnect: httpAbortController.signal,
+            scope: options.captureToolCallScope?.()
+        };
+        res.once('close', () => {
             if (!res.writableEnded) {
                 httpAbortController.abort(new Error('HTTP client disconnected'));
             }
-        };
-        res.once('close', onResponseClose);
+        });
         try {
             const sessionId = readMcpSessionId(req);
             const isNewSession = !sessionId;
@@ -1210,7 +1117,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
                 return;
             }
 
-            await requestAbortStorage.run(signals, async () => {
+            await requestScopeStorage.run(reqContext, async () => {
                 await transport.handleRequest(req, res);
             });
         } catch (error) {

@@ -1,4 +1,3 @@
-import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 const guard = vi.hoisted(() => ({
@@ -175,32 +174,6 @@ describe('AcpStdioTransport agent CLI guard', () => {
         expect(guard.unregister).toHaveBeenCalledWith({ childPid: 424242 });
     });
 
-    test('drains final stdout notifications after confirmed exit when closing with pending tools', async () => {
-        vi.mocked(killProcessByChildProcess).mockResolvedValueOnce(true);
-        const transport = await AcpStdioTransport.create({ command: 'agy' });
-        const stdout = new PassThrough();
-        stdout.setEncoding('utf8');
-        for (const handler of spawnState.stdoutDataHandlers) stdout.on('data', handler);
-        (transport as unknown as { process: { stdout: PassThrough } }).process.stdout = stdout;
-        const events: string[] = [];
-        transport.onNotification((method) => { events.push(method); });
-        const closing = transport.close({ drainStdout: true }).then((confirmed) => {
-            events.push('closed');
-            return confirmed;
-        });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        stdout.end(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {} }) + '\n');
-        await expect(closing).resolves.toBe(true);
-        expect(events).toEqual(['session/update', 'closed']);
-    });
-
-    test('requires exit confirmation for a missing PID without a launch error', async () => {
-        spawnState.pid = undefined;
-        vi.mocked(killProcessByChildProcess).mockResolvedValueOnce(false);
-        const transport = await AcpStdioTransport.create({ command: 'agy' });
-        await expect(transport.close()).resolves.toBe(false);
-    });
-
     test('does not register guard for non-agent ACP backends', async () => {
         for (const command of ['gemini', 'opencode', 'kimi']) {
             guard.register.mockClear();
@@ -226,43 +199,13 @@ describe('AcpStdioTransport plain-text stdout', () => {
         spawnState.stdoutDataHandlers = [];
     });
 
-    test.each(['end', 'close', 'error'])('disconnects on stdout %s while the child stays alive', async (event) => {
-        const transport = await AcpStdioTransport.create({ command: 'agy', args: ['acp'] });
-        const disconnected = vi.fn();
-        transport.disconnectSignal.addEventListener('abort', disconnected);
-        const pending = transport.sendRequest('session/prompt', {}, { timeoutMs: Infinity }).catch((error: unknown) => error);
-        spawnState.stdinWrite.mockClear();
-        emitPipeEvent(transport, 'stdout', event, event === 'error' ? new Error('broken output') : undefined);
-        emitPipeEvent(transport, 'stdout', 'close');
-        expect(transport.isAlive()).toBe(false);
-        expect(disconnected).toHaveBeenCalledOnce();
-        transport.sendNotification('session/cancel', {});
-        await expect(transport.sendRequest('session/new')).rejects.toThrow();
-        expect(spawnState.stdinWrite).not.toHaveBeenCalled();
-        expect(isAcpIndeterminateError(await pending)).toBe(true);
-        await transport.close();
-    });
-
-    test.each(['exit first', 'EOF first'])('keeps final stderr when the process and stdout finish together (%s)', async (order) => {
-        const transport = await AcpStdioTransport.create({ command: 'agy', args: ['acp'] });
-        const pending = transport.sendRequest('session/prompt', {}, { timeoutMs: Infinity });
-        if (order === 'EOF first') emitPipeEvent(transport, 'stdout', 'end');
-        for (const handler of spawnState.exitHandlers) handler(1, null);
-        if (order === 'exit first') emitPipeEvent(transport, 'stdout', 'end');
-        emitPipeEvent(transport, 'stderr', 'data', 'Cannot use this model: test-model\n');
-        for (const handler of spawnState.closeHandlers) handler(1, null);
-        await expect(pending).rejects.toThrow(/code=1.*stderr: Cannot use this model: test-model/);
-    });
-
     test('reports itself dead once the agent process exits', async () => {
         const transport = await AcpStdioTransport.create({ command: 'agy', args: ['acp'] });
         expect(transport.isAlive()).toBe(true);
-        expect(transport.disconnectSignal.aborted).toBe(false);
 
         for (const handler of spawnState.exitHandlers) handler(null, 'SIGKILL');
 
         expect(transport.isAlive()).toBe(false);
-        expect(transport.disconnectSignal.aborted).toBe(true);
         await transport.close();
     });
 
@@ -358,7 +301,6 @@ describe('AcpStdioTransport stdin errors', () => {
         expect(spawnState.stdinErrorHandlers).toHaveLength(1);
         spawnState.stdinErrorHandlers[0](failure);
         await expect(pending).rejects.toMatchObject({ code: 'EPIPE' });
-        expect(transport.disconnectSignal.aborted).toBe(true);
         await expect(transport.sendRequest('initialize', {})).rejects.toThrow();
     });
 });
@@ -734,5 +676,37 @@ describe('AcpStdioTransport closed stdin writes', () => {
         const transport = await AcpStdioTransport.create({ command: 'gemini' });
         await expect(transport.sendRequest('initialize')).rejects.toThrow('WritableIterable is closed');
         await expect(transport.sendRequest('session/new')).rejects.toThrow('WritableIterable is closed');
+    });
+
+    test.each(['end', 'close', 'error'])('disconnects on stdout %s while the child stays alive', async (event) => {
+        const transport = await AcpStdioTransport.create({ command: 'agy', args: ['acp'] });
+        const disconnected = vi.fn();
+        transport.disconnectSignal.addEventListener('abort', disconnected);
+        const pending = transport.sendRequest('session/prompt', {}, { timeoutMs: Infinity }).catch((error: unknown) => error);
+        spawnState.stdinWrite.mockClear();
+
+        emitPipeEvent(transport, 'stdout', event, event === 'error' ? new Error('broken output') : undefined);
+        emitPipeEvent(transport, 'stdout', 'close');
+
+        expect(transport.isAlive()).toBe(false);
+        expect(disconnected).toHaveBeenCalledOnce();
+        transport.sendNotification('session/cancel', {});
+        await expect(transport.sendRequest('session/new')).rejects.toThrow();
+        expect(spawnState.stdinWrite).not.toHaveBeenCalled();
+        expect(isAcpIndeterminateError(await pending)).toBe(true);
+        await transport.close();
+    });
+
+    test.each(['exit first', 'EOF first'])('keeps final stderr when the process and stdout finish together (%s)', async (order) => {
+        const transport = await AcpStdioTransport.create({ command: 'agy', args: ['acp'] });
+        const pending = transport.sendRequest('session/prompt', {}, { timeoutMs: Infinity });
+        if (order === 'EOF first') emitPipeEvent(transport, 'stdout', 'end');
+        for (const handler of spawnState.exitHandlers) handler(1, null);
+        if (order === 'exit first') emitPipeEvent(transport, 'stdout', 'end');
+        emitPipeEvent(transport, 'stderr', 'data', 'Cannot use this model: test-model\n');
+        for (const handler of spawnState.closeHandlers) handler(1, null);
+
+        await expect(pending).rejects.toThrow(/Cannot use this model: test-model/);
+        await transport.close();
     });
 });

@@ -4,8 +4,6 @@ import { gfm } from 'micromark-extension-gfm'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from './modes'
 import { isObject } from './utils'
 
-export const PEER_STATUS_MESSAGE_SOURCE = 'hapi-peer-status' as const
-
 type RoleWrappedRecord = {
     role: string
     content: unknown
@@ -213,15 +211,6 @@ export function isRedundantGoalStatusEventContent(value: unknown): boolean {
     if (!data || data.type !== 'message') return false
 
     return isRedundantGoalStatusMessageText(data.message)
-}
-
-export function isPeerStatusMessage(value: unknown): boolean {
-    const record = unwrapRoleWrappedRecordEnvelope(value)
-    if (record?.role !== 'agent' && record?.role !== 'assistant') return false
-    const content = record.content
-    if (!isObject(content) || content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return false
-    const data = content.data
-    return isObject(data) && data.type === 'message' && data.source === PEER_STATUS_MESSAGE_SOURCE
 }
 
 /**

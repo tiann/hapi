@@ -173,7 +173,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
 
     it('forwards authorizeToolCall to startHappyServer and exposes registered toolNames', async () => {
         const authorizeToolCall = vi.fn(async () => ({ approved: true as const }))
-        const captureToolCallScope = () => ({ signal: new AbortController().signal })
+        const captureToolCallScope = () => ({ isCurrent: () => true })
         const bridge = await buildHapiMcpBridge(createClient(), {
             workingDirectory: '/repo',
             skillLookup: { workingDirectory: '/repo', flavor: 'agy' },

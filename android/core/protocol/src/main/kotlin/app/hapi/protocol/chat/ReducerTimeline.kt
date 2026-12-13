@@ -1160,9 +1160,7 @@ fun reduceTimeline(
                             continue
                         }
 
-                        val current = context.permissionsById[c.toolUseId]
-                        val bridgeDecision = bridgeDecisionEntry(c, current)
-                        val permissionEntry = bridgeDecision ?: current
+                        val permissionEntry = context.permissionsById[c.toolUseId]
                         val permissionFromResult = c.permissions?.let { permissions ->
                             ToolPermission(
                                 id = c.toolUseId,
@@ -1206,7 +1204,7 @@ fun reduceTimeline(
                         )
 
                         block.tool = block.tool.copy(
-                            result = if (bridgeDecision == null) c.content else null,
+                            result = c.content,
                             completedAt = msg.createdAt.toDouble(),
                             execCompletedAt = msg.agentTimestamp?.toDouble(),
                             state = if (c.isError) ToolState.ERROR else ToolState.COMPLETED,

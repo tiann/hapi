@@ -36,9 +36,6 @@ data class PermissionVerdict(
 )
 
 object PermissionVerdicts {
-    fun isAgyBridge(flavor: String?, requestId: String): Boolean =
-        flavor == "agy" && requestId.startsWith("hapi-mcp-")
-
     /** `PermissionFooter.isCodexSession` twin (flavor family + tool-name prefixes). */
     fun isCodexSession(flavor: String?, toolName: String): Boolean =
         Flavors.isCodexFamily(flavor) || flavor == "cursor" ||
@@ -70,8 +67,7 @@ object PermissionVerdicts {
             return PermissionVerdict(PermissionVerdictLabel.CANCELED, permission.reason)
         }
 
-        val bridgeHistory = flavor == null && permission.id.startsWith("hapi-mcp-") && toolName.startsWith("mcp__hapi__")
-        if (isCodexSession(flavor, toolName) || isAgyBridge(flavor, permission.id) || bridgeHistory) {
+        if (isCodexSession(flavor, toolName)) {
             if (permission.status == "approved" && permission.decision == "approved_for_session") {
                 return PermissionVerdict(PermissionVerdictLabel.APPROVED_FOR_SESSION)
             }

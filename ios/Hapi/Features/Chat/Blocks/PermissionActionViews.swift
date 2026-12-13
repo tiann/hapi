@@ -45,7 +45,7 @@ struct PermissionApprovalView: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             if override != .alreadyHandled {
                 PermissionActionsRow(
-                    options: PermissionActionOptions(flavor: interactions.flavor, toolName: tool.name, requestId: requestId),
+                    options: PermissionActionOptions(flavor: interactions.flavor, toolName: tool.name),
                     requestId: requestId,
                     resolving: override == .resolving
                 ) { action in
@@ -99,16 +99,14 @@ struct PermissionActionOptions: Equatable {
     let denyAction: PermissionAction
     let canAllowForSession: Bool
     let canAllowAllEdits: Bool
-    let canAbortBridge: Bool
 
-    var hasMore: Bool { canAllowForSession || canAllowAllEdits || canAbortBridge }
+    var hasMore: Bool { canAllowForSession || canAllowAllEdits }
 
-    init(flavor: String?, toolName: String, requestId: String = "") {
+    init(flavor: String?, toolName: String) {
         let codex = isCodexPermissionUX(flavor: flavor, toolName: toolName)
         denyAction = codex ? .abort : .deny
         canAllowForSession = codex || !PermissionGates.hideAllowForSession.contains(toolName)
         canAllowAllEdits = flavor == "claude" && PermissionGates.editTools.contains(toolName)
-        canAbortBridge = flavor == "agy" && requestId.hasPrefix("hapi-mcp-")
     }
 }
 
@@ -167,12 +165,6 @@ struct PermissionActionsRow: View {
                     Button("Allow all edits") {
                         HapiHaptics.success()
                         submit(.allowAllEdits)
-                    }
-                }
-                if options.canAbortBridge {
-                    Button("Abort", role: .destructive) {
-                        HapiHaptics.warning()
-                        submit(.abort)
                     }
                 }
             } label: {

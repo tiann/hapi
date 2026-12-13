@@ -115,17 +115,14 @@ function resolveAccessToken(accessToken?: string): string {
 async function exchangeJwt(
     apiUrl: string,
     accessToken: string,
-    http: AxiosInstance,
-    signal?: AbortSignal
+    http: AxiosInstance
 ): Promise<string> {
-    signal?.throwIfAborted()
     try {
         const response = await http.post(
             `${apiUrl}/api/auth`,
             { accessToken },
             {
                 headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
-                signal,
                 timeout: 10_000,
                 validateStatus: () => true
             }
@@ -210,13 +207,10 @@ async function resolveSessionId(
     apiUrl: string,
     jwt: string,
     http: AxiosInstance,
-    sessionIdPrefix: string,
-    signal?: AbortSignal
+    sessionIdPrefix: string
 ): Promise<string> {
-    signal?.throwIfAborted()
     const response = await http.get(`${apiUrl}/api/sessions`, {
         headers: authHeaders(jwt),
-        signal,
         params: { limit: 500, order: 'updatedAt' },
         timeout: 15_000,
         validateStatus: () => true
@@ -244,7 +238,6 @@ export type SessionJobResolvedClient = {
 
 export type SessionJobClientOptions = {
     sessionIdPrefix: string
-    signal?: AbortSignal
     apiUrl?: string
     accessToken?: string
     http?: AxiosInstance
@@ -268,8 +261,8 @@ export async function resolveSessionJobClient(
     const http = options.http ?? axios
     const apiUrl = resolveApiUrl(options.apiUrl)
     const accessToken = resolveAccessToken(options.accessToken)
-    const jwt = await exchangeJwt(apiUrl, accessToken, http, options.signal)
-    const sessionId = await resolveSessionId(apiUrl, jwt, http, options.sessionIdPrefix, options.signal)
+    const jwt = await exchangeJwt(apiUrl, accessToken, http)
+    const sessionId = await resolveSessionId(apiUrl, jwt, http, options.sessionIdPrefix)
     return { apiUrl, jwt, sessionId, jwtIssuedAtMs: Date.now() }
 }
 
@@ -279,7 +272,7 @@ async function refreshSessionJobJwt(
 ): Promise<void> {
     const http = options.http ?? axios
     const accessToken = resolveAccessToken(options.accessToken)
-    resolved.jwt = await exchangeJwt(resolved.apiUrl, accessToken, http, options.signal)
+    resolved.jwt = await exchangeJwt(resolved.apiUrl, accessToken, http)
     resolved.jwtIssuedAtMs = Date.now()
 }
 
@@ -322,15 +315,12 @@ async function withAuthedRequest<T>(
     const resolved = await resolveSessionJobClient(options)
     await ensureFreshJwt(resolved, options)
 
-    const run = () => {
-        options.signal?.throwIfAborted()
-        return request({
-            apiUrl: resolved.apiUrl,
-            jwt: resolved.jwt,
-            sessionId: resolved.sessionId,
-            http
-        })
-    }
+    const run = async () => request({
+        apiUrl: resolved.apiUrl,
+        jwt: resolved.jwt,
+        sessionId: resolved.sessionId,
+        http
+    })
 
     let response = await run()
     if (response.status === 401) {
@@ -349,7 +339,6 @@ export async function listSessionJobs(
         options,
         ({ apiUrl, jwt, sessionId, http }) => http.get(`${apiUrl}/api/sessions/${sessionId}/jobs`, {
             headers: authHeaders(jwt),
-            signal: options.signal,
             timeout: 15_000,
             validateStatus: () => true
         }),
@@ -377,7 +366,6 @@ export async function setSessionJob(
             options.body,
             {
                 headers: authHeaders(jwt),
-                signal: options.signal,
                 timeout: 15_000,
                 validateStatus: () => true
             }
@@ -413,7 +401,6 @@ export async function updateSessionJob(
             options.body,
             {
                 headers: authHeaders(jwt),
-                signal: options.signal,
                 timeout: 15_000,
                 validateStatus: () => true
             }
@@ -452,7 +439,6 @@ export async function clearSessionJob(
                 `${apiUrl}/api/sessions/${sessionId}/jobs/${encodeURIComponent(options.jobKey)}${qs}`,
                 {
                     headers: authHeaders(jwt),
-                    signal: options.signal,
                     timeout: 15_000,
                     validateStatus: () => true
                 }

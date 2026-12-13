@@ -194,7 +194,6 @@ export class AcpSdkBackend implements AgentBackend {
     private runningThinkingTimer: ReturnType<typeof setTimeout> | null = null;
     private lastForwardedUsageUpdate: AcpUsageUpdate | null = null;
     private sessionUpdateQueue: Promise<void> = Promise.resolve();
-    private closingToolResults: Set<string> | null = null;
     /**
      * Most recent prompt()'s onUpdate. Child handlers emit through it, and
      * keep using it after the prompt ends so background subagent output is
@@ -431,14 +430,6 @@ export class AcpSdkBackend implements AgentBackend {
     /** False until the first prompt: live updates before that have no handler and are dropped. */
     hasMessageHandler(): boolean {
         return this.messageHandler !== null;
-    }
-
-    installIdleMessageHandler(onUpdate: (message: AgentMessage) => void): void {
-        this.messageHandler = new AcpMessageHandler(onUpdate, {
-            textChunkMode: this.options.textChunkMode,
-            flavor: this.options.flavor,
-        });
-        this.childEmitSink = onUpdate;
     }
 
     getAgentVersion(): string | null {
@@ -896,7 +887,7 @@ export class AcpSdkBackend implements AgentBackend {
             preserveChildUpdates?: boolean;
             // prompt() waits for earlier output before it sends and for late output
             // after the answer; callers timing the agent itself need both moments.
-            timing?: { onSent?: () => void; onAnswered?: () => void; onRejected?: (error: unknown) => void }
+            timing?: { onSent?: () => void; onAnswered?: () => void }
         }
     ): Promise<boolean> {
         if (!this.transport) {
@@ -961,9 +952,6 @@ export class AcpSdkBackend implements AgentBackend {
                     options?.timing?.onSent?.();
                     response = await request;
                 }
-            } catch (error) {
-                options?.timing?.onRejected?.(error);
-                throw error;
             } finally {
                 this.promptRequestInFlight = false;
                 options?.timing?.onAnswered?.();
@@ -1101,7 +1089,6 @@ export class AcpSdkBackend implements AgentBackend {
      * queue state only after stdin accepted the request without waiting for the turn.
      */
     beginSoftSteerPrompt(sessionId: string, content: PromptContent[], options?: {
-        onRejected?: (error: unknown) => void;
         // Agents that answer each request with its own share (Antigravity)
         // need every response's usage to total the turn.
         onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void;
@@ -1125,7 +1112,6 @@ export class AcpSdkBackend implements AgentBackend {
             sessionId,
             prompt: content
         }, { timeoutMs: Infinity, dispatchTimeoutMs: 20_000 });
-        const answered = request.completed.then(() => {}, (error) => { options?.onRejected?.(error); });
         const completed = (async () => {
             try {
                 const response = await request.completed;
@@ -1163,6 +1149,7 @@ export class AcpSdkBackend implements AgentBackend {
             });
         });
 
+        const answered = request.completed.then(() => {}, () => {});
         return { dispatched: request.dispatched, answered, completed };
     }
 
@@ -1389,11 +1376,7 @@ export class AcpSdkBackend implements AgentBackend {
         });
     }
 
-    async disconnect(options?: {
-        waitForTransport?: boolean;
-        requireProcessExit?: boolean;
-        getPendingToolResults?: () => Iterable<string>;
-    }): Promise<void> {
+    async disconnect(options?: { waitForTransport?: boolean }): Promise<void> {
         if (options?.waitForTransport) {
             this.initializeRetryAbort?.abort();
             if (!this.transport) {
@@ -1416,12 +1399,8 @@ export class AcpSdkBackend implements AgentBackend {
         const recordSessionId = this.activeSessionId;
         this.childEmitSink = null;
         this.messageHandler?.drainBuffers();
-        if (options?.requireProcessExit && options.getPendingToolResults && this.messageHandler) {
-            this.closingToolResults = new Set(options.getPendingToolResults());
-        } else {
-            this.messageHandler = null;
-            this.activeSessionId = null;
-        }
+        this.messageHandler = null;
+        this.activeSessionId = null;
         this.activePromptRequests = 0;
         this.foregroundPromptRequests = 0;
         this.isProcessingMessage = false;
@@ -1433,23 +1412,14 @@ export class AcpSdkBackend implements AgentBackend {
         this.settlePendingElicitations();
         let agentEnded = false;
         try {
-            agentEnded = (await this.transport.close({ drainStdout: Boolean(this.closingToolResults?.size) })) === true;
+            agentEnded = (await this.transport.close()) === true;
         } finally {
             this.transport = null;
-            if (this.closingToolResults) {
-                this.messageHandler = null;
-                this.activeSessionId = null;
-                this.closingToolResults = null;
-                await this.sessionUpdateQueue;
-            }
             // Delete transition: only once the agent process tree is confirmed
             // gone can no call of this session report any more. Otherwise
             // (kill unverified, close threw, or this process dies first) the
             // record stays for a restore.
             this.settleToolCallLifetimeRecord(recordSessionId, agentEnded);
-        }
-        if (options?.requireProcessExit && !agentEnded) {
-            throw new Error('ACP process exit was not confirmed');
         }
     }
 
@@ -1690,11 +1660,6 @@ export class AcpSdkBackend implements AgentBackend {
         if (this.activeSessionId && sessionId && sessionId !== this.activeSessionId) {
             return;
         }
-        if (this.closingToolResults) {
-            const update = params.update;
-            if (!isObject(update) || update.sessionUpdate !== ACP_SESSION_UPDATE_TYPES.toolCallUpdate
-                || (update.status !== 'completed' && update.status !== 'failed')) return;
-        }
         this.lastSessionUpdateAt = Date.now();
         // Capture the handler at enqueue time. Looking up `this.messageHandler`
         // when the queued microtask runs can leak a suppressUpdatesDuring
@@ -1709,8 +1674,6 @@ export class AcpSdkBackend implements AgentBackend {
         const update = handler
             ? this.withToolCallLifetimeId(params.update, MAIN_TOOL_CALL_SCOPE)
             : params.update;
-        if (this.closingToolResults && (!isObject(update) || typeof update.toolCallId !== 'string'
-            || !this.closingToolResults.delete(update.toolCallId))) return;
         // Title/usage/commands stay synchronous (#1028). Only message-handler
         // work is queued so async image registration preserves event order.
         if (sessionId) {

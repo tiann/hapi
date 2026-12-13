@@ -3,7 +3,6 @@ import {
     buildSessionReceiptMessageLocalId,
     extractSearchableMessageText,
     formatSessionReceiptMessage,
-    isPeerStatusMessage,
     SESSION_RECEIPT_MAX_AGE_MS,
     type RegisterSessionReceiptRequest,
     type SessionReceipt,
@@ -148,7 +147,7 @@ export function computeSessionReceiptOutcome(
         const page = store.messages.getMessagesAfterPosition(childSessionId, PAGE_SIZE, cursor)
         if (page.length === 0) break
         for (const row of page) {
-            if (isTranscriptEcho(row.content) || isPeerStatusMessage(row.content)) continue
+            if (isTranscriptEcho(row.content)) continue
             const extracted = extractSearchableMessageText(row.content)
             if (!extracted) continue
             if (extracted.role === 'user') {

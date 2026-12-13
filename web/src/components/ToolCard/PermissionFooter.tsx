@@ -23,11 +23,7 @@ function isToolAllowedForSession(toolName: string, toolInput: unknown, allowedTo
     return false
 }
 
-function isAgyBridge(permission: ToolPermission, flavor?: string | null): boolean {
-    return permission.id.startsWith('hapi-mcp-') && (flavor === 'agy' || (flavor == null && permission.status !== 'pending'))
-}
-
-export function formatPermissionSummary(permission: ToolPermission, toolName: string, toolInput: unknown, decision: boolean, t: (key: string) => string): string {
+function formatPermissionSummary(permission: ToolPermission, toolName: string, toolInput: unknown, decision: boolean, t: (key: string) => string): string {
     if (toolName === 'CursorAskQuestion' && permission.status === 'denied' && permission.reason === 'Skipped') return t('tool.questionSkipped')
     if (permission.status === 'resolved') return t('tool.resolved')
     if (permission.status === 'pending') return t('tool.waitingForApproval')
@@ -36,10 +32,8 @@ export function formatPermissionSummary(permission: ToolPermission, toolName: st
     if (decision) {
         if (permission.status === 'approved' && permission.decision === 'approved_for_session') return t('tool.approvedForSession')
         if (permission.status === 'approved') return t('tool.approved')
-        if (permission.status === 'denied') {
-            const verdict = permission.decision === 'abort' ? t('tool.aborted') : t('tool.rejected')
-            return permission.reason ? `${verdict}: ${permission.reason}` : verdict
-        }
+        if (permission.status === 'denied' && permission.decision === 'abort') return permission.reason ? `${t('tool.aborted')}: ${permission.reason}` : t('tool.aborted')
+        if (permission.status === 'denied') return permission.reason ? `${t('tool.deny')}: ${permission.reason}` : t('tool.deny')
         return t('tool.allow')
     }
 
@@ -60,10 +54,10 @@ export function formatPermissionSummary(permission: ToolPermission, toolName: st
  * What the permission footer renders; null means nothing. ToolCard uses this
  * too, so the card body and the footer cannot disagree about visibility.
  */
-export function permissionFooterContent(permission: ToolPermission | undefined, toolName: string, toolInput: unknown, flavor?: string | null): 'controls' | 'status' | 'reason' | null {
+export function permissionFooterContent(permission: ToolPermission | undefined, toolName: string, toolInput: unknown): 'controls' | 'status' | 'reason' | null {
     if (!permission) return null
     if (permission.status === 'pending') return 'controls'
-    if (permission.status === 'resolved' || isAgyBridge(permission, flavor)) return 'status'
+    if (permission.status === 'resolved') return 'status'
     // A canceled optional question loses its form, so its history needs a visible
     // outcome even without a reason. "Canceled" also covers runtime withdrawal.
     if (permission.status === 'canceled' && isAsyncRequestUserInput(toolName, toolInput)) return 'status'
@@ -132,8 +126,7 @@ export function PermissionFooter(props: {
 
     if (!permission) return null
 
-    const canAbort = decision || isAgyBridge(permission, props.metadata?.flavor)
-    const summary = formatPermissionSummary(permission, props.tool.name, props.tool.input, canAbort, t)
+    const summary = formatPermissionSummary(permission, props.tool.name, props.tool.input, decision, t)
     const isPending = permission.status === 'pending'
 
     const run = async (action: () => Promise<void>, hapticType: 'success' | 'error') => {
@@ -219,7 +212,7 @@ export function PermissionFooter(props: {
         setLoading(null)
     }
 
-    const content = permissionFooterContent(permission, toolName, props.tool.input, props.metadata?.flavor)
+    const content = permissionFooterContent(permission, toolName, props.tool.input)
     if (content === null) return null
     if (content === 'status') return <div className="mt-2 text-xs text-[var(--app-hint)]">{summary}</div>
     if (content === 'reason') {
@@ -256,6 +249,13 @@ export function PermissionFooter(props: {
                             loading={loadingForSession}
                             disabled={props.disabled || loading !== null || loadingForSession}
                             onClick={() => approveDecision('approved_for_session')}
+                        />
+                        <PermissionRowButton
+                            label={t('tool.abortLabel')}
+                            tone="deny"
+                            loading={loading === 'abort'}
+                            disabled={props.disabled || loading !== null || loadingForSession}
+                            onClick={abortDecision}
                         />
                     </>
                 ) : (
@@ -294,15 +294,6 @@ export function PermissionFooter(props: {
                         />
                     </>
                 )}
-                {canAbort ? (
-                    <PermissionRowButton
-                        label={t('tool.abortLabel')}
-                        tone="deny"
-                        loading={loading === 'abort'}
-                        disabled={props.disabled || loading !== null || loadingAllEdits || loadingForSession}
-                        onClick={abortDecision}
-                    />
-                ) : null}
             </div>
         </div>
     )

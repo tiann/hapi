@@ -1,4 +1,4 @@
-import type { ChatBlock, ChatToolCall, RoundSummary, ToolCallBlock } from '@/chat/types'
+import type { ChatBlock, RoundSummary, ToolCallBlock } from '@/chat/types'
 import { getCodexCommandActions, isCodexExplorationTool } from '@/chat/codexCommandPresentation'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion'
@@ -301,10 +301,6 @@ function summarizeToolGroup(tools: ToolCallBlock[]): ToolGroupSummary {
     }
 }
 
-export function isHapiBridgeDecision(tool: ChatToolCall): boolean {
-    return tool.id.startsWith('hapi-mcp-') && tool.permission?.id === tool.id && tool.permission.status !== 'pending'
-}
-
 export function isInteractiveToolBlock(block: ToolCallBlock): boolean {
     const permission = block.tool.permission
     const hasTerminalPermissionReason = (
@@ -312,7 +308,6 @@ export function isInteractiveToolBlock(block: ToolCallBlock): boolean {
     ) && Boolean(permission.reason)
 
     return INTERACTIVE_TOOL_NAMES.has(normalizeToolIdentifier(block.tool.name))
-        || isHapiBridgeDecision(block.tool)
         || permission?.status === 'pending'
         || hasTerminalPermissionReason
         || isAskUserQuestionToolName(block.tool.name)

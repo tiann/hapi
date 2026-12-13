@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
-import { finished } from 'node:stream/promises';
 import {
     acquireAgentCliSpawnLease,
     releaseAgentCliSpawnLeaseFromAcpRegisterSync
@@ -102,7 +101,6 @@ export class AcpStdioTransport {
     private closeError: Error | null = null;
     /** True after process 'exit'; blocks new writes until 'close' drains stderr. */
     private exited = false;
-    private failedToSpawn = false;
     private exitError: Error | null = null;
     /** ACP child PID when known (for lock attribution / exit logs). */
     private childPid: number | null = null;
@@ -248,10 +246,7 @@ export class AcpStdioTransport {
             this.markClosed(error);
         });
 
-        let spawned = this.process.pid !== undefined;
-        this.process.on('spawn', () => { spawned = true; });
         this.process.on('error', (error) => {
-            if (!spawned && !this.exited && this.process.pid === undefined) this.failedToSpawn = true;
             this.releaseAgentCliGuard();
             logger.debug('[ACP] Process error', error);
             const message = error instanceof Error ? error.message : String(error);
@@ -433,16 +428,9 @@ export class AcpStdioTransport {
     }
 
     /** Ends the agent process; resolves true once its whole process tree is confirmed gone. */
-    async close(options?: { drainStdout?: boolean }): Promise<boolean> {
+    async close(): Promise<boolean> {
         this.process.stdin.end();
-        const treeGone = this.failedToSpawn || await killProcessByChildProcess(this.process);
-        if (treeGone && !this.failedToSpawn && options?.drainStdout && !this.process.stdout.readableEnded) {
-            try {
-                await finished(this.process.stdout, { writable: false, cleanup: true, signal: AbortSignal.timeout(1_000) });
-            } catch (error) {
-                logger.debug('[ACP] Failed to drain final tool results', error);
-            }
-        }
+        const treeGone = await killProcessByChildProcess(this.process);
         this.releaseAgentCliGuard();
         this.markClosed(new Error('ACP transport closed'));
         return treeGone;

@@ -26,8 +26,7 @@ function isTitleEffectivelyLocked(metadata: Metadata): boolean {
 
 export function applySessionDisplayRename(
     client: SessionDisplayRenameClient,
-    title: unknown,
-    options?: { signal?: AbortSignal }
+    title: unknown
 ): boolean {
     const normalized = normalizeSessionDisplayTitle(title);
     if (!normalized) {
@@ -43,6 +42,6 @@ export function applySessionDisplayRename(
             ...metadata,
             name: normalized
         };
-    }, options);
+    });
     return true;
 }

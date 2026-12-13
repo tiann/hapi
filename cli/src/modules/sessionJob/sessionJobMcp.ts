@@ -134,8 +134,7 @@ function sessionJobMcpListExtraFields(args: SessionJobToolArgs): boolean {
 
 export async function handleSessionJobTool(
     args: SessionJobToolArgs,
-    defaultSessionId: string,
-    signal?: AbortSignal
+    defaultSessionId: string
 ): Promise<{ text: string; isError: boolean }> {
     // Own-session only — sessionId is not in the schema so auto-approve cannot
     // become a silent cross-session write (cold-review pass 3 Major).
@@ -158,7 +157,7 @@ export async function handleSessionJobTool(
 
     try {
         if (args.action === 'list') {
-            const result = await listSessionJobs({ sessionIdPrefix, signal })
+            const result = await listSessionJobs({ sessionIdPrefix })
             if (result.jobs.length === 0) {
                 return { text: `session ${result.sessionId}\n(no jobs)`, isError: false }
             }
@@ -190,7 +189,6 @@ export async function handleSessionJobTool(
             }
             const result = await clearSessionJob({
                 sessionIdPrefix,
-                signal,
                 jobKey,
                 ...(args.expectedRunId !== undefined
                     ? { expectedRunId: args.expectedRunId }
@@ -213,7 +211,7 @@ export async function handleSessionJobTool(
                 : {})
         }
         // Empty body is a heartbeat-only update; hub stamps heartbeatAt.
-        const result = await updateSessionJob({ sessionIdPrefix, signal, jobKey, body })
+        const result = await updateSessionJob({ sessionIdPrefix, jobKey, body })
         return {
             text: `updated ${formatJobLine(result.job)} on ${result.sessionId}`,
             isError: false
